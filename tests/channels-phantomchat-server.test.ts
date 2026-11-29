@@ -2074,6 +2074,33 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(replyWraps(srv.pool).length).toBeGreaterThan(0);
   });
 
+  test("a second phantom joins: a follow-up naming nobody still reaches the phantom that was alone", async () => {
+    const c = cast();
+    const harness = new ScriptedHarness("fake", [
+      { type: "done", finalText: "first" },
+      { type: "done", finalText: "second" },
+    ]);
+    const srv = makeGroupServer({
+      botSk: c.lenaSk,
+      persona: "lena",
+      allowedHex: [c.andrewHex, c.kaiHex],
+      profiles: {
+        [c.kaiHex.toLowerCase()]: { name: "kai", bot: true },
+        [c.andrewHex.toLowerCase()]: { name: "andrew" },
+      },
+      harness,
+    });
+    // A session: Andrew and Lena only, nobody named.
+    srv.feedGroup(c.andrewSk, [c.lenaHex], "fix the paste bug", "S1");
+    await groupSleep(150);
+    // Kai is added; Andrew's next message still names nobody.
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "and what about tests?", "S1");
+    await groupSleep(150);
+    await srv.stop();
+
+    expect(harness.invocations).toBe(2);
+  });
+
   // ===== auto bot-detection / name resolution from kind-0 (no config) =====
   // These tests pass NO group_bots config — the bot must discover that Kai is a
   // sibling bot (and his name) purely from his kind-0 profile (bot:true), so a

@@ -1072,6 +1072,16 @@ export async function runPhantomchatServer(
         }
         while (state.buffer.length > GROUP_BUFFER_MAX) state.buffer.shift();
         groupChats.set(msg.conversationId, state);
+      } else if (!wokenByPhantom) {
+        // A lone phantom answers everything, so it IS who the humans are
+        // talking to. Record that: when a second phantom joins later (a
+        // reviewer pulled into a session), a follow-up that names nobody keeps
+        // coming here instead of reaching no one. The newcomer starts with no
+        // thread, so it stays quiet until someone names it.
+        const state =
+          groupChats.get(msg.conversationId) ?? { lastAddressed: [], buffer: [] };
+        state.lastAddressed = [selfName];
+        groupChats.set(msg.conversationId, state);
       }
     }
 

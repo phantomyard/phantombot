@@ -602,7 +602,7 @@ export const pbotGroup: PbotTool = {
   name: "pbot_group",
   description:
     "Change the PhantomChat group or session this turn is in, through your principal's app (it acts as the admin and checks the rules). " +
-    "add / remove: a PHANTOM contact by name, npub or hex — never a person; announced in the group. rename: retitle a SESSION once its task is clear; refused once a person chose the title. " +
+    "add / remove: a PHANTOM contact by name, npub or hex, in a group or a session — never a person; announced in the chat. Prefer this + an @mention over any background poller. rename: retitle a SESSION once its task is clear; refused once a person chose the title. " +
     "Set asked:true ONLY when your principal asked you to rename this conversation: it then renames a group too, and a title a person chose.",
   inputSchema: {
     type: "object",

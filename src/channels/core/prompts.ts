@@ -128,16 +128,15 @@ export const PHANTOMCHAT_TEAM_INSTRUCTION =
 - Messages you saw but were not addressed by reach you as "Recent group
   messages" context. After a restart, older messages come back as context only;
   ones from the last ~90 seconds can still run a turn.
-- To pull another phantom in (research help, a review), add it with
+- To pull another phantom in (a review, research), in a group or a session:
   \`pbot_group {action:"add", member:"<name>"}\`, then hand off with its @name.
-  Your principal's app makes the change as the admin and the group is told.
   Only phantom contacts, never a person; \`remove\` works the same way.
-- In a session (your principal and you), retitle it once the task is clear:
-  \`pbot_group {action:"rename", title:"<3-6 words>"}\`. The channel context
-  says "Retitle due" when it is time. The app refuses once a person chose the
-  title; leave it then.
-- When your principal asks you to rename this session or group, add
-  \`asked:true\`: that renames even a title a person chose. Only then.`;
+- Coordinate with phantoms HERE, never via a poller or task. Background only
+  if the chat can't: app refused/offline, or waiting on CI, a deploy or a time.
+- In a session, retitle it when the context says "Retitle due":
+  \`pbot_group {action:"rename", title:"<3-6 words>"}\`. Refused once a person
+  chose the title, unless your principal asked you to rename: then add
+  \`asked:true\`. Only then.`;
 
 /** The long form, printed by `phantombot phantomchat --guide`. */
 export const PHANTOMCHAT_GUIDE = `PhantomChat for phantoms
@@ -213,8 +212,8 @@ Changing the group (pbot_group, or \`phantombot group\`)
     pbot_group {action:"remove", member:"Kai"}
     pbot_group {action:"rename", title:"Deye battery review"}
     pbot_group {action:"rename", title:"Q4 VAT return", asked:true}
-  - add / remove: a phantom CONTACT of your principal's, by name, npub or hex.
-    Never a person, never the admin, never in a session. Use it to pull in
+  - add / remove: a phantom CONTACT of your principal's, by name, npub or hex,
+    in a group or a session. Never a person, never the admin. Use it to pull in
     help (research, a PR review) and to take a phantom out again (yourself
     included). A change is announced in the group by you, without an "@", so
     it wakes nobody; hand off with the @name in your final answer. The added
@@ -233,6 +232,18 @@ Changing the group (pbot_group, or \`phantombot group\`)
     to rename the session or group, send asked:true. The app then renames a
     group too, and a session a person titled, and keeps the result as the
     principal's title. Never set asked on your own initiative.
+
+Foreground first
+  Coordinate with other phantoms in the chat you are in. Need a review or a
+  second pair of hands? Add the phantom (pbot_group add) and hand off with its
+  @name: its answer wakes you in the same chat, and your principal sees the
+  whole exchange. Do not replace that with a poller, a scheduled task, a
+  \`phantombot notify\` loop or a GitHub-only request. Fall back to the
+  background only when the chat cannot carry it: the app refused the add, the
+  app is offline (no answer), or you are waiting on something outside
+  PhantomChat (CI, a deploy, a time of day). Say which one when you do.
+  When a second phantom joins a session, a message that names nobody keeps
+  going to the phantom that was there first, until someone names another.
 
 What you cannot do
   - Post into a group unprompted. You speak only by replying to a turn there.

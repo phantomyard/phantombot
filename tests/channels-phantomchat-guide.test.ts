@@ -47,6 +47,15 @@ describe("phantomchat guide", () => {
     }
   });
 
+  test("sessions take phantoms too, and phantoms coordinate in the chat, not in the background", () => {
+    for (const text of [PHANTOMCHAT_TEAM_INSTRUCTION, PHANTOMCHAT_GUIDE]) {
+      expect(text).toMatch(/in a group\s+OR\s+a\s+session|in a group or a session/);
+      expect(text).not.toContain("never in a session");
+      expect(text).toMatch(/poller/);
+      expect(text).toMatch(/CI, a deploy/);
+    }
+  });
+
   test("states the real handoff budget", () => {
     for (const text of [PHANTOMCHAT_TEAM_INSTRUCTION, PHANTOMCHAT_GUIDE]) {
       expect(text).toContain(`budget of ${PHANTOM_HANDOFF_BUDGET} per group`);
