@@ -55,6 +55,7 @@ import {
 import { runNotify } from "../cli/notify.ts";
 import { runBrowser } from "../cli/browser.ts";
 import { runDeviceCall, runDeviceList } from "../cli/device.ts";
+import { runGroup } from "../cli/group.ts";
 import type { BrowserRequest } from "../browser/session.ts";
 import type { WriteSink } from "../lib/io.ts";
 
@@ -594,6 +595,45 @@ export const pbotDevice: PbotTool = {
   }),
 };
 
+// ---------------------------------------------------------------------------
+// group
+
+export const pbotGroup: PbotTool = {
+  name: "pbot_group",
+  description:
+    "Change the PhantomChat group or session this turn is in, through your principal's app (it acts as the admin and checks the rules). " +
+    "add / remove: a PHANTOM contact by name, npub or hex — never a person; announced in the group. rename: retitle a SESSION once its task is clear; refused once a person chose the title.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["add", "remove", "rename"] },
+      member: { type: "string", description: "add/remove: the phantom's contact name, npub or hex." },
+      title: { type: "string", description: "rename: the new session title (a few words)." },
+    },
+    required: ["action"],
+  },
+  run: guarded(async (args, ctx) => {
+    const a = action(args, ["add", "remove", "rename"]);
+    let outText = "";
+    let errText = "";
+    const code = await runGroup({
+      action: a === "add" ? "add_member" : a === "remove" ? "remove_member" : "rename",
+      ...(a === "rename" ? { title: need(args, "title", a) } : { member: need(args, "member", a) }),
+      persona: ctx.persona,
+      env: ctx.env,
+      json: true,
+      out: (s: string) => {
+        outText += s;
+      },
+      err: (s: string) => {
+        errText += s;
+      },
+    });
+    const text = [outText.trimEnd(), errText.trimEnd()].filter(Boolean).join("\n");
+    return code === 0 ? { text: text || "ok" } : { text: text || `failed (exit ${code})`, isError: true };
+  }),
+};
+
 /** Every `pbot_*` capability tool, in a stable order. */
 export const PBOT_TOOLS: readonly PbotTool[] = [
   pbotMemory,
@@ -603,4 +643,5 @@ export const PBOT_TOOLS: readonly PbotTool[] = [
   pbotNotify,
   pbotBrowser,
   pbotDevice,
+  pbotGroup,
 ];

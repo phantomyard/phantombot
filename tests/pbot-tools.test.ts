@@ -66,7 +66,7 @@ afterAll(async () => {
 });
 
 describe("catalog shape", () => {
-  test("seven capability tools, one per capability, each with an action enum", () => {
+  test("eight capability tools, one per capability, each with an action enum", () => {
     expect(PBOT_TOOLS.map((t) => t.name)).toEqual([
       "pbot_memory",
       "pbot_vault",
@@ -75,6 +75,7 @@ describe("catalog shape", () => {
       "pbot_notify",
       "pbot_browser",
       "pbot_device",
+      "pbot_group",
     ]);
     for (const t of PBOT_TOOLS) {
       expect(t.inputSchema.required).toContain("action");

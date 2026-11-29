@@ -147,7 +147,8 @@ name is read only from a control message an allow-listed HUMAN signed**
 (`noteGroupName`: create, add, rename), newest event first, the same rule as the
 roster. **Control traffic is dropped on its tag before any parse**; it never runs a
 turn or joins the catch-up buffer, and its only p-tag is the recipient, so it must
-never reach `noteTeamRoster`. Names are other people's text: one capped line,
+never reach `noteTeamRoster` (a membership control's member list comes from its
+signed payload, through `noteTeamMembership`, never from its p-tag). Names are other people's text: one capped line,
 control characters and brackets removed, stated as a label. A member without a
 resolved profile is "not identified", never the principal. The name and the
 last-shown members live in `<personaDir>/phantomchat-groups.json`
@@ -165,6 +166,20 @@ invariant, change those strings in the same PR.** A relay (untrusted) turn gets
 neither. The budget is interpolated from `PHANTOM_HANDOFF_BUDGET`, and
 `tests/channels-phantomchat-guide.test.ts` pins the wake claims against routing, plus the handoff size cap, the restart/catch-up windows and the cases where an unmatched mention gets no notice.
 
+**A phantom asks, the principal's app changes the group.** `phantombot group
+add|remove|rename` (and `pbot_group`) never edits a group itself: membership and
+info are admin-only on every PhantomChat device. It sends a request (tag
+`phantomchat-group-request`, `src/channels/phantomchat/groupRequests.ts`) to the
+principal(s) only, and the app checks the rules and makes the change as admin
+(phantomchat `docs/GROUP-REQUESTS.md`): only Phantom contacts are added or
+removed, never a person or the admin; only a session is renamed, and never once a
+person chose its title. An `ok` from any principal wins; silence is reported as
+the app being offline (exit 3). Trusted turns only, like `phantombot device`. A
+member change the app made is announced in the group by the phantom, with no
+`@`, so it wakes nobody. The channel drops these rumors on their tag before the
+turn pipeline. Tests: `tests/phantomchat-groupRequests.test.ts` and the
+`membership` cases in `tests/channels-phantomchat-server.test.ts`.
+
 **A mention that matches nobody is reported, not swallowed.** After a team-group
 answer, `unmatchedMentions` posts one notice in the group and tells the phantom's
 next turn there. It is narrow on purpose (a false notice is noise for the whole
@@ -173,4 +188,4 @@ with a phantom member's name, outside code, quotes and links, and never while a
 member is nameless. The notice contains no `@`, so it wakes nobody and spends no
 budget.
 
-`src/channels/phantomchat/server.ts` (`noteTeamRoster`, `isTeamMember`, the bot gate in `handle`) + `matchAtMentions` / `PHANTOM_HANDOFF_BUDGET` in `src/channels/core/routing.ts`. PhantomChat only; Telegram keeps "a bot never answers a bot". Load-bearing rules: **membership is read ONLY from group messages an allow-listed HUMAN signed** (the rumor's p-tags plus the sender) — never from a phantom's message, never from the group id, so a stranger cannot join by building a group that names the principal, and removing someone in the app takes effect at the principal's next message. **Team trust is scoped to that conversation**: the member's DMs, reactions and other groups stay dropped. **A phantom wakes only on an explicit `@name`** — naming in passing ("Kai and Omar approved") is not a handoff — and a phantom's wake never moves `lastAddressed`. **The budget is a constant (60), not a setting**: every phantom counts every handoff it sees (its own at send time, because the channel skips the live self-copy), any human message resets it, and over budget the woken phantom posts one pause notice and runs no turn. A non-principal speaker is named in the turn input so the model never mistakes a teammate for its principal; that name is self-asserted, so it goes through `sanitizeEnvelopeField` and cannot close the bracket to forge a principal envelope. **Name vouching follows the same scope**: a team member's kind-0 name is shown only in THAT team's group, never in another group it shares. **Team trust never opens a hold-notice thread** (invariant 87): only an allow-listed sender's own message does. Tests: the `team group` and `group context` cases in `tests/channels-phantomchat-server.test.ts`, and `tests/channels-group-context.test.ts`.
+`src/channels/phantomchat/server.ts` (`noteTeamRoster`, `isTeamMember`, the bot gate in `handle`) + `matchAtMentions` / `PHANTOM_HANDOFF_BUDGET` in `src/channels/core/routing.ts`. PhantomChat only; Telegram keeps "a bot never answers a bot". Load-bearing rules: **membership is read ONLY from what an allow-listed HUMAN signed**: a group message (the rumor's p-tags plus the sender), or a LIVE membership control (`noteTeamMembership`: a `group_create` / `group_add_member` carrying the full list, which must include that principal, or a `group_remove_member` naming one member) — never from a phantom's message or control, never from the group id, never from a control read back from history (an older list could land after a newer one), so a stranger cannot join by building a group that names the principal. A change made in the app (a tap, or a phantom's `phantombot group` request the app carries out as admin) takes effect when its control arrives; a principal's next message still rebuilds the roster from its p-tags. **Roster changes are ordered by their own time, not arrival**: live is not new (relay lag, reconnect backlog), so a member list older than the one held is dropped, and a member removed at or after a list's time stays off it (ties go to the revocation) — an old add can never restore a removed phantom, or make a group a team again after our own removal. **Team trust is scoped to that conversation**: the member's DMs, reactions and other groups stay dropped. **A phantom wakes only on an explicit `@name`** — naming in passing ("Kai and Omar approved") is not a handoff — and a phantom's wake never moves `lastAddressed`. **The budget is a constant (60), not a setting**: every phantom counts every handoff it sees (its own at send time, because the channel skips the live self-copy), any human message resets it, and over budget the woken phantom posts one pause notice and runs no turn. A non-principal speaker is named in the turn input so the model never mistakes a teammate for its principal; that name is self-asserted, so it goes through `sanitizeEnvelopeField` and cannot close the bracket to forge a principal envelope. **Name vouching follows the same scope**: a team member's kind-0 name is shown only in THAT team's group, never in another group it shares. **Team trust never opens a hold-notice thread** (invariant 87): only an allow-listed sender's own message does. Tests: the `team group` and `group context` cases in `tests/channels-phantomchat-server.test.ts`, and `tests/channels-group-context.test.ts`.

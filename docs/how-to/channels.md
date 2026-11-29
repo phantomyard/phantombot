@@ -60,6 +60,26 @@ with this persona. Untrusted turns are refused: inside a turn the command runs o
 runtime marks that turn trusted. The protocol is
 phantomchat's `docs/EXTERNAL-AI.md`.
 
+### Changing a group or session from a turn
+
+A phantom can't edit a PhantomChat group itself, because membership and names
+belong to the group's admin. From a group or session turn it asks the
+principal's app instead, and the app makes the change as the admin:
+
+```bash
+phantombot group add Kai                         # a Phantom contact: name, npub or hex
+phantombot group remove Kai                      # yourself included
+phantombot group rename "Deye battery review"    # sessions only
+```
+
+The app refuses a person, the admin, member changes in a session, renaming a
+group, and renaming a session once a person chose its title. Each answer says
+why. `ok` exits 0, a refusal exits 1, and no answer (the app is offline) exits 3.
+A member change is announced in the group by the phantom, without an `@`. The
+added phantom is trusted there at once. Trusted turns only. Inside a turn the
+same calls are the `pbot_group` tool. The protocol is phantomchat's
+`docs/GROUP-REQUESTS.md`.
+
 ## Run continuously
 
 ```bash

@@ -33,7 +33,8 @@ export const PBOT_TOOLS_OVERVIEW =
 
 Phantombot's own capabilities are typed tools on this harness. Loaded from the
 start: \`pbot_memory\`, \`pbot_vault\` and \`pbot_tools\`. Everything else —
-\`pbot_task\`, \`pbot_notify\`, \`pbot_browser\`, \`pbot_device\`, \`pbot_mcp\` and
+\`pbot_task\`, \`pbot_notify\`, \`pbot_browser\`, \`pbot_device\`, \`pbot_group\`,
+\`pbot_mcp\` and
 every registered MCP server's tools — is found with \`pbot_tools\`
 {action:"search"} and loaded with {action:"describe"} (or run directly with
 {action:"call", name, args}). Use these tools, not the \`phantombot\` CLI, for

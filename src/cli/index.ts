@@ -55,6 +55,7 @@ import decisionModelCmd from "./decision-model.ts";
 import replyModeCmd from "./replyMode.ts";
 import p2pCmd from "./p2p.ts";
 import deviceCmd from "./device.ts";
+import groupCmd from "./group.ts";
 import judgeCmd from "./judge.ts";
 
 export const mainCommand = defineCommand({
@@ -100,6 +101,7 @@ export const mainCommand = defineCommand({
     "reply-mode": replyModeCmd,
     p2p: p2pCmd,
     device: deviceCmd,
+    group: groupCmd,
     judge: judgeCmd,
     workspace: workspaceCmd,
   },

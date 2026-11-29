@@ -113,7 +113,7 @@ async function openClient(input: DeviceRunInput): Promise<{ client: LocalToolsCl
  * done. So the pool's WebSocket class records each socket, and `destroy()`
  * closes them all; a socket created after that is closed on creation.
  */
-async function defaultPool(
+export async function defaultPool(
   secretKey: Uint8Array,
 ): Promise<{ pool: LocalToolsPool; destroy(): void }> {
   const { AuthGuardedSimplePool } = await import("../channels/phantomchat/authGuardedPool.ts");
