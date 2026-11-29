@@ -383,6 +383,37 @@ export async function runPhantomchatServer(
     teamRosters.set(msg.conversationId, members);
   };
 
+  /** Apply a membership change the app published as a group CONTROL. Same
+   *  authority as noteTeamRoster: only a human principal's control counts. In
+   *  practice that is the principal's app acting as the group's admin — on a
+   *  tap, or on a phantom's request (`phantombot group`, docs in phantomchat
+   *  docs/GROUP-REQUESTS.md) — so an added phantom is trusted, and can be
+   *  @mentioned, at once instead of at the principal's next message. A create
+   *  or add carries the full list and replaces the roster; a remove drops one
+   *  member from a roster we already hold (and being removed ends our team). */
+  const noteTeamMembership = async (msg: ChannelMessage): Promise<void> => {
+    const change = msg.groupMembership;
+    if (!msg.groupId || !change) return;
+    const sender = msg.senderId.toLowerCase();
+    if (!allowedSet.has(sender) || relaySet.has(sender)) return;
+    await ensureProfiles([sender]);
+    if (isBot(sender)) return;
+    if (change.members) {
+      const members = new Set(change.members.map((h) => h.toLowerCase()));
+      // The admin's list always holds the admin; a list that leaves out the
+      // principal who sent it is not one we can vouch for.
+      if (!members.has(sender)) return;
+      teamRosters.set(msg.conversationId, members);
+    } else if (change.removed) {
+      const removed = change.removed.toLowerCase();
+      if (removed === ourHex) {
+        teamRosters.delete(msg.conversationId);
+        return;
+      }
+      teamRosters.get(msg.conversationId)?.delete(removed);
+    }
+  };
+
   // Group names and the member list each group was last shown, kept across a
   // restart. `unmatched` holds the names our last message in a group @mentioned
   // in vain, told to our next turn there.
@@ -2226,10 +2257,11 @@ export async function runPhantomchatServer(
   }, input.holdRelayPollMs);
   try {
     for await (const msg of channel.listen(input.signal)) {
-      // A group control message carries a name and nothing else: no roster, no
-      // catch-up entry, no turn.
-      if (msg.groupName) {
-        await noteGroupName(msg).catch(() => {});
+      // A group control message carries a name and/or a membership change and
+      // nothing else: no catch-up entry, no turn.
+      if (msg.groupName || msg.groupMembership) {
+        if (msg.groupName) await noteGroupName(msg).catch(() => {});
+        if (msg.groupMembership) await noteTeamMembership(msg).catch(() => {});
         continue;
       }
       // Before anything else, so the auth gate sees the principal's latest

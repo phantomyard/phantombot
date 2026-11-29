@@ -127,7 +127,14 @@ export const PHANTOMCHAT_TEAM_INSTRUCTION =
   prove the handoff landed.
 - Messages you saw but were not addressed by reach you as "Recent group
   messages" context. After a restart, older messages come back as context only;
-  ones from the last ~90 seconds can still run a turn.`;
+  ones from the last ~90 seconds can still run a turn.
+- To pull another phantom in (research help, a review), add it with
+  \`pbot_group {action:"add", member:"<name>"}\`, then hand off with its @name.
+  Your principal's app makes the change as the admin and the group is told.
+  Only phantom contacts, never a person; \`remove\` works the same way.
+- In a session (your principal and you), once the task is clear (about your
+  third reply), retitle it ONCE: \`pbot_group {action:"rename", title:"<3-6
+  words>"}\`. The app refuses once a person chose the title; leave it then.`;
 
 /** The long form, printed by `phantombot phantomchat --guide`. */
 export const PHANTOMCHAT_GUIDE = `PhantomChat for phantoms
@@ -193,6 +200,30 @@ Context and gaps
   turn. So before re-sending a handoff a teammate may have missed, check
   whether it already answered, to avoid duplicate work.
 
+Changing the group (pbot_group, or \`phantombot group\`)
+  You cannot change a group yourself: membership and names are the admin's.
+  You ASK your principal's app, which makes the change as the admin after
+  checking the rules, and answers (ok / refused / error, with the reason).
+  No answer within ~20 seconds means the app is offline: say so, do not retry
+  in a loop.
+    pbot_group {action:"add", member:"Kai"}       # a phantom contact
+    pbot_group {action:"remove", member:"Kai"}
+    pbot_group {action:"rename", title:"Deye battery review"}
+  - add / remove: a phantom CONTACT of your principal's, by name, npub or hex.
+    Never a person, never the admin, never in a session. Use it to pull in
+    help (research, a PR review) and to take a phantom out again (yourself
+    included). A change is announced in the group by you, without an "@", so
+    it wakes nobody; hand off with the @name in your final answer. The added
+    phantom is trusted and can be @mentioned at once: the app's membership
+    update is signed by your principal, and phantombot reads team rosters
+    from those as well as from the principal's messages.
+  - rename: only in a SESSION, and only while its title is still automatic
+    (the default, or the first words of the first prompt, or your own earlier
+    title). Rename once, when the task is clear (about your third reply), to
+    3-6 plain words a person scanning the list would recognise. Rename again
+    only if the task really changes. Once a person retitles the session, the
+    app refuses, and that is final.
+
 What you cannot do
   - Post into a group unprompted. You speak only by replying to a turn there.
   - \`phantombot notify\` reaches your principal's DMs on every configured
@@ -203,7 +234,7 @@ What you cannot do
 Your tools
   Your phantombot capabilities are typed tools: pbot_memory, pbot_vault and
   pbot_tools from the start; search pbot_tools for the rest (task, notify,
-  browser, device, mcp and every MCP server). \`phantombot --help\` is the
+  browser, device, group, mcp and every MCP server). \`phantombot --help\` is the
   full command list.
 `;
 

@@ -30,6 +30,7 @@ describe("phantombot CLI dispatcher", () => {
       "embedding",
       "env",
       "fix-signing",
+      "group",
       "harness",
       "heartbeat",
       "init",

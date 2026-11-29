@@ -27,6 +27,7 @@
 import { log } from "../../lib/logger.ts";
 import { isVoiceModelsRumor, type VoiceModelsHandler } from "./voiceModels.ts";
 import { isLocalToolsRumor } from "./localTools.ts";
+import { isGroupRequestRumor } from "./groupRequests.ts";
 import type {
   Channel,
   ChannelCapabilities,
@@ -191,6 +192,38 @@ function groupNameFromControl(
       p.groupId === groupId && typeof p.groupName === "string" && p.groupName.trim()
     ) {
       return { groupId, name: p.groupName };
+    }
+  } catch {
+    // malformed: dropped with every other control message
+  }
+  return undefined;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * Who a group control rumor says is in its own group: the full member list a
+ * create or add carries, or the one member a remove names. Whether the sender
+ * may define the roster is the server's call (only a human principal may).
+ */
+function groupMembershipFromControl(
+  rumor: { content: string; tags: string[][] },
+): { members?: string[]; removed?: string } | undefined {
+  const groupId = rumor.tags.find((t) => t[0] === "group")?.[1];
+  try {
+    const p = JSON.parse(rumor.content);
+    if (!groupId || !p || typeof p !== "object" || p.groupId !== groupId) return undefined;
+    if (p.type === "group_create" || p.type === "group_add_member") {
+      if (!Array.isArray(p.memberPubkeys)) return undefined;
+      const members = p.memberPubkeys
+        .filter((h: unknown): h is string => typeof h === "string")
+        .map((h: string) => h.toLowerCase())
+        .filter((h: string) => HEX64.test(h));
+      return members.length > 0 ? { members: [...new Set<string>(members)] } : undefined;
+    }
+    if (p.type === "group_remove_member" && typeof p.targetPubkey === "string") {
+      const removed = p.targetPubkey.toLowerCase();
+      return HEX64.test(removed) ? { removed } : undefined;
     }
   } catch {
     // malformed: dropped with every other control message
@@ -371,20 +404,31 @@ export function createPhantomchatChannel(
         // a malformed body can't fall through to the plain-text path.
         if (isLocalToolsRumor(rumor)) return;
 
+        // Answers to `phantombot group` requests (groupRequests.ts) are read by
+        // that command's own short-lived session, never by the turn pipeline.
+        if (isGroupRequestRumor(rumor)) return;
+
         // Group CONTROL traffic (create, add, rename, edit, ...) is never a
         // message. The one thing read from it is the group's name; whether the
         // sender may name the group is the server's call. Dropped on the TAG,
         // and its p-tag is only the recipient, so it must never be taken for a
         // member list.
         if (isGroupRumor && rumor.tags.some((t) => t[0] === "control")) {
+          const groupId = rumor.tags.find((t) => t[0] === "group")?.[1] ?? "";
           const named = fromSelf ? undefined : groupNameFromControl(rumor);
-          if (named) {
+          // Membership only when LIVE: a backlog replay can deliver an old
+          // member list after a newer one, and after a restart the roster is
+          // rebuilt from the principal's messages anyway.
+          const membership =
+            fromSelf || !liveAtArrival ? undefined : groupMembershipFromControl(rumor);
+          if (named || membership) {
             queue.push({
-              conversationId: `group:${named.groupId}`,
+              conversationId: `group:${groupId}`,
               senderId: senderHex,
               text: "",
-              groupId: named.groupId,
-              groupName: { name: named.name, at: rumor.created_at },
+              groupId,
+              ...(named ? { groupName: { name: named.name, at: rumor.created_at } } : {}),
+              ...(membership ? { groupMembership: membership } : {}),
             });
             wake?.();
           }

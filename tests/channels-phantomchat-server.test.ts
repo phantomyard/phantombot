@@ -3140,6 +3140,98 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(groupBlock(harness.requests[2]!)).not.toContain("Changed since");
   });
 
+  // ===================== MEMBERSHIP CONTROLS =====================
+  // The principal's app publishes membership changes as group controls signed
+  // by the principal (on a tap, or on a phantom's `phantombot group` request).
+  // They update the team roster at once, so an added phantom is trusted and
+  // wakeable without waiting for the principal's next message.
+  const omarAsks = async (t: ReturnType<typeof team>, srv: ReturnType<typeof makeGroupServer>) => {
+    srv.feedGroup(t.omarSk, [t.andrewHex, t.lenaHex, t.kaiHex], "@lena please review the PR", "PR");
+    await groupSleep(150);
+  };
+
+  test.each([["the principal", true], ["a phantom", false], ["a stranger", false]])(
+    "membership: an add control from %s (trusted: %p)",
+    async (who, trusted) => {
+      void trusted;
+      const t = team();
+      const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+      const srv = makeGroupServer({
+        botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+      });
+      srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "morning", "PR");
+      await groupSleep(100);
+      const sk = who === "the principal" ? t.andrewSk : who === "a phantom" ? t.kaiSk : generateSecretKey();
+      srv.pool.feed(controlWrap(sk, t.lenaHex, "PR", {
+        type: "group_add_member", targetPubkey: t.omarHex, groupName: "PR",
+        memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex, getPublicKey(sk)],
+      }));
+      await groupSleep(100);
+      await omarAsks(t, srv);
+      await srv.stop();
+      if (trusted) {
+        expect(harness.invocations).toBe(1);
+        expect(harness.lastRequest!.userMessage).toContain("a phantom member of this team group");
+        expect(groupBlock(harness.lastRequest!)).toContain("omar (phantom; @omar wakes it)");
+      } else {
+        // Not on the roster: omar is no teammate here, so nothing vouches for it.
+        expect(groupBlock(harness.lastRequest ?? ({ systemPrompt: "" } as HarnessRequest))).not.toContain("@omar wakes it");
+        expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+      }
+    },
+  );
+
+  test("membership: an add control without the principal in its list is ignored", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "morning", "PR");
+    await groupSleep(100);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member", memberPubkeys: [t.lenaHex, t.kaiHex, t.omarHex],
+    }));
+    await groupSleep(100);
+    await omarAsks(t, srv);
+    await srv.stop();
+    expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+  });
+
+  test("membership: a remove control from the principal drops the member at once", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(100);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_remove_member", targetPubkey: t.omarHex }));
+    await groupSleep(100);
+    await omarAsks(t, srv);
+    await srv.stop();
+    expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+  });
+
+  test("membership: a control read back from history does not change the roster", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+      history: [
+        controlWrap(t.andrewSk, t.lenaHex, "PR", {
+          type: "group_add_member", memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+        }, 100_000),
+      ],
+    });
+    await groupSleep(120);
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "morning", "PR");
+    await groupSleep(100);
+    await omarAsks(t, srv);
+    await srv.stop();
+    expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+  });
+
   test("group context: a rename read back from history is applied, an older one is not", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);

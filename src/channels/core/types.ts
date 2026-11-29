@@ -109,6 +109,15 @@ export interface ChannelMessage {
    */
   groupName?: { name: string; at: number };
   /**
+   * GROUP MEMBERSHIP CHANGE (optional; phantomchat only). Set on a LIVE group
+   * control message that states who is in the group: `members` is the full
+   * list a create or add carries, `removed` the member a remove names. Like
+   * `groupName` it runs no turn; the server applies it to the team roster only
+   * when the sender is a human principal (invariant 90), the same rule as a
+   * principal's chat message.
+   */
+  groupMembership?: { members?: string[]; removed?: string };
+  /**
    * HISTORY (phantomchat groups only). True for a group message read back from
    * the relays' backlog (startup pull / pre-EOSE replay) rather than delivered
    * live. Context only: the server adds it to the group catch-up buffer and
