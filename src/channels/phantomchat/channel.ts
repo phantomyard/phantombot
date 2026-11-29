@@ -416,11 +416,14 @@ export function createPhantomchatChannel(
         if (isGroupRumor && rumor.tags.some((t) => t[0] === "control")) {
           const groupId = rumor.tags.find((t) => t[0] === "group")?.[1] ?? "";
           const named = fromSelf ? undefined : groupNameFromControl(rumor);
-          // Membership only when LIVE: a backlog replay can deliver an old
-          // member list after a newer one, and after a restart the roster is
-          // rebuilt from the principal's messages anyway.
-          const membership =
+          // Membership only when LIVE: after a restart the roster is rebuilt
+          // from the principal's messages anyway. Live is not the same as NEW
+          // (a delayed or reconnect-backlog control can still arrive after a
+          // newer one), so the control's own time rides along and the server
+          // orders it against what it already applied.
+          const parsed =
             fromSelf || !liveAtArrival ? undefined : groupMembershipFromControl(rumor);
+          const membership = parsed ? { ...parsed, at: rumor.created_at } : undefined;
           if (named || membership) {
             queue.push({
               conversationId: `group:${groupId}`,
@@ -605,6 +608,7 @@ export function createPhantomchatChannel(
             text,
             groupId,
             groupMemberHexes: memberHexes,
+            groupMembersAt: rumor.created_at,
             ...(media ? { media } : {}),
             ...(liveAtArrival ? {} : { history: true }),
           });

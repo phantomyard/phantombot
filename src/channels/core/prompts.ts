@@ -218,8 +218,9 @@ Changing the group (pbot_group, or \`phantombot group\`)
     update is signed by your principal, and phantombot reads team rosters
     from those as well as from the principal's messages.
   - rename: only in a SESSION, and only while its title is still automatic
-    (the default, or the first words of the first prompt, or your own earlier
-    title). Rename once, when the task is clear (about your third reply), to
+    (the default name, a name the app's automatic naming recorded, or your
+    own earlier title). Sessions named before this feature count as named by
+    a person, so the app refuses them. Rename once, when the task is clear (about your third reply), to
     3-6 plain words a person scanning the list would recognise. Rename again
     only if the task really changes. Once a person retitles the session, the
     app refuses, and that is final.

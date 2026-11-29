@@ -370,6 +370,43 @@ export async function runPhantomchatServer(
   // count converges without coordination. In memory: a restart refills it.
   const handoffs = new Map<string, { count: number; pausedNotified: boolean }>();
 
+  // ORDERING. Roster changes arrive out of order: a control can be delayed by a
+  // relay, and a reconnect replays a backlog live. So each team keeps the time
+  // of the member list it holds (`listAt`) and, per member, the time of the
+  // latest removal (`removedAt`). A list older than the one held is dropped,
+  // and a member removed at or after a list's own time is left off it: ties go
+  // to the revocation, so an old add can never restore a removed phantom. A
+  // phantom re-added later carries a newer time and comes back. In memory, like
+  // the rosters: after a restart the principal's next message rebuilds both.
+  const rosterOrder = new Map<string, { listAt: number; removedAt: Map<string, number> }>();
+  const orderFor = (conversationId: string) => {
+    let o = rosterOrder.get(conversationId);
+    if (!o) {
+      o = { listAt: -Infinity, removedAt: new Map() };
+      rosterOrder.set(conversationId, o);
+    }
+    return o;
+  };
+  /** Replace a team's roster with a member list stamped `at`, unless a newer
+   *  list is already held. Members removed at or after `at` stay out. */
+  const applyRosterList = (
+    conversationId: string, members: Set<string>, at: number | undefined,
+  ): void => {
+    const o = orderFor(conversationId);
+    // An unstamped list (older builds) applies in arrival order, as before,
+    // but is still filtered by every removal we know of.
+    const when = at ?? Infinity;
+    if (at !== undefined && at < o.listAt) return;
+    // Our own removal at or after this list ends our team: an older list must
+    // not make it a team again.
+    if ((o.removedAt.get(ourHex) ?? -Infinity) >= when) return;
+    for (const [hex, removedAt] of o.removedAt) {
+      if (removedAt >= when) members.delete(hex);
+    }
+    if (at !== undefined) o.listAt = at;
+    teamRosters.set(conversationId, members);
+  };
+
   /** Record the member list of a group message a HUMAN principal sent. An
    *  allow-listed phantom does not define the team: only a person adds people. */
   const noteTeamRoster = async (msg: ChannelMessage): Promise<void> => {
@@ -380,7 +417,7 @@ export async function runPhantomchatServer(
     if (isBot(sender)) return;
     const members = new Set((msg.groupMemberHexes ?? []).map((h) => h.toLowerCase()));
     members.add(sender);
-    teamRosters.set(msg.conversationId, members);
+    applyRosterList(msg.conversationId, members, msg.groupMembersAt);
   };
 
   /** Apply a membership change the app published as a group CONTROL. Same
@@ -390,7 +427,8 @@ export async function runPhantomchatServer(
    *  docs/GROUP-REQUESTS.md) — so an added phantom is trusted, and can be
    *  @mentioned, at once instead of at the principal's next message. A create
    *  or add carries the full list and replaces the roster; a remove drops one
-   *  member from a roster we already hold (and being removed ends our team). */
+   *  member from a roster we already hold (and being removed ends our team).
+   *  Both are ordered by the control's own time (see ORDERING above). */
   const noteTeamMembership = async (msg: ChannelMessage): Promise<void> => {
     const change = msg.groupMembership;
     if (!msg.groupId || !change) return;
@@ -403,9 +441,16 @@ export async function runPhantomchatServer(
       // The admin's list always holds the admin; a list that leaves out the
       // principal who sent it is not one we can vouch for.
       if (!members.has(sender)) return;
-      teamRosters.set(msg.conversationId, members);
+      applyRosterList(msg.conversationId, members, change.at);
     } else if (change.removed) {
       const removed = change.removed.toLowerCase();
+      const o = orderFor(msg.conversationId);
+      // A removal older than the list we hold is already reflected in it (or
+      // superseded by a re-add); only the newest removal time is kept.
+      if (change.at > (o.removedAt.get(removed) ?? -Infinity)) {
+        o.removedAt.set(removed, change.at);
+      }
+      if (change.at < o.listAt) return;
       if (removed === ourHex) {
         teamRosters.delete(msg.conversationId);
         return;

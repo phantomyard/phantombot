@@ -3232,6 +3232,61 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
   });
 
+  // Kai's #824 finding: a LIVE control is not necessarily a NEW one. A delayed
+  // add (relay lag, reconnect backlog) arriving after a removal must not make
+  // the removed phantom trusted again.
+  const removeThenAdd = async (addAgoMs: number) => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(100);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_remove_member", targetPubkey: t.omarHex }));
+    await groupSleep(100);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member", targetPubkey: t.omarHex, groupName: "PR",
+      memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+    }, addAgoMs));
+    await groupSleep(100);
+    await omarAsks(t, srv);
+    await srv.stop();
+    return harness;
+  };
+
+  test("membership: a delayed add older than a removal does not restore the removed phantom", async () => {
+    const harness = await removeThenAdd(100_000);
+    expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+  });
+
+  test("membership: a re-add newer than the removal brings the phantom back", async () => {
+    // Created 2s later (unix-second times: a same-second re-add is a tie, and
+    // ties go to the removal).
+    const harness = await removeThenAdd(-2_000);
+    expect(harness.invocations).toBe(1);
+    expect(harness.lastRequest!.userMessage).toContain("a phantom member of this team group");
+  });
+
+  test("membership: a delayed add older than our own removal does not make the group a team again", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(100);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_remove_member", targetPubkey: t.lenaHex }));
+    await groupSleep(100);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member", memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+    }, 100_000));
+    await groupSleep(100);
+    await omarAsks(t, srv);
+    await srv.stop();
+    expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+  });
+
   test("group context: a rename read back from history is applied, an older one is not", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
