@@ -669,6 +669,13 @@ export async function runPhantomchatServer(
     }
     return out;
   };
+  /** Does this group hold another bot besides us? The addressing gate engages
+   *  only then; a lone bot answers everything. Shared by the live path and
+   *  the history replay so both judge "alone" the same way. */
+  const otherBotIn = (memberHexes: string[]): boolean =>
+    buildRoster(memberHexes).length > 1 ||
+    memberHexes.some((h) => h.toLowerCase() !== ourHex && isBot(h));
+
 
   // ===================== CACHE WARMING =====================
   // Warm the profile cache for known peers so a DM partner's bot-status is known
@@ -868,8 +875,9 @@ export async function runPhantomchatServer(
   };
 
   /** HISTORY path: a group message read back from the relays after a restart
-   *  (msg.history). Refills the catch-up buffer the restart wiped; never runs a
-   *  turn, sends a receipt or touches routing. Same trust rule as live: only an
+   *  (msg.history). Refills the catch-up buffer the restart wiped and replays
+   *  human messages into lastAddressed (below); never runs a turn or sends a
+   *  receipt. Same trust rule as live: only an
    *  allow-listed sender opens a group's buffer, everyone else is buffered only
    *  into a group that already has one. Our own message is a marker: everything
    *  buffered before it was already in a turn we answered, so it is marked
@@ -886,6 +894,24 @@ export async function runPhantomchatServer(
       groupChats.set(msg.conversationId, { lastAddressed: [], buffer: [] });
     }
     await observeGroupMessage(msg);
+    // Routing replay: a restart wipes lastAddressed, so rebuild it from the
+    // replayed HUMAN messages (oldest first) the way the live path would have
+    // left it. Without this, a phantom that was alone in a session when the
+    // principal last spoke forgets it was "the one being talked to", and after
+    // a second phantom joins an un-named follow-up reaches nobody. A phantom's
+    // message never moves the thread (same as live), and nothing here runs a
+    // turn or sends anything.
+    const state = groupChats.get(msg.conversationId);
+    if (!state || isBot(hex)) return;
+    if (!allowedSet.has(hex) && !isTeamMember(msg)) return;
+    const memberHexes = msg.groupMemberHexes ?? [];
+    await ensureProfiles(memberHexes);
+    if (!otherBotIn(memberHexes)) {
+      state.lastAddressed = [selfName];
+      return;
+    }
+    const matched = matchPersonaNames(msg.text ?? "", buildRoster(memberHexes));
+    if (matched.length > 0) state.lastAddressed = matched;
   };
 
   const admitPhantomWake = async (msg: ChannelMessage): Promise<boolean> => {
@@ -1018,11 +1044,8 @@ export async function runPhantomchatServer(
       // another bot is actually present — a lone bot in a group answers
       // everything (Telegram single-bot behaviour), so this can't make an
       // existing single-bot deployment go mute.
-      const roster = buildRoster(memberHexes);
-      const otherBotPresent =
-        roster.length > 1 ||
-        memberHexes.some((h) => h.toLowerCase() !== ourHex && isBot(h));
-      if (otherBotPresent) {
+      if (otherBotIn(memberHexes)) {
+        const roster = buildRoster(memberHexes);
         const state =
           groupChats.get(msg.conversationId) ?? { lastAddressed: [], buffer: [] };
         // Route on the message text. A bare media message (e.g. a group voice
@@ -2121,11 +2144,8 @@ export async function runPhantomchatServer(
     let interrupt = opts?.interrupt !== false && !isBot(msg.senderId);
     if (interrupt && msg.groupId) {
       const memberHexes = msg.groupMemberHexes ?? [];
-      const roster = buildRoster(memberHexes);
-      const otherBotPresent =
-        roster.length > 1 ||
-        memberHexes.some((h) => h.toLowerCase() !== ourHex && isBot(h));
-      if (otherBotPresent) {
+      if (otherBotIn(memberHexes)) {
+        const roster = buildRoster(memberHexes);
         interrupt = matchPersonaNames(msg.text ?? "", roster).some(
           (n) => n.toLowerCase() === selfName.toLowerCase(),
         );

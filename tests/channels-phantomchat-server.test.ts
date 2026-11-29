@@ -2101,6 +2101,60 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(harness.invocations).toBe(2);
   });
 
+  test("after a restart: the phantom that was alone in the replayed session still gets un-named follow-ups", async () => {
+    const c = cast();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "on it" }]);
+    // Before the restart, Andrew spoke to Lena alone. That message is history.
+    const history = [
+      groupWrapAsOf(c.lenaSk, c.andrewSk, [c.lenaHex], "fix the paste bug", "S1", 400_000),
+    ];
+    const srv = makeGroupServer({
+      botSk: c.lenaSk,
+      persona: "lena",
+      allowedHex: [c.andrewHex, c.kaiHex],
+      profiles: {
+        [c.kaiHex.toLowerCase()]: { name: "kai", bot: true },
+        [c.andrewHex.toLowerCase()]: { name: "andrew" },
+      },
+      harness,
+      history,
+    });
+    await groupSleep(150);
+    // Kai is added; Andrew's live follow-up names nobody.
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "and what about tests?", "S1");
+    await groupSleep(150);
+    await srv.stop();
+
+    expect(harness.invocations).toBe(1);
+  });
+
+  test("after a restart: a replayed message naming another phantom moves the thread away", async () => {
+    const c = cast();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "x" }]);
+    const history = [
+      groupWrapAsOf(c.lenaSk, c.andrewSk, [c.lenaHex], "fix the paste bug", "S1", 400_000),
+      groupWrapAsOf(c.lenaSk, c.andrewSk, [c.lenaHex, c.kaiHex], "kai, review it", "S1", 300_000),
+    ];
+    const srv = makeGroupServer({
+      botSk: c.lenaSk,
+      persona: "lena",
+      allowedHex: [c.andrewHex, c.kaiHex],
+      profiles: {
+        [c.kaiHex.toLowerCase()]: { name: "kai", bot: true },
+        [c.andrewHex.toLowerCase()]: { name: "andrew" },
+      },
+      harness,
+      history,
+    });
+    await groupSleep(150);
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "any findings?", "S1");
+    await groupSleep(150);
+    await srv.stop();
+
+    // Kai was named last, so the un-named follow-up is Kai's, not Lena's.
+    expect(harness.invocations).toBe(0);
+  });
+
   // ===== auto bot-detection / name resolution from kind-0 (no config) =====
   // These tests pass NO group_bots config — the bot must discover that Kai is a
   // sibling bot (and his name) purely from his kind-0 profile (bot:true), so a

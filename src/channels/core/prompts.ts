@@ -164,8 +164,9 @@ Groups and teams
 Who wakes whom
   Humans: naming a phantom ("lena, status?" or "@lena") wakes it. Several
   names wake several phantoms, each answers on its own. A human message with
-  no phantom name goes to the phantom(s) named last; if nobody was ever named,
-  no phantom answers. A human naming you while you are busy interrupts your
+  no phantom name goes to the phantom(s) named last. A phantom that was alone
+  in the chat counts as named last; otherwise, if nobody was ever named, no
+  phantom answers. A human naming you while you are busy interrupts your
   running turn.
   Phantoms: ONLY an explicit "@Name" wakes another phantom. It matches
   case-insensitively anywhere in the message, including in code or quotes, so
