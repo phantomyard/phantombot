@@ -18,10 +18,12 @@ export const GROUP_NAME_MAX = 80;
 const MEMBER_NAME_MAX = 40;
 /** Cap on members (and on changes) listed; the rest become a count. */
 const MEMBERS_MAX = 40;
-/** A session's phantom is told to retitle it on these turns there (by then
- *  it knows the task), until the title changes. */
-export const RETITLE_FIRST_TURN = 2;
-export const RETITLE_LAST_TURN = 3;
+/** A session's phantom is told to retitle it on these turns there, until the
+ *  title changes. The first message usually states the task, and one turn can
+ *  run for many minutes, so the nudge starts at once and asks for the rename
+ *  BEFORE the work; the 2nd turn repeats it only if the title did not move. */
+export const RETITLE_FIRST_TURN = 1;
+export const RETITLE_LAST_TURN = 2;
 
 export interface GroupMember {
   /** Display name, or undefined when none is known. */
@@ -88,7 +90,7 @@ export function renderGroupContext(input: {
   }
   if (input.retitle !== undefined) {
     lines.push(
-      `- Retitle due: this session is still called "${name.replace(/"/g, "'")}". Now that you know its task, rename it in this turn to 3-6 plain words naming that task: pbot_group {action:"rename", title:"..."}. If the app refuses (a person chose the title), leave it.`,
+      `- Retitle due: this session is still called "${name.replace(/"/g, "'")}". Rename it FIRST, before any other work in this turn, to 3-6 plain words naming its task: pbot_group {action:"rename", title:"..."}. Only if the task is not clear yet, wait for your next turn. If the app refuses (a person chose the title), leave it.`,
     );
   }
   lines.push(

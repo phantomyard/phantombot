@@ -75,7 +75,7 @@ phantombot group rename "Q4 VAT" --asked          # the principal asked: any tit
 
 The app refuses a person, the admin, renaming a group, and renaming a session once a person chose its title, unless the rename
 carries `--asked` (the principal asked for it there). Each answer says why. A
-session's phantom is reminded to retitle it on its 2nd and 3rd turn there. `ok` exits 0, a refusal exits 1, and no answer (the app is offline) exits 3.
+session's phantom is reminded to retitle it, before doing the work, on its 1st and 2nd turn there. `ok` exits 0, a refusal exits 1, and no answer (the app is offline) exits 3.
 A member change is announced in the group by the phantom, without an `@`. The
 added phantom is trusted there at once. Trusted turns only. Inside a turn the
 same calls are the `pbot_group` tool. The protocol is phantomchat's

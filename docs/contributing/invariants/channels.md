@@ -183,9 +183,11 @@ turn pipeline. Tests: `tests/phantomchat-groupRequests.test.ts` and the
 `membership` cases in `tests/channels-phantomchat-server.test.ts`.
 
 **A session is told when to retitle, not left to remember.** A prompt line alone
-("rename at about your third reply") was skipped in practice, so the group block
-adds `- Retitle due:` on this phantom's turns `RETITLE_FIRST_TURN`..`RETITLE_LAST_TURN`
-(2..3) in a session, while the title is still the one it had at the first nudge
+("rename at about your third reply") was skipped in practice, and waiting for a
+2nd turn left the default title up for as long as the first turn ran, so the
+group block adds `- Retitle due:` on this phantom's turns
+`RETITLE_FIRST_TURN`..`RETITLE_LAST_TURN` (1..2) in a session, asking for the
+rename before the turn's work, while the title is still the one it had at the first nudge
 (`GroupStateStore`: `kind`, `turns`, `nudgedName`). The class comes from the
 principal's `group_create` (`groupKind`); a conversation with no recorded class
 counts as a session only when it holds exactly the principal and this phantom. Any

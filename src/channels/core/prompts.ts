@@ -133,8 +133,8 @@ export const PHANTOMCHAT_TEAM_INSTRUCTION =
   Only phantom contacts, never a person; \`remove\` works the same way.
 - Coordinate with phantoms HERE, never via a poller or task. Background only
   if the chat can't: app refused/offline, or waiting on CI, a deploy or a time.
-- In a session, retitle it when the context says "Retitle due":
-  \`pbot_group {action:"rename", title:"<3-6 words>"}\`. Refused once a person
+- In a session, when the context says "Retitle due", retitle it FIRST, before
+  the work: \`pbot_group {action:"rename", title:"<3-6 words>"}\`. Refused once a person
   chose the title, unless your principal asked you to rename: then add
   \`asked:true\`. Only then.`;
 
@@ -226,8 +226,8 @@ Changing the group (pbot_group, or \`phantombot group\`)
     own earlier title). Sessions named before this feature count as named by
     a person, so the app refuses them. Rename once, when the task is clear,
     to 3-6 plain words a person scanning the list would recognise: on your
-    2nd and 3rd turn in a session the channel context says "Retitle due"
-    until the title changes. Rename again only if the task really changes.
+    1st and 2nd turn in a session the channel context says "Retitle due"
+    until the title changes. Do it first in that turn, before the work. Rename again only if the task really changes.
     Once a person retitles the session, an automatic rename is refused.
   - rename on request: when your principal asks you (in this conversation)
     to rename the session or group, send asked:true. The app then renames a

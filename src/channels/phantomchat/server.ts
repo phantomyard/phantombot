@@ -524,7 +524,7 @@ export async function runPhantomchatServer(
   /**
    * Should this turn be told to retitle its session? A prompt line alone was
    * skipped by busy phantoms, so the runtime says it at the moment it is due:
-   * on this phantom's 2nd and 3rd turn in a SESSION, while the title is still
+   * on this phantom's 1st and 2nd turn in a SESSION, while the title is still
    * the one it had at the first nudge. A rename (the phantom's, or a person's)
    * moves the title and ends it; the app refuses a title a person chose, so a
    * wasted request is the worst case. The class comes from the principal's

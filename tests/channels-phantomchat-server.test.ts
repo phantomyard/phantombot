@@ -3170,16 +3170,17 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     return harness.requests.map(groupBlock);
   }
 
-  test("retitle: a session is told to retitle on the 2nd and 3rd turn only", async () => {
+  test("retitle: a session is told to retitle on the 1st and 2nd turn only, before the work", async () => {
     const blocks = await sessionTurns((srv, t) => {
       srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", {
         type: "group_create", groupName: "lena, the paste", groupKind: "session", memberPubkeys: [t.andrewHex, t.lenaHex],
       }));
     }, 4);
     expect(blocks.length).toBe(4);
-    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([false, true, true, false]);
-    expect(blocks[1]).toContain(`${RETITLE} this session is still called "lena, the paste"`);
-    expect(blocks[1]).toContain('pbot_group {action:"rename"');
+    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([true, true, false, false]);
+    expect(blocks[0]).toContain(`${RETITLE} this session is still called "lena, the paste"`);
+    expect(blocks[0]).toContain('pbot_group {action:"rename"');
+    expect(blocks[0]).toContain("FIRST, before any other work in this turn");
   });
 
   test("retitle: once the title changes, the nudge stops", async () => {
@@ -3188,11 +3189,11 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
         type: "group_create", groupName: "lena, the paste", groupKind: "session", memberPubkeys: [t.andrewHex, t.lenaHex],
       }));
     }, 3, (srv, t, turn) => {
-      if (turn === 2) {
+      if (turn === 1) {
         srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", { type: "group_info_update", groupName: "Paste plain-text fix" }));
       }
     });
-    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([false, true, false]);
+    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([true, false, false]);
   });
 
   test("retitle: a classic group is never nudged, even with two members", async () => {
@@ -3207,8 +3208,8 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
   test("retitle: an older conversation of exactly principal + me counts as a session", async () => {
     const blocks = await sessionTurns((srv, t) => {
       srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", { type: "group_info_update", groupName: "lena, the paste" }));
-    }, 2);
-    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([false, true]);
+    }, 3);
+    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([true, true, false]);
   });
 
   test("retitle: a group with other members and no class is never nudged", async () => {
