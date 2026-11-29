@@ -6,6 +6,7 @@
  *   phantombot group add <member>        # add a phantom (name, npub or hex)
  *   phantombot group remove <member>     # remove a phantom (yourself included)
  *   phantombot group rename <title>      # retitle the session you are in
+ *   phantombot group rename <title> --asked   # the principal asked: group or session
  *
  * The app makes the change as the group's admin after checking the rules: only
  * Phantom contacts are added or removed, never a person; only a session is
@@ -57,6 +58,8 @@ export interface GroupRunInput {
   member?: string;
   /** rename: the new title. */
   title?: string;
+  /** rename: the principal asked for it here (overrides their own title lock). */
+  asked?: boolean;
   /** PhantomChat group id; default from PHANTOMBOT_CONVERSATION. */
   group?: string;
   persona?: string;
@@ -102,7 +105,7 @@ export async function runGroup(input: GroupRunInput): Promise<number> {
   }
   let request;
   try {
-    request = buildRequest({ groupId, action: input.action, target: input.member, name: input.title });
+    request = buildRequest({ groupId, action: input.action, target: input.member, name: input.title, asked: input.asked });
   } catch (e) {
     err(`${(e as Error).message}\n`);
     return 1;
@@ -187,18 +190,27 @@ const COMMON_ARGS = {
   json: { type: "boolean", description: "Print the app's answer as JSON." },
 } as const;
 
+const ASKED_ARG = {
+  asked: {
+    type: "boolean",
+    description: "Your principal asked for this rename here: renames a group, or a session a person titled.",
+  },
+} as const;
+
 function sub(action: GroupAction, positional: "member" | "title", description: string, argHelp: string) {
   return defineCommand({
     meta: { name: action === "add_member" ? "add" : action === "remove_member" ? "remove" : "rename", description },
     args: {
       [positional]: { type: "positional", required: true, description: argHelp },
       ...COMMON_ARGS,
+      ...(action === "rename" ? ASKED_ARG : {}),
     },
     async run({ args }) {
       const a = args as Record<string, unknown>;
       process.exitCode = await runGroup({
         action,
         ...(positional === "member" ? { member: String(a.member) } : { title: String(a.title) }),
+        ...(a.asked ? { asked: true } : {}),
         group: a.group as string | undefined,
         persona: a.persona as string | undefined,
         waitS: a.wait === undefined ? undefined : Number(a.wait),
@@ -216,6 +228,6 @@ export default defineCommand({
   subCommands: {
     add: sub("add_member", "member", "Add a phantom to this group (never a person). Exit 3 = app offline.", "Phantom contact name, npub or hex."),
     remove: sub("remove_member", "member", "Remove a phantom from this group, yourself included (never a person).", "Phantom contact name, npub or hex."),
-    rename: sub("rename", "title", "Retitle the session you are in (never once a person chose its title).", "The new title (short)."),
+    rename: sub("rename", "title", "Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename.", "The new title (short)."),
   },
 });

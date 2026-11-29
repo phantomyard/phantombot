@@ -17,7 +17,7 @@ import {
   MAX_WHOLE_HANDOFF_BYTES,
   PHANTOM_HANDOFF_BUDGET,
 } from "../src/channels/core/routing.ts";
-import { unmatchedMentions } from "../src/channels/core/groupContext.ts";
+import { renderGroupContext, unmatchedMentions } from "../src/channels/core/groupContext.ts";
 import { BACKFILL_POLL_WINDOW_SEC, GROUP_HISTORY_WINDOW_SEC } from "../src/channels/phantomchat/channel.ts";
 import { DEFAULT_ANSWER_MS } from "../src/channels/phantomchat/groupRequests.ts";
 import { PBOT_TOOLS } from "../src/pbot/tools.ts";
@@ -33,6 +33,18 @@ describe("phantomchat guide", () => {
       expect(text.toLowerCase()).toContain("never a person");
     }
     expect(PHANTOMCHAT_GUIDE).toContain(`~${DEFAULT_ANSWER_MS / 1000} seconds`);
+  });
+
+  test("rename: the asked flag and the Retitle due line it names are the real ones", () => {
+    const group = PBOT_TOOLS.find((t) => t.name === "pbot_group")!;
+    expect(group.inputSchema.properties).toHaveProperty("asked");
+    const due = renderGroupContext({ name: "x", members: [], added: [], removed: [], retitle: "x" });
+    const label = /- (Retitle due):/.exec(due)?.[1];
+    expect(label).toBe("Retitle due");
+    for (const text of [PHANTOMCHAT_TEAM_INSTRUCTION, PHANTOMCHAT_GUIDE]) {
+      expect(text).toContain("asked:true");
+      expect(text).toContain(`"${label}"`);
+    }
   });
 
   test("states the real handoff budget", () => {

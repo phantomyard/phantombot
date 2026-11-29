@@ -3065,6 +3065,88 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(JSON.stringify([second!.history, second!.userMessage])).not.toContain("Group or session");
   });
 
+  // ===================== SESSION RETITLE NUDGE =====================
+  const RETITLE = "- Retitle due:";
+  async function sessionTurns(
+    setup: (srv: ReturnType<typeof makeGroupServer>, t: ReturnType<typeof team>) => void,
+    turns: number,
+    between?: (srv: ReturnType<typeof makeGroupServer>, t: ReturnType<typeof team>, turn: number) => void,
+  ): Promise<string[]> {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    setup(srv, t);
+    await groupSleep(80);
+    for (let i = 1; i <= turns; i++) {
+      srv.feedGroup(t.andrewSk, [t.lenaHex], `lena, step ${i}`, "S1");
+      await groupSleep(150);
+      between?.(srv, t, i);
+      await groupSleep(80);
+    }
+    await srv.stop();
+    return harness.requests.map(groupBlock);
+  }
+
+  test("retitle: a session is told to retitle on the 2nd and 3rd turn only", async () => {
+    const blocks = await sessionTurns((srv, t) => {
+      srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", {
+        type: "group_create", groupName: "lena, the paste", groupKind: "session", memberPubkeys: [t.andrewHex, t.lenaHex],
+      }));
+    }, 4);
+    expect(blocks.length).toBe(4);
+    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([false, true, true, false]);
+    expect(blocks[1]).toContain(`${RETITLE} this session is still called "lena, the paste"`);
+    expect(blocks[1]).toContain('pbot_group {action:"rename"');
+  });
+
+  test("retitle: once the title changes, the nudge stops", async () => {
+    const blocks = await sessionTurns((srv, t) => {
+      srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", {
+        type: "group_create", groupName: "lena, the paste", groupKind: "session", memberPubkeys: [t.andrewHex, t.lenaHex],
+      }));
+    }, 3, (srv, t, turn) => {
+      if (turn === 2) {
+        srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", { type: "group_info_update", groupName: "Paste plain-text fix" }));
+      }
+    });
+    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([false, true, false]);
+  });
+
+  test("retitle: a classic group is never nudged, even with two members", async () => {
+    const blocks = await sessionTurns((srv, t) => {
+      srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", {
+        type: "group_create", groupName: "Website", memberPubkeys: [t.andrewHex, t.lenaHex],
+      }));
+    }, 3);
+    expect(blocks.some((b) => b.includes(RETITLE))).toBe(false);
+  });
+
+  test("retitle: an older conversation of exactly principal + me counts as a session", async () => {
+    const blocks = await sessionTurns((srv, t) => {
+      srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "S1", { type: "group_info_update", groupName: "lena, the paste" }));
+    }, 2);
+    expect(blocks.map((b) => b.includes(RETITLE))).toEqual([false, true]);
+  });
+
+  test("retitle: a group with other members and no class is never nudged", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_info_update", groupName: "PR" }));
+    await groupSleep(80);
+    for (let i = 0; i < 3; i++) {
+      srv.feedGroup(t.andrewSk, t.others(t.andrewSk), `lena, step ${i}`, "PR");
+      await groupSleep(150);
+    }
+    await srv.stop();
+    expect(harness.requests.length).toBe(3);
+    expect(harness.requests.some((r) => groupBlock(r).includes(RETITLE))).toBe(false);
+  });
+
   test("group context: a control message never becomes a roster, a turn or catch-up", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);

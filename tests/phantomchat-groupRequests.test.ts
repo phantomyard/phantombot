@@ -143,6 +143,13 @@ describe("protocol", () => {
     expect(buildRequest({ groupId: GID, action: "rename", name: "a\nb" }).name).toBe("a b");
   });
 
+  test("asked rides only on a rename, and only when set", () => {
+    expect(buildRequest({ groupId: GID, action: "rename", name: "x", asked: true }).asked).toBe(true);
+    expect("asked" in buildRequest({ groupId: GID, action: "rename", name: "x" })).toBe(false);
+    expect("asked" in buildRequest({ groupId: GID, action: "rename", name: "x", asked: false })).toBe(false);
+    expect(() => buildRequest({ groupId: GID, action: "add_member", target: "Kai", asked: true })).toThrow();
+  });
+
   test("titles are one capped line with no control or bidi characters", () => {
     expect(cleanTitle("  Deye\u202e battery\u0000 review  ")).toBe("Deye battery review");
     expect(cleanTitle("x".repeat(300)).length).toBe(TITLE_MAX);
@@ -199,6 +206,13 @@ describe("phantombot group", () => {
     expect(app.received[0]!.body).toMatchObject({ action: "rename", name: "Deye battery review" });
     expect(out.text).toContain("title: Deye battery review");
     expect(notices).toEqual([]);
+  });
+
+  test("rename --asked tells the app the principal asked; plain rename does not", async () => {
+    app.answer = (b) => ({ status: "ok", message: "renamed", name: b.name });
+    expect(await runGroup({ ...base(), action: "rename", title: "Q4 VAT", asked: true, out: sink(), err: sink() })).toBe(0);
+    expect(await runGroup({ ...base(), action: "rename", title: "Q4 VAT", out: sink(), err: sink() })).toBe(0);
+    expect(app.received.map((r) => r.body.asked)).toEqual([true, undefined]);
   });
 
   test("no answer = the app is offline, exit 3", async () => {

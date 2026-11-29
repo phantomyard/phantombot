@@ -13,7 +13,7 @@
  *   NIP-17 rumors carrying ["phantomchat-group-request", "1"] and
  *   ["control", "true"] (no `group` tag), to the other party only.
  *
- *   phantom → app:  {t:"request", requestId, groupId, action, target?, name?}
+ *   phantom → app:  {t:"request", requestId, groupId, action, target?, name?, asked?}
  *   app → phantom:  {t:"result", requestId, status, message, target?, members?, name?}
  *
  * Like localTools.ts this module is stateless: `phantombot group` opens its own
@@ -57,6 +57,10 @@ export interface GroupRequest {
   action: GroupAction;
   target?: string;
   name?: string;
+  /** rename: the principal asked for it in this conversation. The app then
+   *  renames a session even after a person chose its title, or a group, and
+   *  records the title as the principal's (later automatic renames refuse). */
+  asked?: true;
 }
 
 export interface GroupRequestResult {
@@ -104,6 +108,8 @@ export function buildRequest(input: {
   action: string;
   target?: string;
   name?: string;
+  /** rename only: the principal asked for this rename. */
+  asked?: boolean;
   requestId?: string;
 }): GroupRequest {
   if (!(GROUP_ACTIONS as readonly string[]).includes(input.action)) {
@@ -117,8 +123,9 @@ export function buildRequest(input: {
   if (action === "rename") {
     const name = cleanTitle(input.name ?? "");
     if (!name) throw new Error("rename needs a title");
-    return { t: "request", requestId, groupId, action, name };
+    return { t: "request", requestId, groupId, action, name, ...(input.asked ? { asked: true as const } : {}) };
   }
+  if (input.asked) throw new Error("asked applies to rename only");
   const target = (input.target ?? "").trim().replace(/^@/, "");
   if (!target) throw new Error(`${action} needs a member: a name, npub or hex pubkey`);
   return { t: "request", requestId, groupId, action, target: target.slice(0, 256) };

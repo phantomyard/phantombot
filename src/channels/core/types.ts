@@ -107,7 +107,13 @@ export interface ChannelMessage {
    * answer: no text, no member list, and the server runs no turn for it.
    * `at` is the event's own time (unix seconds).
    */
-  groupName?: { name: string; at: number };
+  groupName?: {
+    name: string;
+    at: number;
+    /** Set only by a `group_create`, which states the class: a session (one
+     *  principal and one phantom, retitled from its task) or a group. */
+    kind?: "session" | "group";
+  };
   /**
    * GROUP MEMBERSHIP CHANGE (optional; phantomchat only). Set on a LIVE group
    * control message that states who is in the group: `members` is the full

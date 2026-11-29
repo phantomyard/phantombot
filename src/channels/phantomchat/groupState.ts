@@ -1,6 +1,7 @@
 /**
  * What a phantom remembers about its PhantomChat groups across a restart: each
- * group's name and the member list it was last shown. One small file per
+ * group's name, the member list it was last shown, whether it is a session,
+ * and how many turns this phantom has taken there (for the retitle nudge). One small file per
  * persona, `<personaDir>/phantomchat-groups.json`. Losing it costs a missing
  * name and one missed "changed since" line, so every failure is logged and
  * survived.
@@ -21,7 +22,16 @@ interface GroupState {
   nameAt?: number;
   /** Member hexes as of the last turn this phantom took here. */
   seen?: string[];
+  /** The conversation's class, from the principal's `group_create`. */
+  kind?: GroupKind;
+  /** Turns this phantom has taken here (counted from this feature on). */
+  turns?: number;
+  /** The title when the retitle nudge was first given: once the title moves
+   *  off it (the phantom's rename, or a person's), the nudge stops. */
+  nudgedName?: string;
 }
+
+export type GroupKind = "session" | "group";
 
 export class GroupStateStore {
   private readonly groups = new Map<string, GroupState>();
@@ -41,6 +51,9 @@ export class GroupStateStore {
           ...(Array.isArray(r.seen)
             ? { seen: r.seen.filter((h): h is string => typeof h === "string") }
             : {}),
+          ...(r.kind === "session" || r.kind === "group" ? { kind: r.kind } : {}),
+          ...(Number.isInteger(r.turns) && (r.turns as number) > 0 ? { turns: r.turns as number } : {}),
+          ...(typeof r.nudgedName === "string" ? { nudgedName: r.nudgedName } : {}),
         });
       }
     } catch (e) {
@@ -58,6 +71,34 @@ export class GroupStateStore {
 
   seen(conversationId: string): string[] | undefined {
     return this.groups.get(conversationId)?.seen;
+  }
+
+  kind(conversationId: string): GroupKind | undefined {
+    return this.groups.get(conversationId)?.kind;
+  }
+
+  setKind(conversationId: string, kind: GroupKind): void {
+    const prev = this.groups.get(conversationId);
+    if (prev?.kind === kind) return;
+    this.put(conversationId, { ...prev, kind });
+  }
+
+  /** Count one turn here; returns the new count (1 on the first). */
+  countTurn(conversationId: string): number {
+    const prev = this.groups.get(conversationId);
+    const turns = (prev?.turns ?? 0) + 1;
+    this.put(conversationId, { ...prev, turns });
+    return turns;
+  }
+
+  nudgedName(conversationId: string): string | undefined {
+    return this.groups.get(conversationId)?.nudgedName;
+  }
+
+  setNudgedName(conversationId: string, name: string): void {
+    const prev = this.groups.get(conversationId);
+    if (prev?.nudgedName === name) return;
+    this.put(conversationId, { ...prev, nudgedName: name });
   }
 
   setName(conversationId: string, name: string, at: number): void {
