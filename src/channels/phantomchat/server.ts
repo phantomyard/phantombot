@@ -66,6 +66,8 @@ import type { Channel, ChannelMessage } from "../core/types.ts";
 import { RecentOutbound, runReactionTurn } from "../core/reactions.ts";
 import {
   type GroupMember,
+  RETITLE_FIRST_TURN,
+  RETITLE_LAST_TURN,
   renderGroupContext,
   unmatchedMentions,
   unmatchedNotice,
@@ -473,6 +475,7 @@ export async function runPhantomchatServer(
     await ensureProfiles([sender]);
     if (isBot(sender)) return;
     groupState.setName(msg.conversationId, msg.groupName.name, msg.groupName.at);
+    if (msg.groupName.kind) groupState.setKind(msg.conversationId, msg.groupName.kind);
   };
 
   /** A member as this phantom may describe it. Callers pass only hexes the
@@ -507,13 +510,43 @@ export async function runPhantomchatServer(
     const vain = unmatched.get(conversationId);
     unmatched.delete(conversationId);
     groupState.setSeen(conversationId, [...roster]);
+    const members = [...roster].map(groupMember);
     return renderGroupContext({
       name: groupState.name(conversationId),
-      members: [...roster].map(groupMember),
+      members,
       added: before ? [...roster].filter((h) => !before.includes(h)).map(groupMember) : [],
       removed: removed.map(groupMember),
       unmatched: vain,
+      retitle: retitleDue(conversationId, members),
     });
+  };
+
+  /**
+   * Should this turn be told to retitle its session? A prompt line alone was
+   * skipped by busy phantoms, so the runtime says it at the moment it is due:
+   * on this phantom's 2nd and 3rd turn in a SESSION, while the title is still
+   * the one it had at the first nudge. A rename (the phantom's, or a person's)
+   * moves the title and ends it; the app refuses a title a person chose, so a
+   * wasted request is the worst case. The class comes from the principal's
+   * `group_create`; a conversation created before we recorded it counts as a
+   * session when it holds exactly the principal and this phantom.
+   */
+  const retitleDue = (conversationId: string, members: GroupMember[]): string | undefined => {
+    const turn = groupState.countTurn(conversationId);
+    const kind = groupState.kind(conversationId);
+    const looksLikeSession =
+      kind === "session" ||
+      (kind === undefined &&
+        members.length === 2 &&
+        members.some((m) => m.kind === "self") &&
+        members.some((m) => m.kind === "principal"));
+    if (!looksLikeSession || turn < RETITLE_FIRST_TURN || turn > RETITLE_LAST_TURN) return undefined;
+    const name = groupState.name(conversationId);
+    if (!name) return undefined;
+    const nudged = groupState.nudgedName(conversationId);
+    if (nudged === undefined) groupState.setNudgedName(conversationId, name);
+    else if (nudged !== name) return undefined;
+    return name;
   };
 
   /** Is the sender a member of a team group (not a principal DM, not a

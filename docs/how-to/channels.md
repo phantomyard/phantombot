@@ -70,11 +70,13 @@ principal's app instead, and the app makes the change as the admin:
 phantombot group add Kai                         # a Phantom contact: name, npub or hex
 phantombot group remove Kai                      # yourself included
 phantombot group rename "Deye battery review"    # sessions only
+phantombot group rename "Q4 VAT" --asked          # the principal asked: any title
 ```
 
 The app refuses a person, the admin, member changes in a session, renaming a
-group, and renaming a session once a person chose its title. Each answer says
-why. `ok` exits 0, a refusal exits 1, and no answer (the app is offline) exits 3.
+group, and renaming a session once a person chose its title, unless the rename
+carries `--asked` (the principal asked for it there). Each answer says why. A
+session's phantom is reminded to retitle it on its 2nd and 3rd turn there. `ok` exits 0, a refusal exits 1, and no answer (the app is offline) exits 3.
 A member change is announced in the group by the phantom, without an `@`. The
 added phantom is trusted there at once. Trusted turns only. Inside a turn the
 same calls are the `pbot_group` tool. The protocol is phantomchat's

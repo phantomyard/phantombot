@@ -132,9 +132,12 @@ export const PHANTOMCHAT_TEAM_INSTRUCTION =
   \`pbot_group {action:"add", member:"<name>"}\`, then hand off with its @name.
   Your principal's app makes the change as the admin and the group is told.
   Only phantom contacts, never a person; \`remove\` works the same way.
-- In a session (your principal and you), once the task is clear (about your
-  third reply), retitle it ONCE: \`pbot_group {action:"rename", title:"<3-6
-  words>"}\`. The app refuses once a person chose the title; leave it then.`;
+- In a session (your principal and you), retitle it once the task is clear:
+  \`pbot_group {action:"rename", title:"<3-6 words>"}\`. The channel context
+  says "Retitle due" when it is time. The app refuses once a person chose the
+  title; leave it then.
+- When your principal asks you to rename this session or group, add
+  \`asked:true\`: that renames even a title a person chose. Only then.`;
 
 /** The long form, printed by `phantombot phantomchat --guide`. */
 export const PHANTOMCHAT_GUIDE = `PhantomChat for phantoms
@@ -209,6 +212,7 @@ Changing the group (pbot_group, or \`phantombot group\`)
     pbot_group {action:"add", member:"Kai"}       # a phantom contact
     pbot_group {action:"remove", member:"Kai"}
     pbot_group {action:"rename", title:"Deye battery review"}
+    pbot_group {action:"rename", title:"Q4 VAT return", asked:true}
   - add / remove: a phantom CONTACT of your principal's, by name, npub or hex.
     Never a person, never the admin, never in a session. Use it to pull in
     help (research, a PR review) and to take a phantom out again (yourself
@@ -220,10 +224,15 @@ Changing the group (pbot_group, or \`phantombot group\`)
   - rename: only in a SESSION, and only while its title is still automatic
     (the default name, a name the app's automatic naming recorded, or your
     own earlier title). Sessions named before this feature count as named by
-    a person, so the app refuses them. Rename once, when the task is clear (about your third reply), to
-    3-6 plain words a person scanning the list would recognise. Rename again
-    only if the task really changes. Once a person retitles the session, the
-    app refuses, and that is final.
+    a person, so the app refuses them. Rename once, when the task is clear,
+    to 3-6 plain words a person scanning the list would recognise: on your
+    2nd and 3rd turn in a session the channel context says "Retitle due"
+    until the title changes. Rename again only if the task really changes.
+    Once a person retitles the session, an automatic rename is refused.
+  - rename on request: when your principal asks you (in this conversation)
+    to rename the session or group, send asked:true. The app then renames a
+    group too, and a session a person titled, and keeps the result as the
+    principal's title. Never set asked on your own initiative.
 
 What you cannot do
   - Post into a group unprompted. You speak only by replying to a turn there.

@@ -18,6 +18,10 @@ export const GROUP_NAME_MAX = 80;
 const MEMBER_NAME_MAX = 40;
 /** Cap on members (and on changes) listed; the rest become a count. */
 const MEMBERS_MAX = 40;
+/** A session's phantom is told to retitle it on these turns there (by then
+ *  it knows the task), until the title changes. */
+export const RETITLE_FIRST_TURN = 2;
+export const RETITLE_LAST_TURN = 3;
 
 export interface GroupMember {
   /** Display name, or undefined when none is known. */
@@ -62,6 +66,8 @@ export function renderGroupContext(input: {
   removed: GroupMember[];
   /** Names this phantom's previous message here @mentioned in vain. */
   unmatched?: string[];
+  /** Set when this session is due a retitle: its current (automatic) title. */
+  retitle?: string;
 }): string {
   const lines: string[] = [];
   const name = groupLabel(input.name ?? "", GROUP_NAME_MAX);
@@ -78,6 +84,11 @@ export function renderGroupContext(input: {
   if (input.unmatched?.length) {
     lines.push(
       `- Your last message here mentioned ${input.unmatched.map((n) => `"${n}"`).join(", ")}, which is nobody in this group: it woke no one.`,
+    );
+  }
+  if (input.retitle !== undefined) {
+    lines.push(
+      `- Retitle due: this session is still called "${name.replace(/"/g, "'")}". Now that you know its task, rename it in this turn to 3-6 plain words naming that task: pbot_group {action:"rename", title:"..."}. If the app refuses (a person chose the title), leave it.`,
     );
   }
   lines.push(

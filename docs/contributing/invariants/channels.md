@@ -172,13 +172,26 @@ info are admin-only on every PhantomChat device. It sends a request (tag
 `phantomchat-group-request`, `src/channels/phantomchat/groupRequests.ts`) to the
 principal(s) only, and the app checks the rules and makes the change as admin
 (phantomchat `docs/GROUP-REQUESTS.md`): only Phantom contacts are added or
-removed, never a person or the admin; only a session is renamed, and never once a
-person chose its title. An `ok` from any principal wins; silence is reported as
+removed, never a person or the admin; on its own initiative a phantom renames only
+a session, and never once a person chose its title. With `asked` (the principal
+asked for it in that conversation) the app also renames a group or a person-titled
+session, and records the result as the principal's title. An `ok` from any principal wins; silence is reported as
 the app being offline (exit 3). Trusted turns only, like `phantombot device`. A
 member change the app made is announced in the group by the phantom, with no
 `@`, so it wakes nobody. The channel drops these rumors on their tag before the
 turn pipeline. Tests: `tests/phantomchat-groupRequests.test.ts` and the
 `membership` cases in `tests/channels-phantomchat-server.test.ts`.
+
+**A session is told when to retitle, not left to remember.** A prompt line alone
+("rename at about your third reply") was skipped in practice, so the group block
+adds `- Retitle due:` on this phantom's turns `RETITLE_FIRST_TURN`..`RETITLE_LAST_TURN`
+(2..3) in a session, while the title is still the one it had at the first nudge
+(`GroupStateStore`: `kind`, `turns`, `nudgedName`). The class comes from the
+principal's `group_create` (`groupKind`); a conversation with no recorded class
+counts as a session only when it holds exactly the principal and this phantom. Any
+title change ends the nudge, and the app's own title lock stays the authority, so
+the worst case is one refused request. Tests: the `retitle:` cases in
+`tests/channels-phantomchat-server.test.ts`.
 
 **A mention that matches nobody is reported, not swallowed.** After a team-group
 answer, `unmatchedMentions` posts one notice in the group and tells the phantom's

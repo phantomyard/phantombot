@@ -183,7 +183,7 @@ const NAMING_CONTROLS: ReadonlySet<unknown> = new Set([
 /** The name a group control rumor states, if it states one for its own group. */
 function groupNameFromControl(
   rumor: { content: string; tags: string[][] },
-): { groupId: string; name: string } | undefined {
+): { groupId: string; name: string; kind?: "session" | "group" } | undefined {
   const groupId = rumor.tags.find((t) => t[0] === "group")?.[1];
   try {
     const p = JSON.parse(rumor.content);
@@ -191,7 +191,9 @@ function groupNameFromControl(
       groupId && p && typeof p === "object" && NAMING_CONTROLS.has(p.type) &&
       p.groupId === groupId && typeof p.groupName === "string" && p.groupName.trim()
     ) {
-      return { groupId, name: p.groupName };
+      // Only a create states the class (`groupKind` is absent for a group).
+      const kind = p.type === "group_create" ? (p.groupKind === "session" ? "session" : "group") : undefined;
+      return { groupId, name: p.groupName, ...(kind ? { kind } : {}) };
     }
   } catch {
     // malformed: dropped with every other control message
@@ -430,7 +432,9 @@ export function createPhantomchatChannel(
               senderId: senderHex,
               text: "",
               groupId,
-              ...(named ? { groupName: { name: named.name, at: rumor.created_at } } : {}),
+              ...(named
+                ? { groupName: { name: named.name, at: rumor.created_at, ...(named.kind ? { kind: named.kind } : {}) } }
+                : {}),
               ...(membership ? { groupMembership: membership } : {}),
             });
             wake?.();

@@ -602,13 +602,15 @@ export const pbotGroup: PbotTool = {
   name: "pbot_group",
   description:
     "Change the PhantomChat group or session this turn is in, through your principal's app (it acts as the admin and checks the rules). " +
-    "add / remove: a PHANTOM contact by name, npub or hex — never a person; announced in the group. rename: retitle a SESSION once its task is clear; refused once a person chose the title.",
+    "add / remove: a PHANTOM contact by name, npub or hex — never a person; announced in the group. rename: retitle a SESSION once its task is clear; refused once a person chose the title. " +
+    "Set asked:true ONLY when your principal asked you to rename this conversation: it then renames a group too, and a title a person chose.",
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: ["add", "remove", "rename"] },
       member: { type: "string", description: "add/remove: the phantom's contact name, npub or hex." },
-      title: { type: "string", description: "rename: the new session title (a few words)." },
+      title: { type: "string", description: "rename: the new title (a few words)." },
+      asked: { type: "boolean", description: "rename: true only when your principal asked for this rename." },
     },
     required: ["action"],
   },
@@ -619,6 +621,7 @@ export const pbotGroup: PbotTool = {
     const code = await runGroup({
       action: a === "add" ? "add_member" : a === "remove" ? "remove_member" : "rename",
       ...(a === "rename" ? { title: need(args, "title", a) } : { member: need(args, "member", a) }),
+      ...(a === "rename" && args.asked === true ? { asked: true } : {}),
       persona: ctx.persona,
       env: ctx.env,
       json: true,
