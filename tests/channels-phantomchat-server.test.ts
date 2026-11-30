@@ -3451,6 +3451,293 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
   });
 
+  // ===================== MID-TURN MEMBERSHIP (#829) =====================
+  // A reply must reach the members current at SEND time, not the snapshot the
+  // turn started from. Reproduced with a harness that publishes the membership
+  // control while the turn is still running — exactly `pbot_group add`, then an
+  // @mention of the new member in the same reply.
+  const midTurnHarness = (
+    inject: () => void,
+    finalText: string,
+    waitMs = 120,
+  ): Harness => ({
+    id: "fake",
+    async available() { return true; },
+    async *invoke(_req: HarnessRequest): AsyncGenerator<HarnessChunk> {
+      inject();
+      await new Promise((r) => setTimeout(r, waitMs));
+      yield { type: "done", finalText };
+    },
+  });
+  const unwrapReplyFor = (pool: FakePool, sk: Uint8Array) => {
+    for (const w of pool.published.filter((e) => e.kind === 1059)) {
+      try {
+        return unwrapNip17Message(w as NTNostrEvent, sk);
+      } catch {
+        /* not for this key */
+      }
+    }
+    return undefined;
+  };
+
+  test("mid-turn add: a member added during the turn receives that turn's reply (#829)", async () => {
+    const t = team();
+    let srvRef: ReturnType<typeof makeGroupServer> | undefined;
+    const harness = midTurnHarness(() => {
+      srvRef!.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+        type: "group_add_member",
+        groupName: "PR",
+        memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+      }));
+    }, "@kai @omar please review the fix");
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex],
+      profiles: t.profiles, harness,
+    });
+    srvRef = srv;
+    // The turn starts with only Andrew + Lena in the group; Kai and Omar are
+    // added by the control the harness publishes mid-turn.
+    srv.feedGroup(t.andrewSk, [t.lenaHex], "add the reviewers, then ping them", "PR");
+    await groupSleep(400);
+    await srv.stop();
+
+    // Andrew + Kai + Omar, plus Lena's self-wrap = 4. Before the fix the reply
+    // went out as 2 (Andrew + self): the mid-turn add was invisible to egress.
+    expect(replyWraps(srv.pool).length).toBe(4);
+    const want = "@kai @omar please review the fix";
+    for (const sk of [t.andrewSk, t.kaiSk, t.omarSk]) {
+      const r = unwrapReplyFor(srv.pool, sk);
+      expect(r).toBeDefined();
+      expect(JSON.parse(r!.content).content).toBe(want);
+    }
+  });
+
+  test("mid-turn remove: a member removed during the turn does not receive that turn's reply (#829)", async () => {
+    const t = team();
+    const start = [t.lenaHex, t.kaiHex, t.omarHex];
+    let srvRef: ReturnType<typeof makeGroupServer> | undefined;
+    const harness = midTurnHarness(() => {
+      srvRef!.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+        type: "group_remove_member",
+        targetPubkey: t.omarHex,
+      }));
+    }, "@kai please review the fix");
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex],
+      profiles: t.profiles, harness,
+    });
+    srvRef = srv;
+    srv.feedGroup(t.andrewSk, start, "@lena one of the reviewers stepped away; carry on", "PR");
+    await groupSleep(400);
+    await srv.stop();
+
+    // Andrew + Kai + self = 3; the stale inbound list must not resurrect Omar.
+    expect(replyWraps(srv.pool).length).toBe(3);
+    expect(unwrapReplyFor(srv.pool, t.andrewSk)).toBeDefined();
+    expect(unwrapReplyFor(srv.pool, t.kaiSk)).toBeDefined();
+    expect(unwrapReplyFor(srv.pool, t.omarSk)).toBeUndefined();
+  });
+
+  test("mid-segment add: a control inside one segment never duplicates the streamed text (#830)", async () => {
+    // The hold decision must be LATCHED per segment. A teammate that comes back
+    // (warm profile) while the segment is still open used to flip holdFinal()
+    // on, and the segment's tool boundary then re-sent its text from the start.
+    const t = team();
+    const whole = "Please review PR 830. Check the latch. @kai please confirm.";
+    const srvRef = { current: undefined as ReturnType<typeof makeGroupServer> | undefined };
+    let turn = 0;
+    let openSegment!: () => void;
+    const segmentOpen = new Promise<void>((r) => { openSegment = r; });
+    const harness: Harness = {
+      id: "fake",
+      async available() { return true; },
+      async *invoke(): AsyncGenerator<HarnessChunk> {
+        if (++turn === 1) {
+          yield { type: "done", finalText: "ack" };
+          return;
+        }
+        // One segment, held open across the membership change below.
+        yield { type: "text", text: "Please review PR 830." };
+        await segmentOpen;
+        yield { type: "progress", note: "capture", tool: toolCall("capture") };
+        yield { type: "text", text: " Check the latch." };
+        yield { type: "text", text: " @kai please confirm." };
+        yield { type: "done", finalText: whole };
+      },
+    };
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+      config: { ...baseConfig(), telegramStreaming: smallBubbles },
+    });
+    srvRef.current = srv;
+    // Turn 1 warms Kai's profile; then he leaves, so the streaming turn starts
+    // with no other phantom and the hold OFF.
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "lena, morning team", "PR");
+    await groupSleep(80);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.kaiHex,
+    }));
+    await groupSleep(80);
+    srv.feedGroup(t.andrewSk, [t.lenaHex], "get the fix reviewed", "PR");
+    // Wait until the segment's first bubble is actually on the wire, THEN let
+    // Kai re-join — the change lands inside the open segment, not before it.
+    for (let i = 0; i < 60 && readsFrom(srv.pool, t.andrewSk).length < 2; i++) await groupSleep(20);
+    expect(readsFrom(srv.pool, t.andrewSk).length).toBeGreaterThanOrEqual(2);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member",
+      groupName: "PR",
+      memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex],
+    }, -2_000));
+    await groupSleep(150);
+    openSegment();
+    await groupSleep(400);
+    await srv.stop();
+
+    // Delivered once, in order: nothing streamed before the flip is re-sent.
+    const [, ...after] = readsFrom(srv.pool, t.andrewSk);
+    expect(after.join("").replace(/\s+/g, "")).toBe(whole.replace(/\s+/g, ""));
+    expect(after.join("\n")).toContain("@kai please confirm.");
+  });
+
+  test("queued add: a member added while the message waited in the queue receives its reply (#830)", async () => {
+    // The roster is read at send time, so the snapshot must be ordered by the
+    // message's OWN instant: a control that landed during the queue wait is
+    // newer than the message, and a snapshot taken at handle() entry is not.
+    const t = team();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let n = 0;
+    const harness: Harness = {
+      id: "fake",
+      async available() { return true; },
+      async *invoke(): AsyncGenerator<HarnessChunk> {
+        const turn = ++n;
+        if (turn === 1) await gate;
+        yield { type: "done", finalText: turn === 1 ? "first done" : "QUEUED-REPLY for @omar" };
+      },
+    };
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    try {
+      // A running turn holds the queue; Kai is in this list (and warmed by the
+      // turn above) so the follow-up is not treated as an interrupt, and it
+      // names no bot — it rides the thread this one starts.
+      srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "lena, morning team", "PR");
+      await groupSleep(100);
+      srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "summarise the queue when you get a moment", "PR");
+      await groupSleep(80);
+      // The add lands while that message is still waiting: its inbound p-tags
+      // predate Omar, so only the roster can carry him.
+      srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+        type: "group_add_member",
+        groupName: "PR",
+        memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+      }));
+      await groupSleep(100);
+      release();
+      await groupSleep(400);
+      expect(n).toBe(2);
+      expect(readsFrom(srv.pool, t.andrewSk).join("\n")).toContain("first done");
+      expect(readsFrom(srv.pool, t.omarSk).join("\n")).toContain("QUEUED-REPLY for @omar");
+    } finally { release(); await srv.stop(); }
+  });
+
+  test("cold-added phantom: a teammate added mid-turn gets the whole handoff, not its mention bubble (#830)", async () => {
+    // egress can only treat the new member as a phantom (hold the reply whole)
+    // once its kind-0 profile is resolved, so the membership control resolves
+    // the list it applied instead of leaving every new member cold.
+    const t = team();
+    const whole = "Two findings on the branch. Fix the latch, then ping me.\n\n@kai @omar please confirm.";
+    let srvRef: ReturnType<typeof makeGroupServer> | undefined;
+    const harness: Harness = {
+      id: "fake",
+      async available() { return true; },
+      async *invoke(): AsyncGenerator<HarnessChunk> {
+        srvRef!.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+          type: "group_add_member",
+          groupName: "PR",
+          memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+        }));
+        await groupSleep(120);
+        for (const piece of whole.match(/[\s\S]{1,9}/g) ?? []) {
+          yield { type: "text", text: piece };
+          await groupSleep(5);
+        }
+        yield { type: "done", finalText: whole };
+      },
+    };
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+      config: { ...baseConfig(), telegramStreaming: smallBubbles },
+    });
+    srvRef = srv;
+    srv.feedGroup(t.andrewSk, [t.lenaHex], "post the findings to the reviewers", "PR");
+    await groupSleep(400);
+    await srv.stop();
+
+    for (const sk of [t.kaiSk, t.omarSk]) {
+      expect(readsFrom(srv.pool, sk).map((s) => s.trim())).toEqual([whole]);
+    }
+  });
+
+  test("splitter reset: a hold latched on after an unsent partial line never doubles it (#830)", async () => {
+    // The splitter BUFFERS a partial line with no sentence boundary, so it was
+    // pushed but never emitted — finalCandidateSentChars is still 0. If the
+    // hold latches ON now (a teammate re-joins mid-segment) and the tool
+    // boundary re-feeds finalCandidateText from zero into that stale buffer,
+    // the line is emitted twice ("I'll check theI'll check the…"). The latch
+    // must reset the splitter before it re-pushes the whole text.
+    const t = team();
+    const line = "I'll check the code and report back.";
+    let turn = 0;
+    let srvRef: ReturnType<typeof makeGroupServer> | undefined;
+    const harness: Harness = {
+      id: "fake",
+      async available() { return true; },
+      async *invoke(): AsyncGenerator<HarnessChunk> {
+        if (++turn === 1) { yield { type: "done", finalText: "ack" }; return; }
+        // Half a line, no boundary: the splitter buffers it, nothing sent.
+        yield { type: "text", text: "I'll check the " };
+        await groupSleep(40);
+        // Kai re-joins mid-segment: holdFinal() flips on while the buffer holds
+        // the unsent prefix and finalCandidateSentChars is still 0.
+        srvRef!.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+          type: "group_add_member",
+          groupName: "PR",
+          memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex],
+        }));
+        await groupSleep(120);
+        yield { type: "text", text: "code and report back." };
+        // A tool call with NO handoff: the boundary flushes the pending text.
+        yield { type: "progress", note: "read", tool: toolCall("read") };
+        yield { type: "done", finalText: line };
+      },
+    };
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+      config: { ...baseConfig(), telegramStreaming: smallBubbles },
+    });
+    srvRef = srv;
+    // Turn 1 warms Kai; then he leaves so the streaming turn starts with no
+    // other phantom — the hold is OFF when the partial line is buffered.
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "lena, morning team", "PR");
+    await groupSleep(80);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.kaiHex,
+    }));
+    await groupSleep(80);
+    srv.feedGroup(t.andrewSk, [t.lenaHex], "get moving", "PR");
+    await groupSleep(500);
+    await srv.stop();
+
+    const said = readsFrom(srv.pool, t.andrewSk).join("\n");
+    expect(said).toContain(line);
+    // Emitted once: the unsent prefix is not re-fed into its own buffer.
+    expect((said.match(/I'll check the/g) ?? []).length).toBe(1);
+    expect(said).not.toContain("I'll check theI'll check the");
+  });
+
   test("group context: a rename read back from history is applied, an older one is not", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
