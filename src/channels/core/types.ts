@@ -120,14 +120,18 @@ export interface ChannelMessage {
    * list a create or add carries, `removed` the member a remove names. Like
    * `groupName` it runs no turn; the server applies it to the team roster only
    * when the sender is a human principal (invariant 90), the same rule as a
-   * principal's chat message. `at` is the control's own time (unix seconds),
-   * so a delayed control can be ordered against the changes already applied.
+   * principal's chat message. `at` is the control's own instant in unix
+   * MILLISECONDS (`created_at` + the rumor's sub-second `ms` slot), so a
+   * delayed control can be ordered against the changes already applied — and
+   * against the message that started a turn, which usually shares its second.
    */
   groupMembership?: { members?: string[]; removed?: string; at: number };
   /**
-   * The group message's own time (unix seconds), phantomchat groups only. Lets
-   * the team roster order the member list a message carries against
-   * membership controls, so a message delivered late cannot undo a removal.
+   * The group message's own instant in unix MILLISECONDS (`created_at` + the
+   * rumor's sub-second `ms` slot), phantomchat groups only. Lets the team
+   * roster order the member list a message carries against membership
+   * controls, so a message delivered late cannot undo a removal, and a control
+   * that landed while the message waited in a queue still counts as newer.
    */
   groupMembersAt?: number;
   /**

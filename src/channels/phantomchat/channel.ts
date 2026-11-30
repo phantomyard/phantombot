@@ -40,6 +40,7 @@ import {
   unwrapNip17Message,
   unwrapV2,
   isV2Event,
+  getMsSlotFromTags,
   type NTNostrEvent,
 } from "../../lib/nostrCrypto.ts";
 import type { PhantomchatTransport } from "./transport.ts";
@@ -202,6 +203,18 @@ function groupNameFromControl(
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * A rumor's own instant in MILLISECONDS: its `created_at` plus the sub-second
+ * slot of its `ms` tag (see MS_TAG in lib/nostrCrypto). Roster ordering needs
+ * it (issue #830): a membership control and the message that started the turn
+ * usually share a `created_at` SECOND, and a tie there decides whether a newly
+ * added member gets the reply. An untagged legacy rumor falls back to the top
+ * of its second, so it never wins a tie against a tagged one.
+ */
+function rumorInstant(rumor: { created_at: number; tags: string[][] }): number {
+  return rumor.created_at * 1000 + (getMsSlotFromTags(rumor.tags) ?? 0);
+}
 
 /**
  * Who a group control rumor says is in its own group: the full member list a
@@ -425,7 +438,7 @@ export function createPhantomchatChannel(
           // orders it against what it already applied.
           const parsed =
             fromSelf || !liveAtArrival ? undefined : groupMembershipFromControl(rumor);
-          const membership = parsed ? { ...parsed, at: rumor.created_at } : undefined;
+          const membership = parsed ? { ...parsed, at: rumorInstant(rumor) } : undefined;
           if (named || membership) {
             queue.push({
               conversationId: `group:${groupId}`,
@@ -612,7 +625,7 @@ export function createPhantomchatChannel(
             text,
             groupId,
             groupMemberHexes: memberHexes,
-            groupMembersAt: rumor.created_at,
+            groupMembersAt: rumorInstant(rumor),
             ...(media ? { media } : {}),
             ...(liveAtArrival ? {} : { history: true }),
           });
