@@ -3681,6 +3681,63 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     }
   });
 
+  test("splitter reset: a hold latched on after an unsent partial line never doubles it (#830)", async () => {
+    // The splitter BUFFERS a partial line with no sentence boundary, so it was
+    // pushed but never emitted — finalCandidateSentChars is still 0. If the
+    // hold latches ON now (a teammate re-joins mid-segment) and the tool
+    // boundary re-feeds finalCandidateText from zero into that stale buffer,
+    // the line is emitted twice ("I'll check theI'll check the…"). The latch
+    // must reset the splitter before it re-pushes the whole text.
+    const t = team();
+    const line = "I'll check the code and report back.";
+    let turn = 0;
+    let srvRef: ReturnType<typeof makeGroupServer> | undefined;
+    const harness: Harness = {
+      id: "fake",
+      async available() { return true; },
+      async *invoke(): AsyncGenerator<HarnessChunk> {
+        if (++turn === 1) { yield { type: "done", finalText: "ack" }; return; }
+        // Half a line, no boundary: the splitter buffers it, nothing sent.
+        yield { type: "text", text: "I'll check the " };
+        await groupSleep(40);
+        // Kai re-joins mid-segment: holdFinal() flips on while the buffer holds
+        // the unsent prefix and finalCandidateSentChars is still 0.
+        srvRef!.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+          type: "group_add_member",
+          groupName: "PR",
+          memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex],
+        }));
+        await groupSleep(120);
+        yield { type: "text", text: "code and report back." };
+        // A tool call with NO handoff: the boundary flushes the pending text.
+        yield { type: "progress", note: "read", tool: toolCall("read") };
+        yield { type: "done", finalText: line };
+      },
+    };
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+      config: { ...baseConfig(), telegramStreaming: smallBubbles },
+    });
+    srvRef = srv;
+    // Turn 1 warms Kai; then he leaves so the streaming turn starts with no
+    // other phantom — the hold is OFF when the partial line is buffered.
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex], "lena, morning team", "PR");
+    await groupSleep(80);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.kaiHex,
+    }));
+    await groupSleep(80);
+    srv.feedGroup(t.andrewSk, [t.lenaHex], "get moving", "PR");
+    await groupSleep(500);
+    await srv.stop();
+
+    const said = readsFrom(srv.pool, t.andrewSk).join("\n");
+    expect(said).toContain(line);
+    // Emitted once: the unsent prefix is not re-fed into its own buffer.
+    expect((said.match(/I'll check the/g) ?? []).length).toBe(1);
+    expect(said).not.toContain("I'll check theI'll check the");
+  });
+
   test("group context: a rename read back from history is applied, an older one is not", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);

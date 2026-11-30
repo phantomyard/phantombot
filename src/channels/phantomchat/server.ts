@@ -1537,6 +1537,14 @@ export async function runPhantomchatServer(
       holdSegment ??= holdFinal();
       if (!holdSegment && finalCandidateSentChars === 0 && holdFinal()) {
         holdSegment = true;
+        // The splitter may already hold an UNSENT partial line: while the hold
+        // was OFF we pushed chunks through it, and one with no sentence
+        // boundary is buffered without emitting, so finalCandidateSentChars is
+        // still 0. Re-feeding finalCandidateText from zero into that stale
+        // buffer would emit the line twice ("I'll check theI'll check the…").
+        // Nothing has been sent, so dropping the buffer loses nothing: the
+        // boundary re-pushes the full text into a clean splitter (#830).
+        finalSegmenter = new StreamSegmenter(segmenterOptions);
       }
       return holdSegment;
     };
