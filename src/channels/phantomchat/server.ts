@@ -580,6 +580,61 @@ export async function runPhantomchatServer(
   const ourHex = getPublicKey(input.secretKey).toLowerCase();
   // Shareable form of our own identity, shown on /status (see handleStatus).
   const ourNpub = npubEncode(ourHex);
+
+  /**
+   * The members a group reply must be wrapped for, read at SEND time (issue
+   * #829). The inbound member list is a SNAPSHOT taken from the message that
+   * started the turn; a membership change applied during the turn only updates
+   * `teamRosters`. So a teammate added mid-turn (e.g. `pbot_group add` then an
+   * @mention in the same reply) is absent from the snapshot and silently
+   * dropped.
+   *
+   * `rosterAtTurnStart` is the roster captured when this turn began. When the
+   * live roster has CHANGED since then, a membership edit landed mid-turn and
+   * the roster is the authority: fold it in (adds included) so the new member
+   * receives the reply. When it has not changed, the inbound list is the
+   * freshest view for this reply, and unioning the roster would over-deliver —
+   * e.g. a batched phantom handoff answers the requesters, not the whole room
+   * (see the batching tests). Either way, drop anyone the roster records as
+   * removed at or after the inbound list's own time (an unstamped list loses to
+   * every known removal) and ourselves (sendGroupMessage adds the self-wrap). A
+   * non-team group has no roster, so this is exactly the old inbound ∪ { sender }.
+   */
+  const recipientsFor = (
+    msg: ChannelMessage,
+    rosterAtTurnStart?: Set<string>,
+  ): string[] => {
+    const set = new Set<string>(
+      (msg.groupMemberHexes ?? []).map((h) => h.toLowerCase()),
+    );
+    set.add(msg.senderId.toLowerCase());
+    const roster = teamRosters.get(msg.conversationId);
+    if (roster && rosterChangedSince(rosterAtTurnStart, roster)) {
+      for (const h of roster) set.add(h);
+    }
+    const order = rosterOrder.get(msg.conversationId);
+    if (order) {
+      const listAt = msg.groupMembersAt ?? Infinity;
+      for (const [hex, removedAt] of order.removedAt) {
+        // A member the roster still holds was re-added after the removal, so
+        // keep it; only a removal the current roster does not contradict wins.
+        if (!roster?.has(hex) && removedAt >= listAt) set.delete(hex);
+      }
+    }
+    set.delete(ourHex);
+    return [...set];
+  };
+
+  /** Did the live roster change in a way that matters since `before`? */
+  const rosterChangedSince = (
+    before: Set<string> | undefined,
+    now: Set<string>,
+  ): boolean => {
+    if (!before) return now.size > 0;
+    if (before.size !== now.size) return true;
+    for (const h of now) if (!before.has(h)) return true;
+    return false;
+  };
   // OPTIONAL config seeds (pre-auto-resolve overrides). The roster always
   // contains our own name; sibling names/hexes are MERGED with what we resolve
   // from members' kind-0 profiles at decision time.
@@ -974,6 +1029,12 @@ export async function runPhantomchatServer(
       msg = { ...msg, groupMemberHexes: [...members] };
     }
     const senderHex = msg.senderId;
+    // The team roster as this turn begins, so egress can tell a member added
+    // mid-turn (#829) from one the inbound snapshot simply omitted.
+    const rosterAtTurnStart = (() => {
+      const r = teamRosters.get(msg.conversationId);
+      return r ? new Set(r) : undefined;
+    })();
 
     const tier = authorize(msg);
     if (tier === "drop") {
@@ -1138,9 +1199,7 @@ export async function runPhantomchatServer(
     // privately to the sender instead of in the group conversation.
     const sendNotice = (text: string): Promise<void> => {
       if (msg.groupId) {
-        const others = new Set<string>(msg.groupMemberHexes ?? []);
-        others.add(senderHex.toLowerCase());
-        return transport.sendGroupMessage(msg.groupId, [...others], text);
+        return transport.sendGroupMessage(msg.groupId, recipientsFor(msg, rosterAtTurnStart), text);
       }
       return transport.sendMessage(senderHex, text);
     };
@@ -1386,19 +1445,12 @@ export async function runPhantomchatServer(
     // delay the start of the turn itself. The indicator must never be on the
     // turn's critical path.
     // For a group message the dots must land in the GROUP chat (so the PWA
-    // shows "Lena is typing…" in HQ, not in her DM). Reconstruct the broadcast
-    // set exactly like the reply path: inbound p-tags ∪ { sender }. For a DM the
+    // shows "Lena is typing…" in HQ, not in her DM). Same recipients the reply
+    // path uses, so a member added mid-turn sees the dots too. For a DM the
     // tick p-tags the sender as before.
-    const groupTypingMembers = msg.groupId
-      ? (() => {
-          const set = new Set<string>(msg.groupMemberHexes ?? []);
-          set.add(senderHex.toLowerCase());
-          return [...set];
-        })()
-      : null;
     const sendTypingTick = () =>
       msg.groupId
-        ? void transport.sendGroupTyping(msg.groupId, groupTypingMembers!)
+        ? void transport.sendGroupTyping(msg.groupId, recipientsFor(msg, rosterAtTurnStart))
         : willReplyWithVoice
           ? void transport.sendRecording(senderHex)
           : void transport.sendTyping(senderHex);
@@ -1406,9 +1458,9 @@ export async function runPhantomchatServer(
 
     // Publish one chat bubble — a progress/narration line or a slice of the
     // final answer — routed to the group broadcast or the 1:1 DM exactly like
-    // the final reply path. groupTypingMembers is the same set the reply path
-    // broadcasts to (inbound p-tags ∪ { sender }). Best-effort: a failed bubble
-    // is logged, not thrown, so one dropped progress line never aborts the turn.
+    // the final reply path, to the members current at send time. Best-effort: a
+    // failed bubble is logged, not thrown, so one dropped progress line never
+    // aborts the turn.
     const sendBubble = async (
       text: string,
       kind: "narration" | "final" = "final",
@@ -1430,16 +1482,17 @@ export async function runPhantomchatServer(
       if (!hasTextSubstance(text) && finalBubblesSent > 0) return;
       try {
         if (msg.groupId) {
+          const recipients = recipientsFor(msg, rosterAtTurnStart);
           await transport.sendGroupMessage(
             msg.groupId,
-            groupTypingMembers!,
+            recipients,
             text,
           );
           // Our own handoff: the channel skips our live self-copy, so count it
           // here, the same way every other phantom counts it on arrival.
           if (
             teamRosters.has(msg.conversationId) &&
-            isHandoff(text, ourHex, groupTypingMembers!)
+            isHandoff(text, ourHex, recipients)
           ) {
             countHandoff(msg.conversationId);
           }
@@ -1463,14 +1516,16 @@ export async function runPhantomchatServer(
     // @name, and the request itself lands as background (#817).
     const isWholeHandoff = (text: string): boolean =>
       teamRosters.has(msg.conversationId) &&
-      isHandoff(text, ourHex, groupTypingMembers!) &&
+      isHandoff(text, ourHex, recipientsFor(msg, rosterAtTurnStart)) &&
       Buffer.byteLength(text) <= MAX_WHOLE_HANDOFF_BYTES;
     // Mentions usually come last, so a reply that could be a handoff is held
     // until its text is complete instead of streaming. (A phantom-woken turn
-    // never streams its final text, see below.)
-    const holdFinal =
+    // never streams its final text, see below.) Evaluated at send time: a
+    // teammate added mid-turn makes this a handoff now even though the group
+    // had no other bot when the turn began (#829).
+    const holdFinal = (): boolean =>
       teamRosters.has(msg.conversationId) &&
-      groupTypingMembers!.some((h) => h.toLowerCase() !== ourHex && isBot(h));
+      recipientsFor(msg, rosterAtTurnStart).some((h) => isBot(h));
 
     // /chattiness gate: does this conversation want interim progress bubbles?
     // Per-conversation override wins; absent, the config default decides.
@@ -1647,7 +1702,7 @@ export async function runPhantomchatServer(
           // synthesized once at the end. Just keep accumulating streamedReply.
           if (!willReplyWithVoice && !wokenByPhantom) {
             finalCandidateText += chunk.text;
-            if (!holdFinal) await streamSegments(chunk.text);
+            if (!holdFinal()) await streamSegments(chunk.text);
           }
         }
         if (chunk.type === "heartbeat") {
@@ -1665,7 +1720,7 @@ export async function runPhantomchatServer(
           if (chunk.tool) {
             // Text held for a possible handoff is complete here: a handoff
             // goes out whole, anything else exactly as it would have streamed.
-            if (holdFinal && finalCandidateText.trim().length > 0) {
+            if (holdFinal() && finalCandidateText.trim().length > 0) {
               if (isWholeHandoff(finalCandidateText)) {
                 await sendBubble(finalCandidateText.trim());
                 finalCandidateSentChars = finalCandidateText.length;
@@ -1728,7 +1783,7 @@ export async function runPhantomchatServer(
       clearTimeout(firstTypingTick);
       clearInterval(typingTimer);
       if (msg.groupId) {
-        void transport.sendGroupTyping(msg.groupId, groupTypingMembers!, true);
+        void transport.sendGroupTyping(msg.groupId, recipientsFor(msg, rosterAtTurnStart), true);
       } else {
         void transport.sendTyping(senderHex, true);
       }
@@ -1742,9 +1797,10 @@ export async function runPhantomchatServer(
     // or the reply was genuinely empty (original behaviour: stay silent).
     //
     // sendBubble routes group-broadcast vs 1:1 DM exactly like the old single-
-    // shot path did: a group reply is reconstructed from the inbound rumor
-    // (inbound p-tags ∪ { sender }) since the bridge holds no group DB, and
-    // sendGroupMessage adds our self-wrap and defensively drops our own hex.
+    // shot path did: a group reply goes to the members current at send time —
+    // the inbound p-tags, plus the live roster when it changed mid-turn (#829)
+    // — since the bridge holds no group DB, and sendGroupMessage adds our
+    // self-wrap and defensively drops our own hex.
     //
     // If the turn was aborted (/stop or /reset), don't emit a trailing partial:
     // the command already sent its own confirmation and any streamed bubbles
@@ -1800,7 +1856,7 @@ export async function runPhantomchatServer(
         clearTimeout(recoveryFirstTick);
         clearInterval(recoveryTypingTimer);
         if (msg.groupId) {
-          void transport.sendGroupTyping(msg.groupId, groupTypingMembers!, true);
+          void transport.sendGroupTyping(msg.groupId, recipientsFor(msg, rosterAtTurnStart), true);
         } else {
           void transport.sendTyping(senderHex, true);
         }
@@ -1883,7 +1939,7 @@ export async function runPhantomchatServer(
             if (msg.groupId) {
               await transport.sendGroupVoice(
                 msg.groupId,
-                groupTypingMembers!,
+                recipientsFor(msg, rosterAtTurnStart),
                 r.audio.data,
                 r.audio.mime,
               );
@@ -1924,7 +1980,7 @@ export async function runPhantomchatServer(
     // A team group holds the final text until here, so this is the answer
     // itself. An @name that matches nobody fails silently: say so in the group
     // (the human can act now) and to our own next turn there.
-    if (holdFinal && !recoveryText) {
+    if (holdFinal() && !recoveryText) {
       const members = teamMembers(msg.conversationId) ?? [];
       const vain = unmatchedMentions(outText, members);
       if (vain.length > 0) {
@@ -1933,7 +1989,7 @@ export async function runPhantomchatServer(
           persona: input.persona, group: msg.groupId, names: vain,
         });
         await transport
-          .sendGroupMessage(msg.groupId!, groupTypingMembers!, unmatchedNotice(vain, members))
+          .sendGroupMessage(msg.groupId!, recipientsFor(msg, rosterAtTurnStart), unmatchedNotice(vain, members))
           .catch((e: unknown) =>
             log.warn("phantomchat: mention notice failed", { error: (e as Error).message }),
           );
@@ -2062,9 +2118,7 @@ export async function runPhantomchatServer(
     try {
       if (msg.groupId) {
         // Answer in the group, to the same member set the reply path uses.
-        const members = new Set<string>(msg.groupMemberHexes ?? []);
-        members.add(senderHex.toLowerCase());
-        await transport.sendGroupMessage(msg.groupId, [...members], result.reply);
+        await transport.sendGroupMessage(msg.groupId, recipientsFor(msg), result.reply);
       } else {
         await transport.sendMessage(senderHex, result.reply);
       }

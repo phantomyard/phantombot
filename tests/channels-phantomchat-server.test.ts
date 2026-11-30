@@ -3451,6 +3451,93 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
   });
 
+  // ===================== MID-TURN MEMBERSHIP (#829) =====================
+  // A reply must reach the members current at SEND time, not the snapshot the
+  // turn started from. Reproduced with a harness that publishes the membership
+  // control while the turn is still running — exactly `pbot_group add`, then an
+  // @mention of the new member in the same reply.
+  const midTurnHarness = (
+    inject: () => void,
+    finalText: string,
+    waitMs = 120,
+  ): Harness => ({
+    id: "fake",
+    async available() { return true; },
+    async *invoke(_req: HarnessRequest): AsyncGenerator<HarnessChunk> {
+      inject();
+      await new Promise((r) => setTimeout(r, waitMs));
+      yield { type: "done", finalText };
+    },
+  });
+  const unwrapReplyFor = (pool: FakePool, sk: Uint8Array) => {
+    for (const w of pool.published.filter((e) => e.kind === 1059)) {
+      try {
+        return unwrapNip17Message(w as NTNostrEvent, sk);
+      } catch {
+        /* not for this key */
+      }
+    }
+    return undefined;
+  };
+
+  test("mid-turn add: a member added during the turn receives that turn's reply (#829)", async () => {
+    const t = team();
+    let srvRef: ReturnType<typeof makeGroupServer> | undefined;
+    const harness = midTurnHarness(() => {
+      srvRef!.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+        type: "group_add_member",
+        groupName: "PR",
+        memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+      }));
+    }, "@kai @omar please review the fix");
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex],
+      profiles: t.profiles, harness,
+    });
+    srvRef = srv;
+    // The turn starts with only Andrew + Lena in the group; Kai and Omar are
+    // added by the control the harness publishes mid-turn.
+    srv.feedGroup(t.andrewSk, [t.lenaHex], "add the reviewers, then ping them", "PR");
+    await groupSleep(400);
+    await srv.stop();
+
+    // Andrew + Kai + Omar, plus Lena's self-wrap = 4. Before the fix the reply
+    // went out as 2 (Andrew + self): the mid-turn add was invisible to egress.
+    expect(replyWraps(srv.pool).length).toBe(4);
+    const want = "@kai @omar please review the fix";
+    for (const sk of [t.andrewSk, t.kaiSk, t.omarSk]) {
+      const r = unwrapReplyFor(srv.pool, sk);
+      expect(r).toBeDefined();
+      expect(JSON.parse(r!.content).content).toBe(want);
+    }
+  });
+
+  test("mid-turn remove: a member removed during the turn does not receive that turn's reply (#829)", async () => {
+    const t = team();
+    const start = [t.lenaHex, t.kaiHex, t.omarHex];
+    let srvRef: ReturnType<typeof makeGroupServer> | undefined;
+    const harness = midTurnHarness(() => {
+      srvRef!.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+        type: "group_remove_member",
+        targetPubkey: t.omarHex,
+      }));
+    }, "@kai please review the fix");
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex],
+      profiles: t.profiles, harness,
+    });
+    srvRef = srv;
+    srv.feedGroup(t.andrewSk, start, "@lena one of the reviewers stepped away; carry on", "PR");
+    await groupSleep(400);
+    await srv.stop();
+
+    // Andrew + Kai + self = 3; the stale inbound list must not resurrect Omar.
+    expect(replyWraps(srv.pool).length).toBe(3);
+    expect(unwrapReplyFor(srv.pool, t.andrewSk)).toBeDefined();
+    expect(unwrapReplyFor(srv.pool, t.kaiSk)).toBeDefined();
+    expect(unwrapReplyFor(srv.pool, t.omarSk)).toBeUndefined();
+  });
+
   test("group context: a rename read back from history is applied, an older one is not", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
