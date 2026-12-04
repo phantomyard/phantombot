@@ -93,6 +93,8 @@ import {
   createNarrationController,
   resolveOutgoingSuffix,
   resolveSpokenReply,
+  splitSpokenHandoff,
+  voiceNoteSegments,
   segmenterOptionsFor,
 } from "../core/streaming.ts";
 import type { ServiceControl } from "../../lib/systemd.ts";
@@ -1521,6 +1523,29 @@ export async function runPhantomchatServer(
     const holdFinal = (): boolean =>
       teamRosters.has(msg.conversationId) &&
       recipientsFor(msg).some((h) => isBot(h));
+    // Everyone a voice reply's @mention could wake EXCEPT the person it
+    // answers (and us): members' profile names plus the configured persona
+    // roster, read at send time. A mention of any of them is a handoff, and
+    // must go out as text (splitSpokenHandoff).
+    const voiceHandoffNames = (): string[] => {
+      const nameOf = (hex: string): string | undefined => {
+        const meta = profileCache.get(hex.toLowerCase());
+        return meta?.name || meta?.display_name || undefined;
+      };
+      const exclude = new Set(
+        [selfName, nameOf(msg.senderId)]
+          .filter((n): n is string => !!n)
+          .map((n) => n.toLowerCase()),
+      );
+      const names = [...configRosterNames];
+      for (const hex of recipientsFor(msg)) {
+        const h = hex.toLowerCase();
+        if (h === ourHex || h === msg.senderId.toLowerCase()) continue;
+        const n = nameOf(h);
+        if (n) names.push(n);
+      }
+      return names.filter((n) => !exclude.has(n.toLowerCase()));
+    };
 
     // The hold decision for the segment in progress, LATCHED (issue #830). A
     // membership control arrives asynchronously, so re-reading holdFinal() on
@@ -1946,20 +1971,59 @@ export async function runPhantomchatServer(
       willReplyWithVoice = false;
     }
 
+    // A text reply, routed like any final answer: a whole handoff in one
+    // bubble, anything else split; then, in a team group, a notice for an
+    // @name that matches nobody.
+    const sendTextReply = async (text: string): Promise<void> => {
+      if (text.trim().length === 0) return;
+      if (isWholeHandoff(text)) {
+        await sendBubble(text.trim());
+      } else {
+        const finalSegments = splitIntoSegments(text, segmenterOptions);
+        for (let i = 0; i < finalSegments.length; i++) {
+          await sendBubble(finalSegments[i]!);
+          if (i < finalSegments.length - 1 && streaming.bubbleDelayMs > 0) {
+            await sleep(streaming.bubbleDelayMs);
+          }
+        }
+      }
+      // A team group holds the final text until here, so this is the answer
+      // itself. An @name that matches nobody fails silently: say so in the group
+      // (the human can act now) and to our own next turn there.
+      if (holdFinal() && !recoveryText) {
+        const members = teamMembers(msg.conversationId) ?? [];
+        const vain = unmatchedMentions(text, members);
+        if (vain.length > 0) {
+          unmatched.set(msg.conversationId, vain);
+          log.warn("phantomchat: mention matches no group member", {
+            persona: input.persona, group: msg.groupId, names: vain,
+          });
+          await transport
+            .sendGroupMessage(msg.groupId!, recipientsFor(msg), unmatchedNotice(vain, members))
+            .catch((e: unknown) =>
+              log.warn("phantomchat: mention notice failed", { error: (e as Error).message }),
+            );
+        }
+      }
+    };
+
     // Voice-out: speak only the answer — the text after the last tool, not the
-    // pre-tool narration the model wrote anyway (resolveSpokenReply) — split
-    // into short clips so a long answer doesn't hit the TTS size limit, each
-    // sent as a voice note. On any synth failure, fall back to text. Text
-    // streaming is disabled in voice mode, so nothing was sent before this.
+    // pre-tool narration the model wrote anyway (resolveSpokenReply) — as ONE
+    // voice note (voiceNoteSegments splits only past the TTS request limit).
+    // In a group, a handoff (the reply from the first paragraph that
+    // @mentions someone other than the person being answered) goes out as
+    // TEXT after it: a mention inside audio wakes nobody. On any synth
+    // failure, fall back to text. Text streaming is disabled in voice mode, so
+    // nothing was sent before this.
     if (willReplyWithVoice && fullReply.trim().length > 0) {
-      const spokenReply =
+      const answer =
         recoveryText ??
         resolveSpokenReply(fullReply, streamedReply, toolBoundaries);
-      const voiceSegments = splitIntoSegments(spokenReply, {
-        maxSentences: streaming.voiceMaxSentences,
-        maxChars: streaming.bubbleMaxChars,
-      });
-      for (const segment of voiceSegments) {
+      const { spoken, handoff } =
+        msg.groupId && !recoveryText
+          ? splitSpokenHandoff(answer, voiceHandoffNames())
+          : { spoken: answer, handoff: "" };
+      for (const segment of voiceNoteSegments(spoken)) {
         const r = await synthesize(input.config, segment);
         if (r.ok) {
           try {
@@ -1977,51 +2041,22 @@ export async function runPhantomchatServer(
             log.warn("phantomchat: sendVoice failed; falling back to text", {
               error: (e as Error).message,
             });
-            await sendBubble(spokenReply);
+            await sendBubble(spoken);
             break;
           }
         } else {
           log.warn("phantomchat: TTS failed; falling back to text", {
             error: r.error,
           });
-          await sendBubble(spokenReply);
+          await sendBubble(spoken);
           break;
         }
       }
+      await sendTextReply(handoff);
       return;
     }
 
-    if (outText.trim().length === 0) return;
-
-    if (isWholeHandoff(outText)) {
-      await sendBubble(outText.trim());
-    } else {
-      const finalSegments = splitIntoSegments(outText, segmenterOptions);
-      for (let i = 0; i < finalSegments.length; i++) {
-        await sendBubble(finalSegments[i]!);
-        if (i < finalSegments.length - 1 && streaming.bubbleDelayMs > 0) {
-          await sleep(streaming.bubbleDelayMs);
-        }
-      }
-    }
-    // A team group holds the final text until here, so this is the answer
-    // itself. An @name that matches nobody fails silently: say so in the group
-    // (the human can act now) and to our own next turn there.
-    if (holdFinal() && !recoveryText) {
-      const members = teamMembers(msg.conversationId) ?? [];
-      const vain = unmatchedMentions(outText, members);
-      if (vain.length > 0) {
-        unmatched.set(msg.conversationId, vain);
-        log.warn("phantomchat: mention matches no group member", {
-          persona: input.persona, group: msg.groupId, names: vain,
-        });
-        await transport
-          .sendGroupMessage(msg.groupId!, recipientsFor(msg), unmatchedNotice(vain, members))
-          .catch((e: unknown) =>
-            log.warn("phantomchat: mention notice failed", { error: (e as Error).message }),
-          );
-      }
-    }
+    await sendTextReply(outText);
   };
 
   // A DM whose text begins with "/" is a candidate control command. Media

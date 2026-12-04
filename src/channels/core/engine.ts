@@ -76,6 +76,7 @@ import {
   createNarrationController,
   resolveOutgoingSuffix,
   resolveSpokenReply,
+  voiceNoteSegments,
   segmenterOptionsFor,
 } from "./streaming.ts";
 import {
@@ -1666,8 +1667,9 @@ async function processChatMessage(
   // important when the user kicked off a long job and walked away.
   //
   // Voice-out speaks only the answer — the text after the last tool, not the
-  // pre-tool narration the model wrote anyway (resolveSpokenReply) — split
-  // into short clips. Text streaming is disabled for voice, so nothing was
+  // pre-tool narration the model wrote anyway (resolveSpokenReply) — as ONE
+  // voice note (voiceNoteSegments splits only past the TTS request limit).
+  // Text streaming is disabled for voice, so nothing was
   // sent before this point.
   let sentAsVoice = false;
   try {
@@ -1675,11 +1677,7 @@ async function processChatMessage(
       const spokenReply =
         recoveryText ??
         resolveSpokenReply(fullReply, streamedReply, toolBoundaries);
-      const voiceSegments = splitIntoSegments(spokenReply, {
-        maxSentences: streaming.voiceMaxSentences,
-        maxChars: streaming.bubbleMaxChars,
-      });
-      for (const segment of voiceSegments) {
+      for (const segment of voiceNoteSegments(spokenReply)) {
         const r = await synthesize(input.config, segment);
         if (r.ok) {
           await input.transport.sendVoice(

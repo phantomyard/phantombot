@@ -5316,6 +5316,10 @@ describe("phantomchat reply modality: voice in → voice out", () => {
     override?: "voice" | "text";
     ttsFails?: boolean;
     uploadFails?: boolean;
+    /** The other member's kind-0 profile name; set → it is a phantom. */
+    memberName?: string;
+    /** What STT hears; name the bot when another phantom is present. */
+    transcript?: string;
   }): Promise<{
     replies: Array<{
       groupTag: string | undefined;
@@ -5357,7 +5361,7 @@ describe("phantomchat reply modality: voice in → voice out", () => {
       if (u === VOICE_NOTE_URL) return new Response(note.ciphertext);
       if (u.includes("audio/transcriptions")) {
         sttCalls++;
-        return new Response(JSON.stringify({ text: "why is it so cold" }), {
+        return new Response(JSON.stringify({ text: opts.transcript ?? "why is it so cold" }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -5396,7 +5400,9 @@ describe("phantomchat reply modality: voice in → voice out", () => {
     const payload = JSON.stringify(
       opts.inbound === "voice"
         ? {
-            content: "",
+            // Another phantom in the group: the voice note must name us
+            // (routing reads the message text, before STT).
+            content: opts.memberName ? "phantom" : "",
             type: "voice",
             id: `grp-${Date.now()}-voice`,
             timestamp: Date.now(),
@@ -5461,6 +5467,12 @@ describe("phantomchat reply modality: voice in → voice out", () => {
       allowedHex: [senderHex],
       oneShot: true,
       signal: ac.signal,
+      ...(opts.memberName
+        ? {
+            fetchProfiles: async () =>
+              new Map([[memberHex.toLowerCase(), { name: opts.memberName!, bot: true }]]),
+          }
+        : {}),
     });
     pool.feed(inbound as NTNostrEvent);
     await waitUntil(
@@ -5544,6 +5556,48 @@ describe("phantomchat reply modality: voice in → voice out", () => {
 
     expect(r.replies.filter((x) => x.type !== "voice")).toEqual([]);
     expect(r.replies.length).toBeGreaterThan(0);
+  });
+
+  test("a long GROUP voice-out answer is ONE voice note, not a clip per few sentences", async () => {
+    const answer =
+      "I opened the PR. Two reviewers are on it. Once both approve I merge it. " +
+      "Then I move the pods. Then I email Diego. Legacy is not affected.";
+    const harness = new ScriptedHarness("fake", [
+      { type: "text", text: "Writing the change now. " },
+      { type: "progress", note: "running tool", tool: toolCall("running tool") },
+      { type: "text", text: answer },
+      { type: "done", finalText: "Writing the change now. " + answer },
+    ]);
+
+    const r = await runGroupVoiceCapable({ harness, inbound: "voice" });
+
+    expect(r.ttsCalls).toBe(1);
+    expect(r.replies.map((x) => x.type)).toEqual(["voice"]);
+  });
+
+  test("a GROUP voice-out handoff: the answer is spoken, the @mention goes out as TEXT", async () => {
+    const answer = "I opened PR #398. Once Kai approves, I'll merge it.";
+    const handoff = "@Kai please review PR #398 at 0ccf066.\n\nCheck that legacy plans no diff.";
+    const harness = new ScriptedHarness("fake", [
+      { type: "text", text: "Opening the PR. " },
+      { type: "progress", note: "running tool", tool: toolCall("running tool") },
+      { type: "text", text: `${answer}\n\n${handoff}` },
+      { type: "done", finalText: `Opening the PR. ${answer}\n\n${handoff}` },
+    ]);
+
+    const r = await runGroupVoiceCapable({ harness, inbound: "voice",
+      memberName: "kai",
+      transcript: "phantom, open the PR and get kai to review it",
+    });
+
+    expect(r.ttsCalls).toBe(1);
+    expect(r.replies.map((x) => [x.type, x.groupTag])).toEqual([
+      ["voice", "hq-voice-reply"],
+      ["text", "hq-voice-reply"],
+    ]);
+    // The handoff arrives whole, as text the teammate can read — and wake on.
+    expect(r.replies[1]!.content).toBe(handoff);
+    expect(r.memberReplyIds).toContain(String(r.replies[1]!.payload.id));
   });
 
   test("a typed GROUP message still gets a text reply", async () => {

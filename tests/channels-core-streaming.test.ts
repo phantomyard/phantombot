@@ -6,6 +6,9 @@ import {
   resolveOutgoingSuffix,
   resolveSpokenReply,
   segmenterOptionsFor,
+  splitSpokenHandoff,
+  VOICE_NOTE_MAX_CHARS,
+  voiceNoteSegments,
 } from "../src/channels/core/streaming.ts";
 
 const streamingWith = (narrationFlushMs: number) => ({
@@ -181,5 +184,72 @@ describe("resolveSpokenReply (voice-out speaks the answer, not the narration)", 
 
   test("nothing but whitespace anywhere: falls back to the full reply", () => {
     expect(resolveSpokenReply("  ", "  ", [1, 2])).toBe("  ");
+  });
+});
+
+describe("voiceNoteSegments (a voice reply is ONE note)", () => {
+  test("a multi-sentence answer is one note, not a clip per few sentences", () => {
+    const answer =
+      "I opened the PR. Kai and Omar are reviewing. Once both approve I merge it. " +
+      "Then I move the pods. Then I email Diego. Legacy is not affected.";
+    expect(voiceNoteSegments(answer)).toEqual([answer]);
+  });
+
+  test("only a reply past the TTS request limit is split, each part under it", () => {
+    const sentence = "This sentence is padding for a very long spoken answer. ";
+    const answer = sentence.repeat(Math.ceil((VOICE_NOTE_MAX_CHARS * 2) / sentence.length));
+    const parts = voiceNoteSegments(answer);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const p of parts) expect(p.length).toBeLessThanOrEqual(VOICE_NOTE_MAX_CHARS);
+  });
+
+  test("empty speaks nothing", () => {
+    expect(voiceNoteSegments("  ")).toEqual([]);
+  });
+});
+
+describe("splitSpokenHandoff (mentions go out as text, not audio)", () => {
+  const reply =
+    "I opened PR #398. Once both approve, I'll merge it.\n\n" +
+    "@Kai @Omar please review PR #398 at 0ccf066.\n\n" +
+    "Please check:\n1. Legacy plans no diff.\n2. The tolerations.";
+
+  test("the answer is spoken; the handoff from its first mention on is text", () => {
+    expect(splitSpokenHandoff(reply, ["kai", "omar"])).toEqual({
+      spoken: "I opened PR #398. Once both approve, I'll merge it.",
+      handoff:
+        "@Kai @Omar please review PR #398 at 0ccf066.\n\n" +
+        "Please check:\n1. Legacy plans no diff.\n2. The tolerations.",
+    });
+  });
+
+  test("no mention of anyone else: all spoken", () => {
+    expect(splitSpokenHandoff(reply, ["max"])).toEqual({ spoken: reply, handoff: "" });
+    expect(splitSpokenHandoff(reply, [])).toEqual({ spoken: reply, handoff: "" });
+  });
+
+  test("a mention mid-paragraph still wakes, so that paragraph is text", () => {
+    const r = splitSpokenHandoff("Done.\n\nI asked @kai to look at it.", ["Kai"]);
+    expect(r).toEqual({ spoken: "Done.", handoff: "I asked @kai to look at it." });
+  });
+
+  test("a reply that is only a handoff speaks nothing", () => {
+    expect(splitSpokenHandoff("@Kai please review #1.", ["kai"])).toEqual({
+      spoken: "",
+      handoff: "@Kai please review #1.",
+    });
+  });
+
+  test("an email address is not a mention", () => {
+    const t = "I emailed diego@kai.example about it.";
+    expect(splitSpokenHandoff(t, ["kai"])).toEqual({ spoken: t, handoff: "" });
+  });
+
+  test("a blank line inside a code fence does not split the paragraph", () => {
+    const t = "Summary.\n\n```\nline one\n\n@Kai inside code\n```";
+    expect(splitSpokenHandoff(t, ["kai"])).toEqual({
+      spoken: "Summary.",
+      handoff: "```\nline one\n\n@Kai inside code\n```",
+    });
   });
 });
