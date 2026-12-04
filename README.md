@@ -53,6 +53,15 @@ Explicit `SILENT` replies end quietly; accidental empties recover normally.
 Queued phantom text handoffs combine oldest first with every sender and request.
 Humans and media stay separate; each handoff counts toward the 60-message budget.
 
+## Voice replies
+
+A voice message gets one voice note back: the final answer only, split into
+more notes only when it is over the speech limit (~4,000 characters). In a
+PhantomChat group, the part of a reply that @mentions anyone other than the
+asker is sent as text after the note, so the handoff still wakes them. The old
+`voice_max_sentences` setting (`PHANTOMBOT_TELEGRAM_VOICE_MAX_SENTENCES`) is
+retired; a leftover key is ignored.
+
 ## Built-in web browser
 
 Phantoms can read rendered pages, click, type, and inspect screenshots with
