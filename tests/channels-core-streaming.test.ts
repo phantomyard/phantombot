@@ -203,6 +203,17 @@ describe("voiceNoteSegments (a voice reply is ONE note)", () => {
     for (const p of parts) expect(p.length).toBeLessThanOrEqual(VOICE_NOTE_MAX_CHARS);
   });
 
+  test("text with no sentence boundary is still cut under the limit", () => {
+    // One 4,608-char run (Kai's #831 repro) and one long space-separated
+    // sentence: the sentence splitter returns each whole, over the TTS limit.
+    for (const answer of ["a".repeat(4_608), "word ".repeat(1_000).trim()]) {
+      const parts = voiceNoteSegments(answer);
+      expect(parts.length).toBeGreaterThan(1);
+      for (const p of parts) expect(p.length).toBeLessThanOrEqual(VOICE_NOTE_MAX_CHARS);
+      expect(parts.join("").replace(/\s/g, "")).toBe(answer.replace(/\s/g, ""));
+    }
+  });
+
   test("empty speaks nothing", () => {
     expect(voiceNoteSegments("  ")).toEqual([]);
   });

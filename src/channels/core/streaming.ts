@@ -199,7 +199,25 @@ export function voiceNoteSegments(spoken: string): string[] {
   return splitIntoSegments(text, {
     maxSentences: Number.MAX_SAFE_INTEGER,
     maxChars: VOICE_NOTE_SPLIT_CHARS,
-  });
+  }).flatMap(hardCutVoiceNote);
+}
+
+/** The sentence splitter only cuts at sentence boundaries, so a run with none
+ *  (one long sentence, a pasted blob) comes back over the TTS limit. Cut such
+ *  a part at the last whitespace before the limit — or at the limit itself
+ *  when there is none — so no request ever exceeds `VOICE_NOTE_MAX_CHARS`. */
+function hardCutVoiceNote(part: string): string[] {
+  const out: string[] = [];
+  let rest = part.trim();
+  while (rest.length > VOICE_NOTE_MAX_CHARS) {
+    const window = rest.slice(0, VOICE_NOTE_MAX_CHARS + 1);
+    const ws = window.search(/\s\S*$/);
+    const cut = ws > 0 ? ws : VOICE_NOTE_MAX_CHARS;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest.length > 0) out.push(rest);
+  return out;
 }
 
 /**
