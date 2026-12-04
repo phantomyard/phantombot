@@ -648,8 +648,6 @@ export interface TelegramStreamingSettings {
   bubbleMaxChars: number;
   /** Pause between final bubbles so Telegram renders them as readable bursts. */
   bubbleDelayMs: number;
-  /** Split voice replies into short notes by sentence count. */
-  voiceMaxSentences: number;
 }
 
 /**
@@ -674,7 +672,6 @@ export const DEFAULT_TELEGRAM_STREAMING: TelegramStreamingSettings = {
   bubbleMaxSentences: 4,
   bubbleMaxChars: 700,
   bubbleDelayMs: 800,
-  voiceMaxSentences: 3,
 };
 
 export interface PromptCacheSettings {
@@ -2096,13 +2093,6 @@ function buildTelegramStreamingConfig(
         DEFAULT_TELEGRAM_STREAMING.bubbleDelayMs,
       0,
       10_000,
-    ),
-    voiceMaxSentences: clampInt(
-      asInt(process.env.PHANTOMBOT_TELEGRAM_VOICE_MAX_SENTENCES) ??
-        asInt(tomlStreaming.voice_max_sentences) ??
-        DEFAULT_TELEGRAM_STREAMING.voiceMaxSentences,
-      1,
-      20,
     ),
   };
 }

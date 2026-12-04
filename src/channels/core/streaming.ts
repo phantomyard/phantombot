@@ -18,7 +18,8 @@
  */
 
 import type { TelegramStreamingSettings } from "../../config.ts";
-import type { StreamSegmenterOptions } from "../streamSegmenter.ts";
+import { splitIntoSegments, type StreamSegmenterOptions } from "../streamSegmenter.ts";
+import { matchAtMentions } from "./routing.ts";
 
 /**
  * Build the markdown-aware splitter options from the streaming config. Used for
@@ -177,4 +178,94 @@ export function createNarrationController(
       await opts.send(pending);
     },
   };
+}
+
+/**
+ * Longest text synthesized as ONE voice note. A voice-out reply is one note,
+ * not a run of clips: the person asked a question and gets one answer back.
+ * Only a reply over this is split, at sentence boundaries, purely to stay
+ * under the TTS providers' per-request limit (OpenAI-compatible: 4096 chars).
+ */
+export const VOICE_NOTE_MAX_CHARS = 4_000;
+/** Target size of each part of an over-long reply. The splitter cuts at the
+ *  first sentence boundary PAST its target, so aim well under the limit. */
+const VOICE_NOTE_SPLIT_CHARS = 3_000;
+
+/** The voice notes to synthesize for `spoken`: one, unless it is too long. */
+export function voiceNoteSegments(spoken: string): string[] {
+  const text = spoken.trim();
+  if (text.length === 0) return [];
+  if (text.length <= VOICE_NOTE_MAX_CHARS) return [text];
+  return splitIntoSegments(text, {
+    maxSentences: Number.MAX_SAFE_INTEGER,
+    maxChars: VOICE_NOTE_SPLIT_CHARS,
+  }).flatMap(hardCutVoiceNote);
+}
+
+/** The sentence splitter only cuts at sentence boundaries, so a run with none
+ *  (one long sentence, a pasted blob) comes back over the TTS limit. Cut such
+ *  a part at the last whitespace before the limit — or at the limit itself
+ *  when there is none — so no request ever exceeds `VOICE_NOTE_MAX_CHARS`. */
+function hardCutVoiceNote(part: string): string[] {
+  const out: string[] = [];
+  let rest = part.trim();
+  while (rest.length > VOICE_NOTE_MAX_CHARS) {
+    const window = rest.slice(0, VOICE_NOTE_MAX_CHARS + 1);
+    const ws = window.search(/\s\S*$/);
+    const cut = ws > 0 ? ws : VOICE_NOTE_MAX_CHARS;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest.length > 0) out.push(rest);
+  return out;
+}
+
+/**
+ * Split a voice-out reply into what is SPOKEN to the person who asked and the
+ * handoff that must go out as TEXT.
+ *
+ * An @mention only wakes a teammate when it is in a text message: inside a
+ * voice note it is audio, nobody reads it, and the handoff silently never
+ * lands. So the first paragraph that @mentions anyone in `names` (everyone in
+ * the group except the person being answered) starts the handoff, and it runs
+ * to the end of the reply — a handoff goes out whole, with the checklist or
+ * detail that follows the mention. Everything before it is spoken.
+ *
+ * Paragraphs are blank-line separated, never cut inside a code fence. With no
+ * such mention the whole reply is spoken and `handoff` is empty.
+ */
+export function splitSpokenHandoff(
+  reply: string,
+  names: readonly string[],
+): { spoken: string; handoff: string } {
+  const live = names.filter((n) => n.trim().length > 0);
+  if (live.length === 0) return { spoken: reply, handoff: "" };
+  // Start offsets of each paragraph, skipping blank lines inside fences.
+  const starts: number[] = [0];
+  let fence: string | undefined;
+  let offset = 0;
+  let blankRun = false;
+  for (const line of reply.split("\n")) {
+    const marker = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (marker && (fence === undefined || fence === marker)) {
+      fence = fence === undefined ? marker : undefined;
+    }
+    if (fence === undefined && line.trim().length === 0) {
+      blankRun = true;
+    } else if (blankRun) {
+      starts.push(offset);
+      blankRun = false;
+    }
+    offset += line.length + 1;
+  }
+  for (let i = 0; i < starts.length; i++) {
+    const block = reply.slice(starts[i]!, starts[i + 1] ?? reply.length);
+    if (matchAtMentions(block, [...live]).length > 0) {
+      return {
+        spoken: reply.slice(0, starts[i]!).trim(),
+        handoff: reply.slice(starts[i]!).trim(),
+      };
+    }
+  }
+  return { spoken: reply, handoff: "" };
 }

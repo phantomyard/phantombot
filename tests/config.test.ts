@@ -106,7 +106,6 @@ const ENV_KEYS = [
   "PHANTOMBOT_TELEGRAM_BUBBLE_MAX_SENTENCES",
   "PHANTOMBOT_TELEGRAM_BUBBLE_MAX_CHARS",
   "PHANTOMBOT_TELEGRAM_BUBBLE_DELAY_MS",
-  "PHANTOMBOT_TELEGRAM_VOICE_MAX_SENTENCES",
   "PHANTOMBOT_CHATTINESS",
   "PHANTOMBOT_PROMPT_CACHE_ENABLED",
   "PHANTOMBOT_PROMPT_CACHE_MAX_EPOCH_BYTES",
@@ -647,7 +646,6 @@ voice_max_sentences = 2
       bubbleMaxSentences: 3,
       bubbleMaxChars: 500,
       bubbleDelayMs: 250,
-      voiceMaxSentences: 2,
     });
   });
 
@@ -672,7 +670,6 @@ voice_max_sentences = 99
       bubbleMaxSentences: 1,
       bubbleMaxChars: 100,
       bubbleDelayMs: 10_000,
-      voiceMaxSentences: 20,
     });
   });
 });
@@ -722,7 +719,6 @@ voice_max_sentences = 2
     process.env.PHANTOMBOT_TELEGRAM_BUBBLE_MAX_SENTENCES = "5";
     process.env.PHANTOMBOT_TELEGRAM_BUBBLE_MAX_CHARS = "900";
     process.env.PHANTOMBOT_TELEGRAM_BUBBLE_DELAY_MS = "100";
-    process.env.PHANTOMBOT_TELEGRAM_VOICE_MAX_SENTENCES = "4";
 
     const c = await loadConfig();
     expect(c.telegramStreaming).toEqual({
@@ -730,7 +726,6 @@ voice_max_sentences = 2
       bubbleMaxSentences: 5,
       bubbleMaxChars: 900,
       bubbleDelayMs: 100,
-      voiceMaxSentences: 4,
     });
   });
 

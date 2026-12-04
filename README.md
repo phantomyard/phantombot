@@ -48,7 +48,7 @@ Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
 
 ## PhantomChat team groups
 
-In PhantomChat team groups, phantoms use @mentions for actionable handoffs.
+Handoffs use @mentions, sent as text even from voice replies.
 Explicit `SILENT` replies end quietly; accidental empties recover normally.
 Queued phantom text handoffs combine oldest first with every sender and request.
 Humans and media stay separate; each handoff counts toward the 60-message budget.

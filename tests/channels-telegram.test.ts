@@ -767,7 +767,6 @@ const baseConfig = (
     bubbleMaxSentences: 4,
     bubbleMaxChars: 700,
     bubbleDelayMs: 0,
-    voiceMaxSentences: 3,
   },
   // Narration mechanics tests below exercise the progress-bubble path, so
   // enable chattiness explicitly. The standing default is now quiet (OFF);
@@ -1082,7 +1081,6 @@ describe("runTelegramServer dispatch", () => {
       bubbleMaxSentences: 1,
       bubbleMaxChars: 700,
       bubbleDelayMs: 0,
-      voiceMaxSentences: 3,
     },
   });
 
@@ -2010,6 +2008,67 @@ describe("runTelegramServer voice round-trip", () => {
       });
       expect(ttsInputs.join(" ")).toBe("It dropped at nine.");
       expect(transport.voiceSent.length).toBeGreaterThan(0);
+      expect(transport.sent).toEqual([]);
+    } finally {
+      (globalThis as unknown as { fetch: typeof fetch }).fetch = originalFetch;
+    }
+  });
+
+  test("a long voice-out answer is ONE voice note, not a clip per few sentences", async () => {
+    // Voice replies used to be cut every three sentences, so one answer
+    // arrived as a run of voice bubbles.
+    const originalFetch = globalThis.fetch;
+    const ttsInputs: string[] = [];
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const u = String(url);
+      if (u.includes("audio/transcriptions")) {
+        return new Response(JSON.stringify({ text: "why is it cold" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (u.includes("audio/speech")) {
+        ttsInputs.push(
+          String((JSON.parse(String(init?.body ?? "{}")) as { input?: unknown }).input ?? ""),
+        );
+        return new Response(Buffer.from([1, 2, 3]), {
+          status: 200,
+          headers: { "content-type": "audio/ogg" },
+        });
+      }
+      throw new Error(`unexpected fetch: ${u}`);
+    }) as unknown as typeof fetch;
+
+    try {
+      const transport = new FakeTransport();
+      transport.pendingUpdates.push({
+        updateId: 1,
+        conversationId: "1001",
+        senderId: "42",
+        text: "",
+        voice: { fileId: "abc-file", mimeType: "audio/ogg", durationS: 3 },
+      });
+      const answer =
+        "It dropped at nine. The boiler log shows a pressure fault. " +
+        "It restarted at ten. Heating is back. No action needed. I will keep watching.";
+      const harness = new ScriptedHarness("fake", [
+        { type: "text", text: answer },
+        { type: "done", finalText: answer },
+      ]);
+      await runTelegramServer({
+        config: withVoiceConfig(),
+        memory,
+        harnesses: [harness],
+        agentDir,
+        persona: "phantom",
+        transport,
+        oneShot: true,
+      });
+      expect(ttsInputs).toEqual([answer]);
+      expect(transport.voiceSent.length).toBe(1);
       expect(transport.sent).toEqual([]);
     } finally {
       (globalThis as unknown as { fetch: typeof fetch }).fetch = originalFetch;
