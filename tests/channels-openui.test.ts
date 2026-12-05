@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   CardCapabilityTracker,
   hasOpenUiCap,
+  encodeCardActionMarker,
+  extractCardAction,
   hasOpenUiCard,
-  parseCardAction,
   renderCardActionMessage,
   stripOpenUiCards,
 } from "../src/channels/openui.ts";
@@ -21,28 +22,39 @@ describe("openui capability tag", () => {
 });
 
 describe("card actions", () => {
-  const tag = (o: unknown) => [["openui-action", JSON.stringify(o)]];
-  test("a button press", () => {
-    expect(parseCardAction(tag({ v: 1, kind: "button", action: "promote", label: "Promote" }))).toEqual({
-      kind: "button", action: "promote", label: "Promote",
-    });
+  const msg = (o: unknown, readable = "▸ Promote") => `${readable}\n${encodeCardActionMarker(o as Record<string, unknown>)}`;
+  test("a button press: marker removed, action read", () => {
+    const r = extractCardAction(msg({ v: 1, kind: "button", action: "promote", label: "Promote" }));
+    expect(r.text).toBe("▸ Promote");
+    expect(r.action).toEqual({ kind: "button", action: "promote", label: "Promote" });
   });
   test("a form keeps only string/boolean values, bounded", () => {
     const values: Record<string, unknown> = { env: "dev", ok: true, n: 3, o: { x: 1 } };
     for (let i = 0; i < 50; i++) values[`f${i}`] = "v";
-    const a = parseCardAction(tag({ v: 1, kind: "form", action: "f", values }))!;
+    const a = extractCardAction(msg({ v: 1, kind: "form", action: "f", values })).action!;
     expect(a.values!.env).toBe("dev");
     expect(a.values!.ok).toBe(true);
     expect("n" in a.values!).toBe(false);
     expect("o" in a.values!).toBe(false);
     expect(Object.keys(a.values!).length).toBe(32);
   });
-  test("malformed, unknown-version and oversized payloads are ignored", () => {
-    expect(parseCardAction([["openui-action", "{nope"]])).toBeUndefined();
-    expect(parseCardAction(tag({ v: 2, kind: "button", action: "x" }))).toBeUndefined();
-    expect(parseCardAction(tag({ v: 1, kind: "exec", action: "x" }))).toBeUndefined();
-    expect(parseCardAction(tag({ v: 1, kind: "button", action: "" }))).toBeUndefined();
-    expect(parseCardAction(tag({ v: 1, kind: "button", action: "x", label: "y".repeat(5000) }))).toBeUndefined();
+  test("malformed, unknown-version and oversized payloads give no action, but the marker is still removed", () => {
+    for (const bad of [
+      "▸ x\n[openui-action:bm9wZQ==]", // "nope"
+      msg({ v: 2, kind: "button", action: "x" }),
+      msg({ v: 1, kind: "exec", action: "x" }),
+      msg({ v: 1, kind: "button", action: "" }),
+      msg({ v: 1, kind: "button", action: "x", label: "y".repeat(5000) }),
+    ]) {
+      const r = extractCardAction(bad);
+      expect(r.action).toBeUndefined();
+      expect(r.text).not.toContain("openui-action");
+    }
+  });
+  test("only a LAST-line marker counts; text without one is untouched", () => {
+    const mid = `[openui-action:${btoa('{"v":1,"kind":"button","action":"x"}')}]\nthen more text`;
+    expect(extractCardAction(mid)).toEqual({ text: mid });
+    expect(extractCardAction("plain")).toEqual({ text: "plain" });
   });
   test("the model message says it is the sender's input and nothing has run", () => {
     const m = renderCardActionMessage("▸ Promote", { kind: "button", action: "promote", label: "Promote" });

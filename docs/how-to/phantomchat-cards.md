@@ -53,9 +53,9 @@ Arguments are positional. The prompt text lives in `PHANTOMCHAT_CARDS_INSTRUCTIO
 The browser never runs a tool. When someone presses a button or submits a form, the app sends a normal message from that person containing:
 
 - readable text for the bubble, for example `▸ Promote to prod`. In a group the app puts the phantom's name in front so the right phantom wakes up.
-- an inner rumor tag `["openui-action", "{\"v\":1,\"kind\":\"button\"|\"form\",\"action\":\"…\",\"label\":\"…\",\"card\":\"…\",\"values\":{…}}"]`.
+- a final line `[openui-action:<base64>]`, where `<base64>` is standard base64 of `{"v":1,"kind":"button"|"form","action":"…","label":"…","card":"…","values":{…}}`. The action travels in the text because the text is the one thing every PhantomChat send path (relay, P2P and the offline queue) carries unchanged. Base64 stops the app's Markdown parser from altering the JSON, and the app hides the line in bubbles and previews.
 
-Phantombot adds the payload to the turn as the sender's own input. It has exactly the trust that person's typed message would have, and the phantom's normal confirm-before-acting rules still apply. Payloads that are malformed, over 4 KB or of an unknown version are ignored, and the readable text still gets through.
+Phantombot adds the payload to the turn as the sender's own input. It has exactly the trust that person's typed message would have, and the phantom's normal confirm-before-acting rules still apply. Phantombot always removes the marker line. Payloads that are malformed, over 4 KB or of an unknown version are ignored, and the readable text still gets through.
 
 ## Splitting
 

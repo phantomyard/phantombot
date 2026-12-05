@@ -149,8 +149,9 @@ export interface ChannelMessage {
   openuiCapable?: true;
   /**
    * CARD ACTION (phantomchat only). A card button press or form submit the
-   * sender's app reported in an `["openui-action", <json>]` rumor tag. Same
-   * trust as the sender typing `text`; see src/channels/openui.ts.
+   * sender's app reported as the `[openui-action:<base64 json>]` last line of
+   * the text (already removed from `text`). Same trust as the sender typing
+   * `text`; see src/channels/openui.ts.
    */
   cardAction?: {
     kind: "button" | "form";

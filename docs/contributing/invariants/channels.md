@@ -215,7 +215,7 @@ budget.
 
 The latest message is decided by the message's own instant, so a late backlog entry can't reopen a closed gate. When the gate is closed, `sendBubble` cuts any card to its summary (`stripOpenUiCards`). A spoken reply is always stripped, and so is every non-PhantomChat channel (`core/engine.ts`).
 
-An `["openui-action", json]` tag becomes a `[Card action: …]` payload on the turn. It has exactly the sender's tier and never widens it: an untrusted sender's action is still untrusted and still screened. Payloads that are malformed, over 4 KB or of an unknown version are dropped while the readable text is kept.
+An `[openui-action:<base64 json>]` last line is always removed from the text (`extractCardAction`, `channel.ts` step 7b). A valid one becomes a `[Card action: …]` payload on the turn. It has exactly the sender's tier and never widens it: an untrusted sender's action is still untrusted and still screened. Payloads that are malformed, over 4 KB or of an unknown version are dropped while the readable text is kept.
 
 The splitter (`streamSegmenter.ts`) holds an `openui` fence whole up to `OPENUI_FENCE_MAX_CHARS`.
 

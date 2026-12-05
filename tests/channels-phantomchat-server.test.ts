@@ -6847,13 +6847,14 @@ describe("phantomchat cards (OpenUI)", () => {
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
     const srv = cardServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
     const action = JSON.stringify({ v: 1, kind: "form", action: "deploy", label: "Deploy", card: "Release", values: { env: "dev", force: false } });
-    srv.feed(userSk, "▸ Deploy: env dev", [...CAP, ["openui-action", action]]);
+    srv.feed(userSk, `▸ Deploy: env dev\n[openui-action:${Buffer.from(action).toString("base64")}]`, CAP);
     await waitFor(() => harness.requests.length >= 1);
     await srv.stop();
     const um = harness.lastRequest!.userMessage;
     expect(um).toContain("▸ Deploy: env dev");
     expect(um).toContain('[Card action: the sender submitted the form "deploy" on your card "Release"');
     expect(um).toContain('"values":{"env":"dev","force":false}');
+    expect(um).not.toContain("[openui-action:");
     // Trusted exactly as the sender: the turn is the principal's.
     expect(harness.lastRequest!.systemPrompt).toContain("TRUSTED turn");
   });

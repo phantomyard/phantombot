@@ -15,9 +15,9 @@
  * reply is always readable, a card on an old app is not).
  *
  * ACTIONS run on the phantom's side, never in the browser. A button press or
- * a form submit comes back as a normal message from the person who pressed it,
- * with readable text plus an `["openui-action", <json>]` rumor tag carrying the
- * structured values. It is exactly as trusted as that person typing: the turn's
+ * a form submit comes back as a normal message from the person who pressed it:
+ * readable text, then a last line `[openui-action:<base64 json>]` carrying the
+ * structured values (see extractCardAction). It is exactly as trusted as that person typing: the turn's
  * tier comes from the sender, as for any other message, and nothing here widens
  * it.
  *
@@ -60,15 +60,43 @@ export interface CardAction {
 const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n) + "…" : s);
 
 /**
- * Read the `["openui-action", <json>]` tag. Returns undefined for anything
- * malformed, oversized or of an unknown version: the readable text still
- * reaches the phantom, so a bad tag degrades to an ordinary message.
+ * The action marker: the LAST line of the message text, `[openui-action:<b64>]`,
+ * where <b64> is standard base64 of the action JSON. It rides in the text
+ * because the text is the one thing every PhantomChat send path (relay, P2P,
+ * offline queue) carries verbatim; the app hides the line in bubbles and
+ * previews. Base64 keeps the app's Markdown parser from touching the JSON.
  */
-export function parseCardAction(
-  tags: readonly (readonly string[])[] | undefined,
-): CardAction | undefined {
-  if (!Array.isArray(tags)) return undefined;
-  const raw = tags.find((t) => Array.isArray(t) && t[0] === "openui-action")?.[1];
+const ACTION_MARKER_RE = /\n?\[openui-action:([A-Za-z0-9+/=]{4,8192})\][ \t]*$/;
+
+/** Encode an action as its marker line (used by tests and other clients). */
+export function encodeCardActionMarker(action: Record<string, unknown>): string {
+  return `[openui-action:${Buffer.from(JSON.stringify(action), "utf8").toString("base64")}]`;
+}
+
+/**
+ * Split a message into its readable text and the card action its marker line
+ * carries. A marker that is malformed, oversized or of an unknown version is
+ * still REMOVED from the text (it is the app's plumbing, not the person's
+ * words) but yields no action: the readable text reaches the phantom as an
+ * ordinary message.
+ */
+export function extractCardAction(text: string): { text: string; action?: CardAction } {
+  if (typeof text !== "string" || !text.includes("[openui-action:")) return { text };
+  const m = ACTION_MARKER_RE.exec(text);
+  if (!m) return { text };
+  const rest = text.slice(0, m.index).trimEnd();
+  let raw: string;
+  try {
+    raw = Buffer.from(m[1]!, "base64").toString("utf8");
+  } catch {
+    return { text: rest };
+  }
+  const action = parseCardActionJson(raw);
+  return action ? { text: rest, action } : { text: rest };
+}
+
+/** Validate an action payload (JSON text). Undefined for anything unusable. */
+export function parseCardActionJson(raw: string): CardAction | undefined {
   if (typeof raw !== "string" || Buffer.byteLength(raw) > MAX_ACTION_JSON_BYTES) return undefined;
   let p: unknown;
   try {

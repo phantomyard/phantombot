@@ -24,7 +24,7 @@
  * ===========================================================================
  */
 
-import { hasOpenUiCap, parseCardAction } from "../openui.ts";
+import { extractCardAction, hasOpenUiCap } from "../openui.ts";
 import { log } from "../../lib/logger.ts";
 import { isVoiceModelsRumor, type VoiceModelsHandler } from "./voiceModels.ts";
 import { isLocalToolsRumor } from "./localTools.ts";
@@ -608,7 +608,9 @@ export function createPhantomchatChannel(
         // (7b) CARDS: can the sender's app draw OpenUI cards, and is this a
         // card button/form action? Both ride as tags on the encrypted rumor
         // (see src/channels/openui.ts); a malformed action tag is dropped, the text stays.
-        const cardAction = parseCardAction(rumor.tags);
+        const extracted = extractCardAction(text);
+        text = extracted.text;
+        const cardAction = extracted.action;
         const cardFields = {
           ...(hasOpenUiCap(rumor.tags) ? { openuiCapable: true as const } : {}),
           ...(cardAction ? { cardAction } : {}),
