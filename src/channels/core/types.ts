@@ -142,6 +142,24 @@ export interface ChannelMessage {
    */
   history?: true;
   /**
+   * CARD CAPABILITY (phantomchat only). True when the message's inner rumor
+   * carried `["caps", "openui:1"]`: the sender's app can draw OpenUI cards.
+   * Read by the card gate (src/channels/phantomchat/openui.ts); absent = cannot.
+   */
+  openuiCapable?: true;
+  /**
+   * CARD ACTION (phantomchat only). A card button press or form submit the
+   * sender's app reported in an `["openui-action", <json>]` rumor tag. Same
+   * trust as the sender typing `text`; see src/channels/openui.ts.
+   */
+  cardAction?: {
+    kind: "button" | "form";
+    action: string;
+    label?: string;
+    card?: string;
+    values?: Record<string, string | boolean>;
+  };
+  /**
    * ORIGINATING MESSAGE ID (optional; currently only the phantomchat channel
    * sets it). The sender-side application message id the remote client uses to
    * track delivery — for phantomchat it is the DM envelope's `id` field, which

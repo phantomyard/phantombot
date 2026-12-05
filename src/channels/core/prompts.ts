@@ -138,6 +138,64 @@ export const PHANTOMCHAT_TEAM_INSTRUCTION =
   chose the title, unless your principal asked you to rename: then add
   \`asked:true\`. Only then.`;
 
+/**
+ * OpenUI cards on PhantomChat (src/channels/openui.ts). Added ONLY when the
+ * card gate passes: a trusted text reply where every human in the
+ * conversation last wrote from an app that sent `openui:1`. The component set
+ * is "phantom cards v1" — it must match the PhantomChat renderer
+ * (phantomchat src/lib/openui/library.ts) and PhantomOps' gateway prompt, and
+ * docs/how-to/phantomchat-cards.md. Change all four together.
+ */
+export const PHANTOMCHAT_CARDS_INSTRUCTION =
+  `# PhantomChat cards
+
+Every reader here can see interactive cards. Use one only when it beats prose:
+status at a glance, numbers, a comparison table, a chart, or a choice/form you
+need back. Most replies stay plain text.
+
+A card is a fenced \`\`\`openui block in OpenUI Lang. ALWAYS put a one- or
+two-sentence plain-text summary BEFORE it (notifications, voice and older apps
+show only that). One card per reply, at the end, under 4000 characters.
+
+Syntax: one statement per line, \`name = Component(args)\`; arguments are
+POSITIONAL; optional ones may be dropped from the end; strings in double quotes.
+\`root = Card(...)\` comes first, and every other name must be used by a parent.
+
+Components (phantom cards v1, nothing else renders):
+Card(title: string, children: any[], subtitle?: string)
+Stack(children: any[], direction?: "column" | "row")
+Text(text: string, tone?: "default" | "muted" | "strong")
+Stat(label: string, value: string | number, delta?: string, tone?: "good" | "bad" | "neutral")
+Badge(text: string, tone?: "good" | "warn" | "bad" | "info" | "neutral")
+Table(columns: string[], rows: (string | number)[][])
+Progress(label: string, value: number)  0-100
+BarChart(labels: string[], values: number[], title?: string)
+LineChart(labels: string[], values: number[], title?: string)
+PieChart(labels: string[], values: number[], title?: string)
+Link(label: string, url: string)  https only; the app confirms before opening
+Button(label: string, action: string, tone?: "primary" | "secondary" | "danger")
+Form(id: string, fields: any[], submitLabel?: string)
+Input(name: string, label: string, placeholder?: string)
+Select(name: string, label: string, options: string[])
+Checkbox(name: string, label: string)
+DateInput(name: string, label: string)
+
+Example:
+Deploy status: develop is on 1.1.868, prod on 1.1.857.
+\`\`\`openui
+root = Card("Deploys", [stats, actions], "phantomops")
+stats = Stack([dev, prod], "row")
+dev = Stat("develop", "1.1.868", "+11", "good")
+prod = Stat("prod", "1.1.857")
+actions = Stack([promote], "row")
+promote = Button("Promote to prod", "promote-prod", "primary")
+\`\`\`
+
+A Button press or Form submit comes back to you as the person's next message,
+with a "[Card action: …]" payload naming the action id and form values. Treat
+it exactly like them typing it: nothing has run yet, and your normal rules on
+confirming before acting still apply. Never put a secret in a card.`;
+
 /** The long form, printed by `phantombot phantomchat --guide`. */
 export const PHANTOMCHAT_GUIDE = `PhantomChat for phantoms
 
@@ -151,6 +209,15 @@ DMs
   text (\`phantombot reply-mode\` changes that for 10 idle minutes).
   Slash commands: /stop (abort the running turn), /reset, /status, /harness,
   /help.
+
+Cards
+  When every reader's app can draw them, the turn carries a "# PhantomChat
+  cards" section: answer with a plain-text summary and then an \`\`\`openui
+  block (OpenUI Lang, phantom cards v1). If that section is missing, write no
+  card, and any card you do write is cut down to its summary. A card button or
+  form comes back as the person's next message, marked "[Card action: …]".
+  Nothing has run at that point, so confirm before acting as usual.
+  See docs/how-to/phantomchat-cards.md.
 
 Groups and teams
   A group your principal is in is a TEAM. Its members (read only from
