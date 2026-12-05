@@ -1678,9 +1678,11 @@ async function processChatMessage(
   let sentAsVoice = false;
   try {
     if (willReplyWithVoice && !unrecoverable && fullReply.length > 0) {
-      const spokenReply =
+      // A card is never spoken (nor sent by the text fallback below).
+      const spokenReply = stripOpenUiCards(
         recoveryText ??
-        resolveSpokenReply(fullReply, streamedReply, toolBoundaries);
+        resolveSpokenReply(fullReply, streamedReply, toolBoundaries),
+      );
       for (const segment of voiceNoteSegments(spokenReply)) {
         const r = await synthesize(input.config, segment);
         if (r.ok) {

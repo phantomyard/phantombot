@@ -2520,14 +2520,15 @@ export async function runPhantomchatServer(
       // member list for this group (history included: it rebuilds the team
       // after a restart).
       await noteTeamRoster(msg).catch(() => {});
-      // The card gate reads each person's LATEST message (history included,
-      // ordered by the message's own instant, so a late backlog entry cannot
-      // overrule a newer live one).
+      // The card gate reads each person's LATEST message (history included),
+      // ordered by the message's OWN instant — groupMembersAt in a group,
+      // sentAt in a DM — so a message delivered late cannot overrule a newer
+      // one. Arrival time is only the last resort for a message with neither.
       cardCaps.record(
         msg.conversationId,
         msg.senderId,
         msg.openuiCapable === true,
-        msg.groupMembersAt ?? Date.now(),
+        msg.groupMembersAt ?? msg.sentAt ?? Date.now(),
       );
       // History is context only: filed in arrival order, before any live
       // message behind it, and kept away from the coalescer, media download

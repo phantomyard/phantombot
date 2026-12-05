@@ -656,6 +656,7 @@ export function createPhantomchatChannel(
         // strangers the gate is meant to drop silently.
         queue.push({
           ...cardFields,
+          sentAt: rumorInstant(rumor),
           conversationId: senderHex,
           senderId: senderHex,
           text,

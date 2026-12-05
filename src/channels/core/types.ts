@@ -144,9 +144,17 @@ export interface ChannelMessage {
   /**
    * CARD CAPABILITY (phantomchat only). True when the message's inner rumor
    * carried `["caps", "openui:1"]`: the sender's app can draw OpenUI cards.
-   * Read by the card gate (src/channels/phantomchat/openui.ts); absent = cannot.
+   * Read by the card gate (src/channels/openui.ts); absent = cannot.
    */
   openuiCapable?: true;
+  /**
+   * The message's own instant in unix MILLISECONDS (`created_at` + the rumor's
+   * sub-second `ms` slot), phantomchat DMs only (groups carry
+   * `groupMembersAt`). The card gate orders a person's messages by it, so a
+   * message delivered late (relay lag, reconnect, P2P vs relay) cannot
+   * overrule a newer one.
+   */
+  sentAt?: number;
   /**
    * CARD ACTION (phantomchat only). A card button press or form submit the
    * sender's app reported as the `[openui-action:<base64 json>]` last line of

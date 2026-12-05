@@ -6829,6 +6829,27 @@ describe("phantomchat cards (OpenUI)", () => {
     expect(harness.requests[1]!.systemPrompt).not.toContain("# PhantomChat cards");
   });
 
+  test("a DM delivered LATE from a capable app cannot reopen the gate (ordered by the message's own time)", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = cardServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "from the old phone, just now");
+    await waitFor(() => harness.requests.length >= 1);
+    // Written 60s ago on the new desktop, delivered only now (relay lag).
+    const realNow = Date.now;
+    Date.now = () => realNow() - 60_000;
+    try {
+      srv.feed(userSk, "from the desktop, a minute ago", CAP);
+    } finally {
+      Date.now = realNow;
+    }
+    await waitFor(() => harness.requests.length >= 2);
+    await srv.stop();
+    expect(harness.requests.length).toBe(2);
+    for (const req of harness.requests) expect(req.systemPrompt).not.toContain("# PhantomChat cards");
+  });
+
   test("an untrusted sender never gets the cards prompt, even with the tag", async () => {
     const strangerSk = generateSecretKey();
     const ownerSk = generateSecretKey();

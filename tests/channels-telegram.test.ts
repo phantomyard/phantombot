@@ -1948,6 +1948,45 @@ describe("runTelegramServer voice round-trip", () => {
     }
   });
 
+  test("voice out never speaks an OpenUI card, only its summary", async () => {
+    const originalFetch = globalThis.fetch;
+    const ttsInputs: string[] = [];
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const u = String(url);
+      if (u.includes("audio/transcriptions")) {
+        return new Response(JSON.stringify({ text: "status?" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (u.includes("audio/speech")) {
+        ttsInputs.push(String((JSON.parse(String(init?.body ?? "{}")) as { input?: unknown }).input ?? ""));
+        return new Response(Buffer.from([1, 2, 3]), { status: 200, headers: { "content-type": "audio/ogg" } });
+      }
+      throw new Error(`unexpected fetch: ${u}`);
+    }) as unknown as typeof fetch;
+    try {
+      const transport = new FakeTransport();
+      transport.pendingUpdates.push({
+        updateId: 1, conversationId: "1001", senderId: "42", text: "",
+        voice: { fileId: "abc-file", mimeType: "audio/ogg", durationS: 3 },
+      });
+      const harness = new ScriptedHarness("fake", [
+        { type: "done", finalText: "All green.\n\n```openui\nroot = Card(\"S\", [s])\ns = Stat(\"ok\", 1)\n```" },
+      ]);
+      await runTelegramServer({
+        config: withVoiceConfig(), memory, harnesses: [harness], agentDir, persona: "phantom", transport, oneShot: true,
+      });
+      expect(ttsInputs.join(" ")).toBe("All green.");
+      expect(transport.voiceSent.length).toBe(1);
+    } finally {
+      (globalThis as unknown as { fetch: typeof fetch }).fetch = originalFetch;
+    }
+  });
+
   test("voice out speaks only the answer, never the pre-tool narration", async () => {
     // Models narrate before tools even with toolNarration off; the whole
     // reply used to be synthesized, so every "checking…" line was spoken.

@@ -213,7 +213,7 @@ budget.
 - the reply is text, not voice;
 - the latest message from **every** human in the conversation had the tag. In a DM that is the sender; in a group it is the sender plus every non-bot member, and a member we have never heard from fails the check.
 
-The latest message is decided by the message's own instant, so a late backlog entry can't reopen a closed gate. When the gate is closed, `sendBubble` cuts any card to its summary (`stripOpenUiCards`). A spoken reply is always stripped, and so is every non-PhantomChat channel (`core/engine.ts`).
+The latest message is decided by the message's own instant (`groupMembersAt` in a group, `sentAt` in a DM; never arrival time when either exists), so a message delivered late can't reopen a closed gate. When the gate is closed, `sendBubble` cuts any card to its summary (`stripOpenUiCards`). A spoken reply is always stripped (both the PhantomChat and `core/engine.ts` voice paths, including their text fallbacks), and so is every non-PhantomChat channel (`core/engine.ts`).
 
 An `[openui-action:<base64 json>]` last line is always removed from the text (`extractCardAction`, `channel.ts` step 7b). A valid one becomes a `[Card action: …]` payload on the turn. It has exactly the sender's tier and never widens it: an untrusted sender's action is still untrusted and still screened. Payloads that are malformed, over 4 KB or of an unknown version are dropped while the readable text is kept.
 
