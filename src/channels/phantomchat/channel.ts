@@ -24,6 +24,7 @@
  * ===========================================================================
  */
 
+import { extractCardAction, hasOpenUiCap } from "../openui.ts";
 import { log } from "../../lib/logger.ts";
 import { isVoiceModelsRumor, type VoiceModelsHandler } from "./voiceModels.ts";
 import { isLocalToolsRumor } from "./localTools.ts";
@@ -604,6 +605,17 @@ export function createPhantomchatChannel(
         // is present, thread the turn under a `group:<groupId>` conversation and
         // carry the member hexes so the server can broadcast the reply to the
         // whole group. No group DB is needed: the member list rides inbound.
+        // (7b) CARDS: can the sender's app draw OpenUI cards, and is this a
+        // card button/form action? Both ride as tags on the encrypted rumor
+        // (see src/channels/openui.ts); a malformed action tag is dropped, the text stays.
+        const extracted = extractCardAction(text);
+        text = extracted.text;
+        const cardAction = extracted.action;
+        const cardFields = {
+          ...(hasOpenUiCap(rumor.tags) ? { openuiCapable: true as const } : {}),
+          ...(cardAction ? { cardAction } : {}),
+        };
+
         const groupTag = rumor.tags.find(
           (t) => t[0] === "group" && typeof t[1] === "string" && t[1].length > 0,
         );
@@ -616,6 +628,7 @@ export function createPhantomchatChannel(
             .filter((t) => t[0] === "p" && typeof t[1] === "string")
             .map((t) => t[1]!.toLowerCase());
           queue.push({
+            ...cardFields,
             // Key the thread by the group, not the peer, so a group and a 1:1
             // DM with the same person stay distinct conversations.
             conversationId: `group:${groupId}`,
@@ -642,6 +655,8 @@ export function createPhantomchatChannel(
         // NOT receipt here, or we'd ack (and de-stealth) non-allowlisted
         // strangers the gate is meant to drop silently.
         queue.push({
+          ...cardFields,
+          sentAt: rumorInstant(rumor),
           conversationId: senderHex,
           senderId: senderHex,
           text,

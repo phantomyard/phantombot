@@ -22,6 +22,7 @@
  *     surfaced as `senderId`), never on the envelope `from` field.
  */
 
+import { CardCapabilityTracker, renderCardActionMessage, stripOpenUiCards } from "../openui.ts";
 import {
   HoldThreadRelay,
   groupHoldLine,
@@ -57,6 +58,7 @@ import {
   CHAT_REPLY_INSTRUCTION,
   PHANTOMCHAT_INSTRUCTION,
   PHANTOMCHAT_TEAM_INSTRUCTION,
+  PHANTOMCHAT_CARDS_INSTRUCTION,
   VOICE_REPLY_INSTRUCTION,
   voiceUnavailableMessage,
 } from "../core/prompts.ts";
@@ -368,6 +370,9 @@ export async function runPhantomchatServer(
   // the principal in a group of their own, and removing someone in the app
   // takes effect at the principal's next message. Keyed by conversationId.
   const teamRosters = new Map<string, Set<string>>();
+  // Who can draw OpenUI cards, per conversation, by their latest message (the
+  // card gate, see src/channels/openui.ts).
+  const cardCaps = new CardCapabilityTracker();
   // Phantom handoffs since a human last spoke, per team group, plus whether the
   // pause notice for the current run already went out. Every phantom counts the
   // same stream (its own handoffs at send time, the others' on arrival), so the
@@ -1304,6 +1309,10 @@ export async function runPhantomchatServer(
       }
     }
 
+    // A card button press / form submit: show the model the structured values
+    // alongside the readable text. Same tier as the sender typing it.
+    if (msg.cardAction) userMessage = renderCardActionMessage(userMessage, msg.cardAction);
+
     // Group catch-up context goes at the very TOP of the turn input so the
     // harness reads the room (messages this bot saw but stayed quiet through)
     // before the specific message it's answering. Mirrors core/engine.ts.
@@ -1430,6 +1439,19 @@ export async function runPhantomchatServer(
       return wantsVoice && ttsAvailable;
     };
     let willReplyWithVoice = resolveWillReplyWithVoice(modalityOverride);
+    // THE CARD GATE (src/channels/openui.ts), decided once per turn: a trusted text reply,
+    // and every human in the conversation (the sender, and in a group every
+    // human member) last wrote from an app that can draw cards. Otherwise the
+    // phantom is not told about cards, and any card it writes anyway is
+    // stripped to its summary before sending.
+    const cardsAllowed =
+      tier === "trusted" &&
+      !willReplyWithVoice &&
+      cardCaps.allCan(
+        msg.conversationId,
+        [...new Set([msg.senderId.toLowerCase(), ...(msg.groupId ? recipientsFor(msg) : [])])]
+          .filter((h) => !isBot(h)),
+      );
     // Typing indicator. The PWA shows three-dots on each
     // ephemeral kind-20001 event and auto-expires it after ~6s, so we refresh
     // every 2s for the whole turn. A plain interval (rather than per-chunk)
@@ -1462,6 +1484,8 @@ export async function runPhantomchatServer(
       text: string,
       kind: "narration" | "final" = "final",
     ): Promise<void> => {
+      // No card where it cannot be drawn: keep the summary, drop the fence.
+      if (!cardsAllowed) text = stripOpenUiCards(text);
       if (text.trim().length === 0 || (kind === "narration" && wokenByPhantom && isSilenceToken(text))) return;
       // A bubble with no letters or digits ("⚡", "👍") is a sign-off, not an
       // answer. It reaches here as the streamed leftover: the splitter cut the
@@ -1735,6 +1759,8 @@ export async function runPhantomchatServer(
           // is not a team, and its rules would mislead it.
           tier === "trusted" ? PHANTOMCHAT_INSTRUCTION : undefined,
           tier === "trusted" && msg.groupId ? PHANTOMCHAT_TEAM_INSTRUCTION : undefined,
+          // Cards only when every reader's app can draw them (the card gate).
+          cardsAllowed ? PHANTOMCHAT_CARDS_INSTRUCTION : undefined,
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -2016,9 +2042,11 @@ export async function runPhantomchatServer(
     // failure, fall back to text. Text streaming is disabled in voice mode, so
     // nothing was sent before this.
     if (willReplyWithVoice && fullReply.trim().length > 0) {
-      const answer =
+      // A card is never spoken: say the summary the phantom wrote above it.
+      const answer = stripOpenUiCards(
         recoveryText ??
-        resolveSpokenReply(fullReply, streamedReply, toolBoundaries);
+        resolveSpokenReply(fullReply, streamedReply, toolBoundaries),
+      );
       const { spoken, handoff } =
         msg.groupId && !recoveryText
           ? splitSpokenHandoff(answer, voiceHandoffNames())
@@ -2492,6 +2520,16 @@ export async function runPhantomchatServer(
       // member list for this group (history included: it rebuilds the team
       // after a restart).
       await noteTeamRoster(msg).catch(() => {});
+      // The card gate reads each person's LATEST message (history included),
+      // ordered by the message's OWN instant — groupMembersAt in a group,
+      // sentAt in a DM — so a message delivered late cannot overrule a newer
+      // one. Arrival time is only the last resort for a message with neither.
+      cardCaps.record(
+        msg.conversationId,
+        msg.senderId,
+        msg.openuiCapable === true,
+        msg.groupMembersAt ?? msg.sentAt ?? Date.now(),
+      );
       // History is context only: filed in arrival order, before any live
       // message behind it, and kept away from the coalescer, media download
       // and the turn path entirely.

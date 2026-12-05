@@ -16,6 +16,7 @@
  * would risk a behaviour change in the offset-advance / long-poll logic.
  */
 
+import { stripOpenUiCards } from "../openui.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -1230,6 +1231,9 @@ async function processChatMessage(
     text: string,
     kind: "narration" | "final" | "error",
   ) => {
+    // No channel served here can draw an OpenUI card (PhantomChat has its own
+    // server), so a card the model wrote anyway goes out as its summary.
+    text = stripOpenUiCards(text);
     if (text.trim().length === 0) return;
     // A bubble with no letters or digits ("⚡", "👍") is a sign-off, not an
     // answer. It reaches here as the streamed leftover: the splitter cut the
@@ -1674,9 +1678,11 @@ async function processChatMessage(
   let sentAsVoice = false;
   try {
     if (willReplyWithVoice && !unrecoverable && fullReply.length > 0) {
-      const spokenReply =
+      // A card is never spoken (nor sent by the text fallback below).
+      const spokenReply = stripOpenUiCards(
         recoveryText ??
-        resolveSpokenReply(fullReply, streamedReply, toolBoundaries);
+        resolveSpokenReply(fullReply, streamedReply, toolBoundaries),
+      );
       for (const segment of voiceNoteSegments(spokenReply)) {
         const r = await synthesize(input.config, segment);
         if (r.ok) {

@@ -1,0 +1,62 @@
+# PhantomChat cards (OpenUI)
+
+A phantom can answer on PhantomChat with an interactive card (stats, tables, charts, buttons, forms) instead of plain text. Cards are written in [OpenUI Lang](https://github.com/thesysdev/openui) and drawn by the PhantomChat app. This page is the contract shared by phantombot, the PhantomChat app and PhantomOps. Change all of them together.
+
+## Wire format
+
+A card is an ordinary PhantomChat text message: a plain-text summary, then a fenced block.
+
+````
+Deploy status: develop is on 1.1.868, prod on 1.1.857.
+```openui
+root = Card("Deploys", [stats])
+stats = Stack([dev, prod], "row")
+dev = Stat("develop", "1.1.868", "+11", "good")
+prod = Stat("prod", "1.1.857")
+```
+````
+
+Encryption doesn't change. Notifications, chat previews, voice replies and older apps all use the summary.
+
+## The capability gate
+
+Old apps can't draw cards, so phantoms only send a card when the reader's app has said it can.
+
+- The PhantomChat app adds `["caps", "openui:1"]` to the **inner, encrypted** kind-14 rumor of every message it sends. It never goes on the outer kind-1059 event.
+- In a DM, phantombot reads the sender's latest message. In a group, it reads the latest message from **every** human member, and a member it hasn't heard from counts as unable to draw cards.
+- The cards prompt is added only when the gate passes, the turn is trusted and the reply is text. Voice replies never include it.
+- If the gate is closed, any card the phantom writes anyway is reduced to its summary before sending. Telegram and every other channel always strip cards.
+
+There is one remaining gap. A person might use a new desktop app and an old phone at the same time, and the phone can still receive a card. In that case the old app shows the summary followed by the source in a code block.
+
+## Components: phantom cards v1
+
+Only these components are rendered:
+
+```
+Card(title, children[], subtitle?)          Stack(children[], "column"|"row"?)
+Text(text, "default"|"muted"|"strong"?)     Stat(label, value, delta?, "good"|"bad"|"neutral"?)
+Badge(text, "good"|"warn"|"bad"|"info"|"neutral"?)
+Table(columns[], rows[][])                  Progress(label, 0-100)
+BarChart(labels[], values[], title?)        LineChart(labels[], values[], title?)
+PieChart(labels[], values[], title?)        Link(label, https-url)
+Button(label, action, "primary"|"secondary"|"danger"?)
+Form(id, fields[], submitLabel?)            Input(name, label, placeholder?)
+Select(name, label, options[])              Checkbox(name, label)
+DateInput(name, label)
+```
+
+Arguments are positional. The prompt text lives in `PHANTOMCHAT_CARDS_INSTRUCTION` (`src/channels/core/prompts.ts`).
+
+## Buttons and forms run on the phantom's side
+
+The browser never runs a tool. When someone presses a button or submits a form, the app sends a normal message from that person containing:
+
+- readable text for the bubble, for example `▸ Promote to prod`. In a group the app puts the phantom's name in front so the right phantom wakes up.
+- a final line `[openui-action:<base64>]`, where `<base64>` is standard base64 of `{"v":1,"kind":"button"|"form","action":"…","label":"…","card":"…","values":{…}}`. The action travels in the text because the text is the one thing every PhantomChat send path (relay, P2P and the offline queue) carries unchanged. Base64 stops the app's Markdown parser from altering the JSON, and the app hides the line in bubbles and previews.
+
+Phantombot adds the payload to the turn as the sender's own input. It has exactly the trust that person's typed message would have, and the phantom's normal confirm-before-acting rules still apply. Phantombot always removes the marker line. Payloads that are malformed, over 4 KB or of an unknown version are ignored, and the readable text still gets through.
+
+## Splitting
+
+A card is never split mid-fence. The reply splitter keeps an `openui` fence whole up to 16 000 characters. A larger card is force-split like any other fence, and the app then shows it as source.

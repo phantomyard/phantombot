@@ -10,9 +10,19 @@ export interface SegmentResult {
 
 const DEFAULT_HARD_MAX_CHARS = 3500;
 
+/**
+ * An OpenUI card fence (```openui) is one unit: a card cut in two renders as
+ * two broken halves, so it is held whole up to this much larger cap. Past it
+ * the card is force-split like any fence and the app shows source, never a
+ * half-drawn card. Kept well under a relay's event size limit.
+ */
+export const OPENUI_FENCE_MAX_CHARS = 16000;
+
 interface BlockState {
   inFence: boolean;
   fenceMarker: "```" | "~~~" | undefined;
+  /** The open fence is an OpenUI card (see OPENUI_FENCE_MAX_CHARS). */
+  fenceIsCard: boolean;
   inTable: boolean;
   inList: boolean;
 }
@@ -37,6 +47,7 @@ export class StreamSegmenter {
   private readonly state: BlockState = {
     inFence: false,
     fenceMarker: undefined,
+    fenceIsCard: false,
     inTable: false,
     inList: false,
   };
@@ -86,10 +97,12 @@ export class StreamSegmenter {
       if (this.state.inFence && this.state.fenceMarker === fence) {
         this.state.inFence = false;
         this.state.fenceMarker = undefined;
+        this.state.fenceIsCard = false;
         this.flushCurrent(segments);
       } else if (!this.state.inFence) {
         this.state.inFence = true;
         this.state.fenceMarker = fence;
+        this.state.fenceIsCard = /^\s*(```|~~~)\s*openui\s*$/.test(line);
       }
       this.enforceHardCap(segments);
       return;
@@ -181,7 +194,11 @@ export class StreamSegmenter {
   }
 
   private enforceHardCap(segments: string[]): void {
-    if (this.current.length < this.hardMaxChars) return;
+    const cap =
+      this.state.inFence && this.state.fenceIsCard
+        ? Math.max(this.hardMaxChars, OPENUI_FENCE_MAX_CHARS)
+        : this.hardMaxChars;
+    if (this.current.length < cap) return;
     if (this.state.inFence && this.state.fenceMarker) {
       const marker = this.state.fenceMarker;
       segments.push(`${this.current}\n${marker}\n`);

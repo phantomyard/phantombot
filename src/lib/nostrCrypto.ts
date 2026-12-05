@@ -135,9 +135,11 @@ export function wrapNip17Message(
   senderSk: Uint8Array,
   recipientPubHex: string,
   content: string,
+  /** Extra rumor tags (inside the encryption), e.g. the PWA's `caps`. */
+  extraTags: string[][] = [],
 ): { wraps: NTNostrEvent[]; rumorId: string } {
   const senderPubHex = getPublicKey(senderSk);
-  const tags: string[][] = [["p", recipientPubHex]];
+  const tags: string[][] = [["p", recipientPubHex], ...extraTags];
 
   // Rumor (kind 14, unsigned). createRumor populates `.id` via getEventHash so
   // the sender and receiver converge on the SAME id after unwrap.

@@ -6724,3 +6724,159 @@ describe("runPhantomchatServer hold relay (#768)", () => {
     expect(seen.filter((m) => m.text.startsWith("🔒"))).toEqual([{ text: groupHoldLine(2), group: groupId }]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// OpenUI cards (src/channels/openui.ts): the capability gate, stripping where a
+// card cannot be drawn, and card actions arriving as the sender's own message.
+// ---------------------------------------------------------------------------
+describe("phantomchat cards (OpenUI)", () => {
+  const CAP: string[][] = [["caps", "openui:1"]];
+  const CARD_REPLY =
+    "Deploys: develop 1.1.868, prod 1.1.857.\n\n```openui\nroot = Card(\"Deploys\", [s])\ns = Stat(\"develop\", \"1.1.868\")\n```";
+
+  function cardServer(opts: { botSk: Uint8Array; allowedHex: string[]; harness: Harness }) {
+    const botHex = getPublicKey(opts.botSk);
+    const pool = new FakePool();
+    const transport = new SimplePoolPhantomchatTransport(opts.botSk, ["wss://test.relay"], pool);
+    const channel = createPhantomchatChannel({ secretKey: opts.botSk, publicKeyHex: botHex, transport });
+    const ac = new AbortController();
+    const done = runPhantomchatServer({
+      config: baseConfig(),
+      memory,
+      harnesses: [opts.harness],
+      agentDir,
+      persona: "phantom",
+      channel,
+      secretKey: opts.botSk,
+      allowedHex: opts.allowedHex,
+      oneShot: false,
+      signal: ac.signal,
+    });
+    let n = 0;
+    const feed = (sk: Uint8Array, text: string, tags: string[][] = []) => {
+      const envelope = JSON.stringify({
+        id: `card-${++n}`, from: getPublicKey(sk), to: botHex, type: "text", content: text, timestamp: Date.now(),
+      });
+      pool.feed(wrapNip17Message(sk, botHex, envelope, tags).wraps[0] as NTNostrEvent);
+    };
+    const repliesTo = async (sk: Uint8Array): Promise<string[]> => {
+      const hex = getPublicKey(sk);
+      const out: string[] = [];
+      for (const e of pool.published) {
+        if (e.kind !== 1059 || !e.tags.some((tg) => tg[0] === "p" && tg[1] === hex)) continue;
+        if (!e.tags.some((tg) => tg[0] === "v" && tg[1] === "pc-v2")) continue;
+        try {
+          const rumor = await unwrapV2(e as NTNostrEvent, sk);
+          let text = rumor.content;
+          try {
+            const env = JSON.parse(rumor.content);
+            if (env?.type !== "text") continue;
+            text = env.content;
+          } catch { /* plain content */ }
+          out.push(text);
+        } catch { /* not ours */ }
+      }
+      return out;
+    };
+    const stop = async () => { ac.abort(); await done; };
+    return { feed, repliesTo, stop };
+  }
+
+  const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 2000) => {
+    const end = Date.now() + ms;
+    while (!(await cond()) && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+  };
+
+  test("an app that sent openui:1 gets the cards prompt, and the card ships intact", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: CARD_REPLY }]);
+    const srv = cardServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "deploy status?", CAP);
+    await waitFor(async () => (await srv.repliesTo(userSk)).length > 0);
+    await srv.stop();
+    expect(harness.lastRequest!.systemPrompt).toContain("# PhantomChat cards");
+    expect((await srv.repliesTo(userSk)).join("\n")).toContain("```openui\nroot = Card(");
+  });
+
+  test("an old app (no caps tag) gets no cards prompt, and a stray card is cut to its summary", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: CARD_REPLY }]);
+    const srv = cardServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "deploy status?");
+    await waitFor(async () => (await srv.repliesTo(userSk)).length > 0);
+    await srv.stop();
+    expect(harness.lastRequest!.systemPrompt).not.toContain("# PhantomChat cards");
+    const out = (await srv.repliesTo(userSk)).join("\n");
+    expect(out).toContain("Deploys: develop 1.1.868, prod 1.1.857.");
+    expect(out).not.toContain("openui");
+    expect(out).not.toContain("root = Card");
+  });
+
+  test("the gate follows the LATEST message: a newer message from an old app closes it", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = cardServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "from the new desktop", CAP);
+    await waitFor(() => harness.requests.length >= 1);
+    await waitFor(async () => (await srv.repliesTo(userSk)).length >= 1);
+    srv.feed(userSk, "from the old phone");
+    await waitFor(() => harness.requests.length >= 2);
+    await srv.stop();
+    expect(harness.requests[0]!.systemPrompt).toContain("# PhantomChat cards");
+    expect(harness.requests[1]!.systemPrompt).not.toContain("# PhantomChat cards");
+  });
+
+  test("a DM delivered LATE from a capable app cannot reopen the gate (ordered by the message's own time)", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = cardServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "from the old phone, just now");
+    await waitFor(() => harness.requests.length >= 1);
+    // Written 60s ago on the new desktop, delivered only now (relay lag).
+    const realNow = Date.now;
+    Date.now = () => realNow() - 60_000;
+    try {
+      srv.feed(userSk, "from the desktop, a minute ago", CAP);
+    } finally {
+      Date.now = realNow;
+    }
+    await waitFor(() => harness.requests.length >= 2);
+    await srv.stop();
+    expect(harness.requests.length).toBe(2);
+    for (const req of harness.requests) expect(req.systemPrompt).not.toContain("# PhantomChat cards");
+  });
+
+  test("an untrusted sender never gets the cards prompt, even with the tag", async () => {
+    const strangerSk = generateSecretKey();
+    const ownerSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "hi" }]);
+    const srv = cardServer({ botSk, allowedHex: [getPublicKey(ownerSk)], harness });
+    srv.feed(strangerSk, "hello", CAP);
+    await new Promise((r) => setTimeout(r, 300));
+    await srv.stop();
+    for (const req of harness.requests) expect(req.systemPrompt).not.toContain("# PhantomChat cards");
+  });
+
+  test("a card action reaches the model as the sender's input with its payload", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = cardServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    const action = JSON.stringify({ v: 1, kind: "form", action: "deploy", label: "Deploy", card: "Release", values: { env: "dev", force: false } });
+    srv.feed(userSk, `▸ Deploy: env dev\n[openui-action:${Buffer.from(action).toString("base64")}]`, CAP);
+    await waitFor(() => harness.requests.length >= 1);
+    await srv.stop();
+    const um = harness.lastRequest!.userMessage;
+    expect(um).toContain("▸ Deploy: env dev");
+    expect(um).toContain('[Card action: the sender submitted the form "deploy" on your card "Release"');
+    expect(um).toContain('"values":{"env":"dev","force":false}');
+    expect(um).not.toContain("[openui-action:");
+    // Trusted exactly as the sender: the turn is the principal's.
+    expect(harness.lastRequest!.systemPrompt).toContain("TRUSTED turn");
+  });
+});
