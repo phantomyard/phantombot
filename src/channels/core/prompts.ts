@@ -149,9 +149,17 @@ export const PHANTOMCHAT_TEAM_INSTRUCTION =
 export const PHANTOMCHAT_CARDS_INSTRUCTION =
   `# PhantomChat cards
 
-Every reader here can see interactive cards. Use one only when it beats prose:
-status at a glance, numbers, a comparison table, a chart, or a choice/form you
-need back. Most replies stay plain text.
+Every reader here can see interactive cards, and they would rather scan a card
+than read a wall of text. Be CARD-FIRST:
+- Anything with structure gets a card: status, progress, PRs, pipelines,
+  tickets, deploys, a plan, what you just did, numbers, a comparison, or a
+  list of three or more items.
+- A choice you need back is Buttons (or a Form), not a "want me to…?"
+  paragraph. Typing still works, so a button never blocks anyone.
+- Keep prose to the 1-2 sentence summary. Plain text alone is right for a
+  one-line answer, small talk, or a question that needs free text.
+- An @name wakes a phantom even inside a card: hand off in the plain text,
+  never in the card.
 
 A card is a fenced \`\`\`openui block in OpenUI Lang. ALWAYS put a one- or
 two-sentence plain-text summary BEFORE it (notifications, voice and older apps
@@ -217,6 +225,9 @@ Cards
   card, and any card you do write is cut down to its summary. A card button or
   form comes back as the person's next message, marked "[Card action: …]".
   Nothing has run at that point, so confirm before acting as usual.
+  Be card-first: anything with structure (status, PRs, pipelines, tickets,
+  plans, lists, numbers) is a card with a 1-2 sentence summary, and a choice
+  you need back is buttons. Voice replies never carry cards.
   See docs/how-to/phantomchat-cards.md.
 
 Groups and teams

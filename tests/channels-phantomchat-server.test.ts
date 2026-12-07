@@ -6734,14 +6734,14 @@ describe("phantomchat cards (OpenUI)", () => {
   const CARD_REPLY =
     "Deploys: develop 1.1.868, prod 1.1.857.\n\n```openui\nroot = Card(\"Deploys\", [s])\ns = Stat(\"develop\", \"1.1.868\")\n```";
 
-  function cardServer(opts: { botSk: Uint8Array; allowedHex: string[]; harness: Harness }) {
+  function cardServer(opts: { botSk: Uint8Array; allowedHex: string[]; harness: Harness; config?: ReturnType<typeof baseConfig> }) {
     const botHex = getPublicKey(opts.botSk);
     const pool = new FakePool();
     const transport = new SimplePoolPhantomchatTransport(opts.botSk, ["wss://test.relay"], pool);
     const channel = createPhantomchatChannel({ secretKey: opts.botSk, publicKeyHex: botHex, transport });
     const ac = new AbortController();
     const done = runPhantomchatServer({
-      config: baseConfig(),
+      config: opts.config ?? baseConfig(),
       memory,
       harnesses: [opts.harness],
       agentDir,
@@ -6848,6 +6848,37 @@ describe("phantomchat cards (OpenUI)", () => {
     await srv.stop();
     expect(harness.requests.length).toBe(2);
     for (const req of harness.requests) expect(req.systemPrompt).not.toContain("# PhantomChat cards");
+  });
+
+  test("a voice reply never gets the cards prompt, even from a card-capable app (card-first must not reach voice)", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const userHex = getPublicKey(userSk);
+    const savedKey = process.env.CARDS_TEST_TTS_KEY;
+    const originalFetch = globalThis.fetch;
+    process.env.CARDS_TEST_TTS_KEY = "test-only-key";
+    globalThis.fetch = (async () => { throw new Error("no TTS in tests"); }) as unknown as typeof fetch;
+    await setReplyModeOverride({ persona: "phantom", conversation: `phantomchat:${userHex}`, mode: "voice" });
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: CARD_REPLY }]);
+    const srv = cardServer({ botSk, allowedHex: [userHex], harness, config: { ...baseConfig(), voice: { provider: "openai-compatible", openaiCompatible: {
+      baseUrl: "https://tts.test/v1", keyEnv: "CARDS_TEST_TTS_KEY", ttsModel: "tts-1", sttModel: "whisper-1", voice: "nova", speed: 1,
+    } } } });
+    try {
+      srv.feed(userSk, "deploy status?", CAP);
+      await waitFor(() => harness.requests.length >= 1);
+      await new Promise((r) => setTimeout(r, 150));
+    } finally {
+      await srv.stop();
+      globalThis.fetch = originalFetch;
+      await clearReplyModeOverride({ persona: "phantom", conversation: `phantomchat:${userHex}` });
+      if (savedKey === undefined) delete process.env.CARDS_TEST_TTS_KEY;
+      else process.env.CARDS_TEST_TTS_KEY = savedKey;
+    }
+    expect(harness.lastRequest!.systemPrompt).toContain("your reply will be spoken");
+    expect(harness.lastRequest!.systemPrompt).not.toContain("# PhantomChat cards");
+    expect(harness.lastRequest!.systemPrompt).not.toContain("CARD-FIRST");
+    // Whatever falls back to text is stripped to its summary: no card source leaks.
+    for (const r of await srv.repliesTo(userSk)) expect(r).not.toContain("root = Card");
   });
 
   test("an untrusted sender never gets the cards prompt, even with the tag", async () => {

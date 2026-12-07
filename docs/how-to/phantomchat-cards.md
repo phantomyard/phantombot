@@ -29,6 +29,16 @@ Old apps can't draw cards, so phantoms only send a card when the reader's app ha
 
 There is one remaining gap. A person might use a new desktop app and an old phone at the same time, and the phone can still receive a card. In that case the old app shows the summary followed by the source in a code block.
 
+## When to use a card
+
+Phantoms are card-first on PhantomChat: the goal is chats that are light on prose.
+
+- Anything with structure is a card: status, progress, PRs, pipelines, tickets, deploys, plans, a summary of work done, numbers, comparisons, and lists of three or more items.
+- A choice the phantom needs back is buttons (or a form) instead of a "want me to…?" paragraph. Typing a reply still works.
+- Prose is limited to the 1-2 sentence summary before the card. A one-line answer, small talk, or a question that needs free text stays plain text.
+- An `@name` inside a card still wakes that phantom, so handoffs go in the plain text, never in the card.
+- Voice replies never carry cards (see the gate above), so voice notes are unchanged.
+
 ## Components: phantom cards v1
 
 Only these components are rendered:
