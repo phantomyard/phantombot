@@ -142,4 +142,12 @@ describe("cards prompt", () => {
     expect(PHANTOMCHAT_CARDS_INSTRUCTION).toMatch(/summary BEFORE it/);
     expect(PHANTOMCHAT_CARDS_INSTRUCTION.length).toBeLessThan(3000);
   });
+  test("is card-first: structure gets a card, choices get buttons, prose is the summary", () => {
+    expect(PHANTOMCHAT_CARDS_INSTRUCTION).toContain("CARD-FIRST");
+    expect(PHANTOMCHAT_CARDS_INSTRUCTION).not.toContain("Most replies stay plain text");
+    expect(PHANTOMCHAT_CARDS_INSTRUCTION).toMatch(/choice you need back is Buttons/);
+    expect(PHANTOMCHAT_CARDS_INSTRUCTION).toMatch(/1-2 sentence summary/);
+    // Handoffs: an @name inside a card still wakes the phantom.
+    expect(PHANTOMCHAT_CARDS_INSTRUCTION).toMatch(/hand off in the plain text,\s+never in the card/);
+  });
 });

@@ -217,6 +217,8 @@ The latest message is decided by the message's own instant (`groupMembersAt` in 
 
 An `[openui-action:<base64 json>]` last line is always removed from the text (`extractCardAction`, `channel.ts` step 7b). A valid one becomes a `[Card action: …]` payload on the turn. It has exactly the sender's tier and never widens it: an untrusted sender's action is still untrusted and still screened. Payloads that are malformed, over 4 KB or of an unknown version are dropped while the readable text is kept.
 
+What the instruction asks for is **card-first** (#834): structured content (status, PR/pipeline/deploy stacks, comparisons, numbers) goes in one card, a choice the phantom needs back is offered as buttons, and the prose is a one- or two-line summary placed before the card. Small talk and one-line answers stay plain text, typing a reply always works in place of a button, and an @mention handoff stays outside the card. Card-first only changes the wording of `PHANTOMCHAT_CARDS_INSTRUCTION`; it never opens the gate above. A voice turn still gets no cards instruction at all (`!willReplyWithVoice` in `cardsAllowed`), pinned by the voice-override case in `tests/channels-phantomchat-server.test.ts`, which fails if that guard is removed.
+
 The splitter (`streamSegmenter.ts`) holds an `openui` fence whole up to `OPENUI_FENCE_MAX_CHARS`.
 
 The component set ("phantom cards v1") is shared with the PhantomChat renderer and PhantomOps' gateway, so change all three together (`docs/how-to/phantomchat-cards.md`).
