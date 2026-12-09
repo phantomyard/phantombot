@@ -11,16 +11,17 @@
  *
  * Detection only: nothing is stored. Persist the choice with
  * `persona.configure({ brain: { chain: ["claude"] } })`. Signing in belongs to
- * the harness's own CLI (`claude login`, `codex login`, `pi`); this does not
+ * the harness's own CLI (`claude auth login`, `codex login`, `pi`); this does not
  * report sign-in state.
  */
 
 import { execFile } from "node:child_process";
 import { EMBEDDED_PI_VERSION } from "../lib/embeddedPi.ts";
+import { harnessChildEnv } from "../lib/processGroup.ts";
 import type { HarnessInfo } from "./types.ts";
 
 const HOST_HARNESSES = [
-  { id: "claude", label: "Claude Code", loginHint: "claude login" },
+  { id: "claude", label: "Claude Code", loginHint: "claude auth login" },
   { id: "codex", label: "Codex", loginHint: "codex login" },
   { id: "pi-host", label: "Pi", loginHint: "pi" },
 ] as const;
@@ -43,6 +44,10 @@ export function _setHarnessVersionProbeForTesting(p: VersionProbe | undefined): 
  * `--version` exits in milliseconds and costs nothing. Windows `.cmd`/`.bat`
  * shims cannot be execFile'd without a shell, so they report no version
  * rather than going through one.
+ *
+ * The probe gets the SAME child PATH a harness launch gets (`harnessChildEnv`):
+ * a Dock/launchd PATH lacks the binary's own dir, so an npm/Homebrew CLI with
+ * `#!/usr/bin/env node` would be found but could not answer `--version`.
  */
 const realVersionProbe: VersionProbe = (path) =>
   new Promise((resolve) => {
@@ -50,7 +55,11 @@ const realVersionProbe: VersionProbe = (path) =>
     execFile(
       path,
       ["--version"],
-      { timeout: VERSION_TIMEOUT_MS, windowsHide: true },
+      {
+        timeout: VERSION_TIMEOUT_MS,
+        windowsHide: true,
+        env: harnessChildEnv(path, process.env) as NodeJS.ProcessEnv,
+      },
       (error, stdout) => {
         if (error) return resolve(undefined);
         const line = stdout

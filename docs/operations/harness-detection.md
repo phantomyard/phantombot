@@ -77,14 +77,17 @@ tries, in order:
 2. **`PATH` lookup** for a bare name.
 3. **Search-path sweep** (`harnessSearchPath()`) over the places harness CLIs
    actually install but which are often absent from a service `PATH`:
-   `%APPDATA%\npm`, `~/.bun/bin`, `~/.local/bin`, and nvm/fnm node version
-   directories.
+   `%APPDATA%\npm`, `~/.bun/bin`, `~/.local/bin`, nvm/fnm node version
+   directories, and on macOS `/opt/homebrew/bin` and `/usr/local/bin` (a
+   Finder/Dock-launched app inherits launchd's `/usr/bin:/bin:/usr/sbin:/sbin`,
+   which misses Homebrew).
 4. **Absolute → bare-name retry** — if a configured *absolute* path misses, the
    bare default (`claude`) is tried through steps 2–3. This is what rescues a
    stale absolute path without the operator having to find it first.
 
 Every caller goes through this: `doctor`, `run`, the `phantombot harness`
-wizard, and `init`. That is the point — the wizard must never be a weaker
+wizard, `init`, and the embeddable engine's `engine.harnesses.detect()` (the
+list a desktop app's provider screen shows). That is the point — the wizard must never be a weaker
 detector than the daemon it is configuring. Previously the wizard called a bare
 `whichBinary()` on the configured bin, skipping steps 3 and 4, so `doctor` could
 resolve claude while `harness` reported NOT FOUND on the same box.

@@ -193,6 +193,17 @@ export async function harnessSearchPath(
   return [...dirs];
 }
 
+/** @internal Tests only: replaces the home/Homebrew/nvm sweep, so a CLI
+ * installed on the test box cannot decide a detection test. Bun caches
+ * `os.homedir()` at startup, so reassigning `HOME` mid-test does not isolate
+ * the sweep. Pass undefined to restore. */
+let searchPathForTesting: (() => Promise<string[]>) | undefined;
+export function _setHarnessSearchPathForTesting(
+  fn: (() => Promise<string[]>) | undefined,
+): void {
+  searchPathForTesting = fn;
+}
+
 export async function resolveHarnessBinary(
   bin: string,
   pathEnv = process.env.PATH ?? "",
@@ -205,7 +216,7 @@ export async function resolveHarnessBinary(
   const fromPath = await whichBinary(bin, pathEnv);
   if (fromPath) return { path: fromPath, source: "path" };
 
-  for (const dir of await harnessSearchPath()) {
+  for (const dir of await (searchPathForTesting ?? harnessSearchPath)()) {
     const candidate = await resolveExecutable(join(dir, bin));
     if (candidate) {
       return { path: candidate, source: "search" };

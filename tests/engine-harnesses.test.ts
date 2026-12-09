@@ -1,8 +1,11 @@
 /**
  * engine.harnesses.detect: the built-in native brain plus each host harness
- * CLI, found through the same detector the wizard and daemon use. The
- * `--version` spawn is replaced through the test seam; binaries are fake
- * executables in a temp dir put on PATH.
+ * CLI, found through the same detector the wizard and daemon use. Binaries
+ * are fake executables in a temp dir put on PATH. The home/Homebrew sweep is
+ * replaced through `_setHarnessSearchPathForTesting`: Bun caches
+ * `os.homedir()` at startup, so reassigning HOME would NOT stop a CLI
+ * installed on the test box from deciding the result. The `--version` spawn
+ * is replaced too, except in the narrow-PATH test, which runs it for real.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -11,13 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEngine, type Engine } from "../src/engine/index.ts";
 import { _setHarnessVersionProbeForTesting } from "../src/engine/harnesses.ts";
+import { _setHarnessSearchPathForTesting } from "../src/lib/harnessAvailability.ts";
 
 const posix = process.platform !== "win32";
 let root: string;
 let bin: string;
 let engine: Engine;
 let savedPath: string | undefined;
-let savedHome: string | undefined;
 const probed: string[] = [];
 
 function fakeCli(name: string): string {
@@ -32,12 +35,9 @@ beforeEach(async () => {
   bin = join(root, "bin");
   mkdirSync(bin);
   savedPath = process.env.PATH;
-  savedHome = process.env.HOME;
-  // Only the fake bin dir: the search-path sweep also looks under HOME, so
-  // point HOME at an empty dir so a real install on the test box can't leak in.
+  // Only the fake bin dir, on PATH and as the whole sweep.
   process.env.PATH = bin;
-  process.env.HOME = join(root, "home");
-  mkdirSync(process.env.HOME);
+  _setHarnessSearchPathForTesting(async () => [bin]);
   probed.length = 0;
   _setHarnessVersionProbeForTesting(async (p) => {
     probed.push(p);
@@ -49,8 +49,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await engine.close();
   _setHarnessVersionProbeForTesting(undefined);
+  _setHarnessSearchPathForTesting(undefined);
   process.env.PATH = savedPath;
-  process.env.HOME = savedHome;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -73,7 +73,7 @@ describe.if(posix)("engine.harnesses.detect", () => {
       found: true,
       path: claude,
       version: "2.1.0 (Claude Code)",
-      loginHint: "claude login",
+      loginHint: "claude auth login",
     });
     expect(probed).toEqual([claude]);
   });
@@ -82,7 +82,7 @@ describe.if(posix)("engine.harnesses.detect", () => {
     fakeCli("pi");
     const list = await engine.harnesses.detect();
     const byId = Object.fromEntries(list.map((h) => [h.id, h]));
-    expect(byId.claude).toMatchObject({ found: false, loginHint: "claude login" });
+    expect(byId.claude).toMatchObject({ found: false, loginHint: "claude auth login" });
     expect(byId.claude!.path).toBeUndefined();
     expect(byId.codex).toMatchObject({ found: false });
     expect(byId["pi-host"]).toMatchObject({ found: true, path: join(bin, "pi") });
@@ -96,6 +96,25 @@ describe.if(posix)("engine.harnesses.detect", () => {
     const codex = (await engine.harnesses.detect()).find((h) => h.id === "codex")!;
     expect(codex.found).toBe(true);
     await p.configure({ brain: { chain: [codex.id] } });
+  });
+
+  test("the real version probe finds an `env node` CLI's adjacent node on a narrow PATH", async () => {
+    // A Dock/launchd PATH has no node. An npm/Homebrew install puts `node`
+    // beside the CLI, which launches via `#!/usr/bin/env node`; the probe must
+    // get the launch PATH (the binary's own dir) or the version is lost.
+    _setHarnessVersionProbeForTesting(undefined);
+    const tools = join(root, "tools");
+    mkdirSync(tools);
+    const node = join(tools, "node");
+    writeFileSync(node, '#!/bin/sh\necho "pi 1.8.0"\n');
+    chmodSync(node, 0o755);
+    const pi = join(tools, "pi");
+    writeFileSync(pi, '#!/usr/bin/env node\nconsole.log("pi 1.8.0");\n');
+    chmodSync(pi, 0o755);
+    process.env.PATH = bin; // no node anywhere on it
+    _setHarnessSearchPathForTesting(async () => [tools]);
+    const p = (await engine.harnesses.detect()).find((h) => h.id === "pi-host")!;
+    expect(p).toMatchObject({ found: true, path: pi, version: "pi 1.8.0" });
   });
 });
 

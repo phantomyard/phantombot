@@ -13,7 +13,7 @@
  *
  * Detection only: nothing is stored. Persist the choice with
  * `persona.configure({ brain: { chain: ["claude"] } })`. Signing in belongs to
- * the harness's own CLI (`claude login`, `codex login`, `pi`); this does not
+ * the harness's own CLI (`claude auth login`, `codex login`, `pi`); this does not
  * report sign-in state.
  */
 import type { HarnessInfo } from "./types.ts";

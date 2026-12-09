@@ -263,7 +263,7 @@ For an app's own brain picker: which harnesses this machine can run.
 const harnesses = await engine.harnesses.detect();
 // [{ id: "native", label: "Built-in (native)", builtIn: true, found: true, version: "pi 1.8.0" },
 //  { id: "claude", label: "Claude Code", builtIn: false, found: true,
-//    path: "/home/me/.local/bin/claude", version: "2.1.0 (Claude Code)", loginHint: "claude login" },
+//    path: "/home/me/.local/bin/claude", version: "2.1.0 (Claude Code)", loginHint: "claude auth login" },
 //  { id: "codex", label: "Codex", builtIn: false, found: false, loginHint: "codex login" },
 //  { id: "pi-host", label: "Pi", builtIn: false, found: false, loginHint: "pi" }]
 await persona.configure({ brain: { chain: ["claude", "native"] } });
