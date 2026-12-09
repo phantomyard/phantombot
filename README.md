@@ -38,9 +38,7 @@ Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
 - **Memory that compounds** — journals, decisions, lessons, commitments, and a
   knowledge base, searchable locally.
 - **Bring your own brain** — native harness or Pi, Claude Code, and Codex, with
-  fallback; or any OpenAI-compatible endpoint. Apps embedding the engine can
-  list what a machine can run with
-  [`engine.harnesses.detect()`](docs/reference/engine.md).
+  fallback; or any OpenAI-compatible endpoint.
 - **Safe by origin** — owners act directly; email, webhooks, and scheduled
   wakes are screened by a threat judge, then run sandboxed.
 - **Real background work** — scheduled tasks, health checks, and notifications
