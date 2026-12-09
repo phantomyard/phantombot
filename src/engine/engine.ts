@@ -57,7 +57,10 @@ import {
   type EngineScope,
   runInEngineScope,
 } from "../lib/engineScope.ts";
-import { resolveHarnessBinsForConfig } from "../lib/harnessAvailability.ts";
+import {
+  resolveHarnessAvailability,
+  resolveHarnessBinsForConfig,
+} from "../lib/harnessAvailability.ts";
 import { writeFileAtomic, type WriteSink } from "../lib/io.ts";
 import { log } from "../lib/logger.ts";
 import { personaConfigPath } from "../lib/personaConfig.ts";
@@ -97,6 +100,7 @@ import { checkDecisionModel, decisionModelProviders } from "./decisionModels.ts"
 import { checkEmbeddings, embeddingsProviders, resolveEmbeddingsProvider } from "./embeddings.ts";
 import { refreshPersonaIndex } from "../lib/indexRefresh.ts";
 import { checkProvider, listProviders } from "./providers.ts";
+import { detectHarnesses } from "./harnesses.ts";
 import { customProviderSpec } from "../lib/piCustomProvider.ts";
 import {
   fetchPlatformModels,
@@ -141,6 +145,7 @@ import type {
   PlatformModels,
   ProviderCheck,
   ProviderCheckOptions,
+  HarnessInfo,
   ProviderInfo,
   StructuredTurnOptions,
   TurnOptions,
@@ -272,6 +277,15 @@ export class Engine {
     check(provider: string, apiKey: string, options?: ProviderCheckOptions): Promise<ProviderCheck>;
   };
   /**
+   * Brains this machine can run, for an app's own setup UI: the built-in
+   * native engine plus each host harness CLI (Claude Code, Codex, Pi) and
+   * whether it was found. Same detector as the CLI wizard and the daemon.
+   * Stores nothing; persist with `persona.configure({ brain: { chain } })`.
+   */
+  readonly harnesses: {
+    detect(): Promise<HarnessInfo[]>;
+  };
+  /**
    * The decision model's setup building block: check a key for a built-in
    * transport and list its decision models. Stores nothing; persist with
    * `persona.configure({ decisionModel: { provider, model, apiKey } })`.
@@ -339,6 +353,15 @@ export class Engine {
       list: () => this.run(async () => listProviders()),
       check: (provider, apiKey, options) =>
         this.run(() => checkProvider(provider, apiKey, options ?? {})),
+    };
+    this.harnesses = {
+      detect: () =>
+        this.run(async () => {
+          const config = await loadConfig();
+          return detectHarnesses(
+            async (id) => (await resolveHarnessAvailability(config, id))?.resolved,
+          );
+        }),
     };
     this.voiceModels = {
       providers: () => this.run(async () => voiceProviders()),

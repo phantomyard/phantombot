@@ -138,7 +138,10 @@ async function existingChildDirs(parent: string): Promise<string[]> {
   }
 }
 
-export async function harnessSearchPath(home = homedir()): Promise<string[]> {
+export async function harnessSearchPath(
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
   const dirs = new Set<string>();
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     if (dir) dirs.add(dir);
@@ -155,6 +158,15 @@ export async function harnessSearchPath(home = homedir()): Promise<string[]> {
     join(home, ".local", "share", "pi-node", "current", "bin"),
   ];
   for (const dir of staticDirs) dirs.add(dir);
+
+  if (platform === "darwin") {
+    // A macOS app launched from Finder/Dock inherits launchd's PATH
+    // (/usr/bin:/bin:/usr/sbin:/sbin), which misses Homebrew — where
+    // `brew install`/npm-under-brew put claude, codex and pi. An embedding
+    // desktop app (PhantomChat) would otherwise report them "not found".
+    dirs.add("/opt/homebrew/bin");
+    dirs.add("/usr/local/bin");
+  }
 
   if (isWindows) {
     // Windows global-install locations the POSIX home subdirs don't cover:
@@ -181,6 +193,17 @@ export async function harnessSearchPath(home = homedir()): Promise<string[]> {
   return [...dirs];
 }
 
+/** @internal Tests only: replaces the home/Homebrew/nvm sweep, so a CLI
+ * installed on the test box cannot decide a detection test. Bun caches
+ * `os.homedir()` at startup, so reassigning `HOME` mid-test does not isolate
+ * the sweep. Pass undefined to restore. */
+let searchPathForTesting: (() => Promise<string[]>) | undefined;
+export function _setHarnessSearchPathForTesting(
+  fn: (() => Promise<string[]>) | undefined,
+): void {
+  searchPathForTesting = fn;
+}
+
 export async function resolveHarnessBinary(
   bin: string,
   pathEnv = process.env.PATH ?? "",
@@ -193,7 +216,7 @@ export async function resolveHarnessBinary(
   const fromPath = await whichBinary(bin, pathEnv);
   if (fromPath) return { path: fromPath, source: "path" };
 
-  for (const dir of await harnessSearchPath()) {
+  for (const dir of await (searchPathForTesting ?? harnessSearchPath)()) {
     const candidate = await resolveExecutable(join(dir, bin));
     if (candidate) {
       return { path: candidate, source: "search" };
