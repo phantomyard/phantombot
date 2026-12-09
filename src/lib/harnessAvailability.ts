@@ -138,7 +138,10 @@ async function existingChildDirs(parent: string): Promise<string[]> {
   }
 }
 
-export async function harnessSearchPath(home = homedir()): Promise<string[]> {
+export async function harnessSearchPath(
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
   const dirs = new Set<string>();
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     if (dir) dirs.add(dir);
@@ -155,6 +158,15 @@ export async function harnessSearchPath(home = homedir()): Promise<string[]> {
     join(home, ".local", "share", "pi-node", "current", "bin"),
   ];
   for (const dir of staticDirs) dirs.add(dir);
+
+  if (platform === "darwin") {
+    // A macOS app launched from Finder/Dock inherits launchd's PATH
+    // (/usr/bin:/bin:/usr/sbin:/sbin), which misses Homebrew — where
+    // `brew install`/npm-under-brew put claude, codex and pi. An embedding
+    // desktop app (PhantomChat) would otherwise report them "not found".
+    dirs.add("/opt/homebrew/bin");
+    dirs.add("/usr/local/bin");
+  }
 
   if (isWindows) {
     // Windows global-install locations the POSIX home subdirs don't cover:

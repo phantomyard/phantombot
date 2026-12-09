@@ -2,7 +2,7 @@
 // Regenerate with `bun run build:engine-types` and commit the result.
 import type { SecurityPolicy } from "./securityTypes.ts";
 import { voiceProviders, type VoiceCheck, type VoiceCheckInput } from "./voice.ts";
-import type { CreatePersonaOptions, DecideOptions, DecisionModelCheck, DecisionModelProviderInfo, EmbeddingsCheck, EmbeddingsCheckInput, EmbeddingsProviderInfo, NativeBrainInfo, MemoryRefreshResult, DecisionResult, EngineOptions, MemoryHit, MemorySearchOptions, PersonaConfig, PhantomchatAllowResult, PhantomchatDisallowResult, PhantomchatInfo, PhantomchatStartOptions, PhantomchatStatus, StructuredResult, PlatformModels, ProviderCheck, ProviderCheckOptions, ProviderInfo, StructuredTurnOptions, TurnOptions, TurnResult, TurnStream } from "./types.ts";
+import type { CreatePersonaOptions, DecideOptions, DecisionModelCheck, DecisionModelProviderInfo, EmbeddingsCheck, EmbeddingsCheckInput, EmbeddingsProviderInfo, NativeBrainInfo, MemoryRefreshResult, DecisionResult, EngineOptions, MemoryHit, MemorySearchOptions, PersonaConfig, PhantomchatAllowResult, PhantomchatDisallowResult, PhantomchatInfo, PhantomchatStartOptions, PhantomchatStatus, StructuredResult, PlatformModels, ProviderCheck, ProviderCheckOptions, HarnessInfo, ProviderInfo, StructuredTurnOptions, TurnOptions, TurnResult, TurnStream } from "./types.ts";
 /**
  * Open an engine on `options.root`. Rejects with `invalid_root` or
  * `root_locked`. Always `close()` it (or use `await using`).
@@ -31,6 +31,15 @@ export declare class Engine {
     readonly providers: {
         list(): Promise<ProviderInfo[]>;
         check(provider: string, apiKey: string, options?: ProviderCheckOptions): Promise<ProviderCheck>;
+    };
+    /**
+     * Brains this machine can run, for an app's own setup UI: the built-in
+     * native engine plus each host harness CLI (Claude Code, Codex, Pi) and
+     * whether it was found. Same detector as the CLI wizard and the daemon.
+     * Stores nothing; persist with `persona.configure({ brain: { chain } })`.
+     */
+    readonly harnesses: {
+        detect(): Promise<HarnessInfo[]>;
     };
     /**
      * The decision model's setup building block: check a key for a built-in

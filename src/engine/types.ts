@@ -303,6 +303,32 @@ export interface PhantomchatStatus {
   error?: string;
 }
 
+// ─── harnesses ─────────────────────────────────────────────────────────────
+
+/**
+ * One brain the engine can run (`engine.harnesses.detect()`). Persist a choice
+ * with `persona.configure({ brain: { chain: [id] } })`.
+ */
+export interface HarnessInfo {
+  /** Chain id: "native", "claude", "codex" or "pi-host". */
+  id: "native" | "claude" | "codex" | "pi-host";
+  /** Display name, e.g. "Claude Code". */
+  label: string;
+  /** The pi engine inside phantombot: always present, needs a provider key. */
+  builtIn: boolean;
+  /** The harness's CLI was found on this machine (always true for native). */
+  found: boolean;
+  /** Resolved executable, when found (host harnesses only). */
+  path?: string;
+  /** First line of `<cli> --version`, when it answered. */
+  version?: string;
+  /**
+   * The command the user runs to sign the CLI in (host harnesses only).
+   * Sign-in is the CLI's own; detection does not check it.
+   */
+  loginHint?: string;
+}
+
 // ─── providers ─────────────────────────────────────────────────────────────
 
 /** One provider the native engine can run (`engine.providers.list()`). */

@@ -255,6 +255,37 @@ if (check.status !== "invalid") {
   you do not trust.
 - `detail` never contains the key.
 
+### Harnesses: `engine.harnesses`
+
+For an app's own brain picker: which harnesses this machine can run.
+
+```ts
+const harnesses = await engine.harnesses.detect();
+// [{ id: "native", label: "Built-in (native)", builtIn: true, found: true, version: "pi 1.8.0" },
+//  { id: "claude", label: "Claude Code", builtIn: false, found: true,
+//    path: "/home/me/.local/bin/claude", version: "2.1.0 (Claude Code)", loginHint: "claude login" },
+//  { id: "codex", label: "Codex", builtIn: false, found: false, loginHint: "codex login" },
+//  { id: "pi-host", label: "Pi", builtIn: false, found: false, loginHint: "pi" }]
+await persona.configure({ brain: { chain: ["claude", "native"] } });
+```
+
+- It uses the same detector as `phantombot harness`, `doctor` and the
+  daemon: `PATH`, then the install locations `PATH` often misses
+  (`~/.local/bin`, `~/.bun/bin`, nvm/fnm, `%APPDATA%\npm`, and on macOS
+  `/opt/homebrew/bin` and `/usr/local/bin`, because an app started from the
+  Dock does not get the shell's `PATH`). A harness it reports as found is one
+  a turn will find.
+- `version` is the first line of `<cli> --version`. That runs no inference.
+  It is absent when the CLI did not answer, or for a Windows `.cmd` shim.
+- It does not check sign-in. A host harness uses its own CLI's login (see
+  `loginHint`). An app should say "signed in through the CLI" rather than
+  ask for a key.
+- A host harness picks its own model, so there is no model list.
+- Keep `native` (or `pi-host`/`claude`) in a codex chain. Codex cannot run
+  tool-less (see "Tools" above), so on its own it cannot screen untrusted
+  input.
+- It stores nothing.
+
 ### Decision models: `engine.decisionModels`
 
 For an app's own decision-model setup screen: check a key for a built-in
