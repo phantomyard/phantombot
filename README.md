@@ -123,7 +123,7 @@ phantombot acp install vscode    # also: zed, jetbrains, opencode
 | `phantombot update` | Install a verified release. |
 
 Run `phantombot --help` or `phantombot <command> --help` for the current
-flags — it is always fresher than copied docs.
+flags — fresher than copied docs.
 
 Inside a turn, every harness reaches these as typed `pbot_*` tools — see
 [Connect MCP integrations](docs/how-to/mcp.md).
@@ -137,7 +137,8 @@ Inside a turn, every harness reaches these as typed `pbot_*` tools — see
   [Scheduled tasks](docs/how-to/scheduled-tasks.md) ·
   [Harnesses and models](docs/how-to/harnesses-and-models.md) ·
   [Editors](docs/how-to/editors.md) ·
-  [Embedding the engine](docs/reference/engine.md)
+  [Embedding the engine](docs/reference/engine.md) (harness
+  [`detect()`](docs/reference/engine.md#harnesses-engineharnesses))
 
 ## Contributing
 
