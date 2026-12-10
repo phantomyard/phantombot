@@ -23,6 +23,7 @@ import { openMemoryStore, type MemoryStore } from "../src/memory/store.ts";
 import { createPhantomchatChannel } from "../src/channels/phantomchat/channel.ts";
 import { encryptFileBytes } from "../src/channels/phantomchat/fileEncrypt.ts";
 import { runPhantomchatServer } from "../src/channels/phantomchat/server.ts";
+import { NOSTR_KIND_ACTIVITY, type ActivityPayload } from "../src/channels/phantomchat/activity.ts";
 import {
   SimplePoolPhantomchatTransport,
   type NostrFilter,
@@ -32,7 +33,9 @@ import {
   createGiftWrap,
   createRumor,
   createSeal,
+  getConversationKey,
   isV2Event,
+  nip44Decrypt,
   unwrapNip17Message,
   unwrapV2,
   wrapGroupMessage,
@@ -6909,5 +6912,135 @@ describe("phantomchat cards (OpenUI)", () => {
     expect(um).not.toContain("[openui-action:");
     // Trusted exactly as the sender: the turn is the principal's.
     expect(harness.lastRequest!.systemPrompt).toContain("TRUSTED turn");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Activity bubble (src/channels/phantomchat/activity.ts): an app that sent
+// `activity:1` gets tool steps as encrypted ephemeral kind-20002 updates, and
+// no narration — neither in the prompt nor as chat bubbles. Anyone else keeps
+// narration exactly as before.
+// ---------------------------------------------------------------------------
+describe("phantomchat activity bubble", () => {
+  const BOTH: string[][] = [["caps", "openui:1", "activity:1"]];
+  const CARDS_ONLY: string[][] = [["caps", "openui:1"]];
+  const streamingConfig = () => ({
+    ...baseConfig(),
+    telegramStreaming: { ...DEFAULT_TELEGRAM_STREAMING, bubbleMaxSentences: 1, bubbleDelayMs: 0, narrationFlushMs: 0 },
+  });
+
+  function activityServer(opts: { botSk: Uint8Array; allowedHex: string[]; harness: Harness }) {
+    const botHex = getPublicKey(opts.botSk);
+    const pool = new FakePool();
+    const transport = new SimplePoolPhantomchatTransport(opts.botSk, ["wss://test.relay"], pool);
+    const channel = createPhantomchatChannel({ secretKey: opts.botSk, publicKeyHex: botHex, transport });
+    const ac = new AbortController();
+    const done = runPhantomchatServer({
+      config: streamingConfig(),
+      memory,
+      harnesses: [opts.harness],
+      agentDir,
+      persona: "phantom",
+      channel,
+      secretKey: opts.botSk,
+      allowedHex: opts.allowedHex,
+      oneShot: false,
+      signal: ac.signal,
+    });
+    let n = 0;
+    const feed = (sk: Uint8Array, text: string, tags: string[][] = []) => {
+      const envelope = JSON.stringify({
+        id: `act-${++n}`, from: getPublicKey(sk), to: botHex, type: "text", content: text, timestamp: Date.now(),
+      });
+      pool.feed(wrapNip17Message(sk, botHex, envelope, tags).wraps[0] as NTNostrEvent);
+    };
+    const repliesTo = async (sk: Uint8Array): Promise<string[]> => dmBubbles(pool, sk);
+    const activityFor = (sk: Uint8Array): ActivityPayload[] => {
+      const hex = getPublicKey(sk);
+      return pool.published
+        .filter((e) => e.kind === NOSTR_KIND_ACTIVITY && e.tags.some((t) => t[0] === "p" && t[1] === hex))
+        .map((e) => JSON.parse(nip44Decrypt(e.content, getConversationKey(sk, botHex))) as ActivityPayload);
+    };
+    const stop = async () => { ac.abort(); await done; };
+    return { feed, repliesTo, activityFor, pool, stop };
+  }
+
+  const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!(await cond()) && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+  };
+
+  const SCRIPT: HarnessChunk[] = [
+    { type: "text", text: "Checking the pipeline" },
+    { type: "progress", note: "Bash: curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://api.example", tool: { title: "Bash: curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://api.example", name: "Bash", kind: "execute", locations: [] } },
+    { type: "text", text: "Decided: hold prod, dev is red." },
+    { type: "progress", note: "Read: src/app.ts", tool: { title: "Read: src/app.ts", name: "Read", kind: "read", locations: [{ path: "src/app.ts" }] } },
+    { type: "text", text: "Prod is held." },
+    { type: "done", finalText: "Checking the pipelineDecided: hold prod, dev is red.Prod is held." },
+  ];
+
+  test("an activity:1 app gets steps in the bubble, no narration prompt and no narration bubbles", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", SCRIPT);
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "ship it?", BOTH);
+    await waitFor(() => srv.activityFor(userSk).some((p) => p.done));
+    await waitFor(async () => (await srv.repliesTo(userSk)).length > 0);
+    await srv.stop();
+
+    expect(harness.lastRequest!.systemPrompt).toContain("# Activity bubble");
+    expect(harness.lastRequest!.systemPrompt).not.toContain("# Narration before tool calls");
+    // Only the answer reaches the chat.
+    expect(await srv.repliesTo(userSk)).toEqual(["Prod is held."]);
+
+    const events = srv.activityFor(userSk);
+    const last = events.at(-1)!;
+    expect(last.done).toBe(true);
+    expect(last.steps).toBe(2);
+    expect(last.decisions).toBe(1);
+    expect(last.lines).toEqual([
+      { k: "note", t: "Checking the pipeline" },
+      { k: "tool", t: "Running a command" },
+      { k: "decision", t: "hold prod, dev is red." },
+      { k: "tool", t: "Reading app.ts" },
+    ]);
+    // The tool's arguments never leave the box, encrypted or not.
+    const wire = JSON.stringify(events);
+    expect(wire).not.toContain("curl");
+    expect(wire).not.toContain("abcdefghijklmnop1234");
+    // And the relay sees ciphertext only.
+    for (const e of srv.pool.published.filter((e) => e.kind === NOSTR_KIND_ACTIVITY)) {
+      expect(e.content).not.toContain("Running");
+    }
+  });
+
+  test("a cards-only app keeps narration bubbles and gets no activity events", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", SCRIPT);
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "ship it?", CARDS_ONLY);
+    await waitFor(async () => (await srv.repliesTo(userSk)).includes("Prod is held."));
+    await srv.stop();
+
+    expect(harness.lastRequest!.systemPrompt).toContain("# Narration before tool calls");
+    expect(harness.lastRequest!.systemPrompt).not.toContain("# Activity bubble");
+    expect(srv.activityFor(userSk)).toEqual([]);
+    const replies = await srv.repliesTo(userSk);
+    expect(replies).toContain("Checking the pipeline");
+    expect(replies.at(-1)).toBe("Prod is held.");
+  });
+
+  test("an untrusted sender never gets the bubble, even with the tag", async () => {
+    const userSk = generateSecretKey();
+    const strangerSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", SCRIPT);
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(strangerSk, "ship it?", BOTH);
+    await new Promise((r) => setTimeout(r, 300));
+    await srv.stop();
+    expect(srv.activityFor(strangerSk)).toEqual([]);
   });
 });

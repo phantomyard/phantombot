@@ -25,6 +25,7 @@
  */
 
 import { extractCardAction, hasOpenUiCap } from "../openui.ts";
+import { hasActivityCap } from "./activity.ts";
 import { log } from "../../lib/logger.ts";
 import { isVoiceModelsRumor, type VoiceModelsHandler } from "./voiceModels.ts";
 import { isLocalToolsRumor } from "./localTools.ts";
@@ -613,6 +614,7 @@ export function createPhantomchatChannel(
         const cardAction = extracted.action;
         const cardFields = {
           ...(hasOpenUiCap(rumor.tags) ? { openuiCapable: true as const } : {}),
+          ...(hasActivityCap(rumor.tags) ? { activityCapable: true as const } : {}),
           ...(cardAction ? { cardAction } : {}),
         };
 

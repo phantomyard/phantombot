@@ -64,6 +64,8 @@ phantomchat's `docs/EXTERNAL-AI.md`.
 
 Phantoms can answer in PhantomChat with interactive cards: stats, tables, charts, buttons and forms. A phantom only sends cards when the reader's app supports them, and its own side runs every button press or form submit. See [PhantomChat cards](phantomchat-cards.md).
 
+On apps that support it, a phantom's tool steps are shown live in a quiet activity bubble instead of narration messages. See [PhantomChat activity bubble](phantomchat-activity.md).
+
 ### Changing a group or session from a turn
 
 A phantom can't edit a PhantomChat group itself, because membership and names

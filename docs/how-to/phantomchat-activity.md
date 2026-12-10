@@ -1,0 +1,47 @@
+# PhantomChat activity bubble
+
+While a phantom works, the PhantomChat app shows one quiet bubble that updates in place: small grey italic lines such as "⟳ Running a command" or "◆ Decided: hold prod". When the answer arrives the bubble collapses to a one-line summary ("4 steps · 1 decision · 12s") that expands on tap. It replaces the pre-tool narration bubbles ("Checking your calendar…") on apps that can draw it. Those bubbles were ordinary chat messages, stored forever and paid for in model tokens on every turn.
+
+This page is the contract shared by phantombot (`src/channels/phantomchat/activity.ts`) and the PhantomChat app. Change both together.
+
+## The capability gate
+
+- The app adds `activity:1` to the `["caps", …]` tag on the **inner, encrypted** rumor of every message it sends, next to `openui:1`: `["caps", "openui:1", "activity:1"]`.
+- Phantombot uses the bubble only when the turn is trusted, woken by a human, the reply is text, and the latest message of **every** human reader carried `activity:1` (the same rule as cards).
+- When the gate is open, the model gets the short activity instruction **instead of** the narration instruction. Text it writes before a tool goes to the bubble, never to the chat, and the answer arrives as whole messages when the turn ends.
+- When the gate is closed, nothing changes: narration bubbles work exactly as before. Voice replies never use the bubble.
+
+## Wire format
+
+Each update is a NIP-16 **ephemeral** event, kind `20002`. Relays relay it to connected clients and never store it, like the typing dots (kind `20001`).
+
+- One event per human reader. `content` is NIP-44 v2 encrypted to that reader. Tags: `["p", <reader hex>]`, plus `["group", <group id>]` in a group.
+- Every event carries the **whole** current state, so a dropped event is healed by the next one:
+
+```json
+{
+  "v": 1,
+  "id": "m3xk2-1a2b3c4d",
+  "seq": 3,
+  "done": false,
+  "lines": [
+    { "k": "tool", "t": "Running a command" },
+    { "k": "decision", "t": "hold prod, dev is red." },
+    { "k": "tool", "t": "Reading app.ts", "n": 2 }
+  ],
+  "steps": 3,
+  "decisions": 1,
+  "ms": 8400
+}
+```
+
+- `id` is the turn. The app replaces the bubble with the same `id` and ignores a lower `seq`. Once a newer turn from the same phantom replaces it, a late event for the older `id` (or one older than the current turn's event) is dropped, so a delayed event never brings an old turn back.
+- `k` is `tool`, `note` (pre-tool text the model wrote) or `decision` (a line the model started with "Decided:"). `n` repeats a tool line.
+- `done: true` is sent once, when the turn ends: collapse to the summary.
+- At most 12 lines (the newest) and 140 characters per line. Changes are sent at most once a second; an unchanged state is re-sent every 15 seconds while the turn runs, so a single long tool call stays inside the app's 45-second live TTL.
+
+## What a line may say
+
+- Tool lines are built by phantombot from the tool's **kind and name only**. The tool title is never used because it holds raw arguments such as commands, URLs and tokens. Read, edit, move and delete lines may show a file's basename.
+- Note and decision lines are text the model wrote, which previously went out as a narration bubble. They are clipped and run through the log redactor.
+- Raw model thinking is never sent.

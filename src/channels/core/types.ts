@@ -148,6 +148,12 @@ export interface ChannelMessage {
    */
   openuiCapable?: true;
   /**
+   * ACTIVITY CAPABILITY (phantomchat only). True when the message's inner
+   * rumor's `caps` tag listed `activity:1`: the sender's app draws the live
+   * activity bubble (src/channels/phantomchat/activity.ts). Absent = cannot.
+   */
+  activityCapable?: true;
+  /**
    * The message's own instant in unix MILLISECONDS (`created_at` + the rumor's
    * sub-second `ms` slot), phantomchat DMs only (groups carry
    * `groupMembersAt`). The card gate orders a person's messages by it, so a

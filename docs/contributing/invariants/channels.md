@@ -224,3 +224,14 @@ The splitter (`streamSegmenter.ts`) holds an `openui` fence whole up to `OPENUI_
 The component set ("phantom cards v1") is shared with the PhantomChat renderer and PhantomOps' gateway, so change all three together (`docs/how-to/phantomchat-cards.md`).
 
 Tests: `tests/channels-openui.test.ts` and the `phantomchat cards (OpenUI)` cases in `tests/channels-phantomchat-server.test.ts`.
+
+<a id="inv-93"></a>
+### 93. The PhantomChat activity bubble carries a tool's KIND and NAME, never its arguments, and only to readers whose app said it can draw it.
+
+Tool lines are built in `toolActivityLine` (`src/channels/phantomchat/activity.ts`) from `ToolCallDetail.kind`, `name`, and at most a location's basename. They never read `title`, because it holds raw arguments such as commands, URLs and tokens. Note and decision lines are text the model wrote before a tool (the same text a narration bubble used to carry), clipped and passed through `redactForLog`.
+
+The gate has the same shape as cards (#92): the turn is trusted, woken by a human, the reply is text, and every human reader's latest message carried `activity:1` in its `caps` tag. Only then does the turn swap `PRE_TOOL_NARRATION_INSTRUCTION` (`toolNarration: false`) for `ACTIVITY_INSTRUCTION`, route pre-tool text into the bubble, and hold every segment until a tool boundary or the end of the turn, so narration never streams into the chat. When the gate is closed, narration behaves exactly as before.
+
+Each update is an ephemeral kind-20002 event per reader, its content NIP-44 encrypted to that reader. The relay sees ciphertext only.
+
+Tests: `tests/channels-phantomchat-activity.test.ts` and the `phantomchat activity bubble` cases in `tests/channels-phantomchat-server.test.ts`. Contract: `docs/how-to/phantomchat-activity.md`.
