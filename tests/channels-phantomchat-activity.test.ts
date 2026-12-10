@@ -180,6 +180,11 @@ describe("tool lines never carry arguments", () => {
       ": <<< 'x; PRIVATE_SENTINEL'",
       "<<EOF PRIVATE_SENTINEL\nx\nEOF",
       "bash -lc ': <<EOF\nPRIVATE_SENTINEL; PRIVATE_SENTINEL\nEOF'",
+      // every skipped head, not just `:`/`true` (#428 review)
+      "cd /work <<'EOF'\nPRIVATE_SENTINEL; PRIVATE_SENTINEL\nEOF",
+      "test -f x <<'EOF'\nPRIVATE_SENTINEL | PRIVATE_SENTINEL\nEOF",
+      "local x <<'EOF'\nPRIVATE_SENTINEL; PRIVATE_SENTINEL\nEOF",
+      "set -e <<'EOF'\nPRIVATE_SENTINEL && PRIVATE_SENTINEL\nEOF",
     ];
     for (const command of leaks) {
       expect(programOfCommand(command)).toBeUndefined();
