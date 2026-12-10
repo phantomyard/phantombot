@@ -196,7 +196,7 @@ describe("parsePiEvent", () => {
     expect(c).toEqual({
       type: "progress",
       note: "bash: npm test",
-      tool: { title: "bash: npm test", name: "bash", kind: "execute", locations: [] },
+      tool: { title: "bash: npm test", name: "bash", kind: "execute", locations: [], program: "npm" },
     });
   });
 
@@ -270,7 +270,7 @@ describe("parsePiEvent", () => {
     expect(c).toEqual({
       type: "progress",
       note: "bash: npm test",
-      tool: { title: "bash: npm test", name: "bash", kind: "execute", locations: [] },
+      tool: { title: "bash: npm test", name: "bash", kind: "execute", locations: [], program: "npm" },
     });
   });
 

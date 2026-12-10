@@ -96,7 +96,7 @@ describe("parseCodexEvent", () => {
     })).toEqual({
       type: "progress",
       note: "shell: git status",
-      tool: { title: "shell: git status", name: "shell", kind: "execute", locations: [] },
+      tool: { title: "shell: git status", name: "shell", kind: "execute", locations: [], program: "git" },
     });
   });
 

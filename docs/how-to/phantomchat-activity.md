@@ -42,6 +42,6 @@ Each update is a NIP-16 **ephemeral** event, kind `20002`. Relays relay it to co
 
 ## What a line may say
 
-- Tool lines are built by phantombot from the tool's **kind and name only**. The tool title is never used because it holds raw arguments such as commands, URLs and tokens. Read, edit, move and delete lines may show a file's basename.
+- Tool lines are built by phantombot, never from raw arguments. In order: the short description the model wrote for the call ("Show CI status for PR 539"), redacted and clipped to 60 characters; else the kind plus the program name ("Running gh") or a file's basename ("Editing a.ts"); else "Running a command". Vault runs show "Running gh with vault secrets" and never the model's text or secret names. The tool title is never used because it holds raw arguments such as commands, URLs and tokens.
 - Note and decision lines are text the model wrote, which previously went out as a narration bubble. They are clipped and run through the log redactor.
 - Raw model thinking is never sent.

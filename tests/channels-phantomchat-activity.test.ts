@@ -5,10 +5,13 @@ import {
   friendlyToolName,
   hasActivityCap,
   MAX_LINE_CHARS,
+  MAX_DESCRIPTION_CHARS,
   MAX_LINES,
+  safeDescription,
   shouldFlushActivity,
   toolActivityLine,
 } from "../src/channels/phantomchat/activity.ts";
+import { buildToolCall, programOfCommand } from "../src/harnesses/toolNote.ts";
 
 const tool = (kind: Parameters<typeof toolActivityLine>[0]["kind"], name?: string, path?: string) => ({
   title: `${name ?? "tool"}: secret-args --token=abc`,
@@ -41,6 +44,40 @@ describe("tool lines never carry arguments", () => {
     for (const k of ["execute", "read", "other"] as const) {
       expect(toolActivityLine(tool(k, "Bash"))).not.toContain("secret");
     }
+  });
+
+  test("step text: model description first, then program, then generic", () => {
+    const fromInput = (name: string, input: Record<string, unknown>) =>
+      toolActivityLine(buildToolCall(name, input));
+    expect(fromInput("Bash", { command: "gh pr checks 539 --repo x/y", description: "Show CI status for PR 539." }))
+      .toBe("Show CI status for PR 539");
+    expect(fromInput("Bash", { command: "cd /tmp/pc && GH_TOKEN=ghp_abc gh pr view 1" })).toBe("Running gh");
+    expect(fromInput("Bash", { command: "timeout 25 /usr/local/bin/kubectl get pods" })).toBe("Running kubectl");
+    expect(fromInput("shell", { command: ["bash", "-lc", "git status"] })).toBe("Running git");
+    expect(fromInput("Bash", { command: "$(cat secret) --flag" })).toBe("Running a command");
+    expect(fromInput("Bash", { command: "" })).toBe("Running a command");
+    // A description is redacted and clipped.
+    const leaky = fromInput("Bash", { command: "curl x", description: "Call API with ghp_0123456789abcdefghijABCDEFGHIJ0123456789" });
+    expect(leaky).not.toContain("ghp_0123456789");
+    expect(fromInput("Bash", { command: "ls", description: "x".repeat(200) }).length).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
+    expect(safeDescription("  `rm`  <b>hi</b>\u202e ")).toBe("rm bhi/b");
+  });
+
+  test("vault runs never show the model's text or the secret names", () => {
+    const line = toolActivityLine(buildToolCall("mcp__phantombot__pbot_vault", {
+      action: "exec", secrets: ["GITHUB_CLASSIC_TOKEN"], command: "gh pr view 837", description: "Use GITHUB_CLASSIC_TOKEN",
+    }));
+    expect(line).toBe("Running gh with vault secrets");
+    expect(line).not.toContain("GITHUB");
+    expect(toolActivityLine(buildToolCall("mcp__phantombot__pbot_vault", { action: "list" }))).toBe("Using vault");
+  });
+
+  test("program extraction keeps identifiers only", () => {
+    expect(programOfCommand("FOO=1 BAR=2 sudo npm test")).toBe("npm");
+    expect(programOfCommand("cd a; cd b && pnpm exec tsc")).toBe("pnpm");
+    expect(programOfCommand("echo hi | tee f")).toBe("echo");
+    expect(programOfCommand("'/opt/my tool/run'")).toBeUndefined();
+    expect(programOfCommand("https://evil/x?token=abc")).toBeUndefined();
   });
 
   test("friendly names are tidied and clipped", () => {
