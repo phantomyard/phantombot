@@ -540,6 +540,9 @@ export function programOfCommand(command: string): string | undefined {
       break;
     }
     const first = words[i];
+    // `2>/tmp/x gh`, `> out gh`, `</etc/x gh`: a redirection before (or as)
+    // the program slot carries a file path, not the program. Say nothing.
+    if (words.slice(0, i + 1).some((w) => /[<>]/.test(w))) return undefined;
     if (!first || first === "cd" || first === "pushd" || first === "export" || first === "set") continue;
     // `bash -lc "gh pr view"` (codex's argv shape): look inside the script.
     if (SHELLS.has(first) && /^-\w*c$/.test(words[i + 1] ?? "")) {
@@ -581,6 +584,9 @@ function splitSegments(command: string): string[] | undefined {
     if (c === "#" && (k === 0 || /[\s;|&()<>]/.test(command[k - 1]!))) return undefined;
     const two = command.slice(k, k + 2);
     if (two === "&&" || two === "||") { out.push(cur); cur = ""; k++; continue; }
+    // `>|` is a clobbering redirect, not a pipe: its target must not start
+    // a segment of its own.
+    if (c === "|" && command[k - 1] === ">") return undefined;
     if (c === ";" || c === "|") { out.push(cur); cur = ""; continue; }
     cur += c;
   }

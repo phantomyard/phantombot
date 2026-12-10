@@ -145,6 +145,30 @@ describe("tool lines never carry arguments", () => {
     expect(programOfCommand("cd /work && gh pr view")).toBe("gh");
   });
 
+  test("leading redirections never become the program (#838 review 4)", () => {
+    const leaks = [
+      "2>/tmp/PRIVATE_SENTINEL gh pr view",
+      ">/tmp/PRIVATE_SENTINEL gh pr view",
+      "&>/tmp/PRIVATE_SENTINEL gh pr view",
+      "2>>/tmp/PRIVATE_SENTINEL gh pr view",
+      "</etc/PRIVATE_SENTINEL gh pr view",
+      "> /tmp/PRIVATE_SENTINEL gh pr view",
+      "env 2>/tmp/PRIVATE_SENTINEL gh pr view",
+      "cd /work && 2>/tmp/PRIVATE_SENTINEL gh",
+      "cd /work >| /tmp/PRIVATE_SENTINEL gh",
+      "bash -lc '2>/tmp/PRIVATE_SENTINEL gh'",
+    ];
+    for (const command of leaks) {
+      expect(programOfCommand(command)).toBeUndefined();
+      const line = toolActivityLine(buildToolCall("Bash", { command }));
+      expect(line).toBe("Running a command");
+      expect(line.toLowerCase()).not.toContain("sentinel");
+    }
+    // Redirections AFTER the program, or inside a skipped `cd`, are fine.
+    expect(programOfCommand("gh pr view 838 > /tmp/out 2>&1")).toBe("gh");
+    expect(programOfCommand("cd /work 2>/dev/null && gh pr view")).toBe("gh");
+  });
+
   test("friendly names are tidied and clipped", () => {
     expect(friendlyToolName("pbot_vault")).toBe("vault");
     expect(friendlyToolName("x$(rm -rf)`y`")).toBe("xrm -rfy");
