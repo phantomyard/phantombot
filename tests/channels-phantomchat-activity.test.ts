@@ -171,6 +171,27 @@ describe("tool lines never carry arguments", () => {
     expect(programOfCommand("cd /work 2>/dev/null && gh pr view")).toBe("gh");
   });
 
+  test("heredoc and here-string data never become the program (#839 review)", () => {
+    const leaks = [
+      ": <<'EOF'\nPRIVATE_SENTINEL; PRIVATE_SENTINEL\nEOF",
+      "true <<'EOF'\nPRIVATE_SENTINEL; PRIVATE_SENTINEL\nEOF",
+      ": <<EOF\nx && PRIVATE_SENTINEL\nEOF",
+      "cd /work && : <<-'EOF'\n\tPRIVATE_SENTINEL | PRIVATE_SENTINEL\nEOF",
+      ": <<< 'x; PRIVATE_SENTINEL'",
+      "<<EOF PRIVATE_SENTINEL\nx\nEOF",
+      "bash -lc ': <<EOF\nPRIVATE_SENTINEL; PRIVATE_SENTINEL\nEOF'",
+    ];
+    for (const command of leaks) {
+      expect(programOfCommand(command)).toBeUndefined();
+      const line = toolActivityLine(buildToolCall("Bash", { command }));
+      expect(line).toBe("Running a command");
+      expect(line.toLowerCase()).not.toContain("sentinel");
+    }
+    // The words BEFORE the heredoc still name the program.
+    expect(programOfCommand("cat > /tmp/f <<'EOF'\nPRIVATE_SENTINEL; x\nEOF")).toBe("cat");
+    expect(programOfCommand("cd /work && gh pr create --body-file - <<EOF\nPRIVATE_SENTINEL; x\nEOF")).toBe("gh");
+  });
+
   test("friendly names are tidied and clipped", () => {
     expect(friendlyToolName("pbot_vault")).toBe("vault");
     expect(friendlyToolName("x$(rm -rf)`y`")).toBe("xrm -rfy");

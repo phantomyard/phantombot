@@ -690,9 +690,10 @@ export function commandInfo(command: string): CommandInfo {
 }
 
 /**
- * Split a command on `&&`, `||`, `;` and `|` OUTSIDE quotes. Undefined when a
- * quote never closes or a shell comment appears: then no segment boundary
- * can be trusted.
+ * Split a command on `&&`, `||`, `;` and `|` OUTSIDE quotes, stopping at an
+ * unquoted `<<` (heredoc / here-string data follows). Undefined when a quote
+ * never closes or a shell comment appears: then no segment boundary can be
+ * trusted.
  */
 function splitSegments(command: string): string[] | undefined {
   const out: string[] = [];
@@ -712,6 +713,10 @@ function splitSegments(command: string): string[] | undefined {
     // a command, and separators inside it are not boundaries. Say nothing.
     if (c === "#" && (k === 0 || /[\s;|&()<>]/.test(command[k - 1]!))) return undefined;
     const two = command.slice(k, k + 2);
+    // `<<EOF` / `<<<word`: everything after is heredoc or here-string DATA,
+    // never a command; its separators and quotes must not be read. Stop
+    // here: the words before `<<` still name the program (`cat > f <<EOF`).
+    if (two === "<<") break;
     if (two === "&&" || two === "||") { out.push(cur); cur = ""; k++; continue; }
     // `>|` is a clobbering redirect, not a pipe: its target must not start
     // a segment of its own.
