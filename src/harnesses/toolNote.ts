@@ -510,13 +510,23 @@ const PROGRAM_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,29}$/;
  * segment or token can come back out of here.
  */
 export function programOfCommand(command: string): string | undefined {
+  const segments = splitSegments(command);
+  if (!segments) return undefined;
   // Each `&&`, `||`, `;` or `|` segment; the first that is not a bare `cd`.
-  for (const segment of command.split(/&&|\|\||;|\|/)) {
+  for (const segment of segments) {
     const words = segment.trim().split(/\s+/).filter(Boolean);
     let i = 0;
     while (i < words.length) {
       const w = words[i]!;
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w === "(" || w === "{") { i++; continue; }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) {
+        // `FOO="a b c" gh`: whitespace splitting would cut a quoted, escaped
+        // or substituted value into words and promote one of them to the
+        // program slot. Only a plain unquoted value is skippable.
+        if (/['"\\$`(){}]/.test(w)) return undefined;
+        i++;
+        continue;
+      }
+      if (w === "(" || w === "{") { i++; continue; }
       if (COMMAND_WRAPPERS.has(w)) {
         i++;
         // Wrapper options carry operands we cannot tell apart from the
@@ -545,6 +555,34 @@ export function programOfCommand(command: string): string | undefined {
     return PROGRAM_RE.test(base) ? base : undefined;
   }
   return undefined;
+}
+
+/**
+ * Split a command on `&&`, `||`, `;` and `|` OUTSIDE quotes. Undefined when a
+ * quote never closes: then no segment boundary can be trusted.
+ */
+function splitSegments(command: string): string[] | undefined {
+  const out: string[] = [];
+  let cur = "";
+  let quote: string | undefined;
+  for (let k = 0; k < command.length; k++) {
+    const c = command[k]!;
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = undefined;
+      else if (c === "\\" && quote === '"' && k + 1 < command.length) cur += command[++k]!;
+      continue;
+    }
+    if (c === "\\" && k + 1 < command.length) { cur += c + command[++k]!; continue; }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    const two = command.slice(k, k + 2);
+    if (two === "&&" || two === "||") { out.push(cur); cur = ""; k++; continue; }
+    if (c === ";" || c === "|") { out.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  if (quote) return undefined;
+  out.push(cur);
+  return out;
 }
 
 function extractProgram(input: unknown): string | undefined {

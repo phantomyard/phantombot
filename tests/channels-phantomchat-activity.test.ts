@@ -102,6 +102,28 @@ describe("tool lines never carry arguments", () => {
     }
   });
 
+  test("quoted, escaped or substituted assignments never become the program (#838 review 2)", () => {
+    const leaks = [
+      'env FOO="hello PRIVATE_SENTINEL world" gh pr view',
+      'FOO="hello PRIVATE_SENTINEL world" gh pr view',
+      "FOO='hello PRIVATE_SENTINEL world' gh pr view",
+      "FOO=hello\\ PRIVATE_SENTINEL gh pr view",
+      "FOO=$(cat PRIVATE_SENTINEL) gh pr view",
+      'FOO="a; PRIVATE_SENTINEL b" gh pr view',
+      'cd "x && PRIVATE_SENTINEL y" && gh pr view',
+      'cd "unterminated && PRIVATE_SENTINEL',
+    ];
+    for (const command of leaks) {
+      const program = programOfCommand(command);
+      expect(program === undefined || program === "gh").toBe(true);
+      const line = toolActivityLine(buildToolCall("Bash", { command }));
+      expect(line.toLowerCase()).not.toContain("sentinel");
+    }
+    expect(programOfCommand('FOO="a b" gh pr view')).toBeUndefined();
+    expect(programOfCommand('cd "x && y" && gh pr view')).toBe("gh");
+    expect(programOfCommand("FOO=plain gh pr view")).toBe("gh");
+  });
+
   test("friendly names are tidied and clipped", () => {
     expect(friendlyToolName("pbot_vault")).toBe("vault");
     expect(friendlyToolName("x$(rm -rf)`y`")).toBe("xrm -rfy");
