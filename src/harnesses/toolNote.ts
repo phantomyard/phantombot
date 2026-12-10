@@ -97,6 +97,20 @@ export interface ToolCallDetail {
    * is complete; populate it once redaction lands.
    */
   content?: string;
+  /**
+   * The short description the MODEL wrote for this call (claude's Bash
+   * `description`, a sub-agent's `description`), collapsed, at most 200
+   * chars. Free text, so it is NOT safe as-is: a display sink must redact and
+   * clip it (the PhantomChat activity bubble does). Absent when the call had
+   * none.
+   */
+  description?: string;
+  /**
+   * For a shell command: the program it runs (`gh`, `kubectl`), the basename
+   * of its first real word after `cd … &&`, env assignments and wrappers like
+   * `sudo`/`timeout`. Only a plain identifier is kept, never an argument.
+   */
+  program?: string;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -463,10 +477,126 @@ export function buildToolCall(
   input?: unknown
 ): ToolCallDetail {
   const name = typeof toolName === "string" ? collapse(toolName) : "";
+  const description = extractDescription(input);
+  const program = extractProgram(input);
   return {
     title: buildToolNote(toolName, input),
     ...(name ? { name } : {}),
     kind: classifyKind(name, input),
-    locations: extractLocations(input)
+    locations: extractLocations(input),
+    ...(description ? { description } : {}),
+    ...(program ? { program } : {})
   };
+}
+
+/** The model's own one-line description of the call, if it wrote one. */
+function extractDescription(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const v = input.description;
+  if (typeof v !== "string") return undefined;
+  const c = collapse(v);
+  return c ? c.slice(0, 200) : undefined;
+}
+
+/** Words that wrap the real program: skip them (and `timeout`'s duration). */
+const COMMAND_WRAPPERS = new Set(["sudo", "env", "nohup", "time", "exec", "command", "nice", "timeout", "xargs"]);
+const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
+const PROGRAM_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,29}$/;
+
+/**
+ * The program a shell command runs, as a bare identifier, or undefined.
+ * Deliberately conservative: anything that does not look like a plain
+ * program name is dropped rather than guessed at, so no argument, path
+ * segment or token can come back out of here.
+ */
+export function programOfCommand(command: string): string | undefined {
+  const segments = splitSegments(command);
+  if (!segments) return undefined;
+  // Each `&&`, `||`, `;` or `|` segment; the first that is not a bare `cd`.
+  for (const segment of segments) {
+    const words = segment.trim().split(/\s+/).filter(Boolean);
+    let i = 0;
+    while (i < words.length) {
+      const w = words[i]!;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) {
+        // `FOO="a b c" gh`: whitespace splitting would cut a quoted, escaped
+        // or substituted value into words and promote one of them to the
+        // program slot. Only a plain unquoted value is skippable.
+        if (/['"\\$`(){}]/.test(w)) return undefined;
+        i++;
+        continue;
+      }
+      if (w === "(" || w === "{") { i++; continue; }
+      if (COMMAND_WRAPPERS.has(w)) {
+        i++;
+        // Wrapper options carry operands we cannot tell apart from the
+        // program (`env -u VAR`, `sudo -u user`, `timeout -s TERM`): any
+        // option at all means the shape is ambiguous, so say nothing.
+        if (/^-/.test(words[i] ?? "")) return undefined;
+        // `timeout 20 gh ...`: skip exactly one plain duration.
+        if (w === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(words[i] ?? "")) i++;
+        continue;
+      }
+      break;
+    }
+    const first = words[i];
+    // `2>/tmp/x gh`, `> out gh`, `</etc/x gh`: a redirection before (or as)
+    // the program slot carries a file path, not the program. Say nothing.
+    if (words.slice(0, i + 1).some((w) => /[<>]/.test(w))) return undefined;
+    if (!first || first === "cd" || first === "pushd" || first === "export" || first === "set") continue;
+    // `bash -lc "gh pr view"` (codex's argv shape): look inside the script.
+    if (SHELLS.has(first) && /^-\w*c$/.test(words[i + 1] ?? "")) {
+      const inner = words.slice(i + 2).join(" ").replace(/^['"]|['"]$/g, "");
+      return programOfCommand(inner);
+    }
+    // A quote that does not close inside this word means a quoted path with
+    // spaces: we cannot tell the program from its argument, so say nothing.
+    if (/['"]/.test(first) && !/^(['"])[^'"]*\1$/.test(first)) return undefined;
+    // URLs, user@host, host:path and the like are arguments, not programs.
+    if (/[:@=$`\\]/.test(first)) return undefined;
+    const base = first.replace(/^['"(]+|['")]+$/g, "").split("/").filter(Boolean).at(-1) ?? "";
+    return PROGRAM_RE.test(base) ? base : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Split a command on `&&`, `||`, `;` and `|` OUTSIDE quotes. Undefined when a
+ * quote never closes or a shell comment appears: then no segment boundary
+ * can be trusted.
+ */
+function splitSegments(command: string): string[] | undefined {
+  const out: string[] = [];
+  let cur = "";
+  let quote: string | undefined;
+  for (let k = 0; k < command.length; k++) {
+    const c = command[k]!;
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = undefined;
+      else if (c === "\\" && quote === '"' && k + 1 < command.length) cur += command[++k]!;
+      continue;
+    }
+    if (c === "\\" && k + 1 < command.length) { cur += c + command[++k]!; continue; }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    // An unquoted `#` starting a word opens a shell comment: its text is not
+    // a command, and separators inside it are not boundaries. Say nothing.
+    if (c === "#" && (k === 0 || /[\s;|&()<>]/.test(command[k - 1]!))) return undefined;
+    const two = command.slice(k, k + 2);
+    if (two === "&&" || two === "||") { out.push(cur); cur = ""; k++; continue; }
+    // `>|` is a clobbering redirect, not a pipe: its target must not start
+    // a segment of its own.
+    if (c === "|" && command[k - 1] === ">") return undefined;
+    if (c === ";" || c === "|") { out.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  if (quote) return undefined;
+  out.push(cur);
+  return out;
+}
+
+function extractProgram(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const command = firstField(input, ["command", "cmd"]);
+  return command ? programOfCommand(command) : undefined;
 }

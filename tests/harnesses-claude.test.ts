@@ -372,7 +372,7 @@ describe("parseStreamJson", () => {
     expect(c).toEqual({
       type: "progress",
       note: "Bash: git status",
-      tool: { title: "Bash: git status", name: "Bash", kind: "execute", locations: [] },
+      tool: { title: "Bash: git status", name: "Bash", kind: "execute", locations: [], program: "git" },
     });
   });
 

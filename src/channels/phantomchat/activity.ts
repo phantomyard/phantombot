@@ -21,9 +21,11 @@
  * (last MAX_LINES lines + counters), so a dropped event is healed by the next
  * one and order does not matter beyond `seq`.
  *
- * WHAT IT MAY SAY. Tool lines are built HERE from the tool's kind and name,
- * never from its arguments: a command line or a URL can hold a secret, a file
- * name rarely does, so read/edit lines show a basename and nothing else. Note
+ * WHAT IT MAY SAY. Tool lines are built HERE, never from the tool's raw
+ * arguments: a command line or a URL can hold a secret. A line is the short
+ * description the model wrote for the call (redacted, clipped to 60), else the
+ * kind plus the program name (`Running gh`) or a file's basename. Vault runs
+ * never show the model's text or the secret names. Note
  * lines are text the model wrote before a tool, the same text that used to go
  * out as a narration bubble, clipped and passed through redactForLog.
  *
@@ -125,15 +127,42 @@ export function friendlyToolName(raw: string | undefined): string | undefined {
 
 const basename = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 
+/** Longest model-written step description shown, in characters. */
+export const MAX_DESCRIPTION_CHARS = 60;
+
 /**
- * The line for one tool call, from its kind and name ONLY. Never reads the
- * title (it holds raw arguments) or anything but a location's basename.
+ * The model's own description of a call, made safe to show: redacted,
+ * stripped of control and markup characters, clipped. Empty when nothing
+ * readable is left.
+ */
+export function safeDescription(raw: string | undefined): string {
+  if (!raw) return "";
+  const text = collapse(
+    redactForLog(raw)
+      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+      .replace(/[`<>*_~|\\]/g, ""),
+  ).replace(/[.\s]+$/, "");
+  return clip(text, MAX_DESCRIPTION_CHARS);
+}
+
+/**
+ * The line for one tool call. In order of preference: the short description
+ * the model wrote for the call (redacted and clipped), then a line from the
+ * kind plus the program name or a file basename. Never reads the title or
+ * any argument: a command line or a URL can hold a secret.
  */
 export function toolActivityLine(tool: ToolCallDetail): string {
+  const vault = friendlyToolName(tool.name) === "vault";
+  const described = vault ? "" : safeDescription(tool.description);
+  if (described) return described;
   const file = tool.locations?.[0]?.path ? tidyName(basename(tool.locations[0].path)) : "";
+  const program = tool.program ? tidyName(tool.program) : "";
+  if (vault && tool.kind === "execute") {
+    return program ? `Running ${program} with vault secrets` : "Running with vault secrets";
+  }
   switch (tool.kind) {
     case "execute":
-      return "Running a command";
+      return program ? `Running ${program}` : "Running a command";
     case "read":
       return file ? `Reading ${file}` : "Reading a file";
     case "edit":
