@@ -23,7 +23,11 @@
  */
 
 import { CardCapabilityTracker, renderCardActionMessage, stripOpenUiCards } from "../openui.ts";
-import { ACTIVITY_INSTRUCTION, ActivityFeed } from "./activity.ts";
+import {
+  ACTIVITY_INSTRUCTION,
+  shouldFlushActivity,
+  ActivityFeed,
+} from "./activity.ts";
 import {
   HoldThreadRelay,
   groupHoldLine,
@@ -1479,8 +1483,19 @@ export async function runPhantomchatServer(
     // sendActivity never throws.
     const flushActivity = async (done = false): Promise<void> => {
       if (!activity) return;
-      if (activity.isEmpty) return;
-      if (!done && !activity.isDirty) return;
+      // Unchanged state is still re-sent every ACTIVITY_KEEPALIVE_MS, so a
+      // single long tool call does not outlive the app's live-stale TTL and
+      // drop the bubble mid-turn.
+      if (
+        !shouldFlushActivity({
+          done,
+          empty: activity.isEmpty,
+          dirty: activity.isDirty,
+          msSinceLastSend: Date.now() - lastActivitySentAt,
+        })
+      ) {
+        return;
+      }
       lastActivitySentAt = Date.now();
       await transport.sendActivity?.(
         humanReaders(),

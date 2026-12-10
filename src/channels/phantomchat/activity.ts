@@ -39,6 +39,30 @@ export const ACTIVITY_CAP = "activity:1";
 /** NIP-16 ephemeral kind for activity updates. Must match the app. */
 export const NOSTR_KIND_ACTIVITY = 20002;
 
+/**
+ * Re-send an UNCHANGED live state this often. The app drops a live bubble
+ * after 45s without an update (LIVE_STALE_MS in phantomchat), so one long
+ * tool call must still refresh it. Well under that TTL so a dropped event or
+ * two is survivable.
+ */
+export const ACTIVITY_KEEPALIVE_MS = 15_000;
+
+/**
+ * Should the sender put the feed on the wire now? Always for the final `done`
+ * event (if there is anything to show); otherwise when the state changed, or
+ * when it is unchanged but the last send is ACTIVITY_KEEPALIVE_MS old.
+ */
+export function shouldFlushActivity(s: {
+  done: boolean;
+  empty: boolean;
+  dirty: boolean;
+  msSinceLastSend: number;
+}): boolean {
+  if (s.empty) return false;
+  if (s.done || s.dirty) return true;
+  return s.msSinceLastSend >= ACTIVITY_KEEPALIVE_MS;
+}
+
 /** Lines kept in the bubble (the newest). The counters still count all. */
 export const MAX_LINES = 12;
 /** Longest single line, in characters. */

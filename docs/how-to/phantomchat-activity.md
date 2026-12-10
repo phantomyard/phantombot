@@ -35,10 +35,10 @@ Each update is a NIP-16 **ephemeral** event, kind `20002`. Relays relay it to co
 }
 ```
 
-- `id` is the turn. The app replaces the bubble with the same `id` and ignores a lower `seq`.
+- `id` is the turn. The app replaces the bubble with the same `id` and ignores a lower `seq`. Once a newer turn from the same phantom replaces it, a late event for the older `id` (or one older than the current turn's event) is dropped, so a delayed event never brings an old turn back.
 - `k` is `tool`, `note` (pre-tool text the model wrote) or `decision` (a line the model started with "Decided:"). `n` repeats a tool line.
 - `done: true` is sent once, when the turn ends: collapse to the summary.
-- At most 12 lines (the newest) and 140 characters per line. Updates are sent at most once a second, plus a 2-second refresh while the turn runs.
+- At most 12 lines (the newest) and 140 characters per line. Changes are sent at most once a second; an unchanged state is re-sent every 15 seconds while the turn runs, so a single long tool call stays inside the app's 45-second live TTL.
 
 ## What a line may say
 

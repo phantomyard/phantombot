@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  ACTIVITY_KEEPALIVE_MS,
   ActivityFeed,
   friendlyToolName,
   hasActivityCap,
   MAX_LINE_CHARS,
   MAX_LINES,
+  shouldFlushActivity,
   toolActivityLine,
 } from "../src/channels/phantomchat/activity.ts";
 
@@ -96,5 +98,23 @@ describe("ActivityFeed", () => {
     f.note("late");
     expect(f.isDirty).toBe(false);
     expect(f.snapshot(true).steps).toBe(1);
+  });
+});
+
+describe("activity flush decision (keepalive)", () => {
+  const base = { done: false, empty: false, dirty: false, msSinceLastSend: 0 };
+  test("an empty feed is never sent, not even as done", () => {
+    expect(shouldFlushActivity({ ...base, empty: true, done: true, dirty: true })).toBe(false);
+  });
+  test("changed state and the final done event go out at once", () => {
+    expect(shouldFlushActivity({ ...base, dirty: true })).toBe(true);
+    expect(shouldFlushActivity({ ...base, done: true })).toBe(true);
+  });
+  test("unchanged state is re-sent once the keepalive is due, so one long tool call keeps the bubble alive", () => {
+    expect(shouldFlushActivity({ ...base, msSinceLastSend: ACTIVITY_KEEPALIVE_MS - 1 })).toBe(false);
+    expect(shouldFlushActivity({ ...base, msSinceLastSend: ACTIVITY_KEEPALIVE_MS })).toBe(true);
+  });
+  test("the keepalive stays well inside the app's 45s live-stale TTL", () => {
+    expect(ACTIVITY_KEEPALIVE_MS * 2).toBeLessThan(45_000);
   });
 });
