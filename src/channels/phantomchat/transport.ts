@@ -21,6 +21,8 @@ import type { NTNostrEvent } from "../../lib/nostrCrypto.ts";
 import {
   createGiftWrap,
   createRumor,
+  getConversationKey,
+  nip44Encrypt,
   createSeal,
   wrapGroupMessage,
   rewrapV2,
@@ -34,6 +36,7 @@ import {
   type RelayAuthSigner,
 } from "./relayAuth.ts";
 import { RelayHealthTracker } from "./relayHealth.ts";
+import { NOSTR_KIND_ACTIVITY } from "./activity.ts";
 import {
   oggOpusDurationSeconds,
   oggOpusWaveformBase64,
@@ -416,6 +419,17 @@ export interface PhantomchatTransport extends ChannelTransport {
   ): Promise<void>;
   /** Show a "recording voice" activity indicator (best-effort). */
   sendRecording(conversationId: string): Promise<void>;
+  /**
+   * Activity bubble update (src/channels/phantomchat/activity.ts). One
+   * EPHEMERAL kind-20002 event per reader, its content NIP-44 encrypted to that
+   * reader, `#p` = the reader, plus `['group', id]` when `groupId` is set.
+   * Best-effort: never throws. Optional so in-memory fakes need not grow it.
+   */
+  sendActivity?(
+    readerHexes: string[],
+    payload: string,
+    groupId?: string,
+  ): Promise<void>;
   /**
    * Send a NIP-17 delivery receipt for a received DM back to its sender so the
    * sender's PWA lights the second ("delivered") tick AND stops its always-on
@@ -1477,6 +1491,46 @@ export class SimplePoolPhantomchatTransport implements PhantomchatTransport {
       });
     }
     await this.publishWrap(wraps[rewraps.length] as unknown as NTNostrEvent);
+  }
+
+  /**
+   * Activity bubble update. See the interface comment and activity.ts. Each
+   * reader gets their own event so the content can be encrypted to them; the
+   * relay learns only "this phantom is active for these people", the same as
+   * the typing dots already tell it.
+   */
+  async sendActivity(
+    readerHexes: string[],
+    payload: string,
+    groupId?: string,
+  ): Promise<void> {
+    const readers = [
+      ...new Set(readerHexes.map((h) => h.toLowerCase())),
+    ].filter((h) => h !== this.ourPubHex.toLowerCase());
+    await Promise.all(
+      readers.map(async (hex) => {
+        try {
+          const content = nip44Encrypt(
+            payload,
+            getConversationKey(this.ourSecretKey, hex),
+          );
+          const event = finalizeEvent(
+            {
+              kind: NOSTR_KIND_ACTIVITY,
+              created_at: Math.floor(Date.now() / 1000),
+              tags: [...(groupId ? [["group", groupId]] : []), ["p", hex]],
+              content,
+            },
+            this.ourSecretKey,
+          );
+          await this.publishWrap(event as unknown as NTNostrEvent);
+        } catch (e) {
+          log.debug("phantomchat: sendActivity publish failed", {
+            error: (e as Error).message,
+          });
+        }
+      }),
+    );
   }
 
   /**

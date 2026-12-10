@@ -138,6 +138,7 @@ One line per rule: its stable number, then its title. Click through for the full
 - [87](docs/contributing/invariants/channels.md#inv-87) A hold notice reaches the owner's other open threads OUT OF BAND — a count in groups, never a turn, never a DM (issue #768).
 - [90](docs/contributing/invariants/channels.md#inv-90) A PhantomChat group the human principal is in is a TEAM: its members are trusted there, and a phantom wakes another phantom only by @mention, within a fixed handoff budget a human refills.
 - [92](docs/contributing/invariants/channels.md#inv-92) A phantom writes a PhantomChat card only to readers whose app said it can draw one, and a card action is the sender's own input, never a browser-side tool call.
+- [93](docs/contributing/invariants/channels.md#inv-93) The PhantomChat activity bubble carries a tool's KIND and NAME, never its arguments, and only to readers whose app said it can draw it.
 
 ### Security perimeter — [security-perimeter.md](docs/contributing/invariants/security-perimeter.md)
 

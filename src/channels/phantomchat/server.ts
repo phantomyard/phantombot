@@ -23,6 +23,7 @@
  */
 
 import { CardCapabilityTracker, renderCardActionMessage, stripOpenUiCards } from "../openui.ts";
+import { ACTIVITY_INSTRUCTION, ActivityFeed } from "./activity.ts";
 import {
   HoldThreadRelay,
   groupHoldLine,
@@ -373,6 +374,8 @@ export async function runPhantomchatServer(
   // Who can draw OpenUI cards, per conversation, by their latest message (the
   // card gate, see src/channels/openui.ts).
   const cardCaps = new CardCapabilityTracker();
+  // Same tracker shape, separate capability: the activity bubble (activity.ts).
+  const activityCaps = new CardCapabilityTracker();
   // Phantom handoffs since a human last spoke, per team group, plus whether the
   // pause notice for the current run already went out. Every phantom counts the
   // same stream (its own handoffs at send time, the others' on arrival), so the
@@ -1452,6 +1455,39 @@ export async function runPhantomchatServer(
         [...new Set([msg.senderId.toLowerCase(), ...(msg.groupId ? recipientsFor(msg) : [])])]
           .filter((h) => !isBot(h)),
       );
+    // THE ACTIVITY GATE (activity.ts), decided once per turn like the card
+    // gate: a trusted, human-woken TEXT reply whose every human reader's app
+    // draws the activity bubble. Then tool steps go to that bubble and the
+    // model is told not to narrate; otherwise narration bubbles stay as they
+    // were, so an older app never loses its progress.
+    const humanReaders = (): string[] =>
+      [...new Set([msg.senderId.toLowerCase(), ...(msg.groupId ? recipientsFor(msg) : [])])]
+        .map((h) => h.toLowerCase())
+        .filter((h) => !isBot(h) && h !== ourHex);
+    const activityOn =
+      tier === "trusted" &&
+      !willReplyWithVoice &&
+      !wokenByPhantom &&
+      typeof transport.sendActivity === "function" &&
+      activityCaps.allCan(msg.conversationId, humanReaders());
+    const activity = activityOn
+      ? new ActivityFeed(`${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`)
+      : undefined;
+    let lastActivitySentAt = 0;
+    // Send the feed's current state if anything changed (or it is the final
+    // `done` event). Fire-and-forget at the call sites that must not wait;
+    // sendActivity never throws.
+    const flushActivity = async (done = false): Promise<void> => {
+      if (!activity) return;
+      if (activity.isEmpty) return;
+      if (!done && !activity.isDirty) return;
+      lastActivitySentAt = Date.now();
+      await transport.sendActivity?.(
+        humanReaders(),
+        JSON.stringify(activity.snapshot(done)),
+        msg.groupId,
+      );
+    };
     // Typing indicator. The PWA shows three-dots on each
     // ephemeral kind-20001 event and auto-expires it after ~6s, so we refresh
     // every 2s for the whole turn. A plain interval (rather than per-chunk)
@@ -1544,9 +1580,15 @@ export async function runPhantomchatServer(
     // never streams its final text, see below.) Evaluated at send time: a
     // teammate added mid-turn makes this a handoff now even though the group
     // had no other bot when the turn began (#829).
+    //
+    // With the activity bubble on, EVERY segment is held: text before a tool
+    // belongs in the bubble, and only the tool boundary (or the end of the
+    // turn) tells narration from answer. The answer then lands whole at the
+    // end instead of sentence by sentence; the live bubble covers the wait.
     const holdFinal = (): boolean =>
-      teamRosters.has(msg.conversationId) &&
-      recipientsFor(msg).some((h) => isBot(h));
+      activityOn ||
+      (teamRosters.has(msg.conversationId) &&
+        recipientsFor(msg).some((h) => isBot(h)));
     // Everyone a voice reply's @mention could wake EXCEPT the person it
     // answers (and us): members' profile names plus the configured persona
     // roster, read at send time. A mention of any of them is a handoff, and
@@ -1652,6 +1694,7 @@ export async function runPhantomchatServer(
     const typingTimer = setInterval(() => {
       sendTypingTick();
       void narration.flush();
+      void flushActivity();
     }, 2000);
 
     // Register this turn so a /stop or /reset slash command can abort it and
@@ -1761,6 +1804,8 @@ export async function runPhantomchatServer(
           tier === "trusted" && msg.groupId ? PHANTOMCHAT_TEAM_INSTRUCTION : undefined,
           // Cards only when every reader's app can draw them (the card gate).
           cardsAllowed ? PHANTOMCHAT_CARDS_INSTRUCTION : undefined,
+          // The activity bubble replaces narration (the activity gate).
+          activityOn ? ACTIVITY_INSTRUCTION : undefined,
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -1768,7 +1813,10 @@ export async function runPhantomchatServer(
         // so a "checking your calendar…" line usefully fills the silence. OFF
         // for voice-out: the reply is synthesized once at the end, so narration
         // would only lengthen the spoken output.
-        toolNarration: !willReplyWithVoice,
+        //
+        // OFF too when the activity bubble is on: the runtime shows each tool
+        // step itself, so the narration prompt would only cost tokens.
+        toolNarration: !willReplyWithVoice && !activityOn,
       })) {
         if (chunk.type === "text") {
           streamedReply += chunk.text;
@@ -1794,7 +1842,7 @@ export async function runPhantomchatServer(
           if (chunk.tool) {
             // Text held for a possible handoff is complete here: a handoff
             // goes out whole, anything else exactly as it would have streamed.
-            if (holdForSegment() && finalCandidateText.trim().length > 0) {
+            if (!activity && holdForSegment() && finalCandidateText.trim().length > 0) {
               // Only the part not already streamed may move: the decision can
               // have turned ON mid-segment, and re-feeding the sent prefix is
               // exactly the duplication this latch exists to prevent (#830).
@@ -1814,13 +1862,23 @@ export async function runPhantomchatServer(
             const unsent = wokenByPhantom
               ? streamedReply.slice(toolBoundaries.at(-1) ?? 0)
               : finalCandidateText.slice(finalCandidateSentChars);
-            if (unsent.trim().length > 0 && !(wokenByPhantom && isSilenceToken(unsent))) narration.append(unsent);
+            if (unsent.trim().length > 0 && !(wokenByPhantom && isSilenceToken(unsent))) {
+              // Activity bubble: pre-tool text (a "Decided:" line, or
+              // narration the model wrote anyway) goes to the bubble, never
+              // to a chat bubble.
+              if (activity) activity.note(unsent);
+              else narration.append(unsent);
+            }
+            activity?.tool(chunk.tool);
             consumedReplyChars = streamedReply.length;
             if (toolBoundaries.at(-1) !== streamedReply.length) {
               toolBoundaries.push(streamedReply.length);
             }
             resetFinalCandidate();
             await narration.flush();
+            // Live, but no more than one event a second: a burst of cheap
+            // reads lands as one update; the 2s timer sends the rest.
+            if (Date.now() - lastActivitySentAt >= 1000) void flushActivity();
           }
         }
         if (chunk.type === "replay") {
@@ -1860,6 +1918,9 @@ export async function runPhantomchatServer(
       // "typing lingers after the answer" fix). Best-effort: never throws.
       clearTimeout(firstTypingTick);
       clearInterval(typingTimer);
+      // Collapse the bubble to its summary. Before the typing STOP, so the
+      // app never shows neither.
+      void flushActivity(true);
       if (msg.groupId) {
         void transport.sendGroupTyping(msg.groupId, recipientsFor(msg), true);
       } else {
@@ -2528,6 +2589,12 @@ export async function runPhantomchatServer(
         msg.conversationId,
         msg.senderId,
         msg.openuiCapable === true,
+        msg.groupMembersAt ?? msg.sentAt ?? Date.now(),
+      );
+      activityCaps.record(
+        msg.conversationId,
+        msg.senderId,
+        msg.activityCapable === true,
         msg.groupMembersAt ?? msg.sentAt ?? Date.now(),
       );
       // History is context only: filed in arrival order, before any live
