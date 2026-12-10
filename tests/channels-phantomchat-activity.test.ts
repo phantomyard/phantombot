@@ -124,6 +124,27 @@ describe("tool lines never carry arguments", () => {
     expect(programOfCommand("FOO=plain gh pr view")).toBe("gh");
   });
 
+  test("shell comments never become the program (#838 review 3)", () => {
+    const leaks = [
+      "cd /work # ; PRIVATE_SENTINEL",
+      "cd /work #; PRIVATE_SENTINEL",
+      "cd /work && # && PRIVATE_SENTINEL",
+      "cd /work;# | PRIVATE_SENTINEL",
+      "# PRIVATE_SENTINEL",
+      "cd /work # x\nPRIVATE_SENTINEL",
+      "bash -lc 'cd /work # ; PRIVATE_SENTINEL'",
+    ];
+    for (const command of leaks) {
+      expect(programOfCommand(command)).toBeUndefined();
+      const line = toolActivityLine(buildToolCall("Bash", { command }));
+      expect(line.toLowerCase()).not.toContain("sentinel");
+    }
+    // `#` that does not start a word is not a comment.
+    expect(programOfCommand("gh pr view 838 --json a#b")).toBe("gh");
+    expect(programOfCommand('echo "${#x}" && gh pr view')).toBe("echo");
+    expect(programOfCommand("cd /work && gh pr view")).toBe("gh");
+  });
+
   test("friendly names are tidied and clipped", () => {
     expect(friendlyToolName("pbot_vault")).toBe("vault");
     expect(friendlyToolName("x$(rm -rf)`y`")).toBe("xrm -rfy");

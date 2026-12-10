@@ -559,7 +559,8 @@ export function programOfCommand(command: string): string | undefined {
 
 /**
  * Split a command on `&&`, `||`, `;` and `|` OUTSIDE quotes. Undefined when a
- * quote never closes: then no segment boundary can be trusted.
+ * quote never closes or a shell comment appears: then no segment boundary
+ * can be trusted.
  */
 function splitSegments(command: string): string[] | undefined {
   const out: string[] = [];
@@ -575,6 +576,9 @@ function splitSegments(command: string): string[] | undefined {
     }
     if (c === "\\" && k + 1 < command.length) { cur += c + command[++k]!; continue; }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    // An unquoted `#` starting a word opens a shell comment: its text is not
+    // a command, and separators inside it are not boundaries. Say nothing.
+    if (c === "#" && (k === 0 || /[\s;|&()<>]/.test(command[k - 1]!))) return undefined;
     const two = command.slice(k, k + 2);
     if (two === "&&" || two === "||") { out.push(cur); cur = ""; k++; continue; }
     if (c === ";" || c === "|") { out.push(cur); cur = ""; continue; }
