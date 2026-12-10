@@ -78,6 +78,28 @@ describe("tool lines never carry arguments", () => {
     expect(programOfCommand("echo hi | tee f")).toBe("echo");
     expect(programOfCommand("'/opt/my tool/run'")).toBeUndefined();
     expect(programOfCommand("https://evil/x?token=abc")).toBeUndefined();
+    expect(programOfCommand("timeout 20 gh pr view 539")).toBe("gh");
+    expect(programOfCommand("env FOO=1 gh pr view 539")).toBe("gh");
+  });
+
+  test("wrapper option operands and URLs never become the program (#838 review)", () => {
+    const leaks = [
+      "env -u PRIVATE_SENTINEL gh pr view 539",
+      "sudo -u account_sentinel gh pr view 539",
+      "timeout -s TERM 20 gh pr view 539",
+      "nice -n 10 SENTINEL_PROG",
+      "xargs -I SENTINEL_X echo",
+      "https://example.test/PRIVATE_SENTINEL",
+      "user@sentinel-host:PRIVATE_SENTINEL",
+      "bash -lc 'env -u PRIVATE_SENTINEL gh'",
+    ];
+    for (const command of leaks) {
+      expect(programOfCommand(command)).toBeUndefined();
+      const line = toolActivityLine(buildToolCall("Bash", { command }));
+      expect(line).toBe("Running a command");
+      expect(line.toLowerCase()).not.toContain("sentinel");
+      expect(line).not.toContain("TERM");
+    }
   });
 
   test("friendly names are tidied and clipped", () => {

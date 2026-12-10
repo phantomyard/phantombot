@@ -519,7 +519,12 @@ export function programOfCommand(command: string): string | undefined {
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w === "(" || w === "{") { i++; continue; }
       if (COMMAND_WRAPPERS.has(w)) {
         i++;
-        while (i < words.length && /^(-|\d)/.test(words[i]!)) i++;
+        // Wrapper options carry operands we cannot tell apart from the
+        // program (`env -u VAR`, `sudo -u user`, `timeout -s TERM`): any
+        // option at all means the shape is ambiguous, so say nothing.
+        if (/^-/.test(words[i] ?? "")) return undefined;
+        // `timeout 20 gh ...`: skip exactly one plain duration.
+        if (w === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(words[i] ?? "")) i++;
         continue;
       }
       break;
@@ -534,6 +539,8 @@ export function programOfCommand(command: string): string | undefined {
     // A quote that does not close inside this word means a quoted path with
     // spaces: we cannot tell the program from its argument, so say nothing.
     if (/['"]/.test(first) && !/^(['"])[^'"]*\1$/.test(first)) return undefined;
+    // URLs, user@host, host:path and the like are arguments, not programs.
+    if (/[:@=$`\\]/.test(first)) return undefined;
     const base = first.replace(/^['"(]+|['")]+$/g, "").split("/").filter(Boolean).at(-1) ?? "";
     return PROGRAM_RE.test(base) ? base : undefined;
   }
