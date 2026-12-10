@@ -57,6 +57,7 @@ import { withPersonaEnv } from "./envBootstrap.ts";
 import { phantombotSecurityExtension } from "../security/extension.ts";
 import { type BodyGuardToolCallApi, phantombotBodyGuardExtension } from "./bodyPathGuard.ts";
 import { phantombotPbotExtension } from "../pbot/piExtension.ts";
+import { phantombotBashDescriptionExtension } from "./piBashDescription.ts";
 
 /** Hidden argv[2] that turns the phantombot binary into the pi CLI. */
 export const EMBEDDED_PI_SUBCOMMAND = "__pi";
@@ -148,6 +149,9 @@ export function embeddedPiExtensionFactories(): Array<(pi: never) => unknown> {
     // #820: the typed pbot_* tools + registered MCP servers, in-process.
     // Inert unless the harness set PHANTOMBOT_PBOT_TOOLS=1 for this spawn.
     phantombotPbotExtension as never,
+    // pi's bash with an optional `description` field, so the activity bubble
+    // shows the model's own step line on pi/native too. Off when sandboxed.
+    phantombotBashDescriptionExtension as never,
   ];
 }
 

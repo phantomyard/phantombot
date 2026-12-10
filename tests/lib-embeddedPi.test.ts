@@ -166,7 +166,7 @@ describe("embedded pi extensions", () => {
   test("the factory list includes the body-path guard (#718)", async () => {
     {
       const handlers: Array<(e: { toolName: string; input: unknown }) => unknown> = [];
-      const api = { on: (_event: string, h: (e: { toolName: string; input: unknown }) => unknown) => { handlers.push(h); } };
+      const api = { on: (_event: string, h: (e: { toolName: string; input: unknown }) => unknown) => { handlers.push(h); }, registerTool: () => {} };
       for (const f of embeddedPiExtensionFactories()) (f as (pi: unknown) => unknown)(api);
       const results = await Promise.all(
         handlers.map((h) => h({ toolName: "bash", input: { command: "gh pr review 1 --body @/tmp/r.md" } })),
