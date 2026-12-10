@@ -23,7 +23,8 @@
  *
  * WHAT IT MAY SAY. Tool lines are built HERE, never from the tool's raw
  * arguments: a command line or a URL can hold a secret. A line is the short
- * description the model wrote for the call (redacted, clipped to 60), else the
+ * description the model wrote for the call (redacted, clipped to 60), else a
+ * fixed phrasebook line for a known command (`Checking a PR`), else the
  * kind plus the program name (`Running gh`) or a file's basename. Vault runs
  * never show the model's text or the secret names. Note
  * lines are text the model wrote before a tool, the same text that used to go
@@ -147,8 +148,9 @@ export function safeDescription(raw: string | undefined): string {
 
 /**
  * The line for one tool call. In order of preference: the short description
- * the model wrote for the call (redacted and clipped), then a line from the
- * kind plus the program name or a file basename. Never reads the title or
+ * the model wrote for the call (redacted and clipped), then the fixed
+ * phrasebook line for a known command, then a line from the kind plus the
+ * program name or a file basename. Never reads the title or
  * any argument: a command line or a URL can hold a secret.
  */
 export function toolActivityLine(tool: ToolCallDetail): string {
@@ -162,6 +164,9 @@ export function toolActivityLine(tool: ToolCallDetail): string {
   }
   switch (tool.kind) {
     case "execute":
+      // A phrasebook line is a fixed string from toolNote's table, never
+      // command text, so it is shown as-is (tidied like any name).
+      if (tool.phrase) return tidyName(tool.phrase) || `Running ${program}`;
       return program ? `Running ${program}` : "Running a command";
     case "read":
       return file ? `Reading ${file}` : "Reading a file";

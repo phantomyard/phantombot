@@ -11,7 +11,7 @@ import {
   shouldFlushActivity,
   toolActivityLine,
 } from "../src/channels/phantomchat/activity.ts";
-import { buildToolCall, programOfCommand } from "../src/harnesses/toolNote.ts";
+import { buildToolCall, commandInfo, PHRASEBOOK, programOfCommand } from "../src/harnesses/toolNote.ts";
 
 const tool = (kind: Parameters<typeof toolActivityLine>[0]["kind"], name?: string, path?: string) => ({
   title: `${name ?? "tool"}: secret-args --token=abc`,
@@ -46,14 +46,16 @@ describe("tool lines never carry arguments", () => {
     }
   });
 
-  test("step text: model description first, then program, then generic", () => {
+  test("step text: model description first, then phrasebook, then program, then generic", () => {
     const fromInput = (name: string, input: Record<string, unknown>) =>
       toolActivityLine(buildToolCall(name, input));
     expect(fromInput("Bash", { command: "gh pr checks 539 --repo x/y", description: "Show CI status for PR 539." }))
       .toBe("Show CI status for PR 539");
-    expect(fromInput("Bash", { command: "cd /tmp/pc && GH_TOKEN=ghp_abc gh pr view 1" })).toBe("Running gh");
-    expect(fromInput("Bash", { command: "timeout 25 /usr/local/bin/kubectl get pods" })).toBe("Running kubectl");
-    expect(fromInput("shell", { command: ["bash", "-lc", "git status"] })).toBe("Running git");
+    expect(fromInput("Bash", { command: "cd /tmp/pc && GH_TOKEN=ghp_abc gh pr view 1" })).toBe("Checking a PR");
+    expect(fromInput("Bash", { command: "timeout 25 /usr/local/bin/kubectl get pods" })).toBe("Checking the cluster");
+    expect(fromInput("shell", { command: ["bash", "-lc", "git status"] })).toBe("Checking git status");
+    // Not in the phrasebook: the program name.
+    expect(fromInput("Bash", { command: "cd /x && mytool --go" })).toBe("Running mytool");
     expect(fromInput("Bash", { command: "$(cat secret) --flag" })).toBe("Running a command");
     expect(fromInput("Bash", { command: "" })).toBe("Running a command");
     // A description is redacted and clipped.
@@ -242,5 +244,63 @@ describe("activity flush decision (keepalive)", () => {
   });
   test("the keepalive stays well inside the app's 45s live-stale TTL", () => {
     expect(ACTIVITY_KEEPALIVE_MS * 2).toBeLessThan(45_000);
+  });
+});
+
+describe("phrasebook and shell keywords (every-harness step text)", () => {
+  const line = (command: string) => toolActivityLine(buildToolCall("Bash", { command }));
+
+  test("shell loop and if keywords are never the program", () => {
+    expect(line("for f in a b c; do curl -s https://x/$f; done")).toBe("Fetching from the web");
+    expect(line("for f in *.ts; do mytool $f; done")).toBe("Running mytool");
+    expect(line("while read l; do echo $l; done < f")).toBe("Running read");
+    expect(line("if [ -f x ]; then gh pr view 1; fi")).toBe("Checking a PR");
+    expect(line("[[ -d /w ]] && git status")).toBe("Checking git status");
+    expect(line("! grep -q x f")).toBe("Searching files");
+    expect(line("until gh run view 5; do sleep 5; done")).toBe("Checking a CI run");
+    for (const kw of ["for", "do", "done", "if", "then", "fi", "while", "until", "elif", "else", "case", "esac", "select"]) {
+      expect(programOfCommand(`${kw} x y z`)).not.toBe(kw);
+    }
+    // A case statement is too loose to read: say nothing.
+    expect(line("case $x in a) PRIVATE_SENTINEL ;; esac")).toBe("Running a command");
+  });
+
+  test("known commands get plain-English lines", () => {
+    expect(line("gh run list --limit 5")).toBe("Listing CI runs");
+    expect(line("gh -R phantomyard/phantombot pr checks 839")).toBe("Checking PR CI");
+    expect(line("git push -u origin feat/x")).toBe("Pushing a branch");
+    expect(line("kubectl --kubeconfig ~/.k logs deploy/x")).toBe("Reading pod logs");
+    expect(line("bun test tests/a.test.ts")).toBe("Running tests");
+    expect(line("journalctl --user -u phantombot -n 50")).toBe("Reading service logs");
+    expect(line("gh frobnicate")).toBe("Using GitHub");
+  });
+
+  test("a phrase is always a phrasebook string, never command text", () => {
+    const allowed = new Set(Object.values(PHRASEBOOK));
+    const sentinel = "PRIVATE_SENTINEL";
+    const programs = [...new Set(Object.keys(PHRASEBOOK).map((k) => k.split(" ")[0]!))];
+    const shapes = (p: string) => [
+      `${p} ${sentinel}`,
+      `${p} ${sentinel} ${sentinel}`,
+      `${p} pr ${sentinel}`,
+      `${p} --token ${sentinel} view`,
+      `${p} -x ${sentinel}=1 run ${sentinel}`,
+      `cd /w && ${p} "${sentinel} view"`,
+      `for x in ${sentinel}; do ${p} ${sentinel}; done`,
+    ];
+    for (const p of programs) {
+      for (const command of shapes(p)) {
+        const info = commandInfo(command);
+        if (info.phrase !== undefined) expect(allowed.has(info.phrase)).toBe(true);
+        expect(line(command).toLowerCase()).not.toContain("sentinel");
+      }
+    }
+  });
+
+  test("a phrase cannot come from a description-less vault run's secrets", () => {
+    const l = toolActivityLine(buildToolCall("mcp__phantombot__pbot_vault", {
+      action: "exec", secrets: ["PRIVATE_SENTINEL"], command: "gh pr view 1",
+    }));
+    expect(l).toBe("Running gh with vault secrets");
   });
 });

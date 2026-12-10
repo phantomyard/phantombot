@@ -111,6 +111,13 @@ export interface ToolCallDetail {
    * `sudo`/`timeout`. Only a plain identifier is kept, never an argument.
    */
   program?: string;
+  /**
+   * For a shell command whose program (and subcommand) is in the built-in
+   * phrasebook: a fixed plain-English line ("Checking a PR"). Always one of
+   * the phrasebook's own strings, never text taken from the command, so it
+   * is safe to show as-is. Absent for commands the phrasebook does not know.
+   */
+  phrase?: string;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -478,14 +485,15 @@ export function buildToolCall(
 ): ToolCallDetail {
   const name = typeof toolName === "string" ? collapse(toolName) : "";
   const description = extractDescription(input);
-  const program = extractProgram(input);
+  const { program, phrase } = extractCommand(input);
   return {
     title: buildToolNote(toolName, input),
     ...(name ? { name } : {}),
     kind: classifyKind(name, input),
     locations: extractLocations(input),
     ...(description ? { description } : {}),
-    ...(program ? { program } : {})
+    ...(program ? { program } : {}),
+    ...(phrase ? { phrase } : {})
   };
 }
 
@@ -502,6 +510,113 @@ function extractDescription(input: unknown): string | undefined {
 const COMMAND_WRAPPERS = new Set(["sudo", "env", "nohup", "time", "exec", "command", "nice", "timeout", "xargs"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const PROGRAM_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,29}$/;
+/**
+ * Shell keywords that open a command position: the real command follows
+ * (`if gh …`, `do curl …`, `! grep …`). Skipped like a wrapper.
+ */
+const LEADING_KEYWORDS = new Set(["if", "elif", "while", "until", "then", "do", "else", "!"]);
+/**
+ * Segments that run nothing worth showing: directory moves, shell state,
+ * loop headers (`for f in …` — its words are a list, not a command), block
+ * closers and bare tests. Skipped so the next segment names the program.
+ */
+const SKIPPED_SEGMENT_HEADS = new Set([
+  "cd", "pushd", "popd", "export", "set", "unset", "source", ".", "local", "declare", "shopt",
+  "for", "select", "done", "fi", "esac", "}", ")", "[", "[[", "test", "true", "false", ":",
+]);
+
+/**
+ * Plain-English lines for well-known programs. A key is `program`,
+ * `program sub` or `program sub sub2`; the value is the line shown. Lookups
+ * are EXACT matches on the words after the program, and the line shown is
+ * always the table's own string — never text from the command — so nothing
+ * the command carries (a token, a path, a URL) can reach the bubble.
+ */
+export const PHRASEBOOK: Readonly<Record<string, string>> = {
+  // GitHub
+  "gh pr view": "Checking a PR", "gh pr list": "Listing PRs", "gh pr create": "Opening a PR",
+  "gh pr merge": "Merging a PR", "gh pr checks": "Checking PR CI", "gh pr diff": "Reading a PR diff",
+  "gh pr review": "Reviewing a PR", "gh pr edit": "Editing a PR", "gh pr comment": "Commenting on a PR",
+  "gh pr checkout": "Checking out a PR", "gh pr": "Working on a PR",
+  "gh run list": "Listing CI runs", "gh run view": "Checking a CI run", "gh run watch": "Watching a CI run",
+  "gh run rerun": "Re-running CI", "gh run": "Checking CI",
+  "gh workflow run": "Starting a workflow", "gh workflow": "Checking workflows",
+  "gh issue view": "Reading an issue", "gh issue list": "Listing issues", "gh issue create": "Opening an issue",
+  "gh issue comment": "Commenting on an issue", "gh issue": "Working on an issue",
+  "gh release": "Checking releases", "gh repo": "Checking a repo", "gh api": "Calling the GitHub API",
+  "gh auth": "Checking GitHub login", "gh": "Using GitHub",
+  // git
+  "git status": "Checking git status", "git log": "Reading git history", "git diff": "Comparing changes",
+  "git show": "Reading a commit", "git fetch": "Fetching from git", "git pull": "Pulling changes",
+  "git push": "Pushing a branch", "git commit": "Committing changes", "git add": "Staging changes",
+  "git checkout": "Switching branches", "git switch": "Switching branches", "git branch": "Checking branches",
+  "git clone": "Cloning a repo", "git merge": "Merging changes", "git rebase": "Rebasing a branch",
+  "git stash": "Stashing changes", "git reset": "Resetting changes", "git tag": "Checking tags",
+  "git rev-parse": "Checking git state", "git remote": "Checking remotes", "git": "Using git",
+  // containers and clusters
+  "kubectl get": "Checking the cluster", "kubectl describe": "Inspecting the cluster",
+  "kubectl logs": "Reading pod logs", "kubectl apply": "Applying cluster changes",
+  "kubectl delete": "Deleting cluster resources", "kubectl rollout": "Checking a rollout",
+  "kubectl exec": "Running inside a pod", "kubectl top": "Checking cluster load", "kubectl": "Using the cluster",
+  "helm": "Using Helm", "terraform plan": "Planning infra changes", "terraform apply": "Applying infra changes",
+  "terraform": "Using Terraform",
+  "docker ps": "Checking containers", "docker logs": "Reading container logs", "docker build": "Building an image",
+  "docker run": "Running a container", "docker pull": "Pulling an image", "docker push": "Pushing an image",
+  "docker compose": "Managing containers", "docker": "Using Docker",
+  // services and the box
+  "systemctl status": "Checking a service", "systemctl restart": "Restarting a service",
+  "systemctl start": "Starting a service", "systemctl stop": "Stopping a service", "systemctl": "Managing services",
+  "journalctl": "Reading service logs", "ps": "Checking processes", "top": "Checking processes",
+  "df": "Checking disk space", "du": "Checking disk usage", "free": "Checking memory use", "uptime": "Checking the system",
+  "ssh": "Connecting to a server", "scp": "Copying files", "rsync": "Syncing files",
+  "ping": "Checking the network", "dig": "Looking up DNS", "nslookup": "Looking up DNS", "openssl": "Checking certificates",
+  // web and data
+  "curl": "Fetching from the web", "wget": "Downloading a file", "jq": "Reading JSON", "yq": "Reading YAML",
+  "sqlite3": "Querying a database", "psql": "Querying a database", "mysql": "Querying a database",
+  // files
+  "cat": "Reading a file", "head": "Reading a file", "tail": "Reading a file", "less": "Reading a file",
+  "wc": "Counting lines", "ls": "Listing files", "tree": "Listing files", "find": "Finding files", "fd": "Finding files",
+  "grep": "Searching files", "rg": "Searching files", "diff": "Comparing files",
+  "cp": "Copying files", "mv": "Moving files", "rm": "Deleting files", "trash": "Deleting files", "mkdir": "Creating a folder",
+  "chmod": "Changing permissions", "chown": "Changing ownership", "tar": "Packing files", "unzip": "Unpacking files",
+  // builds and tests
+  "bun test": "Running tests", "bun install": "Installing dependencies", "bun run": "Running a script",
+  "npm test": "Running tests", "npm install": "Installing dependencies", "npm ci": "Installing dependencies",
+  "npm run": "Running a script", "pnpm test": "Running tests", "pnpm install": "Installing dependencies",
+  "pnpm run": "Running a script", "yarn test": "Running tests", "yarn install": "Installing dependencies",
+  "pytest": "Running tests", "tsc": "Type-checking", "make": "Building", "cargo build": "Building",
+  "cargo test": "Running tests", "go test": "Running tests", "go build": "Building",
+  "python": "Running a script", "python3": "Running a script", "node": "Running a script",
+  // phantombot and friends
+  "phantombot memory": "Checking memory", "phantombot task": "Managing tasks",
+  "phantombot notify": "Sending a notification", "phantombot vault": "Using the vault", "phantombot": "Using phantombot",
+  "gog gmail": "Checking email", "gog calendar": "Checking the calendar", "gog drive": "Using Google Drive",
+  "gog": "Using Google Workspace",
+  // waiting
+  "sleep": "Waiting", "date": "Checking the time",
+};
+
+/** The phrase for a program and the words after it, or undefined. */
+function phraseFor(program: string, rest: readonly string[]): string | undefined {
+  // Subcommand candidates: the first few non-option words. Options are
+  // skipped (`gh -R x pr view`); an option's value may then be tried as a
+  // subcommand, which is harmless: only an EXACT phrasebook key matches,
+  // and the shown text is the key's value, never the word.
+  const subs = rest.filter((w) => !w.startsWith("-")).slice(0, 3);
+  for (let k = 0; k < Math.min(subs.length, 2); k++) {
+    const two = `${program} ${subs[k]} ${subs[k + 1] ?? ""}`.trimEnd();
+    const one = `${program} ${subs[k]}`;
+    if (Object.hasOwn(PHRASEBOOK, two)) return PHRASEBOOK[two];
+    if (Object.hasOwn(PHRASEBOOK, one)) return PHRASEBOOK[one];
+  }
+  return Object.hasOwn(PHRASEBOOK, program) ? PHRASEBOOK[program] : undefined;
+}
+
+/** What a shell command runs: its program and, when known, a fixed phrase. */
+export interface CommandInfo {
+  program?: string;
+  phrase?: string;
+}
 
 /**
  * The program a shell command runs, as a bare identifier, or undefined.
@@ -510,9 +625,17 @@ const PROGRAM_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,29}$/;
  * segment or token can come back out of here.
  */
 export function programOfCommand(command: string): string | undefined {
+  return commandInfo(command).program;
+}
+
+/**
+ * `programOfCommand` plus the phrasebook line for it. The phrase is only
+ * ever a phrasebook string; empty object when nothing safe can be said.
+ */
+export function commandInfo(command: string): CommandInfo {
   const segments = splitSegments(command);
-  if (!segments) return undefined;
-  // Each `&&`, `||`, `;` or `|` segment; the first that is not a bare `cd`.
+  if (!segments) return {};
+  // Each `&&`, `||`, `;` or `|` segment; the first that runs a real program.
   for (const segment of segments) {
     const words = segment.trim().split(/\s+/).filter(Boolean);
     let i = 0;
@@ -522,17 +645,18 @@ export function programOfCommand(command: string): string | undefined {
         // `FOO="a b c" gh`: whitespace splitting would cut a quoted, escaped
         // or substituted value into words and promote one of them to the
         // program slot. Only a plain unquoted value is skippable.
-        if (/['"\\$`(){}]/.test(w)) return undefined;
+        if (/['"\\$`(){}]/.test(w)) return {};
         i++;
         continue;
       }
       if (w === "(" || w === "{") { i++; continue; }
+      if (LEADING_KEYWORDS.has(w)) { i++; continue; }
       if (COMMAND_WRAPPERS.has(w)) {
         i++;
         // Wrapper options carry operands we cannot tell apart from the
         // program (`env -u VAR`, `sudo -u user`, `timeout -s TERM`): any
         // option at all means the shape is ambiguous, so say nothing.
-        if (/^-/.test(words[i] ?? "")) return undefined;
+        if (/^-/.test(words[i] ?? "")) return {};
         // `timeout 20 gh ...`: skip exactly one plain duration.
         if (w === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(words[i] ?? "")) i++;
         continue;
@@ -542,22 +666,27 @@ export function programOfCommand(command: string): string | undefined {
     const first = words[i];
     // `2>/tmp/x gh`, `> out gh`, `</etc/x gh`: a redirection before (or as)
     // the program slot carries a file path, not the program. Say nothing.
-    if (words.slice(0, i + 1).some((w) => /[<>]/.test(w))) return undefined;
-    if (!first || first === "cd" || first === "pushd" || first === "export" || first === "set") continue;
+    if (words.slice(0, i + 1).some((w) => /[<>]/.test(w))) return {};
+    if (!first || SKIPPED_SEGMENT_HEADS.has(first)) continue;
+    // `case $x in a) … ;;`: arms look like commands but the shape is too
+    // loose to read safely. Say nothing.
+    if (first === "case") return {};
     // `bash -lc "gh pr view"` (codex's argv shape): look inside the script.
     if (SHELLS.has(first) && /^-\w*c$/.test(words[i + 1] ?? "")) {
       const inner = words.slice(i + 2).join(" ").replace(/^['"]|['"]$/g, "");
-      return programOfCommand(inner);
+      return commandInfo(inner);
     }
     // A quote that does not close inside this word means a quoted path with
     // spaces: we cannot tell the program from its argument, so say nothing.
-    if (/['"]/.test(first) && !/^(['"])[^'"]*\1$/.test(first)) return undefined;
+    if (/['"]/.test(first) && !/^(['"])[^'"]*\1$/.test(first)) return {};
     // URLs, user@host, host:path and the like are arguments, not programs.
-    if (/[:@=$`\\]/.test(first)) return undefined;
+    if (/[:@=$`\\]/.test(first)) return {};
     const base = first.replace(/^['"(]+|['")]+$/g, "").split("/").filter(Boolean).at(-1) ?? "";
-    return PROGRAM_RE.test(base) ? base : undefined;
+    if (!PROGRAM_RE.test(base)) return {};
+    const phrase = phraseFor(base, words.slice(i + 1));
+    return phrase ? { program: base, phrase } : { program: base };
   }
-  return undefined;
+  return {};
 }
 
 /**
@@ -595,8 +724,8 @@ function splitSegments(command: string): string[] | undefined {
   return out;
 }
 
-function extractProgram(input: unknown): string | undefined {
-  if (!isRecord(input)) return undefined;
+function extractCommand(input: unknown): CommandInfo {
+  if (!isRecord(input)) return {};
   const command = firstField(input, ["command", "cmd"]);
-  return command ? programOfCommand(command) : undefined;
+  return command ? commandInfo(command) : {};
 }
