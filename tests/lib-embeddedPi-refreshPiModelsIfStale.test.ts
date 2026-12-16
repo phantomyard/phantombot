@@ -6,13 +6,16 @@
  * `models-store.json` and new OpenRouter models stay invisible until the next
  * binary. The guards pinned here:
  *
+ *   - LIFETIME: the child is AWAITED (not detached) with a bounded timeout. The
+ *     heartbeat is a systemd oneshot with KillMode=control-group, so a detached
+ *     child is killed the moment the heartbeat exits (PR #840 review).
  *   - THROTTLE: `update --models` always forces a download, and the heartbeat
- *     fires every 30 min, so the interval must be enforced here — by the store
- *     mtime AND an attempt marker touched before the spawn (an unreachable
- *     registry never writes the store, and must not mean a spawn per heartbeat).
+ *     fires every 30 min, so the interval must be enforced here. Success → next
+ *     refresh one interval out; failure (non-zero, timeout, ENOENT) → retry
+ *     after retryMs, never per heartbeat and never a silent 4 h gap.
  *   - NEVER CREATES the agent dir (it would make the first turn skip the legacy
  *     absorb).
- *   - NEVER THROWS, and survives an async ENOENT `error` event.
+ *   - NEVER REJECTS.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -25,25 +28,36 @@ import {
   ENV_PI_MODELS_SYNC_OFF,
   PI_MODELS_REFRESH_INTERVAL_MS,
   PI_MODELS_REFRESH_MARKER,
+  PI_MODELS_REFRESH_RETRY_MS,
   refreshPiModelsIfStale,
 } from "../src/lib/embeddedPi.ts";
 import { ENV_PI_AGENT_DIR, nativeAgentDir } from "../src/lib/nativeAgentDir.ts";
 
 class FakeChild extends EventEmitter {
   unrefed = false;
+  killed: string | undefined;
   unref(): void {
     this.unrefed = true;
   }
+  kill(sig?: string): void {
+    this.killed = sig ?? "SIGTERM";
+  }
 }
 
-function recorder(opts: { throwSync?: boolean } = {}) {
+type Behaviour = { exit: number } | "enoent" | "hang" | "throw";
+
+function recorder(behaviour: Behaviour = { exit: 0 }) {
   const calls: { cmd: string; args: string[]; opts: Record<string, unknown> }[] = [];
   const children: FakeChild[] = [];
   const spawnImpl = (cmd: string, args: string[], o: object) => {
     calls.push({ cmd, args, opts: o as Record<string, unknown> });
-    if (opts.throwSync) throw new Error("EACCES");
+    if (behaviour === "throw") throw new Error("EACCES");
     const c = new FakeChild();
     children.push(c);
+    setTimeout(() => {
+      if (behaviour === "enoent") c.emit("error", new Error("ENOENT"));
+      else if (behaviour !== "hang") c.emit("exit", behaviour.exit, null);
+    }, 0);
     return c;
   };
   return { spawnImpl, calls, children };
@@ -51,6 +65,8 @@ function recorder(opts: { throwSync?: boolean } = {}) {
 
 const ENV: NodeJS.ProcessEnv = { PATH: "/usr/bin", HOME: "/home/x" };
 const H = PI_MODELS_REFRESH_INTERVAL_MS;
+const R = PI_MODELS_REFRESH_RETRY_MS;
+const HB = 30 * 60_000;
 const T0 = Date.UTC(2026, 11, 16, 12, 0, 0);
 let dataHome: string;
 let agentDir: string;
@@ -64,8 +80,14 @@ afterEach(() => {
   rmSync(dataHome, { recursive: true, force: true });
 });
 
-function run(r: ReturnType<typeof recorder>, now: number, env: NodeJS.ProcessEnv = ENV, persona = "kai") {
-  return refreshPiModelsIfStale({ persona, dataHome, env, now, spawnImpl: r.spawnImpl });
+function run(
+  r: ReturnType<typeof recorder>,
+  now: number,
+  env: NodeJS.ProcessEnv = ENV,
+  persona = "kai",
+  timeoutMs?: number,
+) {
+  return refreshPiModelsIfStale({ persona, dataHome, env, now, spawnImpl: r.spawnImpl, timeoutMs });
 }
 
 function age(path: string, ms: number) {
@@ -74,63 +96,89 @@ function age(path: string, ms: number) {
 }
 
 describe("refreshPiModelsIfStale", () => {
-  test("no store yet → spawns `update --models` scoped to the persona's agent dir", () => {
+  test("no store yet → awaits a NON-detached `update --models` scoped to the persona's agent dir", async () => {
     const r = recorder();
-    expect(run(r, T0)).toBe(true);
+    expect(await run(r, T0)).toBe("refreshed");
     const { args, opts } = r.calls[0]!;
     expect(args.slice(-2)).toEqual(["update", "--models"]);
     expect((opts.env as Record<string, string>)[ENV_PI_AGENT_DIR]).toBe(agentDir);
-    expect(opts.detached).toBe(true);
-    expect(r.children[0]!.unrefed).toBe(true);
+    // Detached + unref'd would outlive the heartbeat only to be killed by
+    // systemd's control-group sweep when the oneshot exits.
+    expect(opts.detached).toBe(false);
+    expect(r.children[0]!.unrefed).toBe(false);
     expect(statSync(join(agentDir, PI_MODELS_REFRESH_MARKER)).mtimeMs).toBe(T0);
   });
 
-  test("a fresh models-store.json skips the refresh", () => {
+  test("the call does not resolve until the child exits", async () => {
+    const r = recorder("hang");
+    let settled = false;
+    const p = run(r, T0, ENV, "kai", 60_000).then((o) => {
+      settled = true;
+      return o;
+    });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(settled).toBe(false);
+    r.children[0]!.emit("exit", 0, null);
+    expect(await p).toBe("refreshed");
+  });
+
+  test("a fresh models-store.json skips the refresh", async () => {
     const store = join(agentDir, "models-store.json");
     writeFileSync(store, "{}");
     age(store, T0 - H + 60_000);
     const r = recorder();
-    expect(run(r, T0)).toBe(false);
+    expect(await run(r, T0)).toBe("skipped");
     expect(r.calls).toHaveLength(0);
   });
 
-  test("a stale models-store.json is refreshed", () => {
+  test("a stale models-store.json is refreshed", async () => {
     const store = join(agentDir, "models-store.json");
     writeFileSync(store, "{}");
     age(store, T0 - H - 1);
-    const r = recorder();
-    expect(run(r, T0)).toBe(true);
+    expect(await run(recorder(), T0)).toBe("refreshed");
   });
 
-  test("failed refresh (store never written) retries once per interval, not every heartbeat", () => {
+  test("success → no further refresh until a full interval has passed", async () => {
     const r = recorder();
-    expect(run(r, T0)).toBe(true);
-    // Heartbeats every 30 min: none spawn until the interval has passed.
-    for (let t = T0 + 30 * 60_000; t < T0 + H; t += 30 * 60_000) expect(run(r, t)).toBe(false);
+    expect(await run(r, T0)).toBe("refreshed");
+    for (let t = T0 + HB; t < T0 + H; t += HB) expect(await run(r, t)).toBe("skipped");
     expect(r.calls).toHaveLength(1);
-    expect(run(r, T0 + H)).toBe(true);
+    expect(await run(r, T0 + H)).toBe("refreshed");
+  });
+
+  test("failed refresh (non-zero exit) retries after retryMs, not every heartbeat and not 4 h later", async () => {
+    const r = recorder({ exit: 1 });
+    expect(await run(r, T0)).toBe("failed");
+    for (let t = T0 + HB; t < T0 + R; t += HB) expect(await run(r, t)).toBe("skipped");
+    expect(r.calls).toHaveLength(1);
+    expect(await run(r, T0 + R)).toBe("failed");
     expect(r.calls).toHaveLength(2);
   });
 
-  test("never creates a missing agent dir", () => {
+  test("a hung child is killed at the timeout and counts as failed", async () => {
+    const r = recorder("hang");
+    expect(await run(r, T0, ENV, "kai", 10)).toBe("failed");
+    expect(r.children[0]!.killed).toBe("SIGKILL");
+    expect(statSync(join(agentDir, PI_MODELS_REFRESH_MARKER)).mtimeMs).toBe(T0 - H + R);
+  });
+
+  test("never creates a missing agent dir", async () => {
     const r = recorder();
-    expect(run(r, T0, ENV, "jake")).toBe(false);
+    expect(await run(r, T0, ENV, "jake")).toBe("skipped");
     expect(existsSync(nativeAgentDir(dataHome, "jake"))).toBe(false);
     expect(r.calls).toHaveLength(0);
   });
 
-  test("opt-outs: PI_OFFLINE and the sync-off switch", () => {
+  test("opt-outs: PI_OFFLINE and the sync-off switch", async () => {
     for (const env of [{ ...ENV, PI_OFFLINE: "1" }, { ...ENV, [ENV_PI_MODELS_SYNC_OFF]: "1" }]) {
       const r = recorder();
-      expect(run(r, T0, env)).toBe(false);
+      expect(await run(r, T0, env)).toBe("skipped");
       expect(r.calls).toHaveLength(0);
     }
   });
 
-  test("never throws: sync spawn failure and async ENOENT are swallowed", () => {
-    expect(run(recorder({ throwSync: true }), T0)).toBe(false);
-    const r = recorder();
-    expect(run(r, T0 + 2 * H)).toBe(true);
-    expect(() => r.children[0]!.emit("error", new Error("ENOENT"))).not.toThrow();
+  test("never rejects: sync spawn failure and async ENOENT are absorbed", async () => {
+    expect(await run(recorder("throw"), T0)).toBe("skipped");
+    expect(await run(recorder("enoent"), T0 + 2 * H)).toBe("failed");
   });
 });

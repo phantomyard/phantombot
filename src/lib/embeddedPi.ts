@@ -420,18 +420,24 @@ export function syncPiModels(opts: {
 type SpawnImpl = (cmd: string, args: string[], opts: object) => DetachedChild;
 
 /**
- * Spawn a detached, unref'd `__pi update --models` scoped to `agentDir`.
+ * Spawn `__pi update --models` scoped to `agentDir`.
  *
  * Start from the ambient env (PATH/HOME must survive) and ADD the scope —
  * through the shared helper, not a raw copy, so the child resolves the same
  * roots as its parent (see the {@link syncPiModels} docstring). Callers MUST
  * attach an `error` listener to the returned child.
+ *
+ * `detached` is the Settings-screen mode (fire and forget from a long-lived
+ * TUI). The heartbeat passes `false` and AWAITS the child instead: it runs as
+ * a systemd oneshot with the default KillMode=control-group, so a detached
+ * child left behind is killed the moment the heartbeat exits.
  */
 function spawnModelsRefresh(
   agentDir: string,
   env: NodeJS.ProcessEnv,
   persona: string | undefined,
   spawnImpl?: SpawnImpl,
+  detached = true,
 ): DetachedChild {
   const childEnv: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if (typeof v === "string") childEnv[k] = v;
@@ -441,7 +447,7 @@ function spawnModelsRefresh(
   return (spawnImpl ?? (spawn as unknown as SpawnImpl))(
     cmd[0]!,
     [...cmd.slice(1), "update", "--models"],
-    { detached: true, stdio: "ignore", windowsHide: true, env: scoped },
+    { detached, stdio: "ignore", windowsHide: true, env: scoped },
   );
 }
 
@@ -449,8 +455,17 @@ function spawnModelsRefresh(
  * it. Matches pi's own interactive-mode refresh interval (4 h). */
 export const PI_MODELS_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
-/** Attempt marker in the agent dir. Its mtime records the last time the
- * heartbeat STARTED a refresh, successful or not. */
+/** After a FAILED refresh (non-zero exit, killed, timed out, never launched)
+ * the next attempt is due this soon instead of a full interval. */
+export const PI_MODELS_REFRESH_RETRY_MS = 60 * 60 * 1000;
+
+/** Upper bound the heartbeat waits for one refresh before killing it. */
+export const PI_MODELS_REFRESH_TIMEOUT_MS = 120_000;
+
+/** Attempt marker in the agent dir. Its mtime records when the next refresh
+ * becomes due, minus one interval: set to "now" when an attempt starts (so a
+ * concurrent heartbeat doesn't stack a second child) and pulled back on
+ * failure so the retry comes after {@link PI_MODELS_REFRESH_RETRY_MS}. */
 export const PI_MODELS_REFRESH_MARKER = ".phantombot-models-refresh";
 
 function mtimeMs(path: string): number {
@@ -459,6 +474,16 @@ function mtimeMs(path: string): number {
   } catch {
     return 0;
   }
+}
+
+/** What one {@link refreshPiModelsIfStale} call did. */
+export type PiModelsRefreshOutcome = "skipped" | "refreshed" | "failed";
+
+/** The child surface the awaited refresh needs on top of {@link DetachedChild}. */
+interface AwaitedChild extends DetachedChild {
+  on(event: "error", listener: () => void): unknown;
+  on(event: "exit", listener: (code: number | null, signal: string | null) => void): unknown;
+  kill(signal?: string): unknown;
 }
 
 /**
@@ -473,55 +498,89 @@ function mtimeMs(path: string): number {
  * the release is invisible until the next phantombot update. `--offline` does
  * not stop pi READING a stored catalog, so one successful refresh is enough.
  *
+ * Lifetime: the child is AWAITED, bounded by `timeoutMs` (killed on expiry).
+ * Not detached — the heartbeat is a systemd oneshot (KillMode=control-group),
+ * so a child outliving it is killed mid-download (PR #840 review).
+ *
  * Throttle: the heartbeat fires every 30 min, but a refresh starts only when
  * BOTH `models-store.json` and the attempt marker are older than `intervalMs`.
- * The marker is touched BEFORE the spawn, so an unreachable registry (where the
- * store never gets written) is retried once per interval, not every heartbeat,
- * and a hung child can't stack siblings behind it. `update --models` itself is
- * unthrottled (it always forces a download) — the throttle has to live here.
+ * The marker is set to now BEFORE the spawn; on success it stays (next refresh
+ * one interval out), on any failure it is pulled back so the retry is due
+ * after `retryMs` — an unreachable registry costs one bounded attempt per
+ * `retryMs`, never one per heartbeat and never a silent 4 h gap. `update
+ * --models` itself is unthrottled (it always forces a download).
  *
  * Skips, never creates: a persona with no agent dir has never run pi, and
  * creating it would make its first turn skip the legacy absorb (see
  * {@link syncPiModels}). Opt-outs are the same as syncPiModels:
- * `PHANTOMBOT_PI_MODELS_SYNC_OFF` and `PI_OFFLINE`. Never throws.
- *
- * @returns true when a refresh was spawned.
+ * `PHANTOMBOT_PI_MODELS_SYNC_OFF` and `PI_OFFLINE`. Never rejects.
  */
-export function refreshPiModelsIfStale(opts: {
+export async function refreshPiModelsIfStale(opts: {
   persona?: string;
   dataHome?: string;
   env?: NodeJS.ProcessEnv;
   now?: number;
   intervalMs?: number;
+  retryMs?: number;
+  timeoutMs?: number;
   spawnImpl?: SpawnImpl;
-} = {}): boolean {
+} = {}): Promise<PiModelsRefreshOutcome> {
   const env = opts.env ?? process.env;
   const on = (v: string | undefined): boolean => !!v && !/^(0|false|no|off)$/i.test(v.trim());
-  if (on(env[ENV_PI_MODELS_SYNC_OFF]) || on(env.PI_OFFLINE)) return false;
+  if (on(env[ENV_PI_MODELS_SYNC_OFF]) || on(env.PI_OFFLINE)) return "skipped";
+  let marker: string;
+  let now: number;
+  let interval: number;
+  let child: AwaitedChild;
   try {
     const dataHome = resolveNativeDataHome(opts.dataHome);
     const agentDir = nativeAgentDir(dataHome, opts.persona);
-    if (!existsSync(agentDir)) return false;
-    const now = opts.now ?? Date.now();
-    const interval = opts.intervalMs ?? PI_MODELS_REFRESH_INTERVAL_MS;
-    const marker = join(agentDir, PI_MODELS_REFRESH_MARKER);
+    if (!existsSync(agentDir)) return "skipped";
+    now = opts.now ?? Date.now();
+    interval = opts.intervalMs ?? PI_MODELS_REFRESH_INTERVAL_MS;
+    marker = join(agentDir, PI_MODELS_REFRESH_MARKER);
     const last = Math.max(mtimeMs(join(agentDir, "models-store.json")), mtimeMs(marker));
-    if (now - last < interval) return false;
+    if (now - last < interval) return "skipped";
     // Touch the marker FIRST: if this write fails, don't spawn, or every
     // heartbeat would start another child.
     if (!existsSync(marker)) writeFileSync(marker, "", { mode: 0o600 });
     const t = new Date(now);
     utimesSync(marker, t, t);
-    const child = spawnModelsRefresh(agentDir, env, opts.persona, opts.spawnImpl);
-    child.on("error", () => {
-      // Launch failure (ENOENT/EACCES): nothing ran. The marker stays, so the
-      // next attempt is one interval away — not a retry storm.
-    });
-    child.unref();
-    return true;
+    child = spawnModelsRefresh(agentDir, env, opts.persona, opts.spawnImpl, false) as AwaitedChild;
   } catch {
-    return false;
+    return "skipped";
   }
+  const timeoutMs = opts.timeoutMs ?? PI_MODELS_REFRESH_TIMEOUT_MS;
+  const ok = await new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (v: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      finish(false);
+    }, timeoutMs);
+    // Launch failure (ENOENT/EACCES): nothing ran.
+    child.on("error", () => finish(false));
+    child.on("exit", (code) => finish(code === 0));
+  });
+  if (ok) return "refreshed";
+  // Failed: make the next attempt due after retryMs, not a full interval.
+  try {
+    const retry = opts.retryMs ?? PI_MODELS_REFRESH_RETRY_MS;
+    const due = new Date(now - interval + retry);
+    utimesSync(marker, due, due);
+  } catch {
+    /* marker gone — next heartbeat sees no marker and retries; fine */
+  }
+  return "failed";
 }
 
 /**
