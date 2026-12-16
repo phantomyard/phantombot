@@ -38,11 +38,14 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants as osConstants } from "node:os";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -344,9 +347,9 @@ interface DetachedChild {
 /**
  * Best-effort `__pi update --models` for the persona whose Settings screen is
  * open, so a model the engine learned about since launch is visible without
- * restarting phantombot. Deliberately NOT run at startup: a refresh is a
- * network round trip, and the only moment it matters is while someone is
- * reading the model list.
+ * restarting phantombot. Not run at startup: the background refresh is the
+ * heartbeat's throttled {@link refreshPiModelsIfStale}, which is what keeps a
+ * headless daemon (no one ever opens Settings) off the frozen built-in catalog.
  *
  * Scoped to that persona's OWN agent dir — pi keeps the catalog per agent dir
  * and phantombot keeps one per persona, so an unscoped child would refresh
@@ -376,7 +379,7 @@ export function syncPiModels(opts: {
   persona?: string;
   dataHome?: string;
   env?: NodeJS.ProcessEnv;
-  spawnImpl?: (cmd: string, args: string[], opts: object) => DetachedChild;
+  spawnImpl?: SpawnImpl;
 } = {}): boolean {
   const env = opts.env ?? process.env;
   const on = (v: string | undefined): boolean => !!v && !/^(0|false|no|off)$/i.test(v.trim());
@@ -398,20 +401,7 @@ export function syncPiModels(opts: {
       return false;
     }
     mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-    // Start from the ambient env (PATH/HOME must survive) and ADD the scope —
-    // through the shared helper, not a raw copy, so the child resolves the same
-    // roots as its parent (see the docstring).
-    const childEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries(env)) if (typeof v === "string") childEnv[k] = v;
-    const scoped = withPersonaEnv(childEnv, opts.persona);
-    scoped[ENV_PI_AGENT_DIR] = agentDir;
-
-    const cmd = embeddedPiCommand();
-    const child = (opts.spawnImpl ?? (spawn as unknown as NonNullable<typeof opts.spawnImpl>))(
-      cmd[0]!,
-      [...cmd.slice(1), "update", "--models"],
-      { detached: true, stdio: "ignore", windowsHide: true, env: scoped },
-    );
+    const child = spawnModelsRefresh(agentDir, dataHome, env, opts.persona, opts.spawnImpl);
     child.on("error", () => {
       // The child never STARTED (ENOENT/EACCES): clear the mark so a later
       // Settings visit retries instead of never refreshing again. This is the
@@ -428,6 +418,234 @@ export function syncPiModels(opts: {
   }
 }
 
+type SpawnImpl = (cmd: string, args: string[], opts: object) => DetachedChild;
+
+/**
+ * Spawn `__pi update --models` scoped to `agentDir`.
+ *
+ * Start from the ambient env (PATH/HOME must survive) and ADD the scope —
+ * through the shared helper, not a raw copy, so the child resolves the same
+ * roots as its parent (see the {@link syncPiModels} docstring). Callers MUST
+ * attach an `error` listener to the returned child.
+ *
+ * `detached` is the Settings-screen mode (fire and forget from a long-lived
+ * TUI). The heartbeat passes `false` and AWAITS the child instead: it runs as
+ * a systemd oneshot with the default KillMode=control-group, so a detached
+ * child left behind is killed the moment the heartbeat exits.
+ */
+function spawnModelsRefresh(
+  agentDir: string,
+  dataHome: string,
+  env: NodeJS.ProcessEnv,
+  persona: string | undefined,
+  spawnImpl?: SpawnImpl,
+  detached = true,
+): DetachedChild {
+  // The same base env a native turn gets (embeddedPiChildEnv), under the
+  // ambient env. PI_PACKAGE_DIR is load-bearing here: a compiled pi reads its
+  // package.json at MODULE LOAD, before runEmbeddedPi could set the dir, so
+  // without it the child reports VERSION 0.0.0 — and pi.dev answers 404 "no
+  // compatible model catalog" to 0.0.0, which pi treats as "nothing newer".
+  // The refresh then only re-filters the bundled catalog and a new OpenRouter
+  // model never appears (PR #840).
+  const childEnv: Record<string, string> = { ...embeddedPiChildEnv(dataHome) };
+  for (const [k, v] of Object.entries(env)) if (typeof v === "string") childEnv[k] = v;
+  const scoped = withPersonaEnv(childEnv, persona);
+  scoped[ENV_PI_AGENT_DIR] = agentDir;
+  const cmd = embeddedPiCommand();
+  return (spawnImpl ?? (spawn as unknown as SpawnImpl))(
+    cmd[0]!,
+    [...cmd.slice(1), "update", "--models"],
+    { detached, stdio: "ignore", windowsHide: true, env: scoped },
+  );
+}
+
+/** How stale a persona's model catalog may get before the heartbeat refreshes
+ * it. Matches pi's own interactive-mode refresh interval (4 h). */
+export const PI_MODELS_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
+
+/** After a FAILED refresh (non-zero exit, killed, timed out, never launched)
+ * the next attempt is due this soon instead of a full interval. */
+export const PI_MODELS_REFRESH_RETRY_MS = 60 * 60 * 1000;
+
+/** Upper bound the heartbeat waits for one refresh before killing it. */
+export const PI_MODELS_REFRESH_TIMEOUT_MS = 120_000;
+
+/** Attempt marker in the agent dir. Its mtime records when the next refresh
+ * becomes due, minus one interval: set to "now" when an attempt starts (so a
+ * concurrent heartbeat doesn't stack a second child) and pulled back on
+ * failure so the retry comes after {@link PI_MODELS_REFRESH_RETRY_MS}. */
+export const PI_MODELS_REFRESH_MARKER = ".phantombot-models-refresh";
+
+function mtimeMs(path: string): number {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** What one {@link refreshPiModelsIfStale} call did. */
+export type PiModelsRefreshOutcome = "skipped" | "refreshed" | "failed";
+
+/** The child surface the awaited refresh needs on top of {@link DetachedChild}. */
+interface AwaitedChild extends DetachedChild {
+  on(event: "error", listener: () => void): unknown;
+  on(event: "exit", listener: (code: number | null, signal: string | null) => void): unknown;
+  kill(signal?: string): unknown;
+}
+
+/**
+ * Heartbeat-driven catalog refresh (the headless counterpart of
+ * {@link syncPiModels}).
+ *
+ * Why it exists: phantombot runs pi as `--print --mode json --offline`, and pi
+ * only refreshes its catalog in interactive/RPC mode or on an explicit
+ * `update --models`. Without this, a daemon-only host (nobody ever opens the
+ * TUI Settings screen) never writes `models-store.json`, so pi resolves models
+ * from the catalog BUNDLED into this binary — a model OpenRouter added after
+ * the release is invisible until the next phantombot update. `--offline` does
+ * not stop pi READING a stored catalog, so one successful refresh is enough.
+ *
+ * Lifetime: the child is AWAITED, bounded by `timeoutMs` (killed on expiry).
+ * Not detached — the heartbeat is a systemd oneshot (KillMode=control-group),
+ * so a child outliving it is killed mid-download (PR #840 review).
+ *
+ * Throttle: the heartbeat fires every 30 min, but a refresh starts only when
+ * the attempt marker is older than `intervalMs` (before the first attempt,
+ * when there is no marker yet, `models-store.json`'s mtime stands in). The
+ * store never overrides an existing marker: a partially successful refresh
+ * still writes it.
+ * The marker is set to now BEFORE the spawn; on success it stays (next refresh
+ * one interval out), on any failure it is pulled back so the retry is due
+ * after `retryMs` — an unreachable registry costs one bounded attempt per
+ * `retryMs`, never one per heartbeat and never a silent 4 h gap. `update
+ * --models` itself is unthrottled (it always forces a download).
+ *
+ * Skips, never creates: a persona with no agent dir has never run pi, and
+ * creating it would make its first turn skip the legacy absorb (see
+ * {@link syncPiModels}). Opt-outs are the same as syncPiModels:
+ * `PHANTOMBOT_PI_MODELS_SYNC_OFF` and `PI_OFFLINE`. Never rejects.
+ */
+export async function refreshPiModelsIfStale(opts: {
+  persona?: string;
+  dataHome?: string;
+  env?: NodeJS.ProcessEnv;
+  now?: number;
+  intervalMs?: number;
+  retryMs?: number;
+  timeoutMs?: number;
+  spawnImpl?: SpawnImpl;
+} = {}): Promise<PiModelsRefreshOutcome> {
+  const env = opts.env ?? process.env;
+  const on = (v: string | undefined): boolean => !!v && !/^(0|false|no|off)$/i.test(v.trim());
+  if (on(env[ENV_PI_MODELS_SYNC_OFF]) || on(env.PI_OFFLINE)) return "skipped";
+  let marker: string;
+  let now: number;
+  let interval: number;
+  let child: AwaitedChild;
+  try {
+    const dataHome = resolveNativeDataHome(opts.dataHome);
+    const agentDir = nativeAgentDir(dataHome, opts.persona);
+    if (!existsSync(agentDir)) return "skipped";
+    now = opts.now ?? Date.now();
+    interval = opts.intervalMs ?? PI_MODELS_REFRESH_INTERVAL_MS;
+    marker = join(agentDir, PI_MODELS_REFRESH_MARKER);
+    // The marker, once it exists, is the ONLY clock. pi persists each provider
+    // that succeeds even when another fails (pi-ai publishProviderModels), so a
+    // failed attempt can still bump models-store.json; gating on max(store,
+    // marker) would let that partial write override the backdated retry
+    // marker and push the failed provider's retry out a full interval (PR #840
+    // review). The store's mtime only counts before the first attempt here
+    // (e.g. a store a TUI Settings sync wrote).
+    const last = existsSync(marker) ? mtimeMs(marker) : mtimeMs(join(agentDir, "models-store.json"));
+    if (now - last < interval) return "skipped";
+    // Touch the marker FIRST: if this write fails, don't spawn, or every
+    // heartbeat would start another child.
+    if (!existsSync(marker)) writeFileSync(marker, "", { mode: 0o600 });
+    const t = new Date(now);
+    utimesSync(marker, t, t);
+    child = spawnModelsRefresh(agentDir, dataHome, env, opts.persona, opts.spawnImpl, false) as AwaitedChild;
+  } catch {
+    return "skipped";
+  }
+  const timeoutMs = opts.timeoutMs ?? PI_MODELS_REFRESH_TIMEOUT_MS;
+  const ok = await new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (v: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      finish(false);
+    }, timeoutMs);
+    // Launch failure (ENOENT/EACCES): nothing ran.
+    child.on("error", () => finish(false));
+    child.on("exit", (code) => finish(code === 0));
+  });
+  if (ok) return "refreshed";
+  // Failed: make the next attempt due after retryMs, not a full interval.
+  try {
+    const retry = opts.retryMs ?? PI_MODELS_REFRESH_RETRY_MS;
+    const due = new Date(now - interval + retry);
+    utimesSync(marker, due, due);
+  } catch {
+    /* marker gone — next heartbeat sees no marker and retries; fine */
+  }
+  return "failed";
+}
+
+/**
+ * Re-run `__pi <args>` as a child with PI_PACKAGE_DIR set before pi's module
+ * graph loads, and resolve to its exit code (128+signal if it was killed).
+ * stdio is inherited, so pi's TUI owns the terminal exactly as before. The
+ * parent ignores SIGINT (the TTY delivers it to the child too, which decides
+ * what Ctrl-C means) and forwards SIGTERM/SIGHUP. `spawnFn` is a test seam.
+ */
+export function reexecEmbeddedPi(
+  args: string[],
+  packageDir: string,
+  spawnFn: typeof spawn = spawn,
+): Promise<number> {
+  const [cmd, ...pre] = embeddedPiCommand();
+  const child = spawnFn(cmd!, [...pre, ...args], {
+    stdio: "inherit",
+    env: { ...process.env, PI_PACKAGE_DIR: packageDir },
+  });
+  const ignoreInt = () => {};
+  const forward = (sig: NodeJS.Signals) => () => { child.kill(sig); };
+  const onTerm = forward("SIGTERM");
+  const onHup = forward("SIGHUP");
+  process.on("SIGINT", ignoreInt);
+  process.on("SIGTERM", onTerm);
+  process.on("SIGHUP", onHup);
+  const cleanup = () => {
+    process.off("SIGINT", ignoreInt);
+    process.off("SIGTERM", onTerm);
+    process.off("SIGHUP", onHup);
+  };
+  return new Promise((resolveExit) => {
+    child.once("error", (err) => {
+      cleanup();
+      process.stderr.write(`phantombot __pi: re-exec failed: ${err.message}\n`);
+      resolveExit(1);
+    });
+    child.once("exit", (code, signal) => {
+      cleanup();
+      if (code !== null) return resolveExit(code);
+      const n = signal ? (osConstants.signals as Record<string, number>)[signal] : undefined;
+      resolveExit(n ? 128 + n : 1);
+    });
+  });
+}
+
 /**
  * The `__pi` entry: become the pi CLI for this process. Called from
  * src/index.ts before anything else loads.
@@ -435,11 +653,15 @@ export function syncPiModels(opts: {
 export async function runEmbeddedPi(args: string[]): Promise<void> {
   if (isCompiledBinary() && !process.env.PI_PACKAGE_DIR) {
     // Normally the harness already set this. A hand-run `phantombot __pi`
-    // resolves the default data dir itself.
+    // resolves the default data dir itself — but setting it HERE is too late:
+    // phantombot's static import graph (piBashDescription.ts) already loaded
+    // pi's config.js, which read package.json at module load and froze
+    // VERSION at 0.0.0 (pi.dev then refuses the catalogue). So re-exec this
+    // binary with the dir in its env from the first instruction.
     const { xdgDataHome } = await import("../config.ts");
-    process.env.PI_PACKAGE_DIR = ensureEmbeddedPiAssets(
-      embeddedPiPackageDir(xdgDataHome()),
-    ).dir;
+    const dir = ensureEmbeddedPiAssets(embeddedPiPackageDir(xdgDataHome())).dir;
+    process.exitCode = await reexecEmbeddedPi(args, dir);
+    return;
   }
   if (!process.env[ENV_PHANTOMBOT_PI_COMMAND]) {
     process.env[ENV_PHANTOMBOT_PI_COMMAND] = JSON.stringify(embeddedPiCommand());

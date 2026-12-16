@@ -37,8 +37,9 @@ Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
 - **One continuous persona** across chat, terminal, and editor sessions.
 - **Memory that compounds** — journals, decisions, lessons, commitments, and a
   knowledge base, searchable locally.
-- **Bring your own brain** — native harness or Pi, Claude Code, and Codex, with
-  fallback; or any OpenAI-compatible endpoint.
+- **Bring your own brain** — native harness (model list
+  [self-updates](docs/how-to/harnesses-and-models.md#native-model-catalogue)) or
+  Pi, Claude Code, and Codex, with fallback; or any OpenAI-compatible endpoint.
 - **Safe by origin** — owners act directly; email, webhooks, and scheduled
   wakes are screened by a threat judge, then run sandboxed.
 - **Real background work** — scheduled tasks, health checks, and notifications
@@ -62,7 +63,7 @@ profiles with crash cleanup; page downloads are denied. Each tab supports an opt
 `open --user-agent "custom UA"` override (`--user-agent ""` resets to Chrome). The first open
 test-launches installed browsers and keeps the first that starts. Existing Playwright
 Chromium caches are also detected after native installs and before Snap builds
-(cached builds need Linux sandbox support or Windows sandbox file permissions; see the browser guide);
+(cached builds need Linux sandbox support or Windows sandbox file permissions);
 `phantombot browser list` / `browser use <chrome|chromium|brave|edge|path|auto>`
 switch it per persona. See the [browser guide](docs/reference/browser.md).
 

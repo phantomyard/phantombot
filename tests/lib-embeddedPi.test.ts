@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import pkg from "../package.json" with { type: "json" };
 import {
   attributionHeaders,
@@ -29,6 +30,7 @@ import {
   PHANTOMBOT_APP_TITLE,
   PHANTOMBOT_APP_URL,
   phantombotAttributionExtension,
+  reexecEmbeddedPi,
 } from "../src/lib/embeddedPi.ts";
 
 describe("embedded pi: pin and entry", () => {
@@ -180,5 +182,69 @@ describe("embedded pi extensions", () => {
     const body = src.slice(src.indexOf("export async function runEmbeddedPi("));
     const fn = body.slice(0, body.indexOf("\n}\n") + 2);
     expect(fn).toMatch(/extensionFactories:\s*embeddedPiExtensionFactories\(\)/);
+  });
+});
+
+describe("hand-run __pi re-exec (PI_PACKAGE_DIR before pi loads)", () => {
+  type Call = { cmd: string; argv: string[]; opts: { stdio?: unknown; env?: Record<string, string | undefined> } };
+  function fakeSpawn(finish: (child: EventEmitter) => void) {
+    const calls: Call[] = [];
+    const killed: string[] = [];
+    const fn = ((cmd: string, argv: string[], opts: Call["opts"]) => {
+      calls.push({ cmd, argv, opts });
+      const child = Object.assign(new EventEmitter(), {
+        kill: (sig: string) => { killed.push(sig); return true; },
+      });
+      queueMicrotask(() => finish(child));
+      return child;
+    }) as never;
+    return { fn, calls, killed };
+  }
+
+  test("re-runs the __pi entry with the args and PI_PACKAGE_DIR in env, inheriting stdio", async () => {
+    const f = fakeSpawn((c) => c.emit("exit", 0, null));
+    const code = await reexecEmbeddedPi(["--version"], "/data/pkg", f.fn);
+    expect(code).toBe(0);
+    expect(f.calls).toHaveLength(1);
+    const [cmd, ...pre] = embeddedPiCommand();
+    expect(f.calls[0]!.cmd).toBe(cmd!);
+    expect(f.calls[0]!.argv).toEqual([...pre, "--version"]);
+    expect(f.calls[0]!.opts.stdio).toBe("inherit");
+    expect(f.calls[0]!.opts.env?.PI_PACKAGE_DIR).toBe("/data/pkg");
+  });
+
+  test("passes the child's exit code through", async () => {
+    const f = fakeSpawn((c) => c.emit("exit", 3, null));
+    expect(await reexecEmbeddedPi([], "/d", f.fn)).toBe(3);
+  });
+
+  test("a signal-killed child maps to 128+signal", async () => {
+    const f = fakeSpawn((c) => c.emit("exit", null, "SIGTERM"));
+    expect(await reexecEmbeddedPi([], "/d", f.fn)).toBe(128 + 15);
+  });
+
+  test("a spawn error resolves to 1, not a hang", async () => {
+    const f = fakeSpawn((c) => c.emit("error", new Error("ENOENT")));
+    const orig = process.stderr.write.bind(process.stderr);
+    process.stderr.write = (() => true) as never;
+    try {
+      expect(await reexecEmbeddedPi([], "/d", f.fn)).toBe(1);
+    } finally {
+      process.stderr.write = orig;
+    }
+  });
+
+  test("forwards SIGTERM to the child and removes its handlers afterwards", async () => {
+    const before = process.listenerCount("SIGTERM");
+    let child!: EventEmitter;
+    const f = fakeSpawn((c) => { child = c; });
+    const p = reexecEmbeddedPi([], "/d", f.fn);
+    await Promise.resolve();
+    expect(process.listenerCount("SIGTERM")).toBe(before + 1);
+    process.listeners("SIGTERM").at(-1)!("SIGTERM");
+    expect(f.killed).toEqual(["SIGTERM"]);
+    child.emit("exit", 0, null);
+    await p;
+    expect(process.listenerCount("SIGTERM")).toBe(before);
   });
 });

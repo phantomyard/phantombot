@@ -370,6 +370,47 @@ describe("runHeartbeatCli", () => {
     expect(out.text).toContain("heartbeat ok");
   });
 
+  test("refreshPiModels seam gets the persona and a throw is never fatal", async () => {
+    const seen: string[] = [];
+    const out = new CaptureStream();
+    const code = await runHeartbeatCli({
+      config,
+      out,
+      err: new CaptureStream(),
+      healSystemd: false,
+      embedNotes: false,
+      rotateLogs: false,
+      refreshPiModels: async (persona) => {
+        seen.push(persona);
+        throw new Error("registry on fire");
+      },
+    });
+    // Keeps a headless host's pi catalog fresh (pi runs --offline, which never
+    // refreshes); a failure must not break the heartbeat's primary work.
+    expect(seen).toEqual([config.defaultPersona]);
+    expect(code).toBe(0);
+    expect(out.text).toContain("heartbeat ok");
+  });
+
+  test("heartbeat waits for the pi model refresh before exiting (systemd kills leftovers)", async () => {
+    let finished = false;
+    const code = await runHeartbeatCli({
+      config,
+      out: new CaptureStream(),
+      err: new CaptureStream(),
+      healSystemd: false,
+      embedNotes: false,
+      rotateLogs: false,
+      refreshPiModels: async () => {
+        await new Promise((r) => setTimeout(r, 30));
+        finished = true;
+        return "refreshed";
+      },
+    });
+    expect(code).toBe(0);
+    expect(finished).toBe(true);
+  });
+
   test("rotateLogs: false skips the pass", async () => {
     const code = await runHeartbeatCli({
       config,
