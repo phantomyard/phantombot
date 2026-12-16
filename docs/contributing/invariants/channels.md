@@ -250,7 +250,7 @@ The PhantomChat app's "Also delete for <peer>" sends a gift-wrapped `{type:"dele
 - **A delete is never a turn.** It runs off the per-conversation chain, sends no reply, and bypasses the coalescer and the card gate (its rumor has no caps tag). Backlog deletes are honoured (the bot may have been offline); redaction is idempotent.
 - **Attachments only inside the inbox root** (`isInside`). Nothing logs message text.
 
-Not covered: the model already saw a message whose turn ran before the delete, and the assistant reply is left as it is. Ledger rows expire after 90 days, tombstones after 7.
+Not covered: the model already saw a message whose turn ran before the delete, and the assistant reply is left as it is. Ledger rows expire after 90 days, tombstones after 7. User doc: `docs/how-to/channels.md` ("Delete a message for everyone").
 
 Tests: `tests/channels-phantomchat-messageDelete.test.ts`.
 
