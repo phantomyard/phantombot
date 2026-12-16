@@ -44,7 +44,7 @@ Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
   wakes are screened by a threat judge, then run sandboxed.
 - **Real background work** — scheduled tasks, health checks, and notifications
   that survive restarts.
-- **Local control** — persona state and AES-256-GCM encrypted secrets stay on
+- **Local control** — persona state and AES-256-GCM encrypted [secrets](docs/how-to/secrets.md) stay on
   your machine; runtime features read the vault directly, not the agent's env.
 
 ## PhantomChat team groups

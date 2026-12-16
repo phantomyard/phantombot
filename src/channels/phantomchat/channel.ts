@@ -30,6 +30,11 @@ import { log } from "../../lib/logger.ts";
 import { isVoiceModelsRumor, type VoiceModelsHandler } from "./voiceModels.ts";
 import { isLocalToolsRumor } from "./localTools.ts";
 import { isGroupRequestRumor } from "./groupRequests.ts";
+import {
+  parseSecretCommand,
+  parseSecretEnvelope,
+  SECRET_ENVELOPE_TYPE,
+} from "./vaultSecret.ts";
 import type {
   Channel,
   ChannelCapabilities,
@@ -595,6 +600,55 @@ export function createPhantomchatChannel(
         // pong, never enqueue a turn.
         if (envelope?.type === "presence-ping" || envelope?.type === "presence-pong") {
           return;
+        }
+
+        // (7a) VAULT SECRET. The app's `vault-secret` envelope, or a typed
+        // `/secret NAME value` line, goes to the vault and NEVER becomes a
+        // turn: the value is taken off here, before the coalescer, the card
+        // parser or the turn path can see it, and the message carries empty
+        // text. Live only (the gate above): a replayed old secret must not
+        // overwrite a newer value, and a group backlog secret must not reach
+        // the catch-up buffer. A secret in a group already reached every
+        // member, so its value is dropped here and the server refuses it.
+        // Media captions are not checked (a caption is not a secret path).
+        if (!media && !fromSelf) {
+          const secret =
+            envelope?.type === SECRET_ENVELOPE_TYPE
+              ? parseSecretEnvelope(envelope.content)
+              : envelope
+                ? envelope.type === "text" && typeof envelope.content === "string"
+                  ? parseSecretCommand(envelope.content)
+                  : undefined
+                : typeof rumor.content === "string"
+                  ? parseSecretCommand(rumor.content)
+                  : undefined;
+          if (secret) {
+            // Group backlog is replayed as catch-up context: a secret must
+            // never reach that buffer, and an old one is not answered again.
+            if (!liveAtArrival) return;
+            const secretGroup = rumor.tags.find(
+              (t) => t[0] === "group" && typeof t[1] === "string" && t[1].length > 0,
+            )?.[1];
+            const secretMessageId =
+              typeof envelope?.id === "string" && envelope.id ? envelope.id : rumor.id;
+            queue.push({
+              conversationId: secretGroup ? `group:${secretGroup}` : senderHex,
+              senderId: senderHex,
+              text: "",
+              messageId: secretMessageId,
+              ...(secretGroup
+                ? {
+                    groupId: secretGroup,
+                    groupMemberHexes: rumor.tags
+                      .filter((t) => t[0] === "p" && typeof t[1] === "string")
+                      .map((t) => t[1]!.toLowerCase()),
+                    vaultSecret: { name: secret.name, problem: "group" as const },
+                  }
+                : { vaultSecret: secret }),
+            });
+            wake?.();
+            return;
+          }
         }
 
         // Resolve the message text + id from whichever shape arrived.

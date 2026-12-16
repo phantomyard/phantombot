@@ -209,6 +209,19 @@ export interface ChannelMessage {
     messageIds: string[];
   };
   /**
+   * VAULT SECRET (optional; phantomchat only). Set when the sender sent a
+   * secret for the vault: the app's `vault-secret` envelope or a typed
+   * `/secret NAME value`. `text` is then EMPTY, and the message never runs a
+   * turn: the server stores the value in the persona vault and replies with
+   * the name only. `value` is absent when the request is unusable (`problem`).
+   * See channels/phantomchat/vaultSecret.ts.
+   */
+  vaultSecret?: {
+    name: string;
+    value?: string;
+    problem?: "usage" | "group";
+  };
+  /**
    * INBOUND MEDIA (optional; currently only the phantomchat channel sets it).
    *
    * A voice note / attachment the sender wrapped as an AES-256-GCM encrypted

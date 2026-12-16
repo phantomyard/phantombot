@@ -260,3 +260,19 @@ The PhantomChat app's "Also delete for <peer>" sends a gift-wrapped `{type:"dele
 Not covered: the model already saw a message whose turn ran before the delete, and the assistant reply is left as it is. A summary that the nightly cycle wrote before the delete stays. A relay-tier message (re-rendered by `renderRelayMessage`) is not matched. Ledger rows expire after 90 days, tombstones after 7. User doc: `docs/how-to/channels.md` ("Delete a message for everyone").
 
 Tests: `tests/channels-phantomchat-messageDelete.test.ts`, the `delete for everyone` cases in `tests/channels-phantomchat-server.test.ts`, and the rumor-id merge case in `tests/channels-phantomchat-mediaCaptionCoalescer.test.ts`.
+
+<a id="inv-98"></a>
+### 98. A PhantomChat secret (`vault-secret` envelope or `/secret NAME value`) never becomes a turn: only the trusted principal, in a direct chat, writes it to the vault, and the value appears in no turn, index, log or reply.
+
+`src/channels/phantomchat/vaultSecret.ts`, step 7a in `channel.ts`, and `runVaultSecret` plus the `msg.vaultSecret` branches of `route` and the listen loop in `server.ts`.
+
+Load-bearing rules:
+
+- **Off the message before anything else reads it.** The channel takes the value off in step 7a, after the live-gate and before card parsing, the group routing and the coalescer. The `ChannelMessage` carries empty `text`. The listen loop routes it before the card gate and the group history buffer.
+- **Live only.** A replayed backlog secret is dropped, so an old value never overwrites a newer one and a group backlog secret never reaches the catch-up buffer.
+- **Owner, direct chat.** Only the `trusted` tier, not a bot, in a DM, may write. A secret in a group already reached every member: the value is dropped in the channel, and the server tells the sender in a DM to rotate it. A stranger on a locked bot is dropped silently.
+- **Name gate.** The name must be a valid env var name. Names that change how a process starts (`PATH`, `HOME`, `NODE_OPTIONS`, `LD_*`, `DYLD_*`, `GIT_*`, `SSH_*`, `PHANTOMBOT_*` and similar), config-owned settings and routing names are refused. The vault injects every entry into the harness environment.
+- **Vault only.** `storeVaultSecret` writes and reads back the persona vault and never touches `process.env` (one daemon can serve several personas; the vault is reloaded before each harness spawn). Logs carry the name and the result, never the value.
+- **A note, not the value.** A note turn pair (`[secret NAME sent to the vault; …]`, `Saved NAME in the vault.`) tells later turns that the secret arrived.
+
+Tests: `tests/channels-phantomchat-vaultSecret.test.ts`. User doc: `docs/how-to/secrets.md`.
