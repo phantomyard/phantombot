@@ -24,6 +24,16 @@ Native coding-model swaps retry empty replies alongside eligible provider
 errors: up to three coder attempts, then the primary-model fallback. An attempt
 that already streamed usable text or tool progress is never replayed.
 
+## Native model catalogue
+
+The native harness ships with Pi's model list built in, and the heartbeat keeps
+it current, so models OpenRouter adds after a release appear without a
+phantombot update. Every 4 hours, for each persona that has used native, the
+heartbeat runs a bounded `update --models` (at most 120 s) and saves the result
+to that persona's `agent/models-store.json`; the last attempt is tracked in
+`agent/.phantombot-models-refresh`. A failed or partial refresh retries after
+1 hour. Opt out with `PHANTOMBOT_PI_MODELS_SYNC_OFF=1` or `PI_OFFLINE=1`.
+
 ## Bring your own endpoint
 
 The native harness can point Pi at an endpoint that is not in Pi's own provider
