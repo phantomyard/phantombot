@@ -38,6 +38,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants as osConstants } from "node:os";
 import {
   existsSync,
   mkdirSync,
@@ -602,17 +603,65 @@ export async function refreshPiModelsIfStale(opts: {
 }
 
 /**
+ * Re-run `__pi <args>` as a child with PI_PACKAGE_DIR set before pi's module
+ * graph loads, and resolve to its exit code (128+signal if it was killed).
+ * stdio is inherited, so pi's TUI owns the terminal exactly as before. The
+ * parent ignores SIGINT (the TTY delivers it to the child too, which decides
+ * what Ctrl-C means) and forwards SIGTERM/SIGHUP. `spawnFn` is a test seam.
+ */
+export function reexecEmbeddedPi(
+  args: string[],
+  packageDir: string,
+  spawnFn: typeof spawn = spawn,
+): Promise<number> {
+  const [cmd, ...pre] = embeddedPiCommand();
+  const child = spawnFn(cmd!, [...pre, ...args], {
+    stdio: "inherit",
+    env: { ...process.env, PI_PACKAGE_DIR: packageDir },
+  });
+  const ignoreInt = () => {};
+  const forward = (sig: NodeJS.Signals) => () => { child.kill(sig); };
+  const onTerm = forward("SIGTERM");
+  const onHup = forward("SIGHUP");
+  process.on("SIGINT", ignoreInt);
+  process.on("SIGTERM", onTerm);
+  process.on("SIGHUP", onHup);
+  const cleanup = () => {
+    process.off("SIGINT", ignoreInt);
+    process.off("SIGTERM", onTerm);
+    process.off("SIGHUP", onHup);
+  };
+  return new Promise((resolveExit) => {
+    child.once("error", (err) => {
+      cleanup();
+      process.stderr.write(`phantombot __pi: re-exec failed: ${err.message}\n`);
+      resolveExit(1);
+    });
+    child.once("exit", (code, signal) => {
+      cleanup();
+      if (code !== null) return resolveExit(code);
+      const n = signal ? (osConstants.signals as Record<string, number>)[signal] : undefined;
+      resolveExit(n ? 128 + n : 1);
+    });
+  });
+}
+
+/**
  * The `__pi` entry: become the pi CLI for this process. Called from
  * src/index.ts before anything else loads.
  */
 export async function runEmbeddedPi(args: string[]): Promise<void> {
   if (isCompiledBinary() && !process.env.PI_PACKAGE_DIR) {
     // Normally the harness already set this. A hand-run `phantombot __pi`
-    // resolves the default data dir itself.
+    // resolves the default data dir itself — but setting it HERE is too late:
+    // phantombot's static import graph (piBashDescription.ts) already loaded
+    // pi's config.js, which read package.json at module load and froze
+    // VERSION at 0.0.0 (pi.dev then refuses the catalogue). So re-exec this
+    // binary with the dir in its env from the first instruction.
     const { xdgDataHome } = await import("../config.ts");
-    process.env.PI_PACKAGE_DIR = ensureEmbeddedPiAssets(
-      embeddedPiPackageDir(xdgDataHome()),
-    ).dir;
+    const dir = ensureEmbeddedPiAssets(embeddedPiPackageDir(xdgDataHome())).dir;
+    process.exitCode = await reexecEmbeddedPi(args, dir);
+    return;
   }
   if (!process.env[ENV_PHANTOMBOT_PI_COMMAND]) {
     process.env[ENV_PHANTOMBOT_PI_COMMAND] = JSON.stringify(embeddedPiCommand());

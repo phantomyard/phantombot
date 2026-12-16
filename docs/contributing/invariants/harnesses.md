@@ -79,7 +79,12 @@ child per heartbeat); success leaves it (next refresh in 4 h,
 in 1 h (`PI_MODELS_REFRESH_RETRY_MS`). **The child starts from
 `embeddedPiChildEnv`, so a compiled binary passes `PI_PACKAGE_DIR`** — without it
 pi reports VERSION 0.0.0, pi.dev answers 404 "no compatible catalog", and the
-refresh only re-filters the bundled list. **It skips, never creates, a missing
+refresh only re-filters the bundled list. **A hand-run `phantombot __pi` with no
+`PI_PACKAGE_DIR` re-execs itself with it set** (`reexecEmbeddedPi`, stdio
+inherited, exit code passed through, SIGTERM/SIGHUP forwarded, SIGINT left to
+the child): setting it in-process is too late, because the static import graph
+(`piBashDescription.ts`) has already loaded pi's `config.js`, which froze
+VERSION at 0.0.0. Only a COMPILED binary shows it (`__pi --version`). **It skips, never creates, a missing
 agent dir** (creating it would skip the legacy absorb on first use). Opt-outs:
 `PHANTOMBOT_PI_MODELS_SYNC_OFF`, `PI_OFFLINE`. Tests:
 `tests/lib-embeddedPi-refreshPiModelsIfStale.test.ts`,
