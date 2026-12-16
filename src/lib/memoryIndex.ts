@@ -1235,6 +1235,25 @@ export class MemoryIndex {
       );
   }
 
+  /**
+   * Re-index a turn whose text was REDACTED (a sender deleted a message in
+   * it — see memory/messageLedger.ts). The id-keyed path normally means turn
+   * text never changes, so this is the one place it does: drop the old
+   * embedding (it encodes the deleted text) and replace the FTS row with the
+   * redacted text, unembedded. A turn that was never indexed stays out.
+   * Returns true when an indexed row was rewritten.
+   */
+  redactTurn(turn: Turn): boolean {
+    const path = turnPath(turn);
+    const had = this.db
+      .query("SELECT 1 FROM turn_docs WHERE path = ?")
+      .get(path);
+    this.db.prepare("DELETE FROM turn_embeddings WHERE path = ?").run(path);
+    if (!had) return false;
+    this.upsertTurn(turn);
+    return true;
+  }
+
   deleteConversationTurns(persona: string, conversation: string): void {
     const rows = this.db
       .query(

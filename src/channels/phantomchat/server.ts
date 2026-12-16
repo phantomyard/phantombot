@@ -127,6 +127,7 @@ import {
   type MediaCaptionDispatchOptions,
 } from "./mediaCaptionCoalescer.ts";
 import { mkdir, writeFile } from "node:fs/promises";
+import { purgeDeletedMessages } from "./messageDelete.ts";
 import { join } from "node:path";
 import {
   abortReasonString,
@@ -1024,7 +1025,85 @@ export async function runPhantomchatServer(
 
   /** One extra message in a coalesced phantom turn. `chatter` did not mention us. */
   type BatchItem = { msg: ChannelMessage; chatter: boolean };
+  // ===================== INBOUND MESSAGE LEDGER =====================
+  // Every id a message is known by: the app id (receipts), the rumor id (what
+  // the app names in a delete-notification) and ids the coalescer absorbed.
+  const ledgerIds = (msg: ChannelMessage, alsoReceipt?: string[]): string[] =>
+    [msg.messageId, msg.rumorId, ...(alsoReceipt ?? [])].filter(
+      (id): id is string => typeof id === "string" && id.length > 0,
+    );
+  const ledgerConversation = (msg: ChannelMessage): string =>
+    msg.groupId
+      ? `phantomchat:group:${msg.groupId}`
+      : `phantomchat:${msg.senderId.toLowerCase()}`;
+  // Note where a message lands (a hash of its text block, never the text) so a
+  // later delete-for-everyone from the same sender can redact it. Best-effort:
+  // the ledger must never break a turn.
+  const recordLedger = async (
+    msg: ChannelMessage,
+    alsoReceipt: string[] | undefined,
+    text: string,
+    attachmentPath?: string,
+  ): Promise<void> => {
+    const ids = ledgerIds(msg, alsoReceipt);
+    if (ids.length === 0 || text.length === 0) return;
+    try {
+      await input.memory.recordInboundMessage({
+        persona: input.persona,
+        sender: msg.senderId,
+        messageIds: ids,
+        conversation: ledgerConversation(msg),
+        text,
+        ...(attachmentPath ? { attachmentPath } : {}),
+      });
+    } catch (e) {
+      log.debug("phantomchat: ledger record failed", {
+        error: (e as Error).message,
+      });
+    }
+  };
+  // Tombstone lookup; a failure reads as "not deleted" (never blocks a turn).
+  const deletedIdOf = async (
+    msg: ChannelMessage,
+    alsoReceipt?: string[],
+  ): Promise<string | undefined> => {
+    const ids = ledgerIds(msg, alsoReceipt);
+    if (ids.length === 0) return undefined;
+    try {
+      return await input.memory.isInboundMessageDeleted(input.persona, msg.senderId, ids);
+    } catch {
+      return undefined;
+    }
+  };
+  // Re-apply a delete that landed while this message was queued or its turn
+  // was running: the tombstone is there, and the turn has now persisted.
+  const reapplyDeletes = async (
+    msg: ChannelMessage,
+    alsoReceipt?: string[],
+  ): Promise<void> => {
+    const deleted = await deletedIdOf(msg, alsoReceipt);
+    if (!deleted) return;
+    await purgeDeletedMessages({
+      memory: input.memory,
+      persona: input.persona,
+      sender: msg.senderId,
+      messageIds: [deleted],
+    });
+  };
+
   const handle = async (
+    msg: ChannelMessage,
+    alsoReceipt?: string[],
+    phantomBatch?: BatchItem[],
+  ): Promise<void> => {
+    try {
+      await handleInner(msg, alsoReceipt, phantomBatch);
+    } finally {
+      await reapplyDeletes(msg, alsoReceipt).catch(() => {});
+    }
+  };
+
+  const handleInner = async (
     msg: ChannelMessage,
     alsoReceipt?: string[],
     phantomBatch?: BatchItem[],
@@ -1049,6 +1128,21 @@ export async function runPhantomchatServer(
       await observeGroupMessage(msg);
       return;
     }
+
+    // DELETED BEFORE IT RAN: the sender deleted this message for everyone
+    // while it waited in the queue. Run no turn for it.
+    const deletedId = await deletedIdOf(msg, alsoReceipt);
+    if (deletedId) {
+      log.info("phantomchat: skipping a message its sender deleted", {
+        persona: input.persona,
+        sender: senderHex.slice(0, 12) + "…",
+      });
+      return;
+    }
+    // Ledger entry for the raw text now (a group message may only reach a turn
+    // later, as catch-up context); refined below once media and card actions
+    // have shaped the final text block.
+    await recordLedger(msg, alsoReceipt, msg.text);
 
     // ===================== PROFILE RESOLUTION + BOT GATE =====================
     // Resolve the kind-0 profiles this decision needs: always the sender (for the
@@ -1218,6 +1312,7 @@ export async function runPhantomchatServer(
     // spend a paid STT call (or de-stealth) on a dropped stranger. Other media
     // kinds carry no transcript yet, so the turn sees a short marker.
     let userMessage = msg.text;
+    let savedAttachmentPath: string | undefined;
     if (msg.media) {
       const m = msg.media;
       if (m.kind === "voice") {
@@ -1295,6 +1390,7 @@ export async function runPhantomchatServer(
             await mkdir(dir, { recursive: true });
             const path = join(dir, `${m.sha256.slice(0, 16)}.${extForMime(m.mimeType, m.kind)}`);
             await writeFile(path, data);
+            savedAttachmentPath = path;
             log.info("phantomchat: attachment saved", {
               persona: input.persona,
               kind: m.kind,
@@ -1319,6 +1415,12 @@ export async function runPhantomchatServer(
     // A card button press / form submit: show the model the structured values
     // alongside the readable text. Same tier as the sender typing it.
     if (msg.cardAction) userMessage = renderCardActionMessage(userMessage, msg.cardAction);
+    // The final block for this message (transcript, caption + attachment line,
+    // card values). It sits in the persisted turn verbatim, whatever context is
+    // prefixed below, so a later delete can find and redact it.
+    if (userMessage !== msg.text || savedAttachmentPath) {
+      await recordLedger(msg, alsoReceipt, userMessage, savedAttachmentPath);
+    }
 
     // Group catch-up context goes at the very TOP of the turn input so the
     // harness reads the room (messages this bot saw but stayed quiet through)
@@ -2483,6 +2585,21 @@ export async function runPhantomchatServer(
     alsoReceipt?: string[],
     opts?: MediaCaptionDispatchOptions,
   ): void => {
+    if (msg.deletion) {
+      // DELETE FOR EVERYONE. Runs off the per-conversation chain (no turn, no
+      // reply) but is tracked in inFlight so shutdown waits for it. Any sender
+      // the gate admits may delete; the ledger matches only their OWN messages.
+      if (authorize(msg) === "drop") return;
+      const p = purgeDeletedMessages({
+        memory: input.memory,
+        persona: input.persona,
+        sender: msg.senderId,
+        messageIds: msg.deletion.messageIds,
+      }).then(() => {});
+      inFlight.add(p);
+      void p.finally(() => inFlight.delete(p));
+      return;
+    }
     if (msg.reaction) {
       // EMOJI REACTION (wake-but-silent). Runs off the per-conversation chain — a
       // reaction is rare, low-stakes context, so it neither interrupts nor
@@ -2590,6 +2707,12 @@ export async function runPhantomchatServer(
       if (msg.groupName || msg.groupMembership) {
         if (msg.groupName) await noteGroupName(msg).catch(() => {});
         if (msg.groupMembership) await noteTeamMembership(msg).catch(() => {});
+        continue;
+      }
+      // A delete carries no text and no capability tags: route it straight
+      // away, before the card gate reads its (absent) tags as "cannot draw".
+      if (msg.deletion) {
+        route(msg);
         continue;
       }
       // Before anything else, so the auth gate sees the principal's latest

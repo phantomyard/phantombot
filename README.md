@@ -54,6 +54,13 @@ Explicit `SILENT` replies end quietly; accidental empties recover normally.
 Queued phantom handoffs combine oldest first; each counts toward a 60-message budget.
 Phantoms lead with [cards](docs/how-to/phantomchat-cards.md), never in voice, only to apps that draw them.
 
+**Delete for everyone reaches memory.** When you delete your own message in
+PhantomChat with "Also delete for <phantom>", the phantom replaces it with
+`[message deleted by the sender]` in its turn history and search index, drops
+durable facts taken from it, and removes an attached file from its inbox. A
+message deleted before its turn ran is skipped. The phantom keeps only a hash of
+each message to find it again, never a second copy.
+
 ## Built-in web browser
 
 Phantoms can read rendered pages, click, type, and inspect screenshots with

@@ -539,6 +539,34 @@ export function createPhantomchatChannel(
           }
         }
 
+        // (5b) DELETE FOR EVERYONE. The PhantomChat app's "Also delete for
+        // <peer>" sends a gift-wrapped {type:"delete-notification", eventIds}
+        // naming the sender's OWN deleted messages by rumor id (chat-api
+        // publishMessageDeletions). Surfaced as a text-less ChannelMessage so
+        // the server can redact those messages from memory; it never runs a
+        // turn. Accepted from backlog too (BEFORE the live-gate): the bot may
+        // have been offline when the sender deleted, and a redaction is
+        // idempotent. The sender is the cryptographic rumor.pubkey, and the
+        // server's ledger only matches that sender's messages.
+        if (envelope?.type === "delete-notification") {
+          const raw = (parsedContent as { eventIds?: unknown }).eventIds;
+          const messageIds = Array.isArray(raw)
+            ? raw
+                .filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 256)
+                .slice(0, 200)
+            : [];
+          if (messageIds.length > 0 && !fromSelf) {
+            queue.push({
+              conversationId: senderHex,
+              senderId: senderHex,
+              text: "",
+              deletion: { messageIds },
+            });
+            wake?.();
+          }
+          return;
+        }
+
         // (6) LIVE-GATE. On (re)connect the relays replay up to 49h of stored
         // gift-wraps (the wide `since` we need so live backdated wraps aren't
         // filtered — see transport.subscribeGiftWraps). We must NOT act on that
@@ -641,6 +669,8 @@ export function createPhantomchatChannel(
             groupId,
             groupMemberHexes: memberHexes,
             groupMembersAt: rumorInstant(rumor),
+            ...(messageId ? { messageId } : {}),
+            rumorId: rumor.id,
             ...(media ? { media } : {}),
             ...(liveAtArrival ? {} : { history: true }),
           });
@@ -663,6 +693,7 @@ export function createPhantomchatChannel(
           senderId: senderHex,
           text,
           ...(messageId ? { messageId } : {}),
+          rumorId: rumor.id,
           ...(media ? { media } : {}),
         });
         wake?.();

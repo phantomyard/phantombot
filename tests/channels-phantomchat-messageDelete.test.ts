@@ -1,0 +1,361 @@
+/**
+ * Delete for everyone (PhantomChat `delete-notification`) reaches memory:
+ * the inbound message ledger, the channel parse, the purge helper and the
+ * server end to end.
+ */
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
+
+import type { Config } from "../src/config.ts";
+import type { Harness, HarnessChunk, HarnessRequest } from "../src/harnesses/types.ts";
+import { openMemoryStore, type MemoryStore, type Turn } from "../src/memory/store.ts";
+import {
+  DELETED_PLACEHOLDER,
+  findHashedBlocks,
+  sha256Hex,
+} from "../src/memory/messageLedger.ts";
+import { createPhantomchatChannel } from "../src/channels/phantomchat/channel.ts";
+import { isInside, purgeDeletedMessages } from "../src/channels/phantomchat/messageDelete.ts";
+import { runPhantomchatServer } from "../src/channels/phantomchat/server.ts";
+import {
+  SimplePoolPhantomchatTransport,
+  type NostrFilter,
+  type RelayPool,
+} from "../src/channels/phantomchat/transport.ts";
+import { wrapNip17Message, type NTNostrEvent } from "../src/lib/nostrCrypto.ts";
+
+const PERSONA = "phantom";
+const ALICE = "a".repeat(64);
+const MALLORY = "b".repeat(64);
+const CONV = `phantomchat:${ALICE}`;
+
+let memory: MemoryStore;
+let workdir: string;
+
+beforeEach(async () => {
+  memory = await openMemoryStore(":memory:");
+  workdir = await mkdtemp(join(tmpdir(), "phantombot-del-"));
+});
+
+afterEach(async () => {
+  await memory.close();
+  await rm(workdir, { recursive: true, force: true });
+});
+
+async function persistPair(user: string, conversation = CONV): Promise<void> {
+  await memory.appendTurnPair(
+    { persona: PERSONA, conversation, role: "user", text: user, source: "principal" },
+    { persona: PERSONA, conversation, role: "assistant", text: "ok", source: "unverified" },
+  );
+}
+
+async function userTurns(conversation = CONV): Promise<string[]> {
+  const rows = await memory.turnsAfterId(PERSONA, conversation, 0, 100);
+  return rows.filter((t) => t.role === "user").map((t) => t.text);
+}
+
+describe("findHashedBlocks", () => {
+  test("finds every non-overlapping block with the hash", () => {
+    const block = "token=abc";
+    const text = `before ${block} middle ${block} end`;
+    const found = findHashedBlocks(text, sha256Hex(block), block.length);
+    expect(found).toHaveLength(2);
+    for (const [s, e] of found) expect(text.slice(s, e)).toBe(block);
+  });
+
+  test("returns nothing for a longer block or no match", () => {
+    expect(findHashedBlocks("abc", sha256Hex("abcd"), 4)).toEqual([]);
+    expect(findHashedBlocks("abc", sha256Hex("zz"), 2)).toEqual([]);
+  });
+});
+
+describe("inbound message ledger", () => {
+  test("redacts only the deleted message inside a multi-message turn", async () => {
+    const secret = "ghp_thisIsASecretToken123";
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["app-1", "rumor-1"],
+      conversation: CONV,
+      text: secret,
+    });
+    await persistPair(`Works?\n\n${secret}\n\nThanks`);
+
+    const r = await memory.redactInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageId: "rumor-1",
+    });
+    expect(r.known).toBe(true);
+    expect(r.turns).toHaveLength(1);
+    const [text] = await userTurns();
+    expect(text).toBe(`Works?\n\n${DELETED_PLACEHOLDER}\n\nThanks`);
+    expect(text).not.toContain("ghp_");
+  });
+
+  test("another sender cannot delete the message", async () => {
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["m1"],
+      conversation: CONV,
+      text: "keep me",
+    });
+    await persistPair("keep me");
+    const r = await memory.redactInboundMessage({
+      persona: PERSONA,
+      sender: MALLORY,
+      messageId: "m1",
+    });
+    expect(r.known).toBe(false);
+    expect(await userTurns()).toEqual(["keep me"]);
+  });
+
+  test("a delete before the turn persists leaves a tombstone and applies later", async () => {
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["m2"],
+      conversation: CONV,
+      text: "secret-later",
+    });
+    const early = await memory.redactInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageId: "m2",
+    });
+    expect(early.known).toBe(true);
+    expect(early.turns).toHaveLength(0);
+    expect(await memory.isInboundMessageDeleted(PERSONA, ALICE, ["x", "m2"])).toBe("m2");
+    expect(await memory.isInboundMessageDeleted(PERSONA, MALLORY, ["m2"])).toBeUndefined();
+
+    await persistPair("secret-later");
+    const late = await memory.redactInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageId: "m2",
+    });
+    expect(late.turns).toHaveLength(1);
+    expect(await userTurns()).toEqual([DELETED_PLACEHOLDER]);
+  });
+
+  test("drops durable facts taken from a redacted turn", async () => {
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["m3"],
+      conversation: CONV,
+      text: "my pin is 1234",
+    });
+    await persistPair("my pin is 1234");
+    const [turn] = (await memory.turnsAfterId(PERSONA, CONV, 0, 10)) as Turn[];
+    await memory.upsertDurableFact({
+      persona: PERSONA,
+      conversation: CONV,
+      fact: "The principal's pin is 1234.",
+      confidence: 0.9,
+      source: "principal",
+      sourceTurnId: turn!.id,
+    });
+    expect(await memory.countDurableFacts(PERSONA)).toBe(1);
+    const r = await memory.redactInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageId: "m3",
+    });
+    expect(r.factsDropped).toBe(1);
+    expect(await memory.countDurableFacts(PERSONA)).toBe(0);
+  });
+});
+
+describe("purgeDeletedMessages", () => {
+  test("rewrites the index and removes the inbox file, inside the root only", async () => {
+    const root = join(workdir, "inbox");
+    await mkdir(join(root, "conv"), { recursive: true });
+    const file = join(root, "conv", "abc.png");
+    await writeFile(file, "png");
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["img-1"],
+      conversation: CONV,
+      text: `look\n\n[attached: ${file}]`,
+      attachmentPath: file,
+    });
+    await persistPair(`look\n\n[attached: ${file}]`);
+
+    const indexed: Turn[] = [];
+    const out = await purgeDeletedMessages({
+      memory,
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["img-1"],
+      inboxRoot: root,
+      redactIndex: async (_p, turns) => {
+        indexed.push(...turns);
+      },
+    });
+    expect(out).toEqual({ known: 1, turnsRedacted: 1, factsDropped: 0, filesRemoved: 1 });
+    expect(existsSync(file)).toBe(false);
+    expect(indexed[0]!.text).toBe(DELETED_PLACEHOLDER);
+  });
+
+  test("isInside refuses the root itself and paths outside it", () => {
+    expect(isInside("/x/inbox", "/x/inbox/a/b.png")).toBe(true);
+    expect(isInside("/x/inbox", "/x/inbox")).toBe(false);
+    expect(isInside("/x/inbox", "/x/inbox/../secret")).toBe(false);
+    expect(isInside("/x/inbox", "/etc/passwd")).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- channel + server
+
+class FakePool implements RelayPool {
+  published: NTNostrEvent[] = [];
+  private onevent?: (event: NTNostrEvent) => void;
+  subscribeMany(
+    _relays: string[],
+    _filter: NostrFilter,
+    params: { onevent: (event: NTNostrEvent) => void; oneose?: () => void },
+  ): { close(): void } {
+    this.onevent = params.onevent;
+    params.oneose?.();
+    return { close: () => (this.onevent = undefined) };
+  }
+  publish(_relays: string[], event: NTNostrEvent): Promise<string>[] {
+    this.published.push(event);
+    return [Promise.resolve("ok")];
+  }
+  close(_relays: string[]): void {}
+  feed(event: NTNostrEvent): void {
+    this.onevent?.(event);
+  }
+}
+
+class CountingHarness implements Harness {
+  readonly id = "fake";
+  invocations = 0;
+  completed = 0;
+  async available(): Promise<boolean> {
+    return true;
+  }
+  async *invoke(_req: HarnessRequest): AsyncGenerator<HarnessChunk> {
+    this.invocations++;
+    yield { type: "done", finalText: "noted" };
+    this.completed++;
+  }
+}
+
+async function waitUntil(cond: () => boolean | Promise<boolean>, what: string): Promise<void> {
+  const deadline = Date.now() + 4000;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe("channel parse", () => {
+  test("a delete-notification becomes a text-less deletion message", async () => {
+    const botSk = generateSecretKey();
+    const senderSk = generateSecretKey();
+    const botHex = getPublicKey(botSk);
+    const pool = new FakePool();
+    const transport = new SimplePoolPhantomchatTransport(botSk, ["wss://test.relay"], pool);
+    const channel = createPhantomchatChannel({ secretKey: botSk, publicKeyHex: botHex, transport });
+    const ac = new AbortController();
+    const seen: unknown[] = [];
+    const loop = (async () => {
+      for await (const m of channel.listen!(ac.signal)) seen.push(m);
+    })();
+    const { wraps } = wrapNip17Message(
+      senderSk,
+      botHex,
+      JSON.stringify({ type: "delete-notification", eventIds: ["e1", 7, "e2"] }),
+    );
+    pool.feed(wraps[0] as NTNostrEvent);
+    await waitUntil(() => seen.length > 0, "the deletion message");
+    ac.abort();
+    await loop;
+    const senderHex = getPublicKey(senderSk).toLowerCase();
+    expect(seen[0]).toEqual({
+      conversationId: senderHex,
+      senderId: senderHex,
+      text: "",
+      deletion: { messageIds: ["e1", "e2"] },
+    });
+  });
+});
+
+describe("server end to end", () => {
+  test("a message the principal deletes is redacted from the turn history", async () => {
+    const botSk = generateSecretKey();
+    const senderSk = generateSecretKey();
+    const botHex = getPublicKey(botSk);
+    const senderHex = getPublicKey(senderSk).toLowerCase();
+    const agentDir = join(workdir, "personas", PERSONA);
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, "BOOT.md"), "# Phantom", "utf8");
+    const config: Config = {
+      defaultPersona: PERSONA,
+      harnessIdleTimeoutMs: 5_000,
+      harnessHardTimeoutMs: 5_000,
+      harnessStartupTimeoutMs: 5_000,
+      personasDir: join(workdir, "personas"),
+      memoryDbPath: join(workdir, "memory.sqlite"),
+      configPath: join(workdir, "config.toml"),
+      harnesses: {
+        chain: ["claude"],
+        claude: { bin: "claude", model: "opus", fallbackModel: "sonnet" },
+        pi: { bin: "pi", maxPayloadBytes: 1_000_000 },
+      },
+      channels: {},
+      embeddings: { provider: "none" },
+      retrieval: undefined,
+      voice: { provider: "none" },
+    } as Config;
+
+    const pool = new FakePool();
+    const transport = new SimplePoolPhantomchatTransport(botSk, ["wss://test.relay"], pool);
+    const channel = createPhantomchatChannel({ secretKey: botSk, publicKeyHex: botHex, transport });
+    const harness = new CountingHarness();
+    const ac = new AbortController();
+    const server = runPhantomchatServer({
+      config,
+      memory,
+      harnesses: [harness],
+      agentDir,
+      persona: PERSONA,
+      channel,
+      secretKey: botSk,
+      allowedHex: [senderHex],
+      oneShot: true,
+      signal: ac.signal,
+    });
+
+    const secret = "ghp_pastedByMistake0000000000";
+    const sent = wrapNip17Message(senderSk, botHex, secret);
+    pool.feed(sent.wraps[0] as NTNostrEvent);
+    await waitUntil(async () => (await userTurns(`phantomchat:${senderHex}`)).length === 1, "the turn to persist");
+    expect(await userTurns(`phantomchat:${senderHex}`)).toEqual([secret]);
+
+    const del = wrapNip17Message(
+      senderSk,
+      botHex,
+      JSON.stringify({ type: "delete-notification", eventIds: [sent.rumorId] }),
+    );
+    pool.feed(del.wraps[0] as NTNostrEvent);
+    await waitUntil(
+      async () => (await userTurns(`phantomchat:${senderHex}`))[0] === DELETED_PLACEHOLDER,
+      "the redaction",
+    );
+    ac.abort();
+    await server;
+    expect(harness.invocations).toBe(1); // the delete ran no turn
+  });
+});

@@ -236,6 +236,24 @@ Each update is an ephemeral kind-20002 event per reader, its content NIP-44 encr
 
 Tests: `tests/channels-phantomchat-activity.test.ts` and the `phantomchat activity bubble` cases in `tests/channels-phantomchat-server.test.ts`. Contract: `docs/how-to/phantomchat-activity.md`.
 
+<a id="inv-94"></a>
+### 94. A PhantomChat "delete for everyone" reaches memory: the sender's OWN message is redacted from turns, the turn index, durable facts and the inbox — and the ledger that makes this possible stores a hash, never the text.
+
+`src/memory/messageLedger.ts` (the `inbound_messages` and `deleted_messages` tables), `src/channels/phantomchat/messageDelete.ts`, the `delete-notification` branch in `channel.ts` (step 5b), and the ledger wiring in `server.ts` (`recordLedger`, `deletedIdOf`, `reapplyDeletes`, the `msg.deletion` branch of `route`).
+
+The PhantomChat app's "Also delete for <peer>" sends a gift-wrapped `{type:"delete-notification", eventIds}` naming the sender's deleted messages by rumor id (`chat-api.publishMessageDeletions`). Load-bearing rules:
+
+- **Hash, not text.** For each inbound message the server records the sender, every id the message is known by (app id, rumor id, ids the coalescer absorbed), the conversation key, and the SHA-256 and length of the exact text block that goes into the turn. A second copy of every message would defeat the point.
+- **Only the sender's own message.** The ledger key is `(persona, sender, message_id)`; the sender is the cryptographic `rumor.pubkey`. Another member of a group cannot delete what someone else said.
+- **Redact the block, keep the turn.** One user turn can hold several messages; only the matching block becomes `[message deleted by the sender]`. Durable facts whose `source_turn_id` is a redacted turn are dropped. The turn index row is rewritten and its embedding dropped (`MemoryIndex.redactTurn` — the one place an id-keyed turn's text changes).
+- **Late deletes still land.** A delete writes a tombstone first. A message deleted while it waited in the queue runs no turn; one deleted while its turn ran is redacted when `handle` returns (`reapplyDeletes`).
+- **A delete is never a turn.** It runs off the per-conversation chain, sends no reply, and bypasses the coalescer and the card gate (its rumor has no caps tag). Backlog deletes are honoured (the bot may have been offline); redaction is idempotent.
+- **Attachments only inside the inbox root** (`isInside`). Nothing logs message text.
+
+Not covered: the model already saw a message whose turn ran before the delete, and the assistant reply is left as it is. Ledger rows expire after 90 days, tombstones after 7.
+
+Tests: `tests/channels-phantomchat-messageDelete.test.ts`.
+
 <a id="inv-96"></a>
 ### 96. A phantom's PhantomChat profile carries its version, update ring and principal TAGS — never a principal pubkey — and the app's built-in engine says it is built in.
 
