@@ -43,6 +43,8 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -344,9 +346,9 @@ interface DetachedChild {
 /**
  * Best-effort `__pi update --models` for the persona whose Settings screen is
  * open, so a model the engine learned about since launch is visible without
- * restarting phantombot. Deliberately NOT run at startup: a refresh is a
- * network round trip, and the only moment it matters is while someone is
- * reading the model list.
+ * restarting phantombot. Not run at startup: the background refresh is the
+ * heartbeat's throttled {@link refreshPiModelsIfStale}, which is what keeps a
+ * headless daemon (no one ever opens Settings) off the frozen built-in catalog.
  *
  * Scoped to that persona's OWN agent dir — pi keeps the catalog per agent dir
  * and phantombot keeps one per persona, so an unscoped child would refresh
@@ -376,7 +378,7 @@ export function syncPiModels(opts: {
   persona?: string;
   dataHome?: string;
   env?: NodeJS.ProcessEnv;
-  spawnImpl?: (cmd: string, args: string[], opts: object) => DetachedChild;
+  spawnImpl?: SpawnImpl;
 } = {}): boolean {
   const env = opts.env ?? process.env;
   const on = (v: string | undefined): boolean => !!v && !/^(0|false|no|off)$/i.test(v.trim());
@@ -398,20 +400,7 @@ export function syncPiModels(opts: {
       return false;
     }
     mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-    // Start from the ambient env (PATH/HOME must survive) and ADD the scope —
-    // through the shared helper, not a raw copy, so the child resolves the same
-    // roots as its parent (see the docstring).
-    const childEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries(env)) if (typeof v === "string") childEnv[k] = v;
-    const scoped = withPersonaEnv(childEnv, opts.persona);
-    scoped[ENV_PI_AGENT_DIR] = agentDir;
-
-    const cmd = embeddedPiCommand();
-    const child = (opts.spawnImpl ?? (spawn as unknown as NonNullable<typeof opts.spawnImpl>))(
-      cmd[0]!,
-      [...cmd.slice(1), "update", "--models"],
-      { detached: true, stdio: "ignore", windowsHide: true, env: scoped },
-    );
+    const child = spawnModelsRefresh(agentDir, env, opts.persona, opts.spawnImpl);
     child.on("error", () => {
       // The child never STARTED (ENOENT/EACCES): clear the mark so a later
       // Settings visit retries instead of never refreshing again. This is the
@@ -424,6 +413,113 @@ export function syncPiModels(opts: {
     return true;
   } catch {
     // Best-effort: a failed catalog refresh is never fatal.
+    return false;
+  }
+}
+
+type SpawnImpl = (cmd: string, args: string[], opts: object) => DetachedChild;
+
+/**
+ * Spawn a detached, unref'd `__pi update --models` scoped to `agentDir`.
+ *
+ * Start from the ambient env (PATH/HOME must survive) and ADD the scope —
+ * through the shared helper, not a raw copy, so the child resolves the same
+ * roots as its parent (see the {@link syncPiModels} docstring). Callers MUST
+ * attach an `error` listener to the returned child.
+ */
+function spawnModelsRefresh(
+  agentDir: string,
+  env: NodeJS.ProcessEnv,
+  persona: string | undefined,
+  spawnImpl?: SpawnImpl,
+): DetachedChild {
+  const childEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (typeof v === "string") childEnv[k] = v;
+  const scoped = withPersonaEnv(childEnv, persona);
+  scoped[ENV_PI_AGENT_DIR] = agentDir;
+  const cmd = embeddedPiCommand();
+  return (spawnImpl ?? (spawn as unknown as SpawnImpl))(
+    cmd[0]!,
+    [...cmd.slice(1), "update", "--models"],
+    { detached: true, stdio: "ignore", windowsHide: true, env: scoped },
+  );
+}
+
+/** How stale a persona's model catalog may get before the heartbeat refreshes
+ * it. Matches pi's own interactive-mode refresh interval (4 h). */
+export const PI_MODELS_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
+
+/** Attempt marker in the agent dir. Its mtime records the last time the
+ * heartbeat STARTED a refresh, successful or not. */
+export const PI_MODELS_REFRESH_MARKER = ".phantombot-models-refresh";
+
+function mtimeMs(path: string): number {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Heartbeat-driven catalog refresh (the headless counterpart of
+ * {@link syncPiModels}).
+ *
+ * Why it exists: phantombot runs pi as `--print --mode json --offline`, and pi
+ * only refreshes its catalog in interactive/RPC mode or on an explicit
+ * `update --models`. Without this, a daemon-only host (nobody ever opens the
+ * TUI Settings screen) never writes `models-store.json`, so pi resolves models
+ * from the catalog BUNDLED into this binary — a model OpenRouter added after
+ * the release is invisible until the next phantombot update. `--offline` does
+ * not stop pi READING a stored catalog, so one successful refresh is enough.
+ *
+ * Throttle: the heartbeat fires every 30 min, but a refresh starts only when
+ * BOTH `models-store.json` and the attempt marker are older than `intervalMs`.
+ * The marker is touched BEFORE the spawn, so an unreachable registry (where the
+ * store never gets written) is retried once per interval, not every heartbeat,
+ * and a hung child can't stack siblings behind it. `update --models` itself is
+ * unthrottled (it always forces a download) — the throttle has to live here.
+ *
+ * Skips, never creates: a persona with no agent dir has never run pi, and
+ * creating it would make its first turn skip the legacy absorb (see
+ * {@link syncPiModels}). Opt-outs are the same as syncPiModels:
+ * `PHANTOMBOT_PI_MODELS_SYNC_OFF` and `PI_OFFLINE`. Never throws.
+ *
+ * @returns true when a refresh was spawned.
+ */
+export function refreshPiModelsIfStale(opts: {
+  persona?: string;
+  dataHome?: string;
+  env?: NodeJS.ProcessEnv;
+  now?: number;
+  intervalMs?: number;
+  spawnImpl?: SpawnImpl;
+} = {}): boolean {
+  const env = opts.env ?? process.env;
+  const on = (v: string | undefined): boolean => !!v && !/^(0|false|no|off)$/i.test(v.trim());
+  if (on(env[ENV_PI_MODELS_SYNC_OFF]) || on(env.PI_OFFLINE)) return false;
+  try {
+    const dataHome = resolveNativeDataHome(opts.dataHome);
+    const agentDir = nativeAgentDir(dataHome, opts.persona);
+    if (!existsSync(agentDir)) return false;
+    const now = opts.now ?? Date.now();
+    const interval = opts.intervalMs ?? PI_MODELS_REFRESH_INTERVAL_MS;
+    const marker = join(agentDir, PI_MODELS_REFRESH_MARKER);
+    const last = Math.max(mtimeMs(join(agentDir, "models-store.json")), mtimeMs(marker));
+    if (now - last < interval) return false;
+    // Touch the marker FIRST: if this write fails, don't spawn, or every
+    // heartbeat would start another child.
+    if (!existsSync(marker)) writeFileSync(marker, "", { mode: 0o600 });
+    const t = new Date(now);
+    utimesSync(marker, t, t);
+    const child = spawnModelsRefresh(agentDir, env, opts.persona, opts.spawnImpl);
+    child.on("error", () => {
+      // Launch failure (ENOENT/EACCES): nothing ran. The marker stays, so the
+      // next attempt is one interval away — not a retry storm.
+    });
+    child.unref();
+    return true;
+  } catch {
     return false;
   }
 }

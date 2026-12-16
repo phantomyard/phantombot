@@ -22,6 +22,7 @@ import {
   resolvePersona,
 } from "../config.ts";
 import { defaultEmbedder, runEmbedJob } from "../lib/embedJob.ts";
+import { refreshPiModelsIfStale } from "../lib/embeddedPi.ts";
 import { runHeartbeat } from "../lib/heartbeat.ts";
 import { MemoryIndex } from "../lib/memoryIndex.ts";
 import type { WriteSink } from "../lib/io.ts";
@@ -89,6 +90,12 @@ export interface RunHeartbeatCliInput {
    * host's service log directory (null on Linux, where journald owns it).
    */
   rotateLogs?: false | (() => Promise<RotateLogDirResult | null>);
+  /**
+   * Test seam for the throttled pi model-catalog refresh. Pass `false` to
+   * skip, or a function to capture the call. Production passes undefined →
+   * {@link refreshPiModelsIfStale} for this persona.
+   */
+  refreshPiModels?: false | ((persona: string) => boolean);
 }
 
 /** Outcome of the heartbeat's incremental note-embed pass. */
@@ -251,6 +258,22 @@ export async function runHeartbeatCli(
       }
     } catch (e) {
       log.warn("heartbeat: log rotation threw unexpectedly", {
+        error: (e as Error).message,
+      });
+    }
+  }
+
+  // Keep the embedded pi's model catalog fresh. Phantombot runs pi with
+  // `--offline`, which never refreshes it, so without this a daemon-only host
+  // is stuck on the catalog bundled into the binary and new provider models
+  // (OpenRouter) only appear after a phantombot update. Throttled to once per
+  // 4 h inside the helper; detached, so the heartbeat never waits on network.
+  if (input.refreshPiModels !== false) {
+    try {
+      const spawned = (input.refreshPiModels ?? ((p: string) => refreshPiModelsIfStale({ persona: p })))(persona);
+      if (spawned) log.info("heartbeat: started pi model catalog refresh", { persona });
+    } catch (e) {
+      log.warn("heartbeat: pi model refresh threw unexpectedly", {
         error: (e as Error).message,
       });
     }
