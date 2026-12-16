@@ -78,10 +78,12 @@ The phantom then:
 - drops durable facts taken from that turn;
 - removes an attached file from its inbox.
 
-A message deleted before its turn ran runs no turn. The phantom keeps only a
-hash of each message to find it again, never a second copy. It cannot take back
-what the model already saw, and it does not change its own reply. Only your own
-messages can be deleted this way.
+A message deleted before its turn ran runs no turn. In a group, a message the
+phantom stayed quiet on is also removed from the catch-up context it would
+show in its next turn. The phantom keeps only a hash of each message to find it
+again, never a second copy. It cannot take back what the model already saw, and
+it does not change its own reply or a nightly summary already written. Only your
+own messages can be deleted this way.
 
 ### Changing a group or session from a turn
 

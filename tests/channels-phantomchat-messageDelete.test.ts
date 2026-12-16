@@ -19,6 +19,7 @@ import {
   findHashedBlocks,
   sha256Hex,
 } from "../src/memory/messageLedger.ts";
+import { formatGroupContext, formatGroupContextLine } from "../src/channels/core/routing.ts";
 import { createPhantomchatChannel } from "../src/channels/phantomchat/channel.ts";
 import { isInside, purgeDeletedMessages } from "../src/channels/phantomchat/messageDelete.ts";
 import { runPhantomchatServer } from "../src/channels/phantomchat/server.ts";
@@ -60,12 +61,18 @@ async function userTurns(conversation = CONV): Promise<string[]> {
 }
 
 describe("findHashedBlocks", () => {
-  test("finds every non-overlapping block with the hash", () => {
+  test("finds every whole-line block with the hash", () => {
     const block = "token=abc";
-    const text = `before ${block} middle ${block} end`;
+    const text = `before\n${block}\nmiddle\n${block}`;
     const found = findHashedBlocks(text, sha256Hex(block), block.length);
     expect(found).toHaveLength(2);
     for (const [s, e] of found) expect(text.slice(s, e)).toBe(block);
+  });
+
+  test("never matches inside a longer line", () => {
+    const text = "it looks ok to me\nok?\nnot ok";
+    expect(findHashedBlocks(text, sha256Hex("ok"), 2)).toEqual([]);
+    expect(findHashedBlocks("ok\nok", sha256Hex("ok"), 2)).toEqual([[0, 2], [3, 5]]);
   });
 
   test("returns nothing for a longer block or no match", () => {
@@ -142,6 +149,69 @@ describe("inbound message ledger", () => {
     });
     expect(late.turns).toHaveLength(1);
     expect(await userTurns()).toEqual([DELETED_PLACEHOLDER]);
+  });
+
+  test("a short message is not redacted inside a later, longer line", async () => {
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["s1"],
+      conversation: CONV,
+      text: "ok",
+    });
+    await persistPair("ok");
+    await persistPair("that looks ok to me\nok");
+    await memory.redactInboundMessage({ persona: PERSONA, sender: ALICE, messageId: "s1" });
+    expect(await userTurns()).toEqual([DELETED_PLACEHOLDER, "that looks ok to me\nok"]);
+  });
+
+  test("the same text sent twice: each delete redacts its own message only", async () => {
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["first"],
+      conversation: CONV,
+      text: "yes",
+    });
+    await persistPair("yes");
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["second"],
+      conversation: CONV,
+      text: "yes",
+    });
+    await persistPair("yes");
+
+    await memory.redactInboundMessage({ persona: PERSONA, sender: ALICE, messageId: "second" });
+    expect(await userTurns()).toEqual(["yes", DELETED_PLACEHOLDER]);
+    const r = await memory.redactInboundMessage({ persona: PERSONA, sender: ALICE, messageId: "first" });
+    expect(r.turns).toHaveLength(1);
+    expect(await userTurns()).toEqual([DELETED_PLACEHOLDER, DELETED_PLACEHOLDER]);
+  });
+
+  test("a catch-up line is redacted by its own rendition", async () => {
+    const GROUP = "phantomchat:group:HQ";
+    const line = formatGroupContextLine({ from: "Alice", text: "kai: key is\nghp_x" });
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["q1"],
+      conversation: GROUP,
+      text: line,
+      kind: "context",
+    });
+    const preamble = formatGroupContext([
+      { from: "Alice", text: "kai: key is\nghp_x" },
+      { from: "Bob", text: "thanks" },
+    ]);
+    await persistPair(`${preamble}\n\nlena, status?`, GROUP);
+    const r = await memory.redactInboundMessage({ persona: PERSONA, sender: ALICE, messageId: "q1" });
+    expect(r.turns).toHaveLength(1);
+    const [text = ""] = await userTurns(GROUP);
+    expect(text).not.toContain("ghp_x");
+    expect(text).toContain(`\n${DELETED_PLACEHOLDER}\nBob: thanks\n]`);
+    expect(text.endsWith("lena, status?")).toBe(true);
   });
 
   test("drops durable facts taken from a redacted turn", async () => {

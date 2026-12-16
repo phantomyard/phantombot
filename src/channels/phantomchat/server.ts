@@ -83,6 +83,7 @@ import { GroupStateStore } from "./groupState.ts";
 import {
   decideGroupReply,
   formatGroupContext,
+  formatGroupContextLine,
   GROUP_BUFFER_MAX,
   GROUP_BUFFER_TEXT_MAX,
   type GroupChatState,
@@ -938,8 +939,10 @@ export async function runPhantomchatServer(
     if (nameVouched(hex, msg.conversationId)) await ensureProfiles([hex]);
     const state = groupChats.get(msg.conversationId);
     if (!state) return;
-    state.buffer.push({ from: senderLabel(hex, msg.conversationId), text, delivered: false });
+    const entry = quietEntry(msg, senderLabel(hex, msg.conversationId), text);
+    state.buffer.push(entry);
     while (state.buffer.length > GROUP_BUFFER_MAX) state.buffer.shift();
+    await recordContextLedger(msg, entry);
   };
 
   /** HISTORY path: a group message read back from the relays after a restart
@@ -1041,11 +1044,11 @@ export async function runPhantomchatServer(
   // the ledger must never break a turn.
   const recordLedger = async (
     msg: ChannelMessage,
-    alsoReceipt: string[] | undefined,
+    ids: string[],
     text: string,
+    kind: "turn" | "context",
     attachmentPath?: string,
   ): Promise<void> => {
-    const ids = ledgerIds(msg, alsoReceipt);
     if (ids.length === 0 || text.length === 0) return;
     try {
       await input.memory.recordInboundMessage({
@@ -1054,6 +1057,7 @@ export async function runPhantomchatServer(
         messageIds: ids,
         conversation: ledgerConversation(msg),
         text,
+        kind,
         ...(attachmentPath ? { attachmentPath } : {}),
       });
     } catch (e) {
@@ -1062,33 +1066,68 @@ export async function runPhantomchatServer(
       });
     }
   };
+  type BufferEntry = GroupChatState["buffer"][number];
+  // A group message this bot stays quiet on: its catch-up buffer entry carries
+  // the sender and ids, so a delete can take it out before it reaches a turn.
+  const quietEntry = (msg: ChannelMessage, from: string, text: string): BufferEntry => {
+    const ids = ledgerIds(msg);
+    return {
+      from,
+      text,
+      delivered: false,
+      sender: msg.senderId.toLowerCase(),
+      ...(ids.length > 0 ? { ids } : {}),
+    };
+  };
+  // ...and the ledger gets the exact catch-up LINE it will become, so a
+  // delete after that line reached a turn can still find it. Phantoms never
+  // delete, so their chatter writes no row.
+  const recordContextLedger = async (
+    msg: ChannelMessage,
+    entry: BufferEntry,
+  ): Promise<void> => {
+    if (!entry.ids || isBot(msg.senderId)) return;
+    await recordLedger(msg, entry.ids, formatGroupContextLine(entry), "context");
+  };
   // Tombstone lookup; a failure reads as "not deleted" (never blocks a turn).
   const deletedIdOf = async (
-    msg: ChannelMessage,
-    alsoReceipt?: string[],
+    sender: string,
+    ids: string[],
   ): Promise<string | undefined> => {
-    const ids = ledgerIds(msg, alsoReceipt);
     if (ids.length === 0) return undefined;
     try {
-      return await input.memory.isInboundMessageDeleted(input.persona, msg.senderId, ids);
+      return await input.memory.isInboundMessageDeleted(input.persona, sender, ids);
     } catch {
       return undefined;
     }
   };
-  // Re-apply a delete that landed while this message was queued or its turn
-  // was running: the tombstone is there, and the turn has now persisted.
-  const reapplyDeletes = async (
-    msg: ChannelMessage,
-    alsoReceipt?: string[],
-  ): Promise<void> => {
-    const deleted = await deletedIdOf(msg, alsoReceipt);
+  // Re-apply a delete that landed while a message was queued or its turn was
+  // running: the tombstone is there, and the turn has now persisted. Runs for
+  // the message the turn answered and for every catch-up line it carried.
+  const reapplyDeletes = async (sender: string, ids: string[]): Promise<void> => {
+    const deleted = await deletedIdOf(sender, ids);
     if (!deleted) return;
     await purgeDeletedMessages({
       memory: input.memory,
       persona: input.persona,
-      sender: msg.senderId,
+      sender,
       messageIds: [deleted],
     });
+  };
+  // A delete-for-everyone also takes the message out of every catch-up buffer,
+  // so a quiet group message never reaches a later turn once it is deleted.
+  const dropDeletedFromBuffers = (sender: string, messageIds: string[]): number => {
+    const wanted = new Set(messageIds);
+    const who = sender.toLowerCase();
+    let dropped = 0;
+    for (const state of groupChats.values()) {
+      const keep = state.buffer.filter(
+        (e) => !(e.sender === who && e.ids?.some((id) => wanted.has(id))),
+      );
+      dropped += state.buffer.length - keep.length;
+      if (keep.length !== state.buffer.length) state.buffer = keep;
+    }
+    return dropped;
   };
 
   const handle = async (
@@ -1096,17 +1135,23 @@ export async function runPhantomchatServer(
     alsoReceipt?: string[],
     phantomBatch?: BatchItem[],
   ): Promise<void> => {
+    // Catch-up lines this turn carried (sender + ids), for the re-check below.
+    const contextCarried: Array<{ sender: string; ids: string[] }> = [];
     try {
-      await handleInner(msg, alsoReceipt, phantomBatch);
+      await handleInner(msg, alsoReceipt, phantomBatch, contextCarried);
     } finally {
-      await reapplyDeletes(msg, alsoReceipt).catch(() => {});
+      await reapplyDeletes(msg.senderId, ledgerIds(msg, alsoReceipt)).catch(() => {});
+      for (const c of contextCarried) {
+        await reapplyDeletes(c.sender, c.ids).catch(() => {});
+      }
     }
   };
 
   const handleInner = async (
     msg: ChannelMessage,
-    alsoReceipt?: string[],
-    phantomBatch?: BatchItem[],
+    alsoReceipt: string[] | undefined,
+    phantomBatch: BatchItem[] | undefined,
+    contextCarried: Array<{ sender: string; ids: string[] }>,
   ): Promise<void> => {
     // A batch can contain messages sent to different subsets of this group.
     // The reply must reach every requester, not just the first rumor's peers.
@@ -1131,7 +1176,7 @@ export async function runPhantomchatServer(
 
     // DELETED BEFORE IT RAN: the sender deleted this message for everyone
     // while it waited in the queue. Run no turn for it.
-    const deletedId = await deletedIdOf(msg, alsoReceipt);
+    const deletedId = await deletedIdOf(msg.senderId, ledgerIds(msg, alsoReceipt));
     if (deletedId) {
       log.info("phantomchat: skipping a message its sender deleted", {
         persona: input.persona,
@@ -1139,10 +1184,6 @@ export async function runPhantomchatServer(
       });
       return;
     }
-    // Ledger entry for the raw text now (a group message may only reach a turn
-    // later, as catch-up context); refined below once media and card actions
-    // have shaped the final text block.
-    await recordLedger(msg, alsoReceipt, msg.text);
 
     // ===================== PROFILE RESOLUTION + BOT GATE =====================
     // Resolve the kind-0 profiles this decision needs: always the sender (for the
@@ -1232,9 +1273,9 @@ export async function runPhantomchatServer(
         const fromLabel = senderLabel(senderHex, msg.conversationId);
 
         if (!decision.reply) {
-          if (bufText.length > 0) {
-            state.buffer.push({ from: fromLabel, text: bufText, delivered: false });
-          }
+          const entry =
+            bufText.length > 0 ? quietEntry(msg, fromLabel, bufText) : undefined;
+          if (entry) state.buffer.push(entry);
           while (state.buffer.length > GROUP_BUFFER_MAX) state.buffer.shift();
           groupChats.set(msg.conversationId, state);
           log.info("phantomchat: group message not for this bot — staying quiet", {
@@ -1243,6 +1284,8 @@ export async function runPhantomchatServer(
             matched,
             lastAddressed: state.lastAddressed,
           });
+          // After the await-free state update above: the ledger write awaits.
+          if (entry) await recordContextLedger(msg, entry);
           return;
         }
 
@@ -1250,6 +1293,9 @@ export async function runPhantomchatServer(
         // quiet through as a context preamble, then mark the buffer delivered.
         const undelivered = state.buffer.filter((e) => !e.delivered);
         groupContext = formatGroupContext(undelivered) || undefined;
+        for (const e of undelivered) {
+          if (e.sender && e.ids) contextCarried.push({ sender: e.sender, ids: e.ids });
+        }
         for (const e of state.buffer) e.delivered = true;
         if (bufText.length > 0) {
           state.buffer.push({ from: fromLabel, text: bufText, delivered: true });
@@ -1416,11 +1462,11 @@ export async function runPhantomchatServer(
     // alongside the readable text. Same tier as the sender typing it.
     if (msg.cardAction) userMessage = renderCardActionMessage(userMessage, msg.cardAction);
     // The final block for this message (transcript, caption + attachment line,
-    // card values). It sits in the persisted turn verbatim, whatever context is
-    // prefixed below, so a later delete can find and redact it.
-    if (userMessage !== msg.text || savedAttachmentPath) {
-      await recordLedger(msg, alsoReceipt, userMessage, savedAttachmentPath);
-    }
+    // card values). It sits in the persisted turn verbatim, as whole lines after
+    // whatever context is prefixed below, so a later delete can find and redact
+    // it. Written before the turn runs: a delete that lands mid-turn finds the
+    // row and is re-applied when `handle` returns.
+    await recordLedger(msg, ledgerIds(msg, alsoReceipt), userMessage, "turn", savedAttachmentPath);
 
     // Group catch-up context goes at the very TOP of the turn input so the
     // harness reads the room (messages this bot saw but stayed quiet through)
@@ -2590,6 +2636,7 @@ export async function runPhantomchatServer(
       // reply) but is tracked in inFlight so shutdown waits for it. Any sender
       // the gate admits may delete; the ledger matches only their OWN messages.
       if (authorize(msg) === "drop") return;
+      dropDeletedFromBuffers(msg.senderId, msg.deletion.messageIds);
       const p = purgeDeletedMessages({
         memory: input.memory,
         persona: input.persona,

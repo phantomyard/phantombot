@@ -1937,6 +1937,76 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
   const replyWraps = (pool: FakePool) =>
     pool.published.filter((e) => e.kind === 1059);
 
+  // Delete for everyone (invariant 94) on the catch-up path: a group message
+  // this bot stayed quiet on reaches a later turn only as a catch-up line.
+  const deleteFor = (srv: { pool: FakePool }, senderSk: Uint8Array, botHex: string, ids: string[]) => {
+    const { wraps } = wrapNip17Message(
+      senderSk,
+      botHex,
+      JSON.stringify({ type: "delete-notification", eventIds: ids }),
+    );
+    srv.pool.feed(wraps[0] as NTNostrEvent);
+  };
+
+  test("delete for everyone: a deleted quiet group message never reaches a later turn", async () => {
+    const c = cast();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: c.lenaSk,
+      persona: "lena",
+      allowedHex: [c.andrewHex, c.kaiHex],
+      groupPersonaNames: ["lena", "kai"],
+      siblingBotHex: [c.kaiHex],
+      harness,
+    });
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "kai, the key is ghp_quietSecret1", "HQ", { id: "g-secret" });
+    await groupSleep(100);
+    deleteFor(srv, c.andrewSk, c.lenaHex, ["g-secret"]);
+    await groupSleep(100);
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "lena, status?", "HQ");
+    await groupSleep(150);
+    await srv.stop();
+
+    expect(harness.invocations).toBe(1);
+    const prompt = JSON.stringify(harness.requests[0]);
+    expect(prompt).toContain("lena, status?");
+    expect(prompt).not.toContain("ghp_quietSecret1");
+    const turns = await memory.recentTurns("lena", "phantomchat:group:HQ", 10);
+    expect(JSON.stringify(turns)).not.toContain("ghp_quietSecret1");
+  });
+
+  test("delete for everyone: a catch-up line already in a turn is redacted, the rest stays", async () => {
+    const c = cast();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: c.lenaSk,
+      persona: "lena",
+      allowedHex: [c.andrewHex, c.kaiHex],
+      groupPersonaNames: ["lena", "kai"],
+      siblingBotHex: [c.kaiHex],
+      harness,
+    });
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "kai, the key is ghp_lateSecret2", "HQ", { id: "g-late" });
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "kai, also check the logs", "HQ");
+    await groupSleep(100);
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "lena, status?", "HQ");
+    const conv = "phantomchat:group:HQ";
+    const userText = async () =>
+      (await memory.recentTurns("lena", conv, 10)).find((t) => t.role === "user")?.text ?? "";
+    for (let i = 0; i < 100 && !(await userText()).includes("ghp_lateSecret2"); i++) await groupSleep(20);
+    expect(await userText()).toContain("ghp_lateSecret2");
+
+    deleteFor(srv, c.andrewSk, c.lenaHex, ["g-late"]);
+    for (let i = 0; i < 100 && (await userText()).includes("ghp_lateSecret2"); i++) await groupSleep(20);
+    await srv.stop();
+
+    const text = await userText();
+    expect(text).not.toContain("ghp_lateSecret2");
+    expect(text).toContain("[message deleted by the sender]");
+    expect(text).toContain("also check the logs");
+    expect(text).toContain("lena, status?");
+  });
+
   test("addressed by name → this bot replies", async () => {
     const c = cast();
     const harness = new ScriptedHarness("fake", [

@@ -21,16 +21,27 @@
  *   - the SHA-256 and the UTF-16 length of the exact text block that went into
  *     the turn (the message text, plus the `[attached: …]` line for a file),
  *   - the inbox path of an attachment, if any,
- *   - the arrival time.
+ *   - the newest turn id of the conversation when the row was written
+ *     (`after_turn_id`): the message can only be in a LATER turn,
+ *   - the arrival time (for retention only).
+ *
+ * A message can land in a turn in two RENDITIONS, each its own row (`kind`):
+ *
+ *   - `turn`: the message's own text block at the end of the turn it woke;
+ *   - `context`: its one-line catch-up form (`Label: text`, sanitised) in the
+ *     preamble of a later group turn, when the bot stayed quiet on it.
  *
  * Keeping a hash, not the text, means the ledger is not a second copy of every
  * message. On a delete, `redactInboundMessage` scans the user turns of that
- * conversation from the arrival time on, finds the block whose hash matches
- * (one turn can hold several messages), and replaces it with a placeholder.
- * It also drops the durable facts extracted from a redacted turn and writes a
- * tombstone, so a delete that lands while the turn is still queued or running
- * can be applied once the turn persists (see `isInboundMessageDeleted` and the
- * server's post-turn re-check).
+ * conversation written after the message arrived and, for each rendition, replaces the
+ * FIRST whole-line block whose hash matches in the FIRST turn that holds one.
+ * A block must start at the start of a line and end at the end of a line: a
+ * short message ("ok") never matches inside a longer line, and a later turn
+ * that happens to repeat the same line is left alone. It also drops the
+ * durable facts extracted from a redacted turn and writes a tombstone, so a
+ * delete that lands while the turn is still queued or running can be applied
+ * once the turn persists (see `isInboundMessageDeleted` and the server's
+ * post-turn re-check).
  *
  * Retention: ledger rows older than LEDGER_RETENTION_DAYS and tombstones older
  * than TOMBSTONE_RETENTION_DAYS are pruned on write. A delete for an older
@@ -43,8 +54,6 @@ import type { Database } from "bun:sqlite";
 export const LEDGER_RETENTION_DAYS = 90;
 /** Tombstones only need to outlive a queued or running turn. */
 export const TOMBSTONE_RETENTION_DAYS = 7;
-/** How far before the arrival time a matching turn may be stamped. */
-const MATCH_SLACK_MS = 5 * 60_000;
 /** Upper bound on the user turns scanned per delete. */
 const MAX_TURNS_SCANNED = 500;
 /** A turn text longer than this is not scanned (a pathological row). */
@@ -57,12 +66,15 @@ CREATE TABLE IF NOT EXISTS inbound_messages (
   persona          TEXT NOT NULL,
   sender           TEXT NOT NULL,
   message_id       TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  message_key      TEXT NOT NULL,
   conversation     TEXT NOT NULL,
   text_sha256      TEXT NOT NULL,
   text_len         INTEGER NOT NULL,
   attachment_path  TEXT,
+  after_turn_id    INTEGER NOT NULL,
   received_at      TEXT NOT NULL,
-  PRIMARY KEY (persona, sender, message_id)
+  PRIMARY KEY (persona, sender, message_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_inbound_messages_time
   ON inbound_messages (persona, received_at);
@@ -86,9 +98,17 @@ export interface RecordInboundMessageInput {
   conversation: string;
   /** The exact text block that goes into the user turn. */
   text: string;
+  /**
+   * Which rendition `text` is: the message's own block in the turn it woke
+   * (`turn`, the default) or its catch-up line in a later turn (`context`).
+   */
+  kind?: LedgerKind;
   attachmentPath?: string;
   receivedAt?: Date;
 }
+
+/** The two forms one message can take inside a persisted user turn. */
+export type LedgerKind = "turn" | "context";
 
 export interface RedactInboundMessageInput {
   persona: string;
@@ -125,6 +145,15 @@ function cleanIds(ids: string[]): string[] {
   return [...out];
 }
 
+/**
+ * One key per message, the same for every id it is known by and for each
+ * rendition: a hash of its sorted ids. A redaction removes the rows of the
+ * redacted message only, never another message with the same text.
+ */
+function messageKeyOf(ids: string[]): string {
+  return sha256Hex([...ids].sort().join("\n"));
+}
+
 export function recordInboundMessage(
   db: Database,
   input: RecordInboundMessageInput,
@@ -133,30 +162,45 @@ export function recordInboundMessage(
   if (ids.length === 0 || input.text.length === 0) return;
   const now = input.receivedAt ?? new Date();
   const sha = sha256Hex(input.text);
+  const kind: LedgerKind = input.kind ?? "turn";
+  const key = messageKeyOf(ids);
   const insert = db.prepare(
     `INSERT INTO inbound_messages
-       (persona, sender, message_id, conversation, text_sha256, text_len, attachment_path, received_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (persona, sender, message_id) DO UPDATE SET
+       (persona, sender, message_id, kind, message_key, conversation, text_sha256, text_len,
+        attachment_path, after_turn_id, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (persona, sender, message_id, kind) DO UPDATE SET
+       message_key     = excluded.message_key,
        conversation    = excluded.conversation,
        text_sha256     = excluded.text_sha256,
        text_len        = excluded.text_len,
        attachment_path = excluded.attachment_path,
+       after_turn_id   = excluded.after_turn_id,
        received_at     = excluded.received_at`,
+  );
+  // The message is not in any turn that exists now: it can only land in a
+  // later one. A turn id, not a clock: two equal messages sent a second
+  // apart must each find their own turn.
+  const newestTurn = db.prepare(
+    "SELECT COALESCE(MAX(id), 0) AS id FROM turns WHERE persona = ? AND conversation = ?",
   );
   const prune = db.prepare(
     "DELETE FROM inbound_messages WHERE persona = ? AND received_at < ?",
   );
   db.transaction(() => {
+    const after = (newestTurn.get(input.persona, input.conversation) as { id: number }).id;
     for (const id of ids) {
       insert.run(
         input.persona,
         input.sender.toLowerCase(),
         id,
+        kind,
+        key,
         input.conversation,
         sha,
         input.text.length,
         input.attachmentPath ?? null,
+        after,
         now.toISOString(),
       );
     }
@@ -168,9 +212,11 @@ export function recordInboundMessage(
 }
 
 /**
- * Find every [start, end) range in `text` whose content hashes to `sha` and is
- * `len` UTF-16 units long. Ranges do not overlap. O(n) hashes of `len` units;
- * fine for chat-sized turns, bounded by MAX_TURN_CHARS_SCANNED.
+ * Find every WHOLE-LINE [start, end) range in `text` whose content hashes to
+ * `sha` and is `len` UTF-16 units long: the range starts at the start of the
+ * text or right after a newline, and ends at the end of the text or right
+ * before a newline. Ranges do not overlap. Only line starts are hashed, so the
+ * cost is one hash per line; bounded by MAX_TURN_CHARS_SCANNED.
  */
 export function findHashedBlocks(
   text: string,
@@ -181,13 +227,19 @@ export function findHashedBlocks(
   if (len <= 0 || len > text.length || text.length > MAX_TURN_CHARS_SCANNED) {
     return out;
   }
-  for (let i = 0; i + len <= text.length; ) {
-    if (sha256Hex(text.slice(i, i + len)) === sha) {
-      out.push([i, i + len]);
-      i += len;
-    } else {
-      i += 1;
+  let i = 0;
+  while (i + len <= text.length) {
+    const e = i + len;
+    if (
+      (e === text.length || text[e] === "\n") &&
+      sha256Hex(text.slice(i, e)) === sha
+    ) {
+      out.push([i, e]);
+      i = e;
     }
+    const nl = text.indexOf("\n", i);
+    if (nl === -1) break;
+    i = nl + 1;
   }
   return out;
 }
@@ -211,42 +263,58 @@ export function redactInboundMessage(
       new Date(now.getTime() - TOMBSTONE_RETENTION_DAYS * 86_400_000).toISOString(),
     );
 
-    const row = db
+    const rows = db
       .query(
-        `SELECT conversation, text_sha256 AS sha, text_len AS len, attachment_path AS att, received_at AS at
-           FROM inbound_messages WHERE persona = ? AND sender = ? AND message_id = ?`,
+        `SELECT kind, message_key AS key, conversation, text_sha256 AS sha, text_len AS len,
+                attachment_path AS att, after_turn_id AS after
+           FROM inbound_messages WHERE persona = ? AND sender = ? AND message_id = ?
+          ORDER BY kind ASC`,
       )
-      .get(input.persona, sender, input.messageId) as
-      | { conversation: string; sha: string; len: number; att: string | null; at: string }
-      | null;
-    if (!row) return { known: false, turnIds: [], factsDropped: 0 };
-
-    const since = new Date(Date.parse(row.at) - MATCH_SLACK_MS).toISOString();
-    const turns = db
-      .query(
-        `SELECT id, text FROM turns
-          WHERE persona = ? AND conversation = ? AND role = 'user' AND created_at >= ?
-          ORDER BY id ASC LIMIT ?`,
-      )
-      .all(input.persona, row.conversation, since, MAX_TURNS_SCANNED) as Array<{
-      id: number;
-      text: string;
+      .all(input.persona, sender, input.messageId) as Array<{
+      kind: LedgerKind;
+      key: string;
+      conversation: string;
+      sha: string;
+      len: number;
+      att: string | null;
+      after: number;
     }>;
+    if (rows.length === 0) return { known: false, turnIds: [], factsDropped: 0 };
 
+    const scan = db.prepare(
+      `SELECT id, text FROM turns
+        WHERE persona = ? AND conversation = ? AND role = 'user' AND id > ?
+        ORDER BY id ASC LIMIT ?`,
+    );
     const update = db.prepare("UPDATE turns SET text = ? WHERE id = ?");
+    const dropRows = db.prepare(
+      `DELETE FROM inbound_messages
+        WHERE persona = ? AND sender = ? AND message_key = ? AND kind = ?`,
+    );
     const turnIds: number[] = [];
-    for (const t of turns) {
-      const blocks = findHashedBlocks(t.text, row.sha, row.len);
-      if (blocks.length === 0) continue;
-      let next = "";
-      let cursor = 0;
-      for (const [s, e] of blocks) {
-        next += t.text.slice(cursor, s) + DELETED_PLACEHOLDER;
-        cursor = e;
+    for (const row of rows) {
+      // One message lands once per rendition: redact the first whole-line
+      // block in the first turn after its arrival that holds one.
+      const turns = scan.all(
+        input.persona,
+        row.conversation,
+        row.after,
+        MAX_TURNS_SCANNED,
+      ) as Array<{ id: number; text: string }>;
+      for (const t of turns) {
+        const [block] = findHashedBlocks(t.text, row.sha, row.len);
+        if (!block) continue;
+        update.run(
+          t.text.slice(0, block[0]) + DELETED_PLACEHOLDER + t.text.slice(block[1]),
+          t.id,
+        );
+        if (!turnIds.includes(t.id)) turnIds.push(t.id);
+        // This rendition is gone, so its rows (every id of this message) go
+        // too. An unmatched rendition keeps its rows: the turn may still be
+        // queued or running, and the post-turn re-check needs the hash.
+        dropRows.run(input.persona, sender, row.key, row.kind);
+        break;
       }
-      next += t.text.slice(cursor);
-      update.run(next, t.id);
-      turnIds.push(t.id);
     }
 
     let factsDropped = 0;
@@ -257,21 +325,15 @@ export function redactInboundMessage(
           `DELETE FROM durable_facts WHERE persona = ? AND source_turn_id IN (${marks})`,
         )
         .run(input.persona, ...turnIds).changes;
-      // Every id that pointed at this message (app id, rumor id) goes, so
-      // the ledger row is gone once the text is. Unmatched rows stay: the
-      // turn may still be queued, and the post-turn re-check needs the hash.
-      db.prepare(
-        `DELETE FROM inbound_messages
-          WHERE persona = ? AND sender = ? AND text_sha256 = ? AND conversation = ?`,
-      ).run(input.persona, sender, row.sha, row.conversation);
     }
 
+    const att = rows.find((r) => r.att)?.att;
     return {
       known: true,
-      conversation: row.conversation,
+      conversation: rows[0]!.conversation,
       turnIds,
       factsDropped,
-      ...(row.att ? { attachmentPath: row.att } : {}),
+      ...(att ? { attachmentPath: att } : {}),
     };
   }).immediate();
 }
