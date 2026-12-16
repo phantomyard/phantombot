@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  embeddedPiChildEnv,
   ENV_PI_MODELS_SYNC_OFF,
   PI_MODELS_REFRESH_INTERVAL_MS,
   PI_MODELS_REFRESH_MARKER,
@@ -109,6 +110,16 @@ describe("refreshPiModelsIfStale", () => {
     expect(statSync(join(agentDir, PI_MODELS_REFRESH_MARKER)).mtimeMs).toBe(T0);
   });
 
+  test("the child gets the native-turn base env (embeddedPiChildEnv), ambient env on top", async () => {
+    // Compiled, embeddedPiChildEnv carries PI_PACKAGE_DIR: without it the child
+    // pi reports VERSION 0.0.0 and pi.dev refuses it the catalog (404).
+    const r = recorder();
+    expect(await run(r, T0)).toBe("refreshed");
+    const childEnv = r.calls[0]!.opts.env as Record<string, string>;
+    for (const [k, v] of Object.entries(embeddedPiChildEnv(dataHome))) expect(childEnv[k]).toBe(v);
+    expect(childEnv.PATH).toBe("/usr/bin");
+  });
+
   test("the call does not resolve until the child exits", async () => {
     const r = recorder("hang");
     let settled = false;
@@ -153,6 +164,39 @@ describe("refreshPiModelsIfStale", () => {
     expect(r.calls).toHaveLength(1);
     expect(await run(r, T0 + R)).toBe("failed");
     expect(r.calls).toHaveLength(2);
+  });
+
+  test("partial success (store written, then non-zero exit) still retries after retryMs", async () => {
+    // pi persists each provider that succeeds even when another fails, so a
+    // failed attempt can bump models-store.json. That write must not override
+    // the backdated retry marker (PR #840 review).
+    const store = join(agentDir, "models-store.json");
+    const r = recorder({ exit: 1 });
+    const orig = r.spawnImpl;
+    r.spawnImpl = (cmd: string, args: string[], o: object) => {
+      writeFileSync(store, "{\"partial\":true}");
+      age(store, T0);
+      return orig(cmd, args, o);
+    };
+    expect(await run(r, T0)).toBe("failed");
+    expect(existsSync(store)).toBe(true);
+    const ok = recorder();
+    expect(await run(ok, T0 + R - 1)).toBe("skipped");
+    expect(await run(ok, T0 + R)).toBe("refreshed");
+    expect(ok.calls).toHaveLength(1);
+  });
+
+  test("partial success then timeout also retries after retryMs", async () => {
+    const store = join(agentDir, "models-store.json");
+    const r = recorder("hang");
+    const orig = r.spawnImpl;
+    r.spawnImpl = (cmd: string, args: string[], o: object) => {
+      writeFileSync(store, "{}");
+      age(store, T0);
+      return orig(cmd, args, o);
+    };
+    expect(await run(r, T0, ENV, "kai", 5)).toBe("failed");
+    expect(await run(recorder(), T0 + R)).toBe("refreshed");
   });
 
   test("a hung child is killed at the timeout and counts as failed", async () => {

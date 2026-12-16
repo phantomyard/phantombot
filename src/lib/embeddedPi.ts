@@ -400,7 +400,7 @@ export function syncPiModels(opts: {
       return false;
     }
     mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-    const child = spawnModelsRefresh(agentDir, env, opts.persona, opts.spawnImpl);
+    const child = spawnModelsRefresh(agentDir, dataHome, env, opts.persona, opts.spawnImpl);
     child.on("error", () => {
       // The child never STARTED (ENOENT/EACCES): clear the mark so a later
       // Settings visit retries instead of never refreshing again. This is the
@@ -434,12 +434,20 @@ type SpawnImpl = (cmd: string, args: string[], opts: object) => DetachedChild;
  */
 function spawnModelsRefresh(
   agentDir: string,
+  dataHome: string,
   env: NodeJS.ProcessEnv,
   persona: string | undefined,
   spawnImpl?: SpawnImpl,
   detached = true,
 ): DetachedChild {
-  const childEnv: Record<string, string> = {};
+  // The same base env a native turn gets (embeddedPiChildEnv), under the
+  // ambient env. PI_PACKAGE_DIR is load-bearing here: a compiled pi reads its
+  // package.json at MODULE LOAD, before runEmbeddedPi could set the dir, so
+  // without it the child reports VERSION 0.0.0 — and pi.dev answers 404 "no
+  // compatible model catalog" to 0.0.0, which pi treats as "nothing newer".
+  // The refresh then only re-filters the bundled catalog and a new OpenRouter
+  // model never appears (PR #840).
+  const childEnv: Record<string, string> = { ...embeddedPiChildEnv(dataHome) };
   for (const [k, v] of Object.entries(env)) if (typeof v === "string") childEnv[k] = v;
   const scoped = withPersonaEnv(childEnv, persona);
   scoped[ENV_PI_AGENT_DIR] = agentDir;
@@ -503,7 +511,10 @@ interface AwaitedChild extends DetachedChild {
  * so a child outliving it is killed mid-download (PR #840 review).
  *
  * Throttle: the heartbeat fires every 30 min, but a refresh starts only when
- * BOTH `models-store.json` and the attempt marker are older than `intervalMs`.
+ * the attempt marker is older than `intervalMs` (before the first attempt,
+ * when there is no marker yet, `models-store.json`'s mtime stands in). The
+ * store never overrides an existing marker: a partially successful refresh
+ * still writes it.
  * The marker is set to now BEFORE the spawn; on success it stays (next refresh
  * one interval out), on any failure it is pulled back so the retry is due
  * after `retryMs` — an unreachable registry costs one bounded attempt per
@@ -539,14 +550,21 @@ export async function refreshPiModelsIfStale(opts: {
     now = opts.now ?? Date.now();
     interval = opts.intervalMs ?? PI_MODELS_REFRESH_INTERVAL_MS;
     marker = join(agentDir, PI_MODELS_REFRESH_MARKER);
-    const last = Math.max(mtimeMs(join(agentDir, "models-store.json")), mtimeMs(marker));
+    // The marker, once it exists, is the ONLY clock. pi persists each provider
+    // that succeeds even when another fails (pi-ai publishProviderModels), so a
+    // failed attempt can still bump models-store.json; gating on max(store,
+    // marker) would let that partial write override the backdated retry
+    // marker and push the failed provider's retry out a full interval (PR #840
+    // review). The store's mtime only counts before the first attempt here
+    // (e.g. a store a TUI Settings sync wrote).
+    const last = existsSync(marker) ? mtimeMs(marker) : mtimeMs(join(agentDir, "models-store.json"));
     if (now - last < interval) return "skipped";
     // Touch the marker FIRST: if this write fails, don't spawn, or every
     // heartbeat would start another child.
     if (!existsSync(marker)) writeFileSync(marker, "", { mode: 0o600 });
     const t = new Date(now);
     utimesSync(marker, t, t);
-    child = spawnModelsRefresh(agentDir, env, opts.persona, opts.spawnImpl, false) as AwaitedChild;
+    child = spawnModelsRefresh(agentDir, dataHome, env, opts.persona, opts.spawnImpl, false) as AwaitedChild;
   } catch {
     return "skipped";
   }
