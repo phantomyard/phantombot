@@ -629,8 +629,9 @@ export function createPhantomchatChannel(
             const secretGroup = rumor.tags.find(
               (t) => t[0] === "group" && typeof t[1] === "string" && t[1].length > 0,
             )?.[1];
-            const secretMessageId =
-              typeof envelope?.id === "string" && envelope.id ? envelope.id : rumor.id;
+            // The app's delivery tracker keys every send by the RUMOR id
+            // (envelope sends included), so that is the id to receipt.
+            const secretMessageId = rumor.id;
             queue.push({
               conversationId: secretGroup ? `group:${secretGroup}` : senderHex,
               senderId: senderHex,
