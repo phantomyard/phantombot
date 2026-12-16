@@ -39,11 +39,11 @@ import type { Config } from "../../config.ts";
 import { DEFAULT_CHATTINESS, DEFAULT_TELEGRAM_STREAMING, personaDir } from "../../config.ts";
 import {
   SECRET_GROUP_REFUSAL,
-  SECRET_MAX_VALUE_CHARS,
   SECRET_NOT_OWNER,
   SECRET_USAGE,
   secretNameRefusal,
   secretNoteTurns,
+  secretValueRefusal,
   storeVaultSecret,
   type StoreVaultSecretResult,
 } from "./vaultSecret.ts";
@@ -2708,6 +2708,19 @@ export async function runPhantomchatServer(
     const tier = authorize(msg);
     if (tier === "drop") return;
     const senderHex = msg.senderId;
+    // A phantom never writes a vault and never gets a reply: a phantom's line
+    // that starts with /secret (a quoted usage line) must not start a
+    // bot-to-bot exchange. Dropped silently, value and all. The sender's
+    // kind-0 is resolved first (cached), as the turn path does.
+    await ensureProfiles([senderHex]);
+    if (isBot(senderHex)) {
+      log.info("phantomchat: vault secret", {
+        persona: input.persona,
+        sender: senderHex.slice(0, 12) + "…",
+        result: "dropped-bot",
+      });
+      return;
+    }
     const reply = (text: string): Promise<void> =>
       transport.sendMessage(senderHex, text).catch((e: unknown) => {
         log.warn("phantomchat: vault secret reply failed", {
@@ -2730,7 +2743,7 @@ export async function runPhantomchatServer(
       await reply(SECRET_GROUP_REFUSAL);
       return;
     }
-    if (tier !== "trusted" || isBot(senderHex)) {
+    if (tier !== "trusted") {
       outcome("refused-not-owner");
       await reply(SECRET_NOT_OWNER);
       return;
@@ -2746,9 +2759,10 @@ export async function runPhantomchatServer(
       await reply(`Not saved. ${refusal}`);
       return;
     }
-    if (request.value.length > SECRET_MAX_VALUE_CHARS) {
-      outcome("refused-size");
-      await reply(`Not saved. The value is longer than ${SECRET_MAX_VALUE_CHARS} characters.`);
+    const valueRefusal = secretValueRefusal(request.value);
+    if (valueRefusal) {
+      outcome("refused-value");
+      await reply(`Not saved. ${valueRefusal}`);
       return;
     }
     const stored = await storeSecret(

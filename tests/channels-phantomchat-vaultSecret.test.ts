@@ -103,7 +103,11 @@ describe("secretNameRefusal", () => {
   });
 
   test("refuses bad syntax and names that change how programs start", () => {
-    for (const bad of ["1KEY", "MY-KEY", "", "PATH", "LD_PRELOAD", "NODE_OPTIONS", "GIT_SSH_COMMAND", "PHANTOMBOT_PERSONA"]) {
+    for (const bad of [
+      "1KEY", "MY-KEY", "", "PATH", "LD_PRELOAD", "NODE_OPTIONS", "GIT_SSH_COMMAND",
+      "PHANTOMBOT_PERSONA", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "ANTHROPIC_BASE_URL",
+      "npm_config_registry",
+    ]) {
       expect(secretNameRefusal(bad)).toBeString();
     }
   });
@@ -182,7 +186,7 @@ interface Rig {
   stop: () => Promise<void>;
 }
 
-async function startRig(opts: { allowSender?: boolean } = {}): Promise<Rig> {
+async function startRig(opts: { allowSender?: boolean; senderIsBot?: boolean } = {}): Promise<Rig> {
   const botSk = generateSecretKey();
   const senderSk = generateSecretKey();
   const botHex = getPublicKey(botSk);
@@ -225,6 +229,16 @@ async function startRig(opts: { allowSender?: boolean } = {}): Promise<Rig> {
     allowedHex: opts.allowSender === false ? ["c".repeat(64)] : [senderHex],
     oneShot: true,
     signal: ac.signal,
+    ...(opts.senderIsBot
+      ? {
+          fetchProfiles: async (authors: string[]) =>
+            new Map(
+              authors
+                .filter((a) => a.toLowerCase() === senderHex)
+                .map((a) => [a.toLowerCase(), { name: "kai", bot: true }] as const),
+            ),
+        }
+      : {}),
     storeVaultSecret: async (_dir, name, value) => {
       stored.push({ name, value });
       return { ok: true, replaced: false };
@@ -354,6 +368,29 @@ describe("server end to end", () => {
     await rig.stop();
     expect(rig.stored).toEqual([]);
     expect(rig.replies()[0]).toStartWith("Not saved. LD_PRELOAD controls");
+  });
+
+  test("a phantom's /secret line is dropped: nothing stored, no reply", async () => {
+    const rig = await startRig({ senderIsBot: true });
+    rig.pool.feed(
+      wrapNip17Message(rig.senderSk, rig.botHex, `/secret K ${SECRET}`).wraps[0] as NTNostrEvent,
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    await rig.stop();
+    expect(rig.stored).toEqual([]);
+    expect(rig.replies()).toEqual([]);
+    expect(rig.harness.invocations).toBe(0);
+  });
+
+  test("a value with a NUL is refused (it would break every harness spawn)", async () => {
+    const rig = await startRig();
+    rig.pool.feed(
+      wrapNip17Message(rig.senderSk, rig.botHex, "/secret K a\u0000b").wraps[0] as NTNostrEvent,
+    );
+    await waitUntil(() => rig.replies().length > 0, "the refusal");
+    await rig.stop();
+    expect(rig.stored).toEqual([]);
+    expect(rig.replies()).toEqual(["Not saved. The value contains a NUL character."]);
   });
 
   test("a bare /secret gets the usage line", async () => {

@@ -72,8 +72,30 @@ const PROCESS_ENV_NAMES: ReadonlySet<string> = new Set([
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
   "XDG_RUNTIME_DIR",
+  "PYTHONHOME",
+  "PROMPT_COMMAND",
+  "EDITOR",
+  "VISUAL",
+  "PAGER",
+  "BROWSER",
+  // Where traffic goes and which certificates it trusts.
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  // Where the harness CLIs send the model traffic and keep their logins.
+  "ANTHROPIC_BASE_URL",
+  "OPENAI_BASE_URL",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
 ]);
-const PROCESS_ENV_PREFIXES = ["LD_", "DYLD_", "GIT_", "SSH_", "PHANTOMBOT_"];
+const PROCESS_ENV_PREFIXES = ["LD_", "DYLD_", "GIT_", "SSH_", "PHANTOMBOT_", "NPM_CONFIG_"];
 
 export type VaultSecretProblem = "usage" | "group";
 
@@ -142,6 +164,19 @@ export function secretNameRefusal(name: string): string | undefined {
   if (isRoutingEnvName(name)) {
     return `${name} routes a process to a phantom, so the vault is never read for it.`;
   }
+  return undefined;
+}
+
+/**
+ * Why `value` cannot be stored, or undefined when it can. User-facing text.
+ * A NUL cannot live in a process environment: one in the vault would make
+ * every harness spawn of this persona fail.
+ */
+export function secretValueRefusal(value: string): string | undefined {
+  if (value.length > SECRET_MAX_VALUE_CHARS) {
+    return `The value is longer than ${SECRET_MAX_VALUE_CHARS} characters.`;
+  }
+  if (value.includes("\0")) return "The value contains a NUL character.";
   return undefined;
 }
 

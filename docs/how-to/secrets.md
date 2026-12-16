@@ -40,8 +40,12 @@ stores the value in its vault and replies `Saved GITHUB_TOKEN in the vault.`
   only a note that the secret arrived.
 - Only the owner can do this, and only in a direct chat. A secret sent in a
   group is refused, because every member already received it. Rotate it.
-- Names that change how programs start (`PATH`, `NODE_OPTIONS`, `LD_*`,
-  `GIT_*`, `PHANTOMBOT_*` and similar) are refused.
+- Names that change how programs start or where their traffic goes (`PATH`,
+  `NODE_OPTIONS`, `LD_*`, `GIT_*`, `PHANTOMBOT_*`, `HTTPS_PROXY`,
+  `ANTHROPIC_BASE_URL` and similar) are refused. Set those with
+  `phantombot vault set` or in `config.toml`.
+- The PhantomChat app sends the secret to the phantom only. Your other devices
+  do not get a copy.
 - An older PhantomChat app keeps your typed `/secret` message on your device.
   Delete it there. An older phantombot drops the app's `vault-secret` message
   and does not reply, so nothing is stored.
