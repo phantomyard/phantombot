@@ -42,6 +42,17 @@ jobs:
             echo "::error::unpinned or undocumented actions:"; echo "$bad"; exit 1
           fi
 
+  release-guards:
+    # The Windows signature guard in app-release.yml must fail closed. This
+    # proves it against REAL Authenticode signatures (throwaway CA): accepts a
+    # good file, rejects unsigned, corrupt-signature, tampered, wrong-signer,
+    # lookalike-CN and untrusted-root files.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
+      - run: app/scripts/verify-authenticode.test.sh
+
   core:
     runs-on: ubuntu-24.04
     defaults:

@@ -67,7 +67,7 @@ The project's hard-won rules are **numbered invariants**, filed by area under [`
 | `src/cli/tick.ts`, `src/lib/tasks.ts`, `src/lib/turnRegistry.ts`, `src/lib/turnDigest.ts`, `src/lib/workspaceLock.ts` | [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md) |
 | `src/config.ts`, `src/lib/personaConfig.ts`, `src/lib/personaDefault.ts`, `src/lib/vault*.ts`, `src/importer/` | [personas-and-config.md](docs/contributing/invariants/personas-and-config.md) |
 | `src/lib/platform.ts`, `src/lib/systemd.ts`, `src/lib/launchd.ts`, `src/lib/taskScheduler.ts`, `src/lib/maintenanceHeal.ts`, `src/lib/logRotate.ts`, `src/lib/macSigning.ts`, `src/lib/windowsPath.ts` | [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md) |
-| `.github/workflows/`, `install.sh`, `install.ps1`, `src/cli/update.ts`, `src/lib/binaryUpdate.ts`, `src/version.ts` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
+| `.github/workflows/`, `app/` release + signing, `install.sh`, `install.ps1`, `src/cli/update.ts`, `src/lib/binaryUpdate.ts`, `src/version.ts` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
 | `src/tui/`, `src/lib/tuiGate.ts`, `src/cli/harness.ts`, `src/cli/voice.ts`, `src/cli/embedding.ts`, `src/cli/decision-model.ts` | [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md) |
 | `tests/` | [testing.md](docs/contributing/invariants/testing.md) |
 
@@ -215,6 +215,8 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [12](docs/contributing/invariants/release-and-install.md#inv-12) `GITHUB_TOKEN` for `phantombot update` isn't always safe to send.
 - [50](docs/contributing/invariants/release-and-install.md#inv-50) A progress tick must be earned. If a checklist step cannot fail, it is not a step — delete it or make it real.
 - [53](docs/contributing/invariants/release-and-install.md#inv-53) `install.ps1` must parse and run under Windows PowerShell 5.1 — that is the floor a fresh Windows box ships, and no Linux check can see it.
+- [94](docs/contributing/invariants/release-and-install.md#inv-94) An `app-v*` release in this repo must stay a DRAFT until update resolution filters by tag prefix fleet-wide.
+- [95](docs/contributing/invariants/release-and-install.md#inv-95) A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
 
 ### CLI, TUI and wizards — [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md)
 

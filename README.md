@@ -131,7 +131,7 @@ Inside a turn, every harness reaches these as typed `pbot_*` tools — see
 
 ## Learn more
 
-- [Documentation](docs/README.md) — setup, daily use, operations, and concepts.
+- [Documentation](docs/README.md) — setup, use, operations, concepts.
 - [Security and trust](docs/concepts/security-and-trust.md) — the judge, holds,
   and the sandbox.
 - [Memory](docs/concepts/memory-lifecycle.md) ·
@@ -139,7 +139,8 @@ Inside a turn, every harness reaches these as typed `pbot_*` tools — see
   [Harnesses and models](docs/how-to/harnesses-and-models.md) ·
   [Editors](docs/how-to/editors.md) ·
   [Embedding the engine](docs/reference/engine.md) (harness
-  [`detect()`](docs/reference/engine.md#harnesses-engineharnesses))
+  [`detect()`](docs/reference/engine.md#harnesses-engineharnesses)) ·
+  [Desktop app](app/README.md)
 
 ## Contributing
 

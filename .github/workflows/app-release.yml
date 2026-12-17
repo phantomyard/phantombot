@@ -173,6 +173,11 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      # Only for app/scripts/verify-authenticode.sh (the fail-closed guard).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: app/scripts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: app-*
@@ -239,11 +244,10 @@ jobs:
             name="Phantomyard-${VERSION}-windows-${arch}.exe"
             [ -s "signed/${name}" ] || { echo "::error::signed/${name} missing"; exit 1; }
             mv "signed/${name}" "dist/${name}"
-            out=$(osslsigncode verify -in "dist/${name}" 2>&1 || true)
-            echo "$out"
-            case "$out" in *"No signature found"*) echo "::error::${name} NOT signed"; exit 1 ;; esac
-            echo "$out" | grep -qi "CN=${EXPECTED_SIGNER}" \
-              || { echo "::error::${name} signed by an unexpected certificate"; exit 1; }
+            # Fail-closed: full cryptographic verification against the system
+            # roots (SSL.com) AND exact leaf CN. Regression-tested with real
+            # signatures by app/scripts/verify-authenticode.test.sh in app-ci.
+            app/scripts/verify-authenticode.sh "dist/${name}" "${EXPECTED_SIGNER}"
           done
 
       - name: Checksums
