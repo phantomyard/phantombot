@@ -55,6 +55,8 @@ jobs:
         working-directory: app
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          # Compiled into phantomyard-core so AppInfo.version == bundle version.
+          PHANTOMYARD_VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           bun ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
@@ -101,6 +103,8 @@ jobs:
         working-directory: app
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          # Compiled into phantomyard-core so AppInfo.version == bundle version.
+          PHANTOMYARD_VERSION: ${{ needs.version.outputs.version }}
           # Tauri imports this base64 .p12 into a throwaway keychain and signs
           # with the Developer ID identity it contains. Same secrets PhantomChat
           # uses (APPLE_CSC_LINK is the base64 .p12).
@@ -151,6 +155,8 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          # Compiled into phantomyard-core so AppInfo.version == bundle version.
+          PHANTOMYARD_VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           bun ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis \
@@ -197,12 +203,43 @@ jobs:
           done
           [ -z "$missing" ] || { echo "::error::missing eSigner secret(s):$missing"; exit 1; }
 
+      # Pinned signer bytes: same URL + digest as phantombot's release.yml
+      # (provenance notes there; bump both files together). With
+      # CODESIGNTOOL_PATH set the esigner action uses this tree and skips its
+      # own unchecksummed download, so no run-time-fetched code sees ES_*.
+      - name: Fetch and verify CodeSignTool
+        env:
+          CST_URL: https://github.com/SSLcom/CodeSignTool/releases/download/v1.3.0/CodeSignTool-v1.3.0.zip
+          CST_SHA256: 359782cee5c709b172610e2abd8cb49445bfadd26f44073ca18600c585b91b8d
+        run: |
+          set -euo pipefail
+          # Outside the checkout so no glob ever ships it as a release asset.
+          root="$RUNNER_TEMP/codesigntool"
+          mkdir -p "$root"
+          curl --fail --silent --show-error --location \
+            --retry 3 --retry-connrefused --retry-delay 2 \
+            -o "$root/CodeSignTool.zip" "$CST_URL"
+          # Mismatch fails the release; no fallback on purpose.
+          ( cd "$root" && printf '%s  %s\n' "$CST_SHA256" CodeSignTool.zip | sha256sum -c - )
+          dest="$root/CodeSignTool-v1.3.0"
+          rm -rf "$dest"
+          unzip -q "$root/CodeSignTool.zip" -d "$dest"
+          test -f "$dest/CodeSignTool.sh"
+          test -f "$dest/conf/code_sign_tool.properties"
+          test -f "$dest/jar/code_sign_tool-1.3.0.jar"
+          echo "CODESIGNTOOL_PATH=$dest" >> "$GITHUB_ENV"
+
+      # JAVA_VERSION stops the action fetching a JDK; PATH decides which java
+      # CodeSignTool.sh runs. Both must be the runner image's JDK 17.
       - name: Use the runner's preinstalled JDK 17 for CodeSignTool
         run: |
           set -euo pipefail
           [ -x "${JAVA_HOME_17_X64:-}/bin/java" ] || { echo "::error::no runner JDK 17"; exit 1; }
+          ver="$("${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | head -1)"
+          case "${ver}" in *'"17'*) ;; *) echo "::error::expected Java 17, got: ${ver}"; exit 1 ;; esac
           echo "${JAVA_HOME_17_X64}/bin" >> "$GITHUB_PATH"
           echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "$GITHUB_ENV"
+          echo "JAVA_VERSION=17" >> "$GITHUB_ENV"
 
       - name: Sign the Windows x64 installer
         uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2

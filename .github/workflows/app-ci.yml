@@ -79,6 +79,13 @@ jobs:
       - run: mkdir -p ui/dist && echo '<!doctype html>' > ui/dist/index.html
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Release-stamp regression: the version app-release.yml compiles in must
+      # reach AppInfo (core tests::release_stamp_reaches_app_info).
+      - name: Stamped version reaches AppInfo
+        env:
+          PHANTOMYARD_VERSION: 0.1.4242
+          EXPECT_APP_VERSION: 0.1.4242
+        run: cargo test -p phantomyard-core --locked release_stamp
 
   ui:
     runs-on: ubuntu-latest

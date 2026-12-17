@@ -6,8 +6,18 @@
 
 pub mod provider;
 
-/// Version of the core crate, shown by the UI and `phantomyard-ai --version`.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Product version, shown by the UI and `phantomyard-ai --version`.
+///
+/// Release builds stamp `PHANTOMYARD_VERSION` (e.g. `0.1.<run>`) at compile
+/// time, the same value app-release.yml hands Tauri for the bundle, so the
+/// running app reports the version of the installer it came from. Local and
+/// CI builds fall back to the workspace version in `Cargo.toml`. Cargo.toml is
+/// deliberately NOT rewritten in CI: that would stale Cargo.lock and break
+/// `--locked`.
+pub const VERSION: &str = match option_env!("PHANTOMYARD_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// Product facts the shell and the UI must agree on. One canonical place.
 pub mod product {
@@ -44,7 +54,21 @@ mod tests {
         let info = app_info();
         assert_eq!(info.binary, "phantomyard-ai");
         assert_eq!(info.name, "Phantomyard");
-        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert!(!info.version.is_empty());
+    }
+
+    /// Release-stamp regression: app-ci builds with PHANTOMYARD_VERSION set and
+    /// EXPECT_APP_VERSION at runtime to the same value; the compiled-in version
+    /// must be the stamp, not Cargo.toml's. A no-op when EXPECT_APP_VERSION is unset.
+    #[test]
+    fn release_stamp_reaches_app_info() {
+        match std::env::var("EXPECT_APP_VERSION") {
+            Ok(want) => assert_eq!(app_info().version, want),
+            Err(_) => assert_eq!(
+                VERSION,
+                option_env!("PHANTOMYARD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+            ),
+        }
     }
 
     #[test]

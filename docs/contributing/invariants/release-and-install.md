@@ -89,6 +89,12 @@ own track, separate from phantombot's:
   secrets stop the run before signing.
 - **Tags** are `app-v0.1.<run>`, and the release is always a **draft** — see
   invariant 94.
+- **One version everywhere.** The run's `0.1.<run>` goes to Tauri (`--config
+  version`) AND into the core as `PHANTOMYARD_VERSION`, so the running app
+  reports its installer's version (`Cargo.toml` stays `0.1.0`; app-ci pins this).
+- **Signer bytes are pinned.** `publish` fetches CodeSignTool by the same URL +
+  sha256 as `release.yml` and sets `CODESIGNTOOL_PATH`, so the eSigner action
+  never downloads its own copy onto the `ES_*` path. Bump both files together.
 - **Windows signatures fail closed** — see invariant 95.
 
 ## Invariants
