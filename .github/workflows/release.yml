@@ -150,7 +150,7 @@ jobs:
             runtime=false
             while IFS= read -r file; do
               case "$file" in
-                README.md|AGENTS.md|LICENSE|docs/*|www/*|tests/readme-contract.test.ts|.github/workflows/ci.yml|.github/workflows/release.yml)
+                README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*|tests/readme-contract.test.ts|.github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/app-ci.yml|.github/workflows/app-release.yml)
                   ;;
                 *)
                   runtime=true

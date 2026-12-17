@@ -1,0 +1,265 @@
+name: app-release
+
+# phantomyard-ai release: build all targets, Developer ID sign + notarize
+# macOS, eSigner sign Windows, then publish a DRAFT GitHub release.
+#
+# WHY A DRAFT (load-bearing, do not "fix"): this repo's release feed is also
+# phantombot's update feed. A preview-ring host takes the newest NON-DRAFT
+# entry of /releases (src/lib/githubReleases.ts) and promote.yml takes the
+# newest non-draft prerelease, so a published app-v* release would hijack
+# both on every fleet host running today's binary. Drafts are skipped by
+# both. Publishing app releases needs a tag-prefix filter in those resolvers
+# first, rolled out to the whole fleet; until then, drafts only.
+#
+# Manual and main-only: nothing here fires on merge. The signing jobs use the
+# `release-signing` environment (main-only deployment policy) and FAIL if a
+# credential is missing; a release never degrades to unsigned.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        # run_number is per-workflow and only grows: unique, monotonic.
+        run: echo "version=0.1.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+        working-directory: app/ui
+      - name: Build deb + AppImage
+        working-directory: app
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bun ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
+            --config "{\"version\":\"${VERSION}\"}" -- --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-linux-x64
+          path: |
+            app/target/release/bundle/deb/*.deb
+            app/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    environment: release-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: x64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Require Apple credentials
+        shell: bash
+        env:
+          APPLE_CSC_LINK: ${{ secrets.APPLE_CSC_LINK }}
+          APPLE_CSC_KEY_PASSWORD: ${{ secrets.APPLE_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=()
+          for n in APPLE_CSC_LINK APPLE_CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            [[ -n "${!n:-}" ]] || missing+=("$n")
+          done
+          (( ${#missing[@]} == 0 )) || { echo "::error::missing Apple secrets: ${missing[*]}"; exit 1; }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+        working-directory: app/ui
+      - name: Build + Developer ID sign (hardened runtime)
+        working-directory: app
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          # Tauri imports this base64 .p12 into a throwaway keychain and signs
+          # with the Developer ID identity it contains. Same secrets PhantomChat
+          # uses (APPLE_CSC_LINK is the base64 .p12).
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CSC_LINK }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          bun ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles app,dmg \
+            --config "{\"version\":\"${VERSION}\"}" -- --locked
+          app=$(ls -d target/release/bundle/macos/*.app)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvv "$app" 2>&1 | grep -q 'Authority=Developer ID Application' \
+            || { echo "::error::app is not Developer ID signed"; exit 1; }
+      - name: Notarize + staple the DMG
+        working-directory: app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          dmg=$(ls target/release/bundle/dmg/*.dmg)
+          scripts/notarize-dmg.sh "$dmg"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-macos-${{ matrix.arch }}
+          path: app/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, arch: x64 }
+          - { runner: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+        working-directory: app/ui
+      - name: Build NSIS installer (signed later, in publish)
+        working-directory: app
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bun ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis \
+            --config "{\"version\":\"${VERSION}\"}" -- --locked
+          src=$(ls target/release/bundle/nsis/*.exe)
+          mkdir -p out
+          mv "$src" "out/Phantomyard-${VERSION}-windows-${{ matrix.arch }}.exe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-windows-${{ matrix.arch }}
+          path: app/out/*.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [version, linux, macos, windows]
+    environment: release-signing
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: app-*
+          merge-multiple: true
+          path: dist
+
+      - name: Require eSigner credentials
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: |
+          missing=""
+          for v in ES_USERNAME ES_PASSWORD ES_CREDENTIAL_ID ES_TOTP_SECRET; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          [ -z "$missing" ] || { echo "::error::missing eSigner secret(s):$missing"; exit 1; }
+
+      - name: Use the runner's preinstalled JDK 17 for CodeSignTool
+        run: |
+          set -euo pipefail
+          [ -x "${JAVA_HOME_17_X64:-}/bin/java" ] || { echo "::error::no runner JDK 17"; exit 1; }
+          echo "${JAVA_HOME_17_X64}/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "$GITHUB_ENV"
+
+      - name: Sign the Windows x64 installer
+        uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
+        env:
+          JAVA_VERSION: '17'
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist/Phantomyard-${{ env.VERSION }}-windows-x64.exe
+          output_path: ${{ github.workspace }}/signed
+          environment_name: PROD
+          malware_block: false
+
+      - name: Sign the Windows arm64 installer
+        uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
+        env:
+          JAVA_VERSION: '17'
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist/Phantomyard-${{ env.VERSION }}-windows-arm64.exe
+          output_path: ${{ github.workspace }}/signed
+          environment_name: PROD
+          malware_block: false
+
+      - name: Swap in + verify the signed installers
+        env:
+          EXPECTED_SIGNER: Andrew Hodges
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
+          for arch in x64 arm64; do
+            name="Phantomyard-${VERSION}-windows-${arch}.exe"
+            [ -s "signed/${name}" ] || { echo "::error::signed/${name} missing"; exit 1; }
+            mv "signed/${name}" "dist/${name}"
+            out=$(osslsigncode verify -in "dist/${name}" 2>&1 || true)
+            echo "$out"
+            case "$out" in *"No signature found"*) echo "::error::${name} NOT signed"; exit 1 ;; esac
+            echo "$out" | grep -qi "CN=${EXPECTED_SIGNER}" \
+              || { echo "::error::${name} signed by an unexpected certificate"; exit 1; }
+          done
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create DRAFT release (never publish from here, see header)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh release create "app-v${VERSION}" dist/* \
+            --repo "$REPO" --target "$SHA" \
+            --draft --prerelease --latest=false \
+            --title "Phantomyard (phantomyard-ai) ${VERSION}" \
+            --notes "Test build of the phantomyard-ai desktop app from ${SHA}. Draft on purpose: see .github/workflows/app-release.yml."

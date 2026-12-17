@@ -1,0 +1,131 @@
+name: app-ci
+
+# phantomyard-ai (app/) PR checks. Path-filtered: a phantombot-only PR never
+# runs this, and an app/-only PR is classified non-runtime by ci.yml and
+# release.yml, so it never runs the phantombot suite or cuts a phantombot
+# release. Builds are UNSIGNED here: no job in this file sees a secret.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - '.github/workflows/app-*.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workflow-pins:
+    # app-release.yml handles Apple + eSigner credentials, so every external
+    # action in the app workflows must be pinned to a full commit sha with a
+    # version comment (same rule tests/release-workflow-action-pinning.test.ts
+    # enforces for release.yml).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Every external action is sha-pinned and versioned
+        run: |
+          set -euo pipefail
+          bad=$(grep -nE '^\s*(-\s+)?uses:' .github/workflows/app-*.yml \
+            | grep -vE 'uses:\s*\./' \
+            | grep -vE 'uses:\s*[^@ ]+@[0-9a-f]{40}\s+#\s*v?[0-9]+\.[0-9]+' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::unpinned or undocumented actions:"; echo "$bad"; exit 1
+          fi
+
+  core:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Tauri Linux build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: app-core-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: app-core-${{ runner.os }}-
+      - run: cargo fmt --all -- --check
+      # The shell embeds ui/dist at compile time; a placeholder is enough to lint.
+      - run: mkdir -p ui/dist && echo '<!doctype html>' > ui/dist/index.html
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app/ui
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+
+  bundle:
+    # Proves the app packages on every target we ship. Unsigned on purpose.
+    needs: [core, ui]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, name: linux-x64, bundles: 'deb,appimage' }
+          - { runner: macos-15, name: macos-arm64, bundles: 'app,dmg' }
+          - { runner: macos-15-intel, name: macos-x64, bundles: 'app,dmg' }
+          - { runner: windows-latest, name: windows-x64, bundles: 'nsis' }
+          - { runner: windows-11-arm, name: windows-arm64, bundles: 'nsis' }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Tauri Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: app-bundle-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: app-bundle-${{ matrix.name }}-
+      - run: bun install --frozen-lockfile
+        working-directory: app/ui
+      - name: Build unsigned bundles
+        # Run from app/: the tauri CLI finds src-tauri/ by searching below cwd.
+        working-directory: app
+        shell: bash
+        run: bun ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: phantomyard-ai-unsigned-${{ matrix.name }}
+          path: |
+            app/target/release/bundle/deb/*.deb
+            app/target/release/bundle/appimage/*.AppImage
+            app/target/release/bundle/dmg/*.dmg
+            app/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
