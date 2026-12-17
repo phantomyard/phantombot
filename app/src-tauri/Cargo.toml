@@ -1,0 +1,21 @@
+[package]
+name = "phantomyard-ai"
+description = "Phantomyard desktop app (Tauri 2 shell over phantomyard-core)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "phantomyard_ai_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+phantomyard-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.13", features = [] }

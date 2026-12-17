@@ -72,6 +72,31 @@ number (PR numbers can regress; the PR is recorded in the release title/notes).
 Don't bolt semver-aware logic on (`phantombot update --major-only` etc.); the
 version string can't carry that information.
 
+## Desktop app releases (`app/`)
+
+The phantomyard-ai desktop app lives in `app/` of this repo and releases on its
+own track, separate from phantombot's:
+
+- **Isolation.** `ci.yml` and `release.yml` classify `app/*` and the two
+  `app-*.yml` workflows as non-runtime, so an app-only PR runs neither the
+  phantombot suite nor a phantombot release. `app-ci.yml` is path-filtered to
+  `app/**` + `.github/workflows/app-*.yml` and sees no secrets.
+- **Signing environment.** `app-release.yml` is `workflow_dispatch`, main-only,
+  and its signing jobs run in the `release-signing` environment (restrict it to
+  `main`): `APPLE_CSC_LINK` (base64 .p12), `APPLE_CSC_KEY_PASSWORD`,
+  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` for Developer ID
+  signing + notarization, and the `ES_*` eSigner secrets for Windows. Missing
+  secrets stop the run before signing.
+- **Tags** are `app-v0.1.<run>`, and the release is always a **draft** — see
+  invariant 94.
+- **One version everywhere.** The run's `0.1.<run>` goes to Tauri (`--config
+  version`) AND into the core as `PHANTOMYARD_VERSION`, so the running app
+  reports its installer's version (`Cargo.toml` stays `0.1.0`; app-ci pins this).
+- **Signer bytes are pinned.** `publish` fetches CodeSignTool by the same URL +
+  sha256 as `release.yml` and sets `CODESIGNTOOL_PATH`, so the eSigner action
+  never downloads its own copy onto the `ES_*` path. Bump both files together.
+- **Windows signatures fail closed** — see invariant 95.
+
 ## Invariants
 
 <a id="inv-1"></a>
@@ -113,3 +138,13 @@ GitHub App installation tokens are scoped to a single org's repos; using one aga
 ### 53. `install.ps1` must parse and run under Windows PowerShell 5.1 — that is the floor a fresh Windows box ships, and no Linux check can see it.
 
 Three faults shipped past a fully green CI at once (PR #539): `[switch]$DryRun` alongside `[switch]$dryrun` is a `DuplicateFormalParameter` parse error because PowerShell identifiers are case-insensitive; a BOM-less file is decoded as the ANSI codepage by 5.1, so the banner's box-drawing glyphs corrupt mid-string and take the parse with them (**install.ps1 must keep its UTF-8 BOM**); and `"$c123$boldLearns ..."` reads as a variable named `$boldLearns`, which `Set-StrictMode` turns into a hard error — interpolate as `${bold}`. 5.1 also renders host output in the console OEM codepage, so `[Console]::OutputEncoding` is set to UTF-8 before the banner or every glyph arrives as `?`. The gate is real execution: CI's `test-windows` job parses the script with the 5.1 parser and runs it `-DryRun`, and `tests/install-ps1.test.ts` mirrors the static half locally. **The BOM cuts both ways: it is required on disk and fatal through `iex`.** `iwr -useb ... | iex` hands the BOM to the parser as a leading U+FEFF, and 5.1 then loses the `<#` opener, parses the help text as code (`Unexpected token 'Clears' ...`) and rejects `[CmdletBinding()]` for not being first - a user on a fresh Windows box hit exactly this from the command on the website. No layout of the script survives it (BOM + blank line, BOM + `#` line: both still fail on `[CmdletBinding()]`, verified on 5.1.26100), so the *published command* is what has to change: every doc shows `iex ((iwr -useb ...).Content.TrimStart([char]0xFEFF))`, `tests/install-ps1.test.ts` fails if any doc pipes the raw download into `iex`, and CI parses the BOM-led string to prove it still needs stripping.
+
+<a id="inv-94"></a>
+### 94. An `app-v*` release in this repo must stay a DRAFT until update resolution filters by tag prefix fleet-wide.
+
+This repo's release list is phantombot's update feed. A `preview` host takes the newest non-draft entry of `/releases` (`src/lib/githubReleases.ts`), and `promote.yml` acts on the newest non-draft release too, so a published (even prerelease) `app-v0.1.N` would be offered to every preview host as a phantombot update and could be promoted to stable. Both skip drafts, so `app-release.yml` creates drafts only (`--draft --prerelease --latest=false`). Publishing an app release becomes safe only after both consumers ignore non-`v1.1.*` tags AND every host runs that build; changing it before then is a fleet incident, not a tidy-up.
+
+<a id="inv-95"></a>
+### 95. A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
+
+`osslsigncode verify … || true` followed by `grep "CN=<signer>"` accepts a file whose PKCS#7 signature is corrupt: the certificate, and so its CN, is still printed (PR #843 review reproduced it with a one-byte flip of the RSA signature). `app/scripts/verify-authenticode.sh` fails on any non-zero `osslsigncode` exit (verified against the system roots for the signer and the timestamp authority), requires `Signature verification: ok`, and matches the LEAF signer's CN exactly. `app/scripts/verify-authenticode.test.sh` (run by `app-ci`) signs a real PE with a throwaway CA and proves it accepts the good file and rejects unsigned, corrupt-signature, tampered-body, wrong-signer, lookalike-CN and untrusted-root files. The phantombot step in `release.yml` still uses the content-only check and should move to this script.
