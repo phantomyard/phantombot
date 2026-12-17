@@ -15,6 +15,9 @@ mod diagnostics;
 mod host;
 mod keystore;
 mod methods;
+mod notification;
+#[cfg(target_os = "macos")]
+mod notify_mac;
 mod permissions;
 mod presence;
 mod store;
@@ -337,23 +340,56 @@ async fn desktop_call(
 }
 
 /// Web Notifications for macOS WKWebView, which has none (see api.js).
+/// Resolves true once the OS accepted the notification, so the shim can fire
+/// `show` or `error` the way a real Notification would.
 #[tauri::command]
-fn desktop_notify(
+async fn desktop_notify(
     app: AppHandle,
     webview: Webview,
-    state: tauri::State<AppState>,
+    id: String,
     title: String,
     body: String,
-) {
-    if !from_app(&webview, &state) {
-        return;
+    silent: Option<bool>,
+) -> bool {
+    let state = app.state::<AppState>();
+    if !from_app(&webview, &state) || !notification::valid_id(&id) {
+        return false;
     }
     let decision = permissions::resolve("notifications", true, &state.permissions.lock().unwrap());
     if decision != Decision::Allow {
-        return;
+        return false;
     }
-    use tauri_plugin_notification::NotificationExt;
-    let _ = app.notification().builder().title(title).body(body).show();
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        notify_mac::show(&id, &title, &body, silent.unwrap_or(false), move |ok| {
+            let _ = tx.send(ok);
+        });
+        rx.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // The shim only installs where the webview lacks Notification
+        // (macOS); this path is a plain banner with no lifecycle.
+        let _ = (id, silent);
+        use tauri_plugin_notification::NotificationExt;
+        app.notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .is_ok()
+    }
+}
+
+/// `Notification.close()` from the shim: remove that one notification from
+/// Notification Center, shown or pending.
+#[tauri::command]
+fn desktop_notify_close(webview: Webview, state: tauri::State<AppState>, id: String) {
+    if from_app(&webview, &state) && notification::valid_id(&id) {
+        #[cfg(target_os = "macos")]
+        notify_mac::close(&id);
+    }
 }
 
 #[tauri::command]
@@ -636,6 +672,10 @@ fn create_window(app: &AppHandle, start_hidden: bool) -> tauri::Result<()> {
         .min_inner_size(420.0, 560.0)
         .visible(!start_hidden)
         .initialization_script(API_JS)
+        // The PWA takes attachments through HTML5 drag/drop (dragover/drop +
+        // DataTransfer). On Windows Tauri's native handler replaces
+        // WebView2's, so those DOM events would never fire.
+        .disable_drag_drop_handler()
         // Navigation away from the app is blocked; https links go to the OS.
         .on_navigation(move |url| {
             if is_app_url(url, &nav_frontend) {
@@ -746,6 +786,7 @@ pub fn run() {
             phantombot_call,
             desktop_call,
             desktop_notify,
+            desktop_notify_close,
             desktop_notify_permission,
             diag_heartbeat,
         ])
@@ -791,6 +832,23 @@ pub fn run() {
             });
             apply_start_at_login(&handle);
             create_window(&handle, start_hidden)?;
+            #[cfg(target_os = "macos")]
+            {
+                let events = handle.clone();
+                let ready = notify_mac::init(move |id, kind| {
+                    if kind == "click" {
+                        show_main_window(&events);
+                    }
+                    let _ = events.emit_to(
+                        MAIN,
+                        "desktop:notification",
+                        json!({"id": id, "kind": kind}),
+                    );
+                });
+                if !ready {
+                    logger.write("W", "notify", "not a bundled app: native notifications off");
+                }
+            }
             if capability.tray {
                 if let Err(err) = build_tray(&handle) {
                     // No tray means close must quit again, and a hidden start

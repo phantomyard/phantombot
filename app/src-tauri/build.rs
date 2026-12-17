@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "phantombot_call",
     "desktop_call",
     "desktop_notify",
+    "desktop_notify_close",
     "desktop_notify_permission",
     "diag_heartbeat",
 ];

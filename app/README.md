@@ -53,5 +53,10 @@ Release builds always load https://chat.phantomyard.ai.
   app's data. Moving an existing install across is a later PR (see PLAN.md).
 - In-app updates are not wired yet: app releases are drafts, so there is no
   feed. The Updates tab shows that reason.
-- macOS WKWebView has no Web Notifications API; `api.js` supplies one that
-  shows native notifications under the same permission policy.
+- macOS WKWebView has no Web Notifications API; `api.js` supplies one backed
+  by UNUserNotificationCenter (`notify_mac.rs`) under the same permission
+  policy, with the lifecycle the PWA uses: `close()` removes the alert, a
+  click or dismissal fires `onclick`/`onclose`, a same-tag alert replaces the
+  older one (`src/api.test.ts`).
+- Tauri's native drag/drop handler is off for the window, so the PWA's HTML5
+  attachment drops work on Windows (WebView2).

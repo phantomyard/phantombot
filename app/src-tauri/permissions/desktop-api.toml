@@ -21,6 +21,7 @@ permissions = [
   "allow-phantombot-call",
   "allow-desktop-call",
   "allow-desktop-notify",
+  "allow-desktop-notify-close",
   "allow-desktop-notify-permission",
   "allow-diag-heartbeat"
 ]

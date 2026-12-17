@@ -64,6 +64,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun tsc --noEmit -p app/host/tsconfig.json
       - run: bun test app/host
+      - name: macOS Notification shim lifecycle (api.js)
+        run: bun test app/src-tauri/src
       - name: Compile the sidecar and talk to it
         run: |
           set -euo pipefail
