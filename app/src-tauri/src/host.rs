@@ -383,7 +383,10 @@ done
         let dir = tempfile::tempdir().unwrap();
         let (c, events, logs) = client(dir.path());
         assert!(!c.running());
-        assert_eq!(within(c.call("info", json!({}))).await, ok(json!({"echo": 1})));
+        assert_eq!(
+            within(c.call("info", json!({}))).await,
+            ok(json!({"echo": 1}))
+        );
         assert!(c.running());
         assert_eq!(
             within(c.call("persona.brain", json!({"persona": "x"}))).await,
