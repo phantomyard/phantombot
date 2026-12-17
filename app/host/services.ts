@@ -82,7 +82,14 @@ export function createDesktopServices(opts: DesktopServicesOptions) {
     cipher,
     log: (line) => log(`[embeddings] ${line}`)
   });
-  const voiceModels = new VoiceModels(join(dataDir, 'voice-models.enc'), cipher, (method, params) => call(method, params ?? {}));
+  // Lazy, exactly like Electron's ensureVoiceModels(): an existing
+  // voice-models.enc that cannot be opened (no OS keystore, corrupt
+  // ciphertext or JSON) throws HERE, so it must stay local to the voice
+  // methods — constructing it eagerly would kill the whole sidecar at start.
+  // A failed open is retried on the next voice call; a good one is cached.
+  let voiceStore: VoiceModels | undefined;
+  const voiceModels = () => voiceStore ??=
+    new VoiceModels(join(dataDir, 'voice-models.enc'), cipher, (method, params) => call(method, params ?? {}));
   const localTools = new LocalToolsHost({
     dataDir: join(dataDir, 'local-tools'),
     tools: {
@@ -108,7 +115,7 @@ export function createDesktopServices(opts: DesktopServicesOptions) {
     await inheritOnCreate(embeddings, method, params, result);
     if(result.ok && method === 'personas.create') {
       // A new persona has no Voice ID yet: this only drops a stale one.
-      try { await voiceModels.applyNewPersona(String(params.persona)); } catch{/* not this persona's failure */}
+      try { await voiceModels().applyNewPersona(String(params.persona)); } catch{/* not this persona's failure */}
     }
     if(result.ok && brain) {
       // Best-effort and self-logging: detached so the Save returns at once.
@@ -118,7 +125,7 @@ export function createDesktopServices(opts: DesktopServicesOptions) {
           await embeddings.applyTo(persona);
         },
         resetVoice: async(persona) => {
-          try { await voiceModels.resetPersona(persona); } catch{/* not this persona's failure */}
+          try { await voiceModels().resetPersona(persona); } catch{/* not this persona's failure */}
         },
         log: (line) => log(`[platform-models] ${line}`)
       });
@@ -144,7 +151,7 @@ export function createDesktopServices(opts: DesktopServicesOptions) {
       case 'desktop.embeddings.save':
         return embeddings.save(a);
       case 'desktop.voiceModels':
-        try { return await voiceModels.handle(a, b); } catch{
+        try { return await voiceModels().handle(a, b); } catch{
           return {ok: false, error: {code: 'unavailable', message: 'Encrypted voice settings are unavailable'}};
         }
       case 'desktop.localPersonas.list':
@@ -185,7 +192,7 @@ export function createDesktopServices(opts: DesktopServicesOptions) {
       call,
       adoptedFile(join(dataDir, 'platform-models-adopted.json')),
       {
-        adoptVoice: (persona, voices) => voiceModels.adoptPlatformVoice(persona, voices),
+        adoptVoice: (persona, voices) => voiceModels().adoptPlatformVoice(persona, voices),
         log: (line) => log(`[platform-models] ${line}`)
       }
     ), ADOPT_PLATFORM_DELAY_MS) : undefined;

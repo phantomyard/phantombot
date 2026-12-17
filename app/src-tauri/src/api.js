@@ -152,9 +152,12 @@
       live[this._id] = this;
       invoke('desktop_notify', {id: this._id, title: this.title, body: this.body, silent: this.silent})
         .then(function (shown) {
+          // Closed or replaced while the OS was still deciding: the shell
+          // retracts it natively, and the page hears nothing more about it.
+          if (live[self._id] !== self) return;
           if (shown) {
             fire(self, 'show');
-          } else if (live[self._id] === self) {
+          } else {
             delete live[self._id];
             fire(self, 'error');
           }

@@ -9,13 +9,18 @@
 //! - a click and a user dismissal come back through the delegate as
 //!   `click` / `close` for that id (dismissal needs the CustomDismissAction
 //!   category);
-//! - alerts are shown while the app is frontmost, as they were on Electron.
+//! - alerts are shown while the app is frontmost, as they were on Electron;
+//! - a close (or same-tag replacement) wins over a post still in flight:
+//!   posting waits on two OS callbacks, so every stage asks the close ledger
+//!   and an add that lands after its close is removed again (see
+//!   `notification::CloseLedger`).
 //!
 //! Tauri-free on purpose: the shell passes in what to do with a response.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use crate::notification::{CloseLedger, Posted};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
@@ -35,6 +40,13 @@ type Done = std::sync::Arc<Mutex<Option<Box<dyn FnOnce(bool) + Send>>>>;
 
 static ON_RESPONSE: OnceLock<OnResponse> = OnceLock::new();
 static READY: AtomicBool = AtomicBool::new(false);
+static CLOSED: Mutex<CloseLedger> = Mutex::new(CloseLedger::new());
+
+fn ledger() -> std::sync::MutexGuard<'static, CloseLedger> {
+    CLOSED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 const CATEGORY: &str = "ai.phantomyard.notification";
 
 define_class!(
@@ -121,7 +133,7 @@ pub fn show(
     silent: bool,
     done: impl FnOnce(bool) + Send + 'static,
 ) {
-    if !READY.load(Ordering::SeqCst) {
+    if !READY.load(Ordering::SeqCst) || !ledger().may_post(id) {
         done(false);
         return;
     }
@@ -144,13 +156,27 @@ pub fn show(
             done(ok);
         }
     };
+    let id = id.to_owned();
     let authorised = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
-        if !granted.as_bool() {
+        // Closed while the OS was deciding: never post it.
+        if !granted.as_bool() || !ledger().may_post(&id) {
             finish(false);
             return;
         }
         let finish = finish.clone();
-        let added = RcBlock::new(move |error: *mut NSError| finish(error.is_null()));
+        let id = id.clone();
+        let added = RcBlock::new(move |error: *mut NSError| {
+            match ledger().posted(&id, error.is_null()) {
+                Posted::Shown => finish(true),
+                // Closed while the add was in flight: its removal ran too
+                // early, so remove it now that it exists.
+                Posted::Retract => {
+                    remove(&id);
+                    finish(false);
+                }
+                Posted::Failed => finish(false),
+            }
+        });
         UNUserNotificationCenter::currentNotificationCenter()
             .addNotificationRequest_withCompletionHandler(&request, Some(&added));
     });
@@ -162,11 +188,17 @@ pub fn show(
         );
 }
 
-/// Remove one notification, shown or still pending, from Notification Center.
+/// Remove one notification, shown or still pending, from Notification Center,
+/// and make sure a post of it still in flight never shows.
 pub fn close(id: &str) {
-    if !READY.load(Ordering::SeqCst) {
-        return;
+    // Record first: a post racing this close checks the ledger after it.
+    ledger().close(id);
+    if READY.load(Ordering::SeqCst) {
+        remove(id);
     }
+}
+
+fn remove(id: &str) {
     let ids = NSArray::from_retained_slice(&[NSString::from_str(id)]);
     let center = UNUserNotificationCenter::currentNotificationCenter();
     center.removePendingNotificationRequestsWithIdentifiers(&ids);

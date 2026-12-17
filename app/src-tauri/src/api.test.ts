@@ -13,8 +13,11 @@ const API_JS = readFileSync(
 
 type Call = { cmd: string; args: Record<string, unknown> };
 
-function boot(notifyResult: boolean | Error = true) {
+function boot(notifyResult: boolean | Error | "defer" = true) {
   const calls: Call[] = [];
+  // "defer": each desktop_notify waits until the test answers it, like the
+  // macOS authorisation callback arriving late.
+  const pendingNotify: ((shown: boolean) => void)[] = [];
   const listeners: Record<string, (e: { payload: unknown }) => void> = {};
   const callbacks: Record<number, (e: { payload: unknown }) => void> = {};
   let nextCallback = 1;
@@ -27,6 +30,9 @@ function boot(notifyResult: boolean | Error = true) {
       }
       if (cmd === "desktop_notify_permission") return Promise.resolve("granted");
       if (cmd === "desktop_notify") {
+        if (notifyResult === "defer") {
+          return new Promise<boolean>((r) => pendingNotify.push(r));
+        }
         return notifyResult instanceof Error
           ? Promise.reject(notifyResult)
           : Promise.resolve(notifyResult);
@@ -53,7 +59,7 @@ function boot(notifyResult: boolean | Error = true) {
   const native = (id: string, kind: "click" | "close") =>
     listeners["desktop:notification"]?.({ payload: { id, kind } });
   const of = (cmd: string) => calls.filter((c) => c.cmd === cmd);
-  return { Notification, native, of };
+  return { Notification, native, of, pendingNotify };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -163,5 +169,51 @@ describe("macOS Notification shim", () => {
     native("pyai-zz-999", "click");
     native("pyai-zz-999", "close");
     expect(fired).toBe(0);
+  });
+
+  test("close() while the OS is still deciding: no late show", async () => {
+    const { Notification, of, pendingNotify } = boot("defer");
+    const n = new Notification("Kai", { body: "hi" });
+    const seen: string[] = [];
+    n.onshow = () => seen.push("show");
+    n.onclose = () => seen.push("close");
+    n.onerror = () => seen.push("error");
+    n.close();
+    await settle();
+    // The shell is told to retract it, then the late native "accepted" lands.
+    expect(of("desktop_notify_close").map((c) => c.args.id)).toEqual([of("desktop_notify")[0].args.id]);
+    pendingNotify[0](true);
+    await settle();
+    expect(seen).toEqual(["close"]);
+  });
+
+  test("same-tag replacement while the older one is pending: the older never shows", async () => {
+    const { Notification, of, pendingNotify } = boot("defer");
+    const seen: string[] = [];
+    const a = new Notification("Kai", { body: "1", tag: "peer1" });
+    a.onshow = () => seen.push("a:show");
+    a.onclose = () => seen.push("a:close");
+    a.onerror = () => seen.push("a:error");
+    const b = new Notification("Kai", { body: "2", tag: "peer1" });
+    b.onshow = () => seen.push("b:show");
+    await settle();
+    const [idA] = of("desktop_notify").map((c) => c.args.id);
+    expect(of("desktop_notify_close").map((c) => c.args.id)).toEqual([idA]);
+    pendingNotify[0](true);
+    pendingNotify[1](true);
+    await settle();
+    expect(seen).toEqual(["b:show"]);
+  });
+
+  test("a late refusal after close() fires no error either", async () => {
+    const { Notification, pendingNotify } = boot("defer");
+    const n = new Notification("Kai", { body: "hi" });
+    const seen: string[] = [];
+    n.onclose = () => seen.push("close");
+    n.onerror = () => seen.push("error");
+    n.close();
+    pendingNotify[0](false);
+    await settle();
+    expect(seen).toEqual(["close"]);
   });
 });

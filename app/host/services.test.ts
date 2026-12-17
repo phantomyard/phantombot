@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it} from 'bun:test';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
@@ -12,9 +12,10 @@ afterEach(() => {
   for(const d of dirs.splice(0)) rmSync(d, {recursive: true, force: true});
 });
 
-function services(appKey: Buffer | null = randomBytes(32)) {
+function services(appKey: Buffer | null = randomBytes(32), voiceFile?: Buffer | string) {
   const dataDir = mkdtempSync(join(tmpdir(), 'pyai-services-'));
   dirs.push(dataDir);
+  if(voiceFile !== undefined) writeFileSync(join(dataDir, 'voice-models.enc'), voiceFile);
   const calls: {method: string; params: Record<string, unknown>}[] = [];
   const s = createDesktopServices({
     dataDir,
@@ -56,5 +57,31 @@ describe('desktop services', () => {
     const {s} = services();
     const result = await s.phantombot('info', {}, async() => ({ok: true, value: {phantombot: 'x'}}));
     expect(result).toEqual({ok: true, value: {phantombot: 'x'}});
+  });
+
+  // Electron opened voice-models.enc lazily and answered a broken store with
+  // {code:'unavailable'}; an eager open would throw out of startup and kill
+  // the sidecar (every page call -> host_exited).
+  describe('a voice-models.enc that cannot be opened stays local to voice', () => {
+    const unopenable: [string, Buffer | null, () => Buffer | string][] = [
+      ['no OS keystore', null, () => createKeyCipher(randomBytes(32)).encrypt('{}')],
+      ['corrupt ciphertext', randomBytes(32), () => randomBytes(64)],
+      ['sealed with another key', randomBytes(32), () => createKeyCipher(randomBytes(32)).encrypt('{}')],
+      ['valid ciphertext, not JSON', Buffer.alloc(32, 7), () => createKeyCipher(Buffer.alloc(32, 7)).encrypt('not json')]
+    ];
+    for(const [name, key, file] of unopenable) {
+      it(name, async() => {
+        let built: ReturnType<typeof services> | undefined;
+        expect(() => { built = services(key, file()); }).not.toThrow();
+        const {s} = built!;
+        expect(await s.desktop('desktop.voiceModels', ['get'])).toMatchObject({ok: false, error: {code: 'unavailable'}});
+        // Every other service still answers.
+        expect((await s.desktop('desktop.decisionModel.get', [])) as any).toHaveProperty('canStoreKey');
+        expect(await s.phantombot('personas.create', {persona: 'kai'}, async() => ({ok: true, value: null})))
+          .toEqual({ok: true, value: null});
+        const stop = s.startBackground();
+        stop();
+      });
+    }
   });
 });

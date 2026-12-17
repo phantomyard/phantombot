@@ -10,6 +10,7 @@
 //! permission prompts and the command surface. Policy lives in the modules,
 //! which are unit-tested without Tauri.
 
+mod acl;
 mod bridge;
 mod diagnostics;
 mod host;
@@ -804,6 +805,19 @@ pub fn run() {
                 cfg!(debug_assertions),
                 std::env::var("PHANTOMYARD_FRONTEND_ORIGIN").ok().as_deref(),
             );
+            // A debug build's local PWA gets pwa.json's permissions for its
+            // own origin; release builds never add a capability at runtime.
+            #[cfg(debug_assertions)]
+            if let Some(origin) = acl::dev_capability_origin(true, &frontend) {
+                let mut dev = tauri::ipc::CapabilityBuilder::new(acl::DEV_CAPABILITY_ID)
+                    .remote(origin.clone())
+                    .window(MAIN);
+                for permission in acl::pwa_permissions() {
+                    dev = dev.permission(permission);
+                }
+                app.add_capability(dev)?;
+                logger.write("I", "boot", &format!("debug frontend override: {origin}"));
+            }
             let permissions =
                 store::read_json::<Value>(&data_dir.join(permissions::PERMISSION_SETTINGS_FILE))
                     .map(|raw| permissions::parse_settings(&raw))
