@@ -4,29 +4,24 @@
   "mainBinaryName": "phantomyard-ai",
   "identifier": "ai.phantomyard.desktop",
   "build": {
-    "beforeDevCommand": "bun run --cwd ../ui dev",
-    "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run --cwd ../ui build",
-    "frontendDist": "../ui/dist"
+    "frontendDist": "../static"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Phantomyard",
-        "width": 1100,
-        "height": 760,
-        "minWidth": 380,
-        "minHeight": 520
-      }
-    ],
+    "windows": [],
+    "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": null
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg", "nsis", "deb", "appimage"],
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "deb",
+      "appimage"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -34,14 +29,20 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "category": "Productivity",
+    "category": "SocialNetworking",
     "shortDescription": "Private, end-to-end encrypted chat with your phantoms.",
     "macOS": {
       "minimumSystemVersion": "12.0",
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.mac.plist"
     },
     "windows": {
-      "nsis": { "installMode": "currentUser" }
-    }
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "externalBin": [
+      "binaries/phantombot-host"
+    ]
   }
 }

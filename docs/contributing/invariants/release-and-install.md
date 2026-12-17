@@ -80,7 +80,9 @@ own track, separate from phantombot's:
 - **Isolation.** `ci.yml` and `release.yml` classify `app/*` and the two
   `app-*.yml` workflows as non-runtime, so an app-only PR runs neither the
   phantombot suite nor a phantombot release. `app-ci.yml` is path-filtered to
-  `app/**` + `.github/workflows/app-*.yml` and sees no secrets.
+  `app/**` + `.github/workflows/app-*.yml` and sees no secrets. The
+  sidecar's tests (`app/host/*.test.ts`) also run in phantombot's own
+  `bun test`, so an engine change that breaks the bridge fails there.
 - **Signing environment.** `app-release.yml` is `workflow_dispatch`, main-only,
   and its signing jobs run in the `release-signing` environment (restrict it to
   `main`): `APPLE_CSC_LINK` (base64 .p12), `APPLE_CSC_KEY_PASSWORD`,
@@ -90,8 +92,11 @@ own track, separate from phantombot's:
 - **Tags** are `app-v0.1.<run>`, and the release is always a **draft** — see
   invariant 94.
 - **One version everywhere.** The run's `0.1.<run>` goes to Tauri (`--config
-  version`) AND into the core as `PHANTOMYARD_VERSION`, so the running app
-  reports its installer's version (`Cargo.toml` stays `0.1.0`; app-ci pins this).
+  version`), and the app reports Tauri's package version, so the running app
+  says what its installer says (`Cargo.toml` stays `0.1.0`).
+- **The engine is the promoted one.** Release builds compile the phantombot
+  sidecar (`app/host`) with `PHANTOMBOT_HOST_ENGINE=latest`: the engine is the
+  release GitHub marks Latest, never unpromoted `main`. PR builds use the tree.
 - **Signer bytes are pinned.** `publish` fetches CodeSignTool by the same URL +
   sha256 as `release.yml` and sets `CODESIGNTOOL_PATH`, so the eSigner action
   never downloads its own copy onto the `ES_*` path. Bump both files together.

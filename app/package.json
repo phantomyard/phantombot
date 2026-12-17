@@ -1,0 +1,13 @@
+{
+  "name": "phantomyard-ai",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Build tooling for the phantomyard-ai desktop app (the Tauri CLI). The app itself is Rust (src-tauri) plus the phantombot sidecar (host).",
+  "scripts": {
+    "host": "bun host/build.ts",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

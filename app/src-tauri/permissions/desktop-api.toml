@@ -1,0 +1,26 @@
+# Every command window.phantomchatDesktop (src/api.js) calls. Granted to the
+# PWA origin only, by capabilities/pwa.json.
+[[set]]
+identifier = "allow-desktop-api"
+description = "The PhantomChat desktop API: the commands src/api.js calls."
+permissions = [
+  "allow-desktop-get-version",
+  "allow-desktop-get-platform",
+  "allow-desktop-open-external",
+  "allow-update-get-state",
+  "allow-update-set-channel",
+  "allow-update-check-now",
+  "allow-update-install-now",
+  "allow-update-remind-later",
+  "allow-update-dismiss",
+  "allow-permissions-get",
+  "allow-permissions-set",
+  "allow-permissions-reset",
+  "allow-presence-get",
+  "allow-presence-set",
+  "allow-phantombot-call",
+  "allow-desktop-call",
+  "allow-desktop-notify",
+  "allow-desktop-notify-permission",
+  "allow-diag-heartbeat"
+]

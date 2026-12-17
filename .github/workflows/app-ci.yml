@@ -53,6 +53,31 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
       - run: app/scripts/verify-authenticode.test.sh
 
+  host:
+    # The phantombot sidecar (app/host): strict typecheck against this
+    # tree's engine, its tests, and a real compile that must answer
+    # --version and a hello + info round trip over stdin.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun tsc --noEmit -p app/host/tsconfig.json
+      - run: bun test app/host
+      - name: Compile the sidecar and talk to it
+        run: |
+          set -euo pipefail
+          bun app/host/build.ts
+          bin=app/src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
+          "$bin" --version | jq -e '.phantombot and .pi'
+          tmp=$(mktemp -d)
+          out=$( (printf '%s\n' '{"hello":{"appKey":null}}' '{"id":1,"method":"info","params":{}}' \
+            '{"id":2,"method":"desktop.decisionModel.get","params":{"args":[]}}'; sleep 5) \
+            | timeout 60 "$bin" --root "$tmp/phantombot" --data "$tmp" 2>/dev/null)
+          echo "$out"
+          echo "$out" | jq -se 'map(select(.id == 1))[0].result.phantombot'
+          echo "$out" | jq -se 'map(select(.id == 2))[0].result.canStoreKey == false'
+
   core:
     runs-on: ubuntu-24.04
     defaults:
@@ -63,7 +88,7 @@ jobs:
       - name: Tauri Linux build deps
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -75,41 +100,24 @@ jobs:
           key: app-core-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: app-core-${{ runner.os }}-
       - run: cargo fmt --all -- --check
-      # The shell embeds ui/dist at compile time; a placeholder is enough to lint.
-      - run: mkdir -p ui/dist && echo '<!doctype html>' > ui/dist/index.html
+      # tauri-build checks the sidecar file exists; the host job compiles the real one.
+      - run: mkdir -p src-tauri/binaries && touch src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # Release-stamp regression: the version app-release.yml compiles in must
-      # reach AppInfo (core tests::release_stamp_reaches_app_info).
-      - name: Stamped version reaches AppInfo
-        env:
-          PHANTOMYARD_VERSION: 0.1.4242
-          EXPECT_APP_VERSION: 0.1.4242
-        run: cargo test -p phantomyard-core --locked release_stamp
-
-  ui:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: app/ui
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: bun install --frozen-lockfile
-      - run: bun run build
 
   bundle:
-    # Proves the app packages on every target we ship. Unsigned on purpose.
-    needs: [core, ui]
+    # Proves the app packages on every target we ship, with the real sidecar
+    # inside, and that the packaged sidecar runs. Unsigned on purpose.
+    needs: [core, host]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-22.04, name: linux-x64, bundles: 'deb,appimage' }
-          - { runner: macos-15, name: macos-arm64, bundles: 'app,dmg' }
-          - { runner: macos-15-intel, name: macos-x64, bundles: 'app,dmg' }
-          - { runner: windows-latest, name: windows-x64, bundles: 'nsis' }
-          - { runner: windows-11-arm, name: windows-arm64, bundles: 'nsis' }
+          - { runner: ubuntu-22.04, name: linux-x64, arch: x64, bundles: 'deb,appimage' }
+          - { runner: macos-15, name: macos-arm64, arch: arm64, bundles: 'app,dmg' }
+          - { runner: macos-15-intel, name: macos-x64, arch: x64, bundles: 'app,dmg' }
+          - { runner: windows-latest, name: windows-x64, arch: x64, bundles: 'nsis' }
+          - { runner: windows-11-arm, name: windows-arm64, arch: arm64, bundles: 'nsis' }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -117,7 +125,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
       - name: Rust toolchain
         shell: bash
         run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -131,12 +139,29 @@ jobs:
           key: app-bundle-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: app-bundle-${{ matrix.name }}-
       - run: bun install --frozen-lockfile
-        working-directory: app/ui
+      - run: bun install --frozen-lockfile
+        working-directory: app
+      - name: Compile the phantombot sidecar
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bun app/host/build.ts
       - name: Build unsigned bundles
         # Run from app/: the tauri CLI finds src-tauri/ by searching below cwd.
         working-directory: app
         shell: bash
-        run: bun ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
+        run: bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
+      - name: Packaged sidecar runs
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            macOS) app=$(ls -d target/release/bundle/macos/*.app); exe="$app/Contents/MacOS/phantomyard-ai" ;;
+            Windows) exe=target/release/phantomyard-ai.exe ;;
+            *) exe=target/release/phantomyard-ai ;;
+          esac
+          "$exe" --phantombot-probe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantomyard-ai-unsigned-${{ matrix.name }}
