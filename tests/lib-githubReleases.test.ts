@@ -15,6 +15,7 @@ import {
   isPhantombotReleaseTag,
   releaseAssetName,
 } from "../src/lib/githubReleases.ts";
+import { parseSha256SumsLine } from "../src/lib/binaryUpdate.ts";
 import { loadVaultIntoEnv, openPersonaVault } from "../src/lib/vault.ts";
 import { _resetVaultTrackingForTesting } from "../src/lib/vaultEnvTracking.ts";
 
@@ -636,6 +637,73 @@ describe("findLatestRelease — shared feed with app-v* releases", () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.release.tag).toBe("v1.0.42");
+  });
+});
+
+describe("findLatestRelease — a unified phantombot + Phantomyard release", () => {
+  // release.yml ships both products in ONE vX.Y.Z release. The desktop files
+  // are listed FIRST here so a resolver that took "the first matching-ish
+  // asset" (prefix, suffix or substring) would pick one of them.
+  const TAG = "v1.1.560";
+  const DESKTOP = [
+    "phantomyard-update.json",
+    `phantomyard-${TAG}-linux-x64.deb`,
+    `phantomyard-${TAG}-linux-x64.AppImage`,
+    `phantomyard-${TAG}-macos-arm64.dmg`,
+    `phantomyard-${TAG}-macos-arm64.app.tar.gz`,
+    `phantomyard-${TAG}-macos-x64.dmg`,
+    `phantomyard-${TAG}-macos-x64.app.tar.gz`,
+    `phantomyard-${TAG}-windows-x64.exe`,
+    `phantomyard-${TAG}-windows-arm64.exe`,
+  ];
+  // Every target the resolver serves (darwin-x64 is built but not resolved).
+  const TARGETS = [
+    "linux-x64",
+    "linux-arm64",
+    "darwin-arm64",
+    "windows-x64",
+    "windows-arm64",
+  ] as const;
+  const UNIFIED = {
+    tag_name: TAG,
+    published_at: "2026-12-19T00:00:00Z",
+    body: "phantombot + Phantomyard Desktop",
+    prerelease: true,
+    draft: false,
+    assets: [
+      ...DESKTOP,
+      ...TARGETS.map((t) => releaseAssetName(TAG, t)),
+      `phantombot-${TAG}-darwin-x64`,
+      "SHA256SUMS",
+    ].map((name) => ({ name, browser_download_url: `https://example/${name}`, size: 1 })),
+  };
+
+  for (const channel of ["preview", "stable"] as const) {
+    for (const target of TARGETS) {
+      test(`${channel} ${target} gets the phantombot binary, never a desktop file`, async () => {
+        const r = await findLatestRelease({
+          target,
+          channel,
+          fetchImpl: fakeFetch(200, channel === "preview" ? [UNIFIED] : UNIFIED),
+        });
+        expect(r.ok).toBe(true);
+        if (!r.ok) return;
+        expect(r.release.tag).toBe(TAG);
+        expect(r.release.binary.name).toBe(releaseAssetName(TAG, target));
+        expect(r.release.binary.name.startsWith("phantombot-")).toBe(true);
+        expect(r.release.checksums.name).toBe("SHA256SUMS");
+      });
+    }
+  }
+
+  test("the combined SHA256SUMS still yields each phantombot binary's own digest", () => {
+    const names = UNIFIED.assets.map((a) => a.name).filter((n) => n !== "SHA256SUMS");
+    const digest = (i: number) => i.toString(16).padStart(64, "0");
+    const sums = names.map((n, i) => `${digest(i)}  ${n}`).join("\n") + "\n";
+    for (const target of TARGETS) {
+      const name = releaseAssetName(TAG, target);
+      expect(parseSha256SumsLine(sums, name)).toBe(digest(names.indexOf(name)));
+    }
   });
 });
 

@@ -1,10 +1,19 @@
-name: ci
+name: PR checks
 
-# Runs on every PR targeting main. No `push:` block on purpose — the
+# Every check a PR to main runs, for BOTH products (phantombot and
+# Phantomyard Desktop, app/). Runs on every PR targeting main. No `push:` block on purpose — the
 # `pull_request` event already restricts this to branches with an open PR
 # (equivalent to GitLab's "MR branch" behaviour). Branch protection on main
 # wires `typecheck` and `test` as required status checks; release.yml then
-# fires on PR-merged-to-main and cuts the actual binary release.
+# fires on PR-merged-to-main and cuts the one release that carries both.
+#
+# Two path classes (job `changes`):
+#   runtime - anything that is not docs or app/: runs the phantombot suites.
+#   app     - app/ code, OR any runtime change, OR a release pipeline
+#             change: runs the desktop jobs. The app embeds phantombot
+#             compiled from THIS branch, so an engine change gets its own
+#             unsigned installers (artifacts on the run) to test.
+# No job here sees a secret; signing happens only in release.yml.
 
 on:
   pull_request:
@@ -17,11 +26,15 @@ permissions:
   contents: read
   pull-requests: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
+      app: ${{ steps.classify.outputs.app }}
     steps:
       - name: Classify changed paths
         id: classify
@@ -31,31 +44,39 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          # Fail closed: a listing/API/parser failure must run the full suite.
-          runtime=true
+          # Fail closed: a listing/API/parser failure runs everything.
           if ! files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)'); then
-            echo "Could not list PR paths; running the full suite" >&2
-            echo "runtime=true" >> "$GITHUB_OUTPUT"
+            echo "Could not list PR paths; running everything" >&2
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           elif [ -z "$files" ]; then
-            echo "PR path list was empty; running the full suite" >&2
-            echo "runtime=true" >> "$GITHUB_OUTPUT"
+            echo "PR path list was empty; running everything" >&2
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           runtime=false
+          app=false
           while IFS= read -r file; do
             case "$file" in
-              README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*|tests/readme-contract.test.ts|.github/workflows/app-ci.yml|.github/workflows/app-release.yml|.github/workflows/app-promote.yml)
+              app/README.md|app/AGENTS.md|app/PLAN.md)
+                ;;
+              app/*|.github/workflows/release.yml|.github/workflows/ci.yml)
+                app=true
+                ;;
+            esac
+            case "$file" in
+              README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*|tests/readme-contract.test.ts)
                 ;;
               *)
                 runtime=true
-                break
                 ;;
             esac
           done <<< "$files"
-          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
-          echo "Runtime-affecting changes: $runtime"
+          # The app embeds the engine: an engine change rebuilds the app.
+          if [ "$runtime" = true ]; then app=true; fi
+          printf 'runtime=%s\napp=%s\n' "$runtime" "$app" >> "$GITHUB_OUTPUT"
+          echo "Runtime-affecting changes: $runtime; desktop app: $app"
 
   browser-live:
     needs: changes
@@ -281,3 +302,171 @@ jobs:
             $errors | ForEach-Object { Write-Host $_.Message }
             throw "the documented one-liner would fail to parse under Windows PowerShell $($PSVersionTable.PSVersion)"
           }
+
+  # ---- Phantomyard Desktop (app/) ----
+
+  workflow-pins:
+    # release.yml and promote.yml handle signing credentials and the fleet's
+    # "latest", so every external action in them must be pinned to a full
+    # commit sha with a version comment (tests/release-workflow-action-
+    # pinning.test.ts enforces the same rule for release.yml).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Every external action is sha-pinned and versioned
+        run: |
+          set -euo pipefail
+          bad=$(grep -nE '^\s*(-\s+)?uses:' .github/workflows/release.yml .github/workflows/promote.yml \
+            | grep -vE 'uses:\s*\./' \
+            | grep -vE 'uses:\s*[^@ ]+@[0-9a-f]{40}\s+#\s*v?[0-9]+\.[0-9]+' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::unpinned or undocumented actions:"; echo "$bad"; exit 1
+          fi
+
+  release-guards:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    # The Windows signature guard in release.yml must fail closed. This
+    # proves it against REAL Authenticode signatures (throwaway CA): accepts a
+    # good file, rejects unsigned, corrupt-signature, tampered, wrong-signer,
+    # lookalike-CN and untrusted-root files.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
+      - run: app/scripts/verify-authenticode.test.sh
+
+  app-host:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    # The phantombot sidecar (app/host): strict typecheck against this
+    # tree's engine, its tests, and a real compile that must answer
+    # --version and a hello + info round trip over stdin.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun tsc --noEmit -p app/host/tsconfig.json
+      - run: bun test app/host
+      - name: macOS Notification shim lifecycle (api.js)
+        run: bun test app/src-tauri/src
+      - name: Update manifest (phantomyard-update.json) builder
+        run: bun test app/scripts
+      - name: Compile the sidecar and talk to it
+        run: |
+          set -euo pipefail
+          bun app/host/build.ts
+          bin=app/src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
+          "$bin" --version | jq -e '.phantombot and .pi'
+          tmp=$(mktemp -d)
+          out=$( (printf '%s\n' '{"hello":{"appKey":null}}' '{"id":1,"method":"info","params":{}}' \
+            '{"id":2,"method":"desktop.decisionModel.get","params":{"args":[]}}'; sleep 5) \
+            | timeout 60 "$bin" --root "$tmp/phantombot" --data "$tmp" 2>/dev/null)
+          echo "$out"
+          echo "$out" | jq -se 'map(select(.id == 1))[0].result.phantombot'
+          echo "$out" | jq -se 'map(select(.id == 2))[0].result.canStoreKey == false'
+
+  app-core:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Tauri Linux build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: app-core-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: app-core-${{ runner.os }}-
+      - run: cargo fmt --all -- --check
+      # tauri-build checks the sidecar file exists; the host job compiles the real one.
+      - run: mkdir -p src-tauri/binaries && touch src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  app-bundle:
+    # Proves the app packages on every target we ship, with THIS branch's
+    # phantombot inside, and that the packaged sidecar runs. Unsigned on
+    # purpose; the installers are on the run's artifacts for testing.
+    needs: [app-core, app-host]
+    concurrency:
+      group: ci-app-bundle-${{ github.head_ref }}-${{ matrix.name }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, name: linux-x64, arch: x64, bundles: 'deb,appimage' }
+          - { runner: macos-15, name: macos-arm64, arch: arm64, bundles: 'app,dmg' }
+          - { runner: macos-15-intel, name: macos-x64, arch: x64, bundles: 'app,dmg' }
+          - { runner: windows-latest, name: windows-x64, arch: x64, bundles: 'nsis' }
+          - { runner: windows-11-arm, name: windows-arm64, arch: arm64, bundles: 'nsis' }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Tauri Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: app-bundle-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: app-bundle-${{ matrix.name }}-
+      - run: bun install --frozen-lockfile
+        timeout-minutes: 10
+      - run: bun install --frozen-lockfile
+        timeout-minutes: 10
+        working-directory: app
+      - name: Compile the phantombot sidecar from this branch
+        shell: bash
+        env:
+          PHANTOMBOT_HOST_ENGINE: tree
+          ARCH: ${{ matrix.arch }}
+        run: bun app/host/build.ts
+      - name: Build unsigned bundles
+        # Run from app/: the tauri CLI finds src-tauri/ by searching below cwd.
+        working-directory: app
+        shell: bash
+        run: bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
+      - name: Packaged sidecar runs
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            macOS) app=$(ls -d target/release/bundle/macos/*.app); exe="$app/Contents/MacOS/phantomyard-ai" ;;
+            Windows) exe=target/release/phantomyard-ai.exe ;;
+            *) exe=target/release/phantomyard-ai ;;
+          esac
+          "$exe" --phantombot-probe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: phantomyard-unsigned-${{ matrix.name }}
+          path: |
+            app/target/release/bundle/deb/*.deb
+            app/target/release/bundle/appimage/*.AppImage
+            app/target/release/bundle/dmg/*.dmg
+            app/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7

@@ -4,13 +4,12 @@
  * name Tauri's `externalBin` expects. Writes engine.json next to it.
  *
  * WHICH ENGINE (PHANTOMBOT_HOST_ENGINE):
- *  - unset or `tree`: this checkout's src/. PR CI and local builds, so a PR
- *    is tested against the engine it sits next to.
- *  - `latest`: the phantombot release GitHub marks Latest (the promoted ring,
- *    never a prerelease), the rule the Electron app followed. app-release.yml
- *    uses it, so a desktop release never ships engine code that has not been
- *    promoted. The host files come from this checkout and are compiled
- *    inside a worktree of that tag.
+ *  - unset or `tree`: this checkout's src/. PR checks, local builds AND
+ *    release.yml: the app ships the engine built from the same commit, in the
+ *    same release, with the same version (release.yml stamps src/ first).
+ *  - `latest`: the phantombot release GitHub marks Latest. A deliberate
+ *    one-off only; no workflow uses it. The host files come from this
+ *    checkout and are compiled inside a worktree of that tag.
  *  - `v1.2.3`: that tag, for a deliberate one-off.
  *
  * Target: PHANTOMBOT_HOST_TARGET (a Bun target such as bun-darwin-x64), else

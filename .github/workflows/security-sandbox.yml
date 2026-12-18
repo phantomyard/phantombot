@@ -1,4 +1,4 @@
-name: security-sandbox
+name: Security sandbox
 on:
   pull_request:
     branches: [main]

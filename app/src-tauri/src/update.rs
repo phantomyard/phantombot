@@ -1,13 +1,18 @@
 //! In-app updates for the PWA's Settings > Updates tab, ported from the
 //! Electron app's updateSettings.ts / updateNotify.ts / updater.ts.
 //!
-//! FEED: each ring is one fixed release asset,
-//! `releases/download/app-feed-<ring>/latest.json` in this repo, written by
-//! app-release.yml (preview) and app-promote.yml (stable). It is a Tauri
-//! static manifest whose platform URLs point at one `app-v<version>` release,
-//! so promotion moves a pointer and never rebuilds or re-signs. The fleet's
-//! release resolvers take only `vX.Y.Z` tags (docs invariant 94), so neither
-//! `app-feed-*` nor `app-v*` can be mistaken for a phantombot release.
+//! FEED: the app ships INSIDE phantombot's own releases. Every `vX.Y.Z`
+//! release cut by release.yml carries the phantombot binaries, the
+//! Phantomyard Desktop installers and one Tauri static manifest,
+//! `phantomyard-update.json`, whose platform URLs point at that same release.
+//! The rings are therefore phantombot's rings, with no pointer releases:
+//!  - stable  = `releases/latest/download/phantomyard-update.json`. GitHub's
+//!    "latest" is exactly what promote.yml moves, so promoting a version
+//!    promotes the app with it.
+//!  - preview = the newest non-draft `vX.Y.Z` release that has the manifest,
+//!    read from the releases list (the rule phantombot's preview ring uses,
+//!    githubReleases.ts). [`preview_feed_from_releases`] picks it; the URL
+//!    is built from the tag, never taken from the API.
 //!
 //! TRUST: the feed only says WHERE to download. tauri-plugin-updater checks
 //! every download against `pubkey` in tauri.conf.json (minisign) before it
@@ -61,20 +66,80 @@ impl Channel {
     }
 }
 
+/// The update manifest every release carries (app/scripts/updater-manifest.ts).
+pub const MANIFEST_ASSET: &str = "phantomyard-update.json";
+/// The releases list the preview ring reads. 30 newest is plenty: a release
+/// without the manifest (pre-unification) is skipped, never followed.
+pub const RELEASES_API: &str =
+    "https://api.github.com/repos/phantomyard/phantombot/releases?per_page=30";
+
+/// Where a ring's manifest lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Feed {
+    /// A fixed URL: stable, or the test override.
+    Url(url::Url),
+    /// Preview: read [`RELEASES_API`], then [`preview_feed_from_releases`].
+    NewestRelease,
+}
+
 /// The ring's feed. The override (tests only, see FEED_OVERRIDE_ENV) must be
 /// https; anything else is ignored rather than trusted.
-pub fn feed_url(channel: Channel, override_feed: Option<&str>) -> url::Url {
+pub fn feed(channel: Channel, override_feed: Option<&str>) -> Feed {
     if let Some(feed) = override_feed
         .and_then(|f| url::Url::parse(f.trim()).ok())
         .filter(|u| u.scheme() == "https")
     {
-        return feed;
+        return Feed::Url(feed);
     }
-    url::Url::parse(&format!(
-        "https://github.com/{REPO}/releases/download/app-feed-{}/latest.json",
-        channel.name()
-    ))
-    .expect("static feed url")
+    match channel {
+        Channel::Stable => Feed::Url(
+            url::Url::parse(&format!(
+                "https://github.com/{REPO}/releases/latest/download/{MANIFEST_ASSET}"
+            ))
+            .expect("static feed url"),
+        ),
+        Channel::Preview => Feed::NewestRelease,
+    }
+}
+
+/// True for a phantombot release tag, `v` + three numeric parts (the same
+/// shape as isPhantombotReleaseTag in src/lib/githubReleases.ts).
+fn is_release_tag(tag: &str) -> bool {
+    let Some(rest) = tag.strip_prefix('v') else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The preview manifest from a GitHub releases list (newest first): the
+/// first non-draft `vX.Y.Z` release that carries [`MANIFEST_ASSET`]. Older
+/// phantombot-only releases and any other tag (`app-v*`, ...) are skipped.
+pub fn preview_feed_from_releases(releases: &serde_json::Value) -> Option<url::Url> {
+    releases.as_array()?.iter().find_map(|release| {
+        if release.get("draft").and_then(|d| d.as_bool()) != Some(false) {
+            return None;
+        }
+        let tag = release.get("tag_name")?.as_str()?;
+        if !is_release_tag(tag) {
+            return None;
+        }
+        let has_manifest = release
+            .get("assets")?
+            .as_array()?
+            .iter()
+            .any(|asset| asset.get("name").and_then(|n| n.as_str()) == Some(MANIFEST_ASSET));
+        if !has_manifest {
+            return None;
+        }
+        url::Url::parse(&format!(
+            "https://github.com/{REPO}/releases/download/{tag}/{MANIFEST_ASSET}"
+        ))
+        .ok()
+    })
 }
 
 /// The release page for a version: the only page a notify-only install sends
@@ -83,7 +148,7 @@ pub fn release_page(version: &str) -> Option<String> {
     semver::Version::parse(version)
         .ok()
         .filter(|v| v.pre.is_empty() && v.build.is_empty())
-        .map(|v| format!("https://github.com/{REPO}/releases/tag/app-v{v}"))
+        .map(|v| format!("https://github.com/{REPO}/releases/tag/v{v}"))
 }
 
 /// Due for a background check? A clock that jumped backwards counts as due,
@@ -669,38 +734,71 @@ mod tests {
     }
 
     #[test]
-    fn feeds_are_pinned_per_ring() {
+    fn feeds_follow_phantombot_rings() {
         assert_eq!(
-            feed_url(Channel::Stable, None).as_str(),
-            "https://github.com/phantomyard/phantombot/releases/download/app-feed-stable/latest.json"
+            feed(Channel::Stable, None),
+            Feed::Url(
+                url::Url::parse(
+                    "https://github.com/phantomyard/phantombot/releases/latest/download/phantomyard-update.json"
+                )
+                .unwrap()
+            )
         );
-        assert_eq!(
-            feed_url(Channel::Preview, None).as_str(),
-            "https://github.com/phantomyard/phantombot/releases/download/app-feed-preview/latest.json"
-        );
+        assert_eq!(feed(Channel::Preview, None), Feed::NewestRelease);
         // The test override must be https; anything else falls back.
         let o = "https://github.com/someone/scratch/releases/download/feed/latest.json";
-        assert_eq!(feed_url(Channel::Stable, Some(o)).as_str(), o);
+        assert_eq!(
+            feed(Channel::Stable, Some(o)),
+            Feed::Url(url::Url::parse(o).unwrap())
+        );
         for bad in [
             "http://evil.example/latest.json",
             "file:///tmp/latest.json",
             "nonsense",
             "",
         ] {
-            assert!(
-                feed_url(Channel::Preview, Some(bad))
-                    .as_str()
-                    .contains("app-feed-preview"),
+            assert_eq!(
+                feed(Channel::Preview, Some(bad)),
+                Feed::NewestRelease,
                 "{bad}"
             );
         }
     }
 
     #[test]
+    fn preview_takes_the_newest_release_with_the_manifest() {
+        let manifest =
+            serde_json::json!([{"name": "phantomyard-update.json"}, {"name": "SHA256SUMS"}]);
+        let bare = serde_json::json!([{"name": "SHA256SUMS"}]);
+        let releases = serde_json::json!([
+            {"tag_name": "v1.1.560", "draft": true, "assets": manifest},
+            {"tag_name": "app-v0.1.9", "draft": false, "assets": manifest},
+            {"tag_name": "v1.1.559-rc1", "draft": false, "assets": manifest},
+            {"tag_name": "v1.1.558", "draft": false, "assets": bare},
+            {"tag_name": "v1.1.557", "draft": false, "assets": manifest},
+            {"tag_name": "v1.1.556", "draft": false, "assets": manifest},
+        ]);
+        assert_eq!(
+            preview_feed_from_releases(&releases)
+                .map(|u| u.to_string())
+                .as_deref(),
+            Some("https://github.com/phantomyard/phantombot/releases/download/v1.1.557/phantomyard-update.json")
+        );
+        // Nothing usable (or not a list) = no feed, never a guess.
+        let none = serde_json::json!([{"tag_name": "v1.1.544", "draft": false, "assets": bare}]);
+        assert_eq!(preview_feed_from_releases(&none), None);
+        let limited = serde_json::json!({"message": "rate limited"});
+        assert_eq!(preview_feed_from_releases(&limited), None);
+        // A missing draft flag is not "published".
+        let unflagged = serde_json::json!([{"tag_name": "v1.1.557", "assets": manifest}]);
+        assert_eq!(preview_feed_from_releases(&unflagged), None);
+    }
+
+    #[test]
     fn release_page_is_built_never_taken() {
         assert_eq!(
-            release_page("0.1.12").as_deref(),
-            Some("https://github.com/phantomyard/phantombot/releases/tag/app-v0.1.12")
+            release_page("1.1.557").as_deref(),
+            Some("https://github.com/phantomyard/phantombot/releases/tag/v1.1.557")
         );
         for bad in ["0.1", "0.1.12-rc1", "0.1.12+x", "../../evil", "", "v0.1.12"] {
             assert_eq!(release_page(bad), None, "{bad}");
@@ -807,7 +905,7 @@ mod tests {
         assert_eq!(u.state().last_checked_at, Some(50));
         assert_eq!(
             u.state().release_url.as_deref(),
-            Some("https://github.com/phantomyard/phantombot/releases/tag/app-v0.1.9")
+            Some("https://github.com/phantomyard/phantombot/releases/tag/v0.1.9")
         );
         assert!(u.state().notify_pending);
         assert_eq!(u.install(), InstallAction::Nothing, "not downloaded yet");
@@ -865,7 +963,7 @@ mod tests {
         assert_eq!(
             u.install(),
             InstallAction::OpenPage(
-                "https://github.com/phantomyard/phantombot/releases/tag/app-v0.1.9".into()
+                "https://github.com/phantomyard/phantombot/releases/tag/v0.1.9".into()
             )
         );
         assert!(!u.state().notify_pending);

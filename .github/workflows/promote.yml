@@ -1,6 +1,10 @@
-name: Promote a release to stable
+name: Promote to Stable
 
-# The manual half of the release rings (#432).
+# The manual half of the release rings (#432), for BOTH products: a release
+# carries phantombot and Phantomyard Desktop (release.yml), and the app's
+# stable feed is releases/latest/download/phantomyard-update.json
+# (app/src-tauri/src/update.rs). Moving GitHub's "latest" here therefore
+# ships both at once; there is no separate app promotion.
 #
 # release.yml cuts EVERY merge to main as a prerelease, which GitHub keeps out
 # of `/releases/latest`. That endpoint is what a stable host resolves against
@@ -16,12 +20,14 @@ name: Promote a release to stable
 #
 # Rollback needs nothing from this workflow: `phantombot update` gates on
 # `release.version === currentVersion` (string equality, not a `>` compare), so
+# (The desktop app only ever moves UP a version, so rolling back stops new
+# installs taking the bad build but does not downgrade an app: ship a fix.)
 # a host stuck on a bad preview build flips `update_channel` back to "stable"
 # and installs the current stable even though its version number is LOWER.
 # If a PROMOTED release turns out bad, promote the previous good tag — GitHub
 # lets `--latest` move backwards, and the same equality gate lets hosts follow.
 #
-# Usage: Actions → "Promote a release to stable" → Run workflow. Leave `tag`
+# Usage: Actions → "Promote to Stable" → Run workflow. Leave `tag`
 # empty to promote the newest prerelease (the usual case), or name a tag
 # explicitly to promote an older one.
 
@@ -51,6 +57,15 @@ jobs:
       REPO: ${{ github.repository }}
 
     steps:
+      # Only app/scripts (the manifest checker); promotion itself is API-only.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: app/scripts
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.x
+
       - name: Resolve the tag to promote
         id: resolve
         env:
@@ -84,6 +99,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Verify the release is promotable
+        id: verify
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
         run: |
@@ -118,15 +134,36 @@ jobs:
             "SHA256SUMS"; do
             echo "$ASSETS" | grep -qx -- "$NAME" || MISSING="${MISSING} ${NAME}"
           done
+          # A release that carries ANY Phantomyard Desktop file must carry
+          # the whole set, or stable apps would be pointed at a missing
+          # download. Releases with none (cut before the unification) are
+          # phantombot-only and stay promotable, e.g. for a rollback.
+          # release.yml creates a release only after every file exists, so
+          # a real unified release can never look phantombot-only.
+          APP=false
+          if echo "$ASSETS" | grep -qE '^(phantomyard-v|phantomyard-update\.json$)'; then APP=true; fi
+          if [ "$APP" = "true" ]; then
+            for SUFFIX in linux-x64.deb linux-x64.AppImage macos-arm64.dmg macos-arm64.app.tar.gz \
+              macos-x64.dmg macos-x64.app.tar.gz windows-x64.exe windows-arm64.exe; do
+              echo "$ASSETS" | grep -qx -- "phantomyard-${TAG}-${SUFFIX}" || MISSING="${MISSING} phantomyard-${TAG}-${SUFFIX}"
+            done
+            echo "$ASSETS" | grep -qx -- "phantomyard-update.json" || MISSING="${MISSING} phantomyard-update.json"
+          fi
           if [ -n "$MISSING" ]; then
             echo "::error::release ${TAG} is missing assets:${MISSING}"
             exit 1
           fi
+          if [ "$APP" = "true" ]; then
+            mkdir -p "$RUNNER_TEMP/m"
+            gh release download "$TAG" --pattern phantomyard-update.json --dir "$RUNNER_TEMP/m"
+            bun app/scripts/updater-manifest.ts --check "${TAG#v}" "$RUNNER_TEMP/m/phantomyard-update.json"
+          fi
+          echo "app=$APP" >> "$GITHUB_OUTPUT"
 
           if [ "$(echo "$REL" | jq -r '.prerelease')" = "false" ]; then
             echo "::notice::${TAG} is already stable — re-running to re-assert --latest"
           fi
-          echo "OK: ${TAG} has all 7 assets and is publishable"
+          echo "OK: ${TAG} has every asset and is publishable (desktop app: $APP)"
 
       - name: Promote to stable
         env:
@@ -143,6 +180,7 @@ jobs:
       - name: Confirm and summarize
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
+          APP: ${{ steps.verify.outputs.app }}
           SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
@@ -153,11 +191,20 @@ jobs:
             echo "::error::promoted ${TAG} but /releases/latest still reports ${LATEST}"
             exit 1
           fi
+          # The desktop app's stable feed is GitHub's "latest" download URL;
+          # read it back the way an installed app does.
+          if [ "$APP" = "true" ]; then
+            curl --fail --silent --show-error --location --retry 3 \
+              -o "$RUNNER_TEMP/stable.json" \
+              "https://github.com/${REPO}/releases/latest/download/phantomyard-update.json"
+            bun app/scripts/updater-manifest.ts --check "${TAG#v}" "$RUNNER_TEMP/stable.json"
+          fi
           {
             echo "### Promoted \`${TAG}\` to stable"
             echo ""
             echo "\`/releases/latest\` now resolves to **${TAG}**, so every host on"
-            echo "the stable ring installs it on its next \`phantombot update\`."
+            echo "the stable ring installs it on its next \`phantombot update\`,"
+            echo "and Phantomyard Desktop's stable feed now serves it (desktop app: ${APP})."
             echo "No rebuild happened — these are the same binaries that ran on"
             echo "the preview ring."
             echo ""
