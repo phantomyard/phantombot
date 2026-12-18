@@ -66,6 +66,8 @@ Phantoms can answer in PhantomChat with interactive cards: stats, tables, charts
 
 On apps that support it, a phantom's tool steps are shown live in a quiet activity bubble instead of narration messages. See [PhantomChat activity bubble](phantomchat-activity.md).
 
+Each phantom's PhantomChat profile carries its version and update ring, so the app can show an Update pill on phantoms you run that are behind. See [PhantomChat Update pill](phantomchat-update-pill.md).
+
 ### Changing a group or session from a turn
 
 A phantom can't edit a PhantomChat group itself, because membership and names

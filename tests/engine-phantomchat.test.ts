@@ -259,6 +259,23 @@ describe("persona.phantomchat channel", () => {
     expect(states).toEqual(["starting", "running", "stopped"]);
   });
 
+  test("the built-in engine's profile says it is built in and lists no principals", async () => {
+    const e = await openEngine();
+    const ana = await e.personas.create("ana");
+    const owner = generateIdentity();
+    await ana.phantomchat.allow(owner.npub, { relays: RELAYS });
+    await ana.phantomchat.start({ displayName: "Ana" });
+    const pool = FakePool.all[0]!;
+    await until(() => pool.published.some((ev) => ev.kind === 0));
+    const meta = JSON.parse(pool.published.find((ev) => ev.kind === 0)!.content);
+    expect(meta.name).toBe("Ana");
+    expect(meta.phantombot.embedded).toBe(true);
+    expect(meta.phantombot.principals).toEqual([]);
+    expect(typeof meta.phantombot.version).toBe("string");
+    expect(["stable", "preview"]).toContain(meta.phantombot.channel);
+    await ana.phantomchat.stop();
+  });
+
   test("allow while running restarts the channel so the new npub is answered", async () => {
     const e = await openEngine();
     const ana = await e.personas.create("ana");

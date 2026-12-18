@@ -23,6 +23,8 @@ import {
 } from "../channels/phantomchat/channel.ts";
 import { runPhantomchatServer } from "../channels/phantomchat/server.ts";
 import { SimplePoolPhantomchatTransport } from "../channels/phantomchat/transport.ts";
+import { buildPhantombotProfileInfo } from "../channels/phantomchat/profileInfo.ts";
+import { DEFAULT_UPDATE_CHANNEL } from "../lib/githubReleases.ts";
 import {
   listPhantomchatPersonas,
   cacheRelaysForPersona,
@@ -1438,24 +1440,39 @@ export async function runRun(input: RunInput = {}): Promise<number> {
         // never delay the listener coming up.
         const displayName =
           spec.persona.charAt(0).toUpperCase() + spec.persona.slice(1);
-        void transport
-          // Advertise the same slash commands the channel handles (the
-          // setMyCommands analogue) so the PWA can render the /-typeahead menu.
-          .publishProfile({
-            name: displayName,
-            bot: true,
-            commands: TELEGRAM_BOT_COMMANDS,
-          })
-          .then(() =>
-            out.write(
-              `  [phantomchat:${spec.persona}] published profile '${displayName}' (bot)\n`,
-            ),
-          )
-          .catch((e) =>
-            log.warn(`phantomchat[${spec.persona}]: profile publish failed`, {
-              error: (e as Error).message,
-            }),
-          );
+        // The profile also carries this build's version, update ring and
+        // principal tags (profileInfo.ts), so the app can offer `/update` to a
+        // phantom that is behind. Republished after a TOFU commit, when the
+        // first principal becomes known.
+        const publishOwnProfile = (principalHex: readonly string[]): void => {
+          void transport
+            // Advertise the same slash commands the channel handles (the
+            // setMyCommands analogue) so the PWA can render the /-typeahead menu.
+            .publishProfile({
+              name: displayName,
+              bot: true,
+              commands: TELEGRAM_BOT_COMMANDS,
+              phantombot: buildPhantombotProfileInfo({
+                version: VERSION,
+                channel: personaConfig.updateChannel ?? DEFAULT_UPDATE_CHANNEL,
+                embedded: false,
+                botHex: identity.publicKeyHex,
+                principalHex,
+              }),
+            })
+            .then(() =>
+              out.write(
+                `  [phantomchat:${spec.persona}] published profile '${displayName}' (bot, ${VERSION})\n`,
+              ),
+            )
+            .catch((e) =>
+              log.warn(`phantomchat[${spec.persona}]: profile publish failed`, {
+                error: (e as Error).message,
+              }),
+            );
+        };
+        const principalHexes = [...allowedHex];
+        publishOwnProfile(principalHexes);
         // Presence was removed — the client no longer shows online/last-seen, so
         // we don't publish status heartbeats (saved bandwidth + the recipient's
         // gift-wrap crypto).
@@ -1487,6 +1504,8 @@ export async function runRun(input: RunInput = {}): Promise<number> {
             persistTrust: async (senderHex: string) => {
               const npub = npubEncode(senderHex);
               await recordTrustedNpub(agentDir, npub);
+              principalHexes.push(senderHex);
+              publishOwnProfile(principalHexes);
               out.write(
                 `  [phantomchat:${spec.persona}] TOFU trusted ${npub} — now locked\n`,
               );

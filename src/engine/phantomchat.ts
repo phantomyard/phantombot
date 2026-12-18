@@ -29,6 +29,9 @@ import {
 } from "../channels/phantomchat/channel.ts";
 import { runPhantomchatServer } from "../channels/phantomchat/server.ts";
 import { SimplePoolPhantomchatTransport } from "../channels/phantomchat/transport.ts";
+import { buildPhantombotProfileInfo } from "../channels/phantomchat/profileInfo.ts";
+import { DEFAULT_UPDATE_CHANNEL } from "../lib/githubReleases.ts";
+import { VERSION } from "../version.ts";
 import { TELEGRAM_BOT_COMMANDS } from "../channels/commands.ts";
 import { allowPhantomchatNpub, parseRelays } from "../cli/phantomchat.ts";
 import type { Config } from "../config.ts";
@@ -224,7 +227,20 @@ export async function startHostedChannel(input: StartChannelInput): Promise<Host
       publish: event => transport.publishWrap(event)}),
   });
   void transport
-    .publishProfile({ name: displayName, bot: true, commands: TELEGRAM_BOT_COMMANDS })
+    .publishProfile({
+      name: displayName,
+      bot: true,
+      commands: TELEGRAM_BOT_COMMANDS,
+      // embedded: the app's built-in engine refuses /update (it updates with
+      // the app), so the app never offers it an update pill.
+      phantombot: buildPhantombotProfileInfo({
+        version: VERSION,
+        channel: input.config.updateChannel ?? DEFAULT_UPDATE_CHANNEL,
+        embedded: true,
+        botHex: identity.publicKeyHex,
+        principalHex: allowedHex,
+      }),
+    })
     .catch((e) =>
       log.warn(`engine: phantomchat[${input.persona}] profile publish failed`, {
         error: (e as Error).message,
