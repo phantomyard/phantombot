@@ -1,6 +1,6 @@
 # PhantomChat Update pill
 
-The PhantomChat app shows a small blue **Update** pill next to a phantom that is behind: in the chat header, on its Contacts row and on its 1:1 chat-list row. Tapping it sends `/update` to the phantom, the same command you could type yourself.
+The PhantomChat app shows a small blue **Update** pill next to a phantom that is behind: in the chat header and on its Contacts row. Tapping it sends `/update` to the phantom, the same command you could type yourself.
 
 This page is the contract shared by phantombot (`src/channels/phantomchat/profileInfo.ts`) and the PhantomChat app. Change both together.
 
@@ -25,7 +25,8 @@ Every phantom adds a `phantombot` block to its PhantomChat profile (the Nostr ki
 
 ## When the app shows the pill
 
-- When `version` is older than the newest release on that phantom's ring (the latest release for `stable`, the newest `vX.Y.Z` release for `preview`) and `principals` includes your tag: `/update` only works for a phantom's owner.
-- When a phantom's profile has no `phantombot` block at all: it runs a build from before the block existed. Its owners cannot be checked, so the pill shows for anyone who has it as a contact.
+The pill shows when `version` is older than the newest release on that phantom's ring (the latest release for `stable`, the newest `vX.Y.Z` release for `preview`) and `principals` includes your tag: `/update` only works for a phantom's owner.
+
+A profile with no `phantombot` block never gets a pill. That covers bots that are not phantombot at all, such as PhantomOps agents, for which `/update` means nothing, and phantombot builds from before the block existed, which cannot say who runs them and update themselves on their ring.
 
 After a tap, every pill for that phantom hides for 15 minutes. A restarted phantom republishes its profile, so the pill stays away once the new version shows up, and comes back after the window if the update did not happen.
