@@ -1,4 +1,5 @@
-# Every command window.phantomchatDesktop (src/api.js) calls. Granted to the
+# Every command src/api.js calls (window.phantomchatDesktop, plus the paste
+# and in-app prompt glue). Granted to the
 # PWA origin only, by capabilities/pwa.json.
 [[set]]
 identifier = "allow-desktop-api"
@@ -23,5 +24,9 @@ permissions = [
   "allow-desktop-notify",
   "allow-desktop-notify-close",
   "allow-desktop-notify-permission",
+  "allow-desktop-permission-preflight",
+  "allow-desktop-prompt-answer",
+  "allow-desktop-clipboard-files",
+  "allow-desktop-clipboard-read",
   "allow-diag-heartbeat"
 ]

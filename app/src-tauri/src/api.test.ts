@@ -53,8 +53,9 @@ function boot(notifyResult: boolean | Error | "defer" = true) {
     "setInterval",
     "requestAnimationFrame",
     "performance",
+    "navigator",
     API_JS,
-  )(window, { visibilityState: "hidden" }, () => 0, () => 0, { now: () => 0 });
+  )(window, { visibilityState: "hidden" }, () => 0, () => 0, { now: () => 0 }, undefined);
   const Notification = window.Notification as any;
   const native = (id: string, kind: "click" | "close") =>
     listeners["desktop:notification"]?.({ payload: { id, kind } });
