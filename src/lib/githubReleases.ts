@@ -56,6 +56,24 @@ export function asUpdateChannel(v: unknown): UpdateChannel | undefined {
  */
 const PREVIEW_PAGE_SIZE = 20;
 
+/**
+ * The shape of a phantombot engine release tag: `v` + three numeric parts,
+ * exactly what release.yml cuts (`v1.1.537`).
+ *
+ * This repo's release feed is shared. The phantomyard-ai desktop app
+ * releases from it too, under `app-v*` tags, so "the newest release" is not
+ * automatically a phantombot release. Every resolver of the fleet's update
+ * target (this file, promote.yml, app/host/build.ts) accepts ONLY this shape
+ * and skips everything else. A non-matching tag is not "a newer version we
+ * can't parse"; it is someone else's release.
+ */
+export const PHANTOMBOT_TAG_RE = /^v\d+\.\d+\.\d+$/;
+
+/** True when `tag` names a phantombot engine release (see PHANTOMBOT_TAG_RE). */
+export function isPhantombotReleaseTag(tag: unknown): tag is string {
+  return typeof tag === "string" && PHANTOMBOT_TAG_RE.test(tag);
+}
+
 /** What kind of host arch the running phantombot needs an asset for. */
 export type SupportedArch = "x64" | "arm64";
 
@@ -213,9 +231,11 @@ export async function findLatestRelease(opts: {
     };
   }
 
-  // Preview: pick the newest non-draft entry off the list. A DRAFT has no
-  // public assets and no tag on the repo, so installing one is impossible —
-  // skip past it rather than failing the whole check. Prereleases are
+  // Preview: pick the newest non-draft PHANTOMBOT entry off the list. A
+  // DRAFT has no public assets and no tag on the repo, so installing one is
+  // impossible — skip past it rather than failing the whole check. A
+  // non-phantombot tag (an `app-v*` desktop-app release) is skipped the same
+  // way: it shares this feed but is not ours to install. Prereleases are
   // exactly what we are here for, so they are NOT skipped.
   let body: GithubReleaseResponse;
   if (channel === "preview") {
@@ -226,19 +246,37 @@ export async function findLatestRelease(opts: {
       };
     }
     const releases = payload as GithubReleaseResponse[];
-    const candidate = releases.find((r) => r && r.draft !== true);
+    const candidate = releases.find(
+      (r) => r && r.draft !== true && isPhantombotReleaseTag(r.tag_name),
+    );
     if (!candidate) {
       return {
         ok: false,
         error:
           releases.length === 0
             ? `no releases found at ${repo}. Has the workflow ever produced one?`
-            : `the newest ${releases.length} release(s) at ${repo} are all drafts`,
+            : `none of the newest ${releases.length} release(s) at ${repo} is a published phantombot release (all drafts or other tags)`,
       };
     }
     body = candidate;
   } else {
     body = payload as GithubReleaseResponse;
+    // Stable trusts GitHub's "latest" pointer, which promote.yml sets and
+    // which may legitimately point BACKWARDS after a rollback — so we must
+    // not second-guess it by walking the list. But if that pointer ever
+    // lands on a non-phantombot release (an app release published without
+    // `--latest=false`), fail closed: stay on the current binary and say why,
+    // rather than install someone else's release or guess a substitute.
+    if (
+      body &&
+      typeof body.tag_name === "string" &&
+      !isPhantombotReleaseTag(body.tag_name)
+    ) {
+      return {
+        ok: false,
+        error: `the latest release at ${repo} is ${body.tag_name}, not a phantombot release; staying put. Re-run promote.yml to point "latest" back at a phantombot tag`,
+      };
+    }
   }
 
   if (typeof body.tag_name !== "string" || !Array.isArray(body.assets)) {

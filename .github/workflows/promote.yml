@@ -60,16 +60,26 @@ jobs:
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
-            # Newest prerelease, excluding drafts (a draft has no public
-            # assets and no git tag, so it cannot be promoted). The releases
+            # Newest phantombot prerelease, excluding drafts (a draft has no
+            # public assets and no git tag, so it cannot be promoted) and
+            # any non-phantombot tag: phantomyard-ai's app-v* releases share
+            # this feed and must never become the fleet's "latest". Same
+            # tag shape as isPhantombotReleaseTag in githubReleases.ts. The
             # list is newest-first, same ordering a preview host sees.
-            TAG=$(gh api "repos/${REPO}/releases?per_page=20" \
-              --jq '[.[] | select(.draft == false) | select(.prerelease == true)][0].tag_name // ""')
+            TAG=$(gh api "repos/${REPO}/releases?per_page=50" \
+              --jq '[.[] | select(.draft == false) | select(.prerelease == true) | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0].tag_name // ""')
             if [ -z "$TAG" ]; then
               echo "::error::no prerelease found to promote — is everything already stable?"
               exit 1
             fi
             echo "No tag given; newest prerelease is $TAG"
+          fi
+          # An explicit tag gets the same check: promoting an app-v* (or any
+          # other) release would point every stable host's "latest" at
+          # something that is not phantombot.
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::${TAG} is not a phantombot release tag (vX.Y.Z); refusing to promote it"
+            exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
