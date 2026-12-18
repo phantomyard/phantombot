@@ -24,8 +24,8 @@ Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
   and your team, with signed Stable/Preview self-updates
   ([`app/`](app/README.md)).
 - [**PhantomChat**](https://chat.phantomyard.ai) — peer-to-peer encrypted
-  messaging over Nostr, in the browser, on mobile, or inside Desktop. The
-  front door to your agents.
+  messaging over Nostr, in the browser, on mobile, or inside Desktop. Your
+  agents' front door, [flagging stale ones](docs/how-to/phantomchat-update-pill.md).
 - [**PhantomOps**](https://phantomops.app) — the hosted control plane that
   gives teams identity, secrets, and one gate for every AI request.
 
