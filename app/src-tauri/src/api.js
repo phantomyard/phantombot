@@ -212,6 +212,213 @@
     window.Notification = Shim;
   }
 
+  // ─── In-app prompts ─────────────────────────────────────────────────────
+  // Allow / Always allow / Deny drawn with PhantomChat's own popup classes
+  // (popup, popup-peer, popup-buttons ...), so it looks like every other
+  // confirmation in the app. The shell asks with 'desktop:prompt' and waits
+  // for the answer (src/prompt.rs). One prompt at a time; Escape or a click
+  // on the backdrop is Deny.
+  var promptQueue = [];
+  var promptOpen = false;
+
+  function showNextPrompt() {
+    if (promptOpen || !promptQueue.length) return;
+    if (!document.body) {
+      document.addEventListener('DOMContentLoaded', showNextPrompt, {once: true});
+      return;
+    }
+    promptOpen = true;
+    var request = promptQueue.shift();
+    var done = false;
+
+    var el = function (tag, className, text) {
+      var node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    var overlay = el('div', 'popup popup-peer popup-confirmation pyai-prompt');
+    overlay.style.zIndex = '10000';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    var box = el('div', 'popup-container z-depth-1');
+    var header = el('div', 'popup-header');
+    var title = el('div', 'popup-title', String(request.app || 'Phantomyard Desktop'));
+    header.appendChild(title);
+    var description = el('p', 'popup-description');
+    description.appendChild(document.createTextNode(String(request.app || 'Phantomyard Desktop') + ' wants to ' + String(request.what || 'do this') + '.'));
+    description.appendChild(el('br'));
+    description.appendChild(el('br'));
+    description.appendChild(document.createTextNode('You can change this later in Settings → Privacy & Security → Permissions.'));
+    var buttons = el('div', 'popup-buttons');
+    var finish = function (choice) {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey, true);
+      invoke('desktop_prompt_answer', {id: request.id, choice: choice}).catch(function () {});
+      overlay.classList.remove('active');
+      overlay.classList.add('hiding');
+      setTimeout(function () {
+        overlay.remove();
+        promptOpen = false;
+        showNextPrompt();
+      }, 200);
+    };
+    var button = function (label, choice, danger) {
+      var b = el('button', 'popup-button btn' + (danger ? ' danger' : ' primary'));
+      b.type = 'button';
+      b.appendChild(el('span', 'i18n', label));
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(choice);
+      });
+      return b;
+    };
+    var allow = button('Allow', 'allow');
+    buttons.appendChild(allow);
+    buttons.appendChild(button('Always allow', 'always'));
+    buttons.appendChild(button('Deny', 'deny', true));
+    box.appendChild(header);
+    box.appendChild(description);
+    box.appendChild(buttons);
+    overlay.appendChild(box);
+    overlay.addEventListener('mousedown', function (e) {
+      if (e.target === overlay) finish('deny');
+    });
+    var onKey = function (e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish('deny');
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(overlay);
+    // Next frame, so the popup's own fade-in transition runs.
+    requestAnimationFrame(function () {
+      overlay.classList.add('active');
+      allow.focus();
+    });
+  }
+
+  listen('desktop:prompt', function (request) {
+    if (!request || typeof request.id !== 'string') return;
+    promptQueue.push(request);
+    showNextPrompt();
+  });
+
+  // The webview's own permission callback cannot wait for the page, so
+  // capture asks in the app first; Deny rejects here, exactly as the
+  // browser would.
+  var nav = typeof navigator === 'undefined' ? null : navigator;
+  var media = nav && nav.mediaDevices;
+  var wrapCapture = function (name, kindOf) {
+    if (!media || typeof media[name] !== 'function') return;
+    var original = media[name];
+    var wrapped = function (constraints) {
+      var self = this;
+      var args = arguments;
+      return invoke('desktop_permission_preflight', {kind: kindOf(constraints)}).then(function (answer) {
+        if (answer !== 'allow') {
+          throw new DOMException('Permission denied', 'NotAllowedError');
+        }
+        return original.apply(self, args);
+      });
+    };
+    try {
+      Object.defineProperty(media, name, {value: wrapped, writable: true, configurable: true});
+    } catch (e) {}
+  };
+  wrapCapture('getUserMedia', function (c) {
+    var audio = !!(c && c.audio);
+    var video = !!(c && c.video);
+    return audio && video ? 'audio-video' : video ? 'video' : 'audio';
+  });
+  wrapCapture('getDisplayMedia', function () { return 'screen'; });
+
+  // ─── Paste files and screenshots (Linux) ────────────────────────────────
+  // WebKitGTK's paste event carries no files: not a screenshot, not files
+  // copied in the file manager. When a paste looks like one of those, the
+  // shell reads the clipboard natively (src/clipboard.rs) and the paste is
+  // re-dispatched at the same target with real Files, which the PWA's paste
+  // handler attaches as it does in Electron. Text pastes are untouched.
+  var SYNTHETIC = '__pyaiPaste';
+
+  function pasteStamp() {
+    var d = new Date();
+    var two = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) +
+      ' at ' + two(d.getHours()) + '.' + two(d.getMinutes()) + '.' + two(d.getSeconds());
+  }
+
+  function hasFileItems(data) {
+    if (!data) return false;
+    if (data.files && data.files.length) return true;
+    var items = data.items || [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === 'file') return true;
+    }
+    return false;
+  }
+
+  function clipboardTypes(data) {
+    var types = (data && data.types) || [];
+    var out = [];
+    for (var i = 0; i < types.length; i++) out.push(String(types[i]).toLowerCase());
+    return out;
+  }
+
+  // Files copied in a file manager: a uri-list of file:// URLs only.
+  function copiedFiles(data, types) {
+    if (types.indexOf('text/uri-list') === -1) return false;
+    var list = '';
+    try { list = data.getData('text/uri-list') || ''; } catch (e) {}
+    var lines = list.split(/\r?\n/).filter(function (l) { return l && l.charAt(0) !== '#'; });
+    return lines.length > 0 && lines.every(function (l) { return /^file:\/\//i.test(l.trim()); });
+  }
+
+  function onPaste(e) {
+    if (e[SYNTHETIC] || !e.isTrusted) return;
+    var data = e.clipboardData;
+    if (hasFileItems(data)) return;
+    var types = clipboardTypes(data);
+    var files = copiedFiles(data, types);
+    var image = types.some(function (t) { return t.indexOf('image/') === 0; });
+    // Plain text / rich text: nothing to attach.
+    if (!files && !image && types.length) return;
+    // Copied files would otherwise paste their paths as text.
+    if (files) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+    var target = e.target instanceof Node && e.target.isConnected ? e.target : document;
+    invoke('desktop_clipboard_files', {stamp: pasteStamp()}).then(function (offered) {
+      if (!offered || !offered.length) return;
+      return Promise.all(offered.map(function (entry) {
+        return invoke('desktop_clipboard_read', {id: entry.id}).then(function (bytes) {
+          return new File([bytes], entry.name, {type: entry.type, lastModified: Date.now()});
+        }, function () { return null; });
+      })).then(function (list) {
+        var transfer = new DataTransfer();
+        list.forEach(function (file) { if (file) transfer.items.add(file); });
+        if (!transfer.files.length) return;
+        var event = new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true, composed: true});
+        Object.defineProperty(event, SYNTHETIC, {value: true});
+        // Older WebKit ignores clipboardData in the constructor.
+        if (event.clipboardData !== transfer) {
+          try { Object.defineProperty(event, 'clipboardData', {value: transfer}); } catch (err) {}
+        }
+        (target.isConnected === false ? document : target).dispatchEvent(event);
+      });
+    }).catch(function () {});
+  }
+
+  if (nav && (/Linux/.test(nav.platform || '') || /Linux/.test(nav.userAgent || ''))) {
+    // Capture on window: runs before the PWA's own document listeners.
+    window.addEventListener('paste', onPaste, true);
+  }
+
   // Liveness heartbeat for the diagnostics log: if this thread hangs the
   // beats stop and the shell logs the gap. One rAF probe per beat tells a
   // wedged paint path from a hung script.

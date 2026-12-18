@@ -21,6 +21,10 @@ const COMMANDS: &[&str] = &[
     "desktop_notify",
     "desktop_notify_close",
     "desktop_notify_permission",
+    "desktop_permission_preflight",
+    "desktop_prompt_answer",
+    "desktop_clipboard_files",
+    "desktop_clipboard_read",
     "diag_heartbeat",
 ];
 

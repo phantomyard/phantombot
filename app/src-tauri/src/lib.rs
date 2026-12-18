@@ -12,6 +12,7 @@
 
 mod acl;
 mod bridge;
+mod clipboard;
 mod diagnostics;
 mod host;
 mod keystore;
@@ -21,10 +22,12 @@ mod notification;
 mod notify_mac;
 mod permissions;
 mod presence;
+mod prompt;
 mod store;
 mod update;
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -48,6 +51,7 @@ use crate::{
     host::{check_request, failure, HostClient, HostEvent, HostOptions},
     permissions::{Decision, PermissionSettings},
     presence::{PresenceCapability, PresenceSettings},
+    prompt::PromptChoice,
     update::Updater,
 };
 
@@ -68,8 +72,14 @@ struct AppState {
     updater: Mutex<Updater>,
     /// A real quit: a closed window no longer hides to the tray.
     quitting: AtomicBool,
-    /// A permission prompt is open (see `on_permission`).
+    /// A native permission prompt is open (see `on_permission`).
     prompting: AtomicBool,
+    /// In-app prompts waiting for the page's answer, by id.
+    prompts: Mutex<HashMap<String, tokio::sync::oneshot::Sender<PromptChoice>>>,
+    /// In-app Allows waiting for the native request (see prompt.rs).
+    grants: Mutex<prompt::Grants>,
+    /// Files and images the last paste offered (see clipboard.rs).
+    paste: Mutex<clipboard::Offer>,
     host_stopped: AtomicBool,
     logger: Arc<Logger>,
 }
@@ -410,16 +420,8 @@ async fn desktop_notify_permission(
         Decision::Deny => "denied",
         Decision::Prompt if !ask.unwrap_or(true) => "default",
         Decision::Prompt => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                let _ = tx.send(prompt_and_remember(
-                    &handle,
-                    "notifications",
-                    "show notifications",
-                ));
-            });
-            if rx.await.unwrap_or(false) {
+            let choice = ask_in_app(&app, "show notifications").await;
+            if remember(&state, "notifications", choice) {
                 "granted"
             } else {
                 "denied"
@@ -452,14 +454,6 @@ fn permission_name(kind: PermissionKind) -> Option<(&'static str, &'static str)>
         PermissionKind::WindowManagement => ("window-management", "manage windows"),
         _ => return None,
     })
-}
-
-/// What the person chose in the permission prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PromptChoice {
-    Allow,
-    AlwaysAllow,
-    Deny,
 }
 
 fn prompt_text(what: &str) -> String {
@@ -542,16 +536,178 @@ fn prompt_and_remember(app: &AppHandle, permission: &str, what: &str) -> bool {
     }
     let choice = ask_permission(app, what);
     state.prompting.store(false, Ordering::SeqCst);
+    remember(&state, permission, choice)
+}
+
+/// Apply a prompt answer: "Always" is saved to permissions.json.
+fn remember(state: &AppState, permission: &str, choice: PromptChoice) -> bool {
     match choice {
         PromptChoice::Allow => true,
         PromptChoice::AlwaysAllow => {
             let mut settings = state.permissions.lock().unwrap();
             permissions::grant_always(&mut settings, permission);
-            save_permissions(&state, &settings);
+            save_permissions(state, &settings);
             true
         }
         PromptChoice::Deny => false,
     }
+}
+
+fn random_id() -> String {
+    format!("{:016x}", rand::random::<u64>())
+}
+
+/// Allow / Always allow / Deny, drawn by api.js in the app's own popup style.
+/// Never on the main thread: it waits for the page.
+async fn ask_in_app(app: &AppHandle, what: &str) -> PromptChoice {
+    let state = app.state::<AppState>();
+    let id = random_id();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.prompts.lock().unwrap().insert(id.clone(), tx);
+    let shown = app.emit_to(
+        MAIN,
+        "desktop:prompt",
+        json!({"id": id, "app": APP_NAME, "what": what, "text": prompt_text(what)}),
+    );
+    let choice = if shown.is_ok() {
+        tokio::time::timeout(prompt::ANSWER_TIMEOUT, rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(PromptChoice::Deny)
+    } else {
+        PromptChoice::Deny
+    };
+    state.prompts.lock().unwrap().remove(&id);
+    choice
+}
+
+/// The page asks before `getUserMedia` / `getDisplayMedia`: "allow" (a grant
+/// now waits for the native request) or "deny" (the page rejects at once).
+#[tauri::command]
+async fn desktop_permission_preflight(
+    app: AppHandle,
+    webview: Webview,
+    kind: String,
+) -> &'static str {
+    let state = app.state::<AppState>();
+    if !from_app(&webview, &state) {
+        return "deny";
+    }
+    let Some((permission, what)) = prompt::preflight_kind(&kind) else {
+        return "deny";
+    };
+    let decision = permissions::resolve(permission, true, &state.permissions.lock().unwrap());
+    let allowed = match decision {
+        Decision::Allow => true,
+        Decision::Deny => false,
+        Decision::Prompt => {
+            let choice = ask_in_app(&app, what).await;
+            remember(&state, permission, choice)
+        }
+    };
+    if !allowed {
+        return "deny";
+    }
+    state
+        .grants
+        .lock()
+        .unwrap()
+        .grant(permission, std::time::Instant::now());
+    "allow"
+}
+
+#[tauri::command]
+fn desktop_prompt_answer(
+    webview: Webview,
+    state: tauri::State<AppState>,
+    id: String,
+    choice: String,
+) {
+    if !from_app(&webview, &state) {
+        return;
+    }
+    if let Some(tx) = state.prompts.lock().unwrap().remove(&id) {
+        let _ = tx.send(PromptChoice::parse(&choice));
+    }
+}
+
+/// What the clipboard holds that the page's paste event did not get (see
+/// clipboard.rs): the files and image on offer, by id. Empty off Linux.
+#[tauri::command]
+async fn desktop_clipboard_files(
+    app: AppHandle,
+    webview: Webview,
+    stamp: Option<String>,
+) -> Vec<clipboard::Offered> {
+    let state = app.state::<AppState>();
+    if !from_app(&webview, &state) {
+        return Vec::new();
+    }
+    let content = read_clipboard(&app).await;
+    let stamp = stamp.unwrap_or_default();
+    state
+        .paste
+        .lock()
+        .unwrap()
+        .replace(content, random_id, &stamp)
+}
+
+/// One offered file's bytes, once.
+#[tauri::command]
+fn desktop_clipboard_read(
+    webview: Webview,
+    state: tauri::State<AppState>,
+    id: String,
+) -> Result<tauri::ipc::Response, String> {
+    if !from_app(&webview, &state) {
+        return Err(NOT_AVAILABLE.into());
+    }
+    let taken = state.paste.lock().unwrap().take(&id);
+    match taken {
+        Some(Ok(bytes)) => Ok(tauri::ipc::Response::new(bytes)),
+        Some(Err(err)) => Err(err.to_string()),
+        None => Err("not on offer".into()),
+    }
+}
+
+/// GTK's clipboard, read on the main thread with its async requests (no
+/// nested loop): copied files first, else an image as PNG.
+#[cfg(target_os = "linux")]
+async fn read_clipboard(app: &AppHandle) -> clipboard::Content {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let ran = app.run_on_main_thread(move || {
+        use gtk::prelude::*;
+        let board = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        board.request_uris(move |board, uris| {
+            let uris: Vec<String> = uris.iter().map(|u| u.to_string()).collect();
+            if !uris.is_empty() {
+                let _ = tx.send(clipboard::Content::Uris(uris));
+                return;
+            }
+            board.request_image(move |_, image| {
+                let png = image.and_then(|pixbuf| pixbuf.save_to_bufferv("png", &[]).ok());
+                let _ = tx.send(match png {
+                    Some(bytes) => clipboard::Content::Png(bytes),
+                    None => clipboard::Content::Nothing,
+                });
+            });
+        });
+    });
+    if ran.is_err() {
+        return clipboard::Content::Nothing;
+    }
+    tokio::time::timeout(Duration::from_secs(5), rx)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(clipboard::Content::Nothing)
+}
+
+/// WKWebView and WebView2 give the paste event its files themselves.
+#[cfg(not(target_os = "linux"))]
+async fn read_clipboard(_app: &AppHandle) -> clipboard::Content {
+    clipboard::Content::Nothing
 }
 
 fn on_permission(app: &AppHandle, webview: &Webview, kind: PermissionKind) -> PermissionResponse {
@@ -564,7 +720,16 @@ fn on_permission(app: &AppHandle, webview: &Webview, kind: PermissionKind) -> Pe
     let allowed = match decision {
         Decision::Allow => true,
         Decision::Deny => false,
-        Decision::Prompt => prompt_and_remember(app, permission, what),
+        // Asked in the app first (desktop_permission_preflight); only a
+        // request that skipped that gets the native dialog.
+        Decision::Prompt => {
+            state
+                .grants
+                .lock()
+                .unwrap()
+                .granted(permission, std::time::Instant::now())
+                || prompt_and_remember(app, permission, what)
+        }
     };
     if allowed {
         PermissionResponse::Allow
@@ -855,6 +1020,10 @@ pub fn run() {
             desktop_notify,
             desktop_notify_close,
             desktop_notify_permission,
+            desktop_permission_preflight,
+            desktop_prompt_answer,
+            desktop_clipboard_files,
+            desktop_clipboard_read,
             diag_heartbeat,
         ])
         .setup(move |app| {
@@ -907,6 +1076,9 @@ pub fn run() {
                 updater: Mutex::new(updater),
                 quitting: AtomicBool::new(false),
                 prompting: AtomicBool::new(false),
+                prompts: Mutex::new(HashMap::new()),
+                grants: Mutex::new(prompt::Grants::default()),
+                paste: Mutex::new(clipboard::Offer::default()),
                 host_stopped: AtomicBool::new(false),
                 logger: logger.clone(),
             });
