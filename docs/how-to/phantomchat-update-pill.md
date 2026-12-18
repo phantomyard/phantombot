@@ -25,7 +25,8 @@ Every phantom adds a `phantombot` block to its PhantomChat profile (the Nostr ki
 
 ## When the app shows the pill
 
-- When `version` is older than the newest release on that phantom's ring (the latest release for `stable`, the newest `vX.Y.Z` release for `preview`) and `principals` includes your tag: `/update` only works for a phantom's owner.
-- When a phantom's profile has no `phantombot` block at all: it runs a build from before the block existed. Its owners cannot be checked, so the pill shows for anyone who has it as a contact.
+The pill shows when `version` is older than the newest release on that phantom's ring (the latest release for `stable`, the newest `vX.Y.Z` release for `preview`) and `principals` includes your tag: `/update` only works for a phantom's owner.
+
+A profile with no `phantombot` block never gets a pill. That covers bots that are not phantombot at all, such as PhantomOps agents, for which `/update` means nothing, and phantombot builds from before the block existed, which cannot say who runs them and update themselves on their ring.
 
 After a tap, every pill for that phantom hides for 15 minutes. A restarted phantom republishes its profile, so the pill stays away once the new version shows up, and comes back after the window if the update did not happen.
