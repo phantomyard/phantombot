@@ -1,12 +1,21 @@
-//! Update state for the PWA's Settings > Updates tab, ported from the Electron
-//! app's updateSettings.ts / updateNotify.ts / updater.ts.
+//! In-app updates for the PWA's Settings > Updates tab, ported from the
+//! Electron app's updateSettings.ts / updateNotify.ts / updater.ts.
 //!
-//! The page contract (UpdateState, ring switch, remind later, dismiss) is
-//! complete here. The TRANSPORT is not in this PR: app releases are drafts
-//! until the fleet ignores app-v* tags (docs invariant 94), so there is no
-//! public feed to check. Until `FEED` is set, every install reports
-//! capability `notify` with that reason and a check changes nothing. The
-//! follow-up PR adds tauri-plugin-updater, the signing key and the feed.
+//! FEED: each ring is one fixed release asset,
+//! `releases/download/app-feed-<ring>/latest.json` in this repo, written by
+//! app-release.yml (preview) and app-promote.yml (stable). It is a Tauri
+//! static manifest whose platform URLs point at one `app-v<version>` release,
+//! so promotion moves a pointer and never rebuilds or re-signs. The fleet's
+//! release resolvers take only `vX.Y.Z` tags (docs invariant 94), so neither
+//! `app-feed-*` nor `app-v*` can be mistaken for a phantombot release.
+//!
+//! TRUST: the feed only says WHERE to download. tauri-plugin-updater checks
+//! every download against `pubkey` in tauri.conf.json (minisign) before it
+//! installs anything, so a wrong feed, a swapped asset or a hostile
+//! `PHANTOMYARD_UPDATE_FEED` can fail an update, never install one.
+//!
+//! This file is the pure part: settings, the status machine, the ring URLs
+//! and the capability rules. lib.rs owns the network and the install.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,11 +24,18 @@ use crate::store;
 pub const SETTINGS_FILE: &str = "update-settings.json";
 /// "Remind me later" silences the notification for one check interval.
 pub const REMIND_LATER_MS: i64 = 24 * 60 * 60 * 1000;
+/// Background checks run once a day; the clock is checked hourly so a laptop
+/// that slept through the due time checks soon after it wakes.
+pub const CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+pub const CHECK_TICK_SECS: u64 = 60 * 60;
+/// First background check waits for the window and the engine to settle.
+pub const FIRST_CHECK_DELAY_SECS: u64 = 60;
 
-/// The per-ring update feed. None until app releases are published.
-pub const FEED: Option<&str> = None;
-pub const NO_FEED_REASON: &str =
-    "Automatic updates start with the first published release of this app. Until then, install new versions from the releases page.";
+/// The one repo every feed, download and release page lives in.
+pub const REPO: &str = "phantomyard/phantombot";
+/// Test hook: point every ring at another https feed (e.g. a scratch repo's
+/// release). Downloads are still verified against the built-in public key.
+pub const FEED_OVERRIDE_ENV: &str = "PHANTOMYARD_UPDATE_FEED";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +51,114 @@ impl Channel {
             "preview" => Some(Self::Preview),
             _ => None,
         }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Preview => "preview",
+        }
+    }
+}
+
+/// The ring's feed. The override (tests only, see FEED_OVERRIDE_ENV) must be
+/// https; anything else is ignored rather than trusted.
+pub fn feed_url(channel: Channel, override_feed: Option<&str>) -> url::Url {
+    if let Some(feed) = override_feed
+        .and_then(|f| url::Url::parse(f.trim()).ok())
+        .filter(|u| u.scheme() == "https")
+    {
+        return feed;
+    }
+    url::Url::parse(&format!(
+        "https://github.com/{REPO}/releases/download/app-feed-{}/latest.json",
+        channel.name()
+    ))
+    .expect("static feed url")
+}
+
+/// The release page for a version: the only page a notify-only install sends
+/// you to. Built from the version, never taken from the feed.
+pub fn release_page(version: &str) -> Option<String> {
+    semver::Version::parse(version)
+        .ok()
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
+        .map(|v| format!("https://github.com/{REPO}/releases/tag/app-v{v}"))
+}
+
+/// Due for a background check? A clock that jumped backwards counts as due,
+/// so a bad timestamp can't wedge checks off (Electron's isCheckDue).
+pub fn is_check_due(last_checked_at: Option<i64>, now: i64) -> bool {
+    match last_checked_at {
+        None => true,
+        Some(last) if last > now => true,
+        Some(last) => now - last >= CHECK_INTERVAL_MS,
+    }
+}
+
+/// What the running install is, for [`capability`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Install {
+    /// Not a bundled build (`tauri dev`, a bare `cargo run`).
+    Unbundled,
+    Nsis,
+    App,
+    AppImage,
+    Deb,
+    /// A bundle type we do not ship updates for (msi, rpm, pacman).
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapabilityInput {
+    pub install: Install,
+    pub debug_build: bool,
+    /// Linux .deb: a graphical root prompt exists (the plugin runs
+    /// `pkexec dpkg -i`). Without one the install could not ask, so notify.
+    pub has_pkexec: bool,
+    /// macOS: running from the mounted DMG or an App Translocation copy,
+    /// which cannot be replaced in place.
+    pub read_only_location: bool,
+}
+
+/// 'auto' = this install can download and install itself; otherwise
+/// 'notify' with the reason shown in Settings > Updates.
+pub fn capability(input: CapabilityInput) -> (&'static str, Option<&'static str>) {
+    if input.debug_build {
+        return (
+            "notify",
+            Some("Development builds do not update themselves."),
+        );
+    }
+    match input.install {
+        Install::Unbundled => (
+            "notify",
+            Some("This copy was not installed from a release package, so it cannot update itself."),
+        ),
+        Install::Other => (
+            "notify",
+            Some("Updates install automatically only for the packages on the releases page."),
+        ),
+        Install::Deb if !input.has_pkexec => (
+            "notify",
+            Some("Installing a .deb update needs pkexec (polkit) to ask for your password. Install it, or update from the releases page."),
+        ),
+        Install::App if input.read_only_location => (
+            "notify",
+            Some("Move Phantomyard Desktop to Applications to get automatic updates."),
+        ),
+        _ => ("auto", None),
+    }
+}
+
+/// The manifest key that exists for this OS and CPU, for a notify-only
+/// install whose own bundle type has none: the check only needs the version.
+pub fn probe_target(os: &str, arch: &str) -> Option<String> {
+    match os {
+        "linux" => Some(format!("linux-{arch}-appimage")),
+        "macos" => Some(format!("darwin-{arch}-app")),
+        "windows" => Some(format!("windows-{arch}-nsis")),
+        _ => None,
     }
 }
 
@@ -119,23 +243,41 @@ pub fn should_notify(
     !is_snoozed(remind_later_until, now)
 }
 
-/// The updater: settings on disk plus the session-only "handled" version.
+/// What `install` asks lib.rs to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallAction {
+    Nothing,
+    /// Notify-only install: open the release page (pinned, see release_page).
+    OpenPage(String),
+    /// The download is verified and staged: install it and restart.
+    InstallAndRestart,
+}
+
+/// The updater: settings on disk, the page's state and the session-only
+/// "handled" version. Network results come back through the `finish_*` /
+/// `download_*` calls, tagged with the generation they were started under,
+/// so a result from before a ring switch is dropped instead of applied.
 pub struct Updater {
     file: std::path::PathBuf,
     settings: UpdateSettings,
     state: UpdateState,
     handled_version: Option<String>,
+    generation: u64,
 }
 
 impl Updater {
-    pub fn new(data_dir: &std::path::Path, current_version: String) -> Self {
+    pub fn new(
+        data_dir: &std::path::Path,
+        current_version: String,
+        capability: (&'static str, Option<&'static str>),
+    ) -> Self {
         let file = data_dir.join(SETTINGS_FILE);
         let raw: Option<serde_json::Value> = store::read_json(&file);
         let settings = normalize(raw.as_ref());
         let state = UpdateState {
             channel: settings.channel,
-            capability: "notify",
-            capability_reason: FEED.is_none().then(|| NO_FEED_REASON.to_string()),
+            capability: capability.0,
+            capability_reason: capability.1.map(str::to_string),
             current_version,
             last_checked_at: settings.last_checked_at,
             status: "idle",
@@ -150,11 +292,24 @@ impl Updater {
             settings,
             state,
             handled_version: None,
+            generation: 0,
         }
     }
 
     pub fn state(&self) -> &UpdateState {
         &self.state
+    }
+
+    pub fn channel(&self) -> Channel {
+        self.settings.channel
+    }
+
+    pub fn is_auto(&self) -> bool {
+        self.state.capability == "auto"
+    }
+
+    pub fn check_due(&self, now: i64) -> bool {
+        is_check_due(self.settings.last_checked_at, now)
     }
 
     fn save(&self) {
@@ -164,6 +319,7 @@ impl Updater {
     }
 
     /// Switch ring. Unknown values and the current ring change nothing.
+    /// Anything in flight on the old ring is abandoned.
     pub fn set_channel(&mut self, channel: &str) -> bool {
         let Some(channel) = Channel::parse(channel) else {
             return false;
@@ -171,6 +327,7 @@ impl Updater {
         if channel == self.settings.channel {
             return false;
         }
+        self.generation += 1;
         self.handled_version = None;
         self.settings = UpdateSettings {
             channel,
@@ -192,10 +349,104 @@ impl Updater {
         true
     }
 
-    /// Check now. Without a feed there is nothing to ask; see the module doc.
-    pub fn check(&mut self) {
-        // FEED is None: nothing to ask yet. The follow-up PR checks it here.
-        let _ = FEED;
+    /// Start a check. None while one is already running or an update is
+    /// downloading or staged: those finish first.
+    pub fn begin_check(&mut self) -> Option<u64> {
+        if matches!(self.state.status, "checking" | "downloading" | "ready") {
+            return None;
+        }
+        self.generation += 1;
+        self.state.status = "checking";
+        self.state.error = None;
+        Some(self.generation)
+    }
+
+    /// A check finished: `Ok(Some(v))` = v is newer on this ring, `Ok(None)`
+    /// = up to date. Returns whether the result applied (same generation).
+    pub fn finish_check(
+        &mut self,
+        generation: u64,
+        result: Result<Option<String>, String>,
+        now: i64,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        match result {
+            Ok(found) => {
+                self.settings.last_checked_at = Some(now);
+                self.save();
+                self.state.last_checked_at = Some(now);
+                self.state.error = None;
+                self.state.progress_percent = None;
+                match found {
+                    Some(version) => {
+                        self.state.status = "available";
+                        self.state.release_url = release_page(&version);
+                        self.state.available_version = Some(version);
+                    }
+                    None => {
+                        self.state.status = "up-to-date";
+                        self.state.available_version = None;
+                        self.state.release_url = None;
+                    }
+                }
+            }
+            Err(err) => {
+                self.state.status = "error";
+                self.state.error = Some(err);
+            }
+        }
+        self.refresh_notify(now);
+        true
+    }
+
+    /// Start downloading the available update (auto installs only).
+    pub fn begin_download(&mut self, generation: u64) -> bool {
+        if generation != self.generation || self.state.status != "available" || !self.is_auto() {
+            return false;
+        }
+        self.state.status = "downloading";
+        self.state.progress_percent = Some(0);
+        self.state.notify_pending = false;
+        true
+    }
+
+    /// Progress; true when the page should hear about it (whole percent moved).
+    pub fn download_progress(&mut self, generation: u64, percent: u8) -> bool {
+        if generation != self.generation || self.state.status != "downloading" {
+            return false;
+        }
+        let percent = percent.min(100);
+        if self.state.progress_percent == Some(percent) {
+            return false;
+        }
+        self.state.progress_percent = Some(percent);
+        true
+    }
+
+    pub fn finish_download(
+        &mut self,
+        generation: u64,
+        result: Result<(), String>,
+        now: i64,
+    ) -> bool {
+        if generation != self.generation || self.state.status != "downloading" {
+            return false;
+        }
+        match result {
+            Ok(()) => {
+                self.state.status = "ready";
+                self.state.progress_percent = Some(100);
+            }
+            Err(err) => {
+                self.state.status = "error";
+                self.state.progress_percent = None;
+                self.state.error = Some(err);
+            }
+        }
+        self.refresh_notify(now);
+        true
     }
 
     pub fn remind_later(&mut self, now: i64) {
@@ -222,9 +473,30 @@ impl Updater {
         );
     }
 
-    /// Nothing to install until the transport lands.
-    pub fn install(&mut self) -> bool {
-        false
+    /// "Update now". Auto installs act once the download is staged; notify
+    /// installs open the release page. Either way the version is handled.
+    pub fn install(&mut self) -> InstallAction {
+        let action = match (self.is_auto(), self.state.status) {
+            (true, "ready") => InstallAction::InstallAndRestart,
+            (false, "available") => match &self.state.release_url {
+                Some(url) => InstallAction::OpenPage(url.clone()),
+                None => InstallAction::Nothing,
+            },
+            _ => InstallAction::Nothing,
+        };
+        if action != InstallAction::Nothing {
+            self.dismiss();
+        }
+        action
+    }
+
+    /// The install itself failed after "ready": surface it, start over.
+    pub fn install_failed(&mut self, err: String) {
+        self.generation += 1;
+        self.state.status = "error";
+        self.state.progress_percent = None;
+        self.state.error = Some(err);
+        self.state.notify_pending = false;
     }
 }
 
@@ -289,26 +561,292 @@ mod tests {
         ));
     }
 
+    const AUTO: (&str, Option<&str>) = ("auto", None);
+
+    fn updater(dir: &std::path::Path) -> Updater {
+        Updater::new(dir, "0.1.7".into(), AUTO)
+    }
+
     #[test]
     fn state_shape_and_ring_switch_persist() {
         let dir = tempfile::tempdir().unwrap();
-        let mut u = Updater::new(dir.path(), "0.1.7".into());
+        let mut u = Updater::new(dir.path(), "0.1.7".into(), ("notify", Some("why")));
         let v = serde_json::to_value(u.state()).unwrap();
         assert_eq!(v["channel"], json!("stable"));
         assert_eq!(v["capability"], json!("notify"));
-        assert_eq!(v["capabilityReason"], json!(NO_FEED_REASON));
+        assert_eq!(v["capabilityReason"], json!("why"));
         assert_eq!(v["currentVersion"], json!("0.1.7"));
+        assert_eq!(v["status"], json!("idle"));
         assert_eq!(v["notifyPending"], json!(false));
         assert!(!u.set_channel("nightly"));
         assert!(!u.set_channel("stable"));
         assert!(u.set_channel("preview"));
         u.remind_later(1000);
-        let again = Updater::new(dir.path(), "0.1.7".into());
+        let again = updater(dir.path());
         assert_eq!(again.state().channel, Channel::Preview);
         assert_eq!(
             again.settings.remind_later_until,
             Some(1000 + REMIND_LATER_MS)
         );
-        assert!(!u.install());
+        assert_eq!(u.install(), InstallAction::Nothing);
+    }
+
+    #[test]
+    fn feeds_are_pinned_per_ring() {
+        assert_eq!(
+            feed_url(Channel::Stable, None).as_str(),
+            "https://github.com/phantomyard/phantombot/releases/download/app-feed-stable/latest.json"
+        );
+        assert_eq!(
+            feed_url(Channel::Preview, None).as_str(),
+            "https://github.com/phantomyard/phantombot/releases/download/app-feed-preview/latest.json"
+        );
+        // The test override must be https; anything else falls back.
+        let o = "https://github.com/someone/scratch/releases/download/feed/latest.json";
+        assert_eq!(feed_url(Channel::Stable, Some(o)).as_str(), o);
+        for bad in [
+            "http://evil.example/latest.json",
+            "file:///tmp/latest.json",
+            "nonsense",
+            "",
+        ] {
+            assert!(
+                feed_url(Channel::Preview, Some(bad))
+                    .as_str()
+                    .contains("app-feed-preview"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_page_is_built_never_taken() {
+        assert_eq!(
+            release_page("0.1.12").as_deref(),
+            Some("https://github.com/phantomyard/phantombot/releases/tag/app-v0.1.12")
+        );
+        for bad in ["0.1", "0.1.12-rc1", "0.1.12+x", "../../evil", "", "v0.1.12"] {
+            assert_eq!(release_page(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn check_due_survives_sleep_and_clock_skew() {
+        let now = 10 * CHECK_INTERVAL_MS;
+        assert!(is_check_due(None, now));
+        assert!(is_check_due(Some(now - CHECK_INTERVAL_MS), now));
+        assert!(!is_check_due(Some(now - CHECK_INTERVAL_MS + 1), now));
+        assert!(is_check_due(Some(now + 5), now), "future stamp = due");
+    }
+
+    #[test]
+    fn capability_rules() {
+        let base = CapabilityInput {
+            install: Install::Nsis,
+            debug_build: false,
+            has_pkexec: true,
+            read_only_location: false,
+        };
+        for install in [Install::Nsis, Install::App, Install::AppImage, Install::Deb] {
+            assert_eq!(
+                capability(CapabilityInput { install, ..base }).0,
+                "auto",
+                "{install:?}"
+            );
+        }
+        let notify = |input: CapabilityInput| {
+            let (cap, reason) = capability(input);
+            cap == "notify" && reason.is_some()
+        };
+        assert!(notify(CapabilityInput {
+            debug_build: true,
+            ..base
+        }));
+        assert!(notify(CapabilityInput {
+            install: Install::Unbundled,
+            ..base
+        }));
+        assert!(notify(CapabilityInput {
+            install: Install::Other,
+            ..base
+        }));
+        assert!(notify(CapabilityInput {
+            install: Install::Deb,
+            has_pkexec: false,
+            ..base
+        }));
+        assert!(notify(CapabilityInput {
+            install: Install::App,
+            read_only_location: true,
+            ..base
+        }));
+        // pkexec only matters to .deb, read-only only to macOS.
+        assert_eq!(
+            capability(CapabilityInput {
+                install: Install::AppImage,
+                has_pkexec: false,
+                ..base
+            })
+            .0,
+            "auto"
+        );
+        assert_eq!(
+            capability(CapabilityInput {
+                install: Install::Nsis,
+                read_only_location: true,
+                ..base
+            })
+            .0,
+            "auto"
+        );
+    }
+
+    #[test]
+    fn probe_targets_match_the_published_manifest_keys() {
+        assert_eq!(
+            probe_target("linux", "x86_64").as_deref(),
+            Some("linux-x86_64-appimage")
+        );
+        assert_eq!(
+            probe_target("macos", "aarch64").as_deref(),
+            Some("darwin-aarch64-app")
+        );
+        assert_eq!(
+            probe_target("windows", "aarch64").as_deref(),
+            Some("windows-aarch64-nsis")
+        );
+        assert_eq!(probe_target("freebsd", "x86_64"), None);
+    }
+
+    #[test]
+    fn auto_flow_check_download_ready_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u = updater(dir.path());
+        let g = u.begin_check().unwrap();
+        assert_eq!(u.state().status, "checking");
+        assert_eq!(u.begin_check(), None, "one check at a time");
+        assert!(u.finish_check(g, Ok(Some("0.1.9".into())), 50));
+        assert_eq!(u.state().status, "available");
+        assert_eq!(u.state().last_checked_at, Some(50));
+        assert_eq!(
+            u.state().release_url.as_deref(),
+            Some("https://github.com/phantomyard/phantombot/releases/tag/app-v0.1.9")
+        );
+        assert!(u.state().notify_pending);
+        assert_eq!(u.install(), InstallAction::Nothing, "not downloaded yet");
+        assert!(u.begin_download(g));
+        assert!(!u.state().notify_pending, "no nagging mid-download");
+        assert!(u.download_progress(g, 40));
+        assert!(!u.download_progress(g, 40), "same percent is not news");
+        assert_eq!(u.begin_check(), None, "no check over a download");
+        assert!(u.finish_download(g, Ok(()), 60));
+        assert_eq!(u.state().status, "ready");
+        assert!(u.state().notify_pending);
+        assert_eq!(u.install(), InstallAction::InstallAndRestart);
+        assert!(!u.state().notify_pending);
+        u.install_failed("disk full".into());
+        assert_eq!(u.state().status, "error");
+        assert!(
+            u.begin_check().is_some(),
+            "an install failure can be retried"
+        );
+        // lastCheckedAt survives a restart.
+        assert_eq!(updater(dir.path()).state().last_checked_at, Some(50));
+    }
+
+    #[test]
+    fn notify_flow_opens_the_pinned_page_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u = Updater::new(dir.path(), "0.1.7".into(), ("notify", Some("r")));
+        let g = u.begin_check().unwrap();
+        u.finish_check(g, Ok(Some("0.1.9".into())), 1);
+        assert!(!u.begin_download(g), "notify installs never download");
+        assert_eq!(
+            u.install(),
+            InstallAction::OpenPage(
+                "https://github.com/phantomyard/phantombot/releases/tag/app-v0.1.9".into()
+            )
+        );
+        assert!(!u.state().notify_pending);
+        u.refresh_notify(2);
+        assert!(!u.state().notify_pending, "handled for the session");
+    }
+
+    #[test]
+    fn up_to_date_and_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u = updater(dir.path());
+        let g = u.begin_check().unwrap();
+        u.finish_check(g, Ok(None), 7);
+        assert_eq!(u.state().status, "up-to-date");
+        assert!(!u.state().notify_pending);
+        let g = u.begin_check().unwrap();
+        u.finish_check(g, Err("offline".into()), 8);
+        assert_eq!(u.state().status, "error");
+        assert_eq!(u.state().error.as_deref(), Some("offline"));
+        assert_eq!(
+            u.state().last_checked_at,
+            Some(7),
+            "a failed check is not a check"
+        );
+    }
+
+    #[test]
+    fn ring_switch_drops_in_flight_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u = updater(dir.path());
+        let g = u.begin_check().unwrap();
+        u.finish_check(g, Ok(Some("0.1.9".into())), 1);
+        assert!(u.begin_download(g));
+        assert!(u.set_channel("preview"));
+        assert_eq!(u.state().status, "idle");
+        assert!(!u.download_progress(g, 50));
+        assert!(
+            !u.finish_download(g, Ok(()), 2),
+            "old ring's download is dropped"
+        );
+        assert_eq!(u.state().status, "idle");
+        let g2 = u.begin_check().unwrap();
+        assert!(
+            !u.finish_check(g, Ok(Some("0.2.0".into())), 3),
+            "stale check dropped"
+        );
+        assert!(u.finish_check(g2, Ok(None), 3));
+        assert_eq!(u.state().status, "up-to-date");
+    }
+
+    /// The pubkey baked into every build must belong to the key in the
+    /// release-signing secrets. A mismatch would make every published update
+    /// fail verification, forever, on every install that has this key. The
+    /// fixture was signed with that private key (`tauri signer sign`).
+    #[test]
+    fn built_in_pubkey_verifies_the_release_key() {
+        use base64::Engine;
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let b64 = |s: &str| {
+            String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(s.trim())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let pubkey = b64(conf["plugins"]["updater"]["pubkey"].as_str().unwrap());
+        assert!(
+            pubkey.contains("minisign public key: D9BAB9EBD40EDFEB"),
+            "{pubkey}"
+        );
+        let key = minisign_verify::PublicKey::from_base64(pubkey.lines().nth(1).unwrap()).unwrap();
+        let sig = minisign_verify::Signature::decode(&b64(include_str!(
+            "../tests/fixtures/updater-key-check.txt.sig"
+        )))
+        .unwrap();
+        let data = include_bytes!("../tests/fixtures/updater-key-check.txt");
+        key.verify(data, &sig, false)
+            .expect("release key signed the fixture");
+        let mut tampered = data.to_vec();
+        tampered[0] ^= 1;
+        assert!(key.verify(&tampered, &sig, false).is_err());
     }
 }

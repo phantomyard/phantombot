@@ -20,6 +20,9 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
+# In-app updates (update.rs). Downloads are minisign-verified against
+# plugins.updater.pubkey in tauri.conf.json before anything installs.
+tauri-plugin-updater = "2.14"
 rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -49,3 +52,4 @@ gtk = "0.19"
 
 [dev-dependencies]
 tempfile = "3"
+minisign-verify = "0.3"

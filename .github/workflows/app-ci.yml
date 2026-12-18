@@ -66,6 +66,8 @@ jobs:
       - run: bun test app/host
       - name: macOS Notification shim lifecycle (api.js)
         run: bun test app/src-tauri/src
+      - name: Update manifest (latest.json) builder
+        run: bun test app/scripts
       - name: Compile the sidecar and talk to it
         run: |
           set -euo pipefail

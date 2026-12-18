@@ -579,6 +579,23 @@ describe("findLatestRelease — shared feed with app-v* releases", () => {
     expect(r.release.tag).toBe("v1.0.43");
   });
 
+  test("preview skips the app's update-feed pointer releases (app-feed-*)", async () => {
+    const feed = (ring: string) => ({
+      ...APP_RELEASE,
+      tag_name: `app-feed-${ring}`,
+      prerelease: true,
+      assets: [{ name: "latest.json", browser_download_url: "x", size: 1 }],
+    });
+    const r = await findLatestRelease({
+      target: "linux-x64",
+      channel: "preview",
+      fetchImpl: listFetch([feed("preview"), feed("stable"), ENGINE]),
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.release.tag).toBe("v1.0.43");
+  });
+
   test("preview with only app releases in the window fails instead of installing one", async () => {
     const r = await findLatestRelease({
       target: "linux-x64",
@@ -632,6 +649,8 @@ describe("isPhantombotReleaseTag", () => {
     for (const t of [
       "app-v0.1.7",
       "app-v1.1.537",
+      "app-feed-stable",
+      "app-feed-preview",
       "1.1.537",
       "v1.1",
       "v1.1.537-rc1",

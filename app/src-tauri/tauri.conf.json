@@ -38,8 +38,12 @@
     },
     "linux": {
       "deb": {
-        "conflicts": ["phantomyard"],
-        "replaces": ["phantomyard"]
+        "conflicts": [
+          "phantomyard"
+        ],
+        "replaces": [
+          "phantomyard"
+        ]
       }
     },
     "windows": {
@@ -50,5 +54,14 @@
     "externalBin": [
       "binaries/phantombot-host"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ5QkFCOUVCRDQwRURGRUIKUldUcjN3N1U2N202MmNOckU4dkd4K1JHUFpjUmY1RlN1cmM3ZnQ4R0FrdkhPclowNDljYTNvMzAK",
+      "endpoints": [],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
