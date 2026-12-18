@@ -369,13 +369,36 @@
     return out;
   }
 
-  // Files copied in a file manager: a uri-list of file:// URLs only.
+  function lines(text) {
+    return String(text || '').split(/\r?\n/).map(function (l) { return l.trim(); })
+      .filter(function (l) { return l && l.charAt(0) !== '#'; });
+  }
+
+  function readData(data, type) {
+    try { return data.getData(type) || ''; } catch (e) { return ''; }
+  }
+
+  // Every line is a file:// URL or an absolute path: what a file manager puts
+  // on the clipboard, never what a copied web link looks like.
+  function allLocal(list) {
+    return list.length > 0 && list.every(function (l) { return /^file:\/\//i.test(l) || l.charAt(0) === '/'; });
+  }
+
+  // Files copied in a file manager offer text/uri-list. WebKitGTK often
+  // advertises that type but hides its payload (getData returns ""), so an
+  // empty payload cannot rule files out: the shell is asked, and it offers
+  // only real local files (clipboard.rs local_files), never web URLs.
+  //   'files'   - readable uri-list (or plain text) of local files only
+  //   'unknown' - uri-list payload hidden and no plain text says otherwise
+  //   null      - no files here (a web link, or no uri-list at all)
   function copiedFiles(data, types) {
-    if (types.indexOf('text/uri-list') === -1) return false;
-    var list = '';
-    try { list = data.getData('text/uri-list') || ''; } catch (e) {}
-    var lines = list.split(/\r?\n/).filter(function (l) { return l && l.charAt(0) !== '#'; });
-    return lines.length > 0 && lines.every(function (l) { return /^file:\/\//i.test(l.trim()); });
+    if (types.indexOf('x-special/gnome-copied-files') !== -1) return 'files';
+    if (types.indexOf('text/uri-list') === -1) return null;
+    var uris = lines(readData(data, 'text/uri-list'));
+    if (uris.length) return uris.every(function (l) { return /^file:\/\//i.test(l); }) ? 'files' : null;
+    var plain = lines(readData(data, 'text/plain'));
+    if (!plain.length) return 'unknown';
+    return allLocal(plain) ? 'files' : null;
   }
 
   function onPaste(e) {
@@ -385,10 +408,11 @@
     var types = clipboardTypes(data);
     var files = copiedFiles(data, types);
     var image = types.some(function (t) { return t.indexOf('image/') === 0; });
-    // Plain text / rich text: nothing to attach.
+    // Plain text / rich text / web links: nothing to attach.
     if (!files && !image && types.length) return;
-    // Copied files would otherwise paste their paths as text.
-    if (files) {
+    // Copied files would otherwise paste their paths as text. A hidden
+    // payload with no plain text has nothing to insert, so it is left as is.
+    if (files === 'files') {
       e.preventDefault();
       e.stopImmediatePropagation();
     }

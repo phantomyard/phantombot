@@ -238,6 +238,50 @@ describe("Linux paste fallback", () => {
     expect(of("desktop_clipboard_files")).toEqual([]);
   });
 
+  test("WebKit hides the uri-list payload: the shell is still asked and the file is attached", async () => {
+    // Real WebKitGTK behaviour (xclip -t text/uri-list): the type is
+    // advertised but getData returns "".
+    const { paste, of } = boot({
+      offered: [{ id: "f1", name: "notes.txt", type: "text/plain", size: 1 }],
+    });
+    const p = pasteEvent(["text/uri-list"]);
+    paste(p.e);
+    await settle();
+    expect(of("desktop_clipboard_files").length).toBe(1);
+    expect(p.target.dispatched[0].clipboardData.files.map((f: File) => f.name)).toEqual([
+      "notes.txt",
+    ]);
+  });
+
+  test("hidden uri-list with path text: the paths are suppressed and the files attached", async () => {
+    const { paste, of } = boot({
+      offered: [{ id: "f1", name: "a.pdf", type: "application/pdf", size: 1 }],
+    });
+    const p = pasteEvent(["text/uri-list", "text/plain"], { "text/plain": "/home/a/a.pdf" });
+    paste(p.e);
+    expect(p.prevented).toBe(true);
+    await settle();
+    expect(of("desktop_clipboard_files").length).toBe(1);
+  });
+
+  test("hidden uri-list with a web link as text stays a text paste", async () => {
+    const { paste, of } = boot();
+    const p = pasteEvent(["text/uri-list", "text/plain"], { "text/plain": "https://example.com/" });
+    paste(p.e);
+    await settle();
+    expect(p.prevented).toBe(false);
+    expect(of("desktop_clipboard_files")).toEqual([]);
+  });
+
+  test("a GNOME file-manager copy is treated as files", async () => {
+    const { paste, of } = boot({ offered: [] });
+    const p = pasteEvent(["x-special/gnome-copied-files", "text/plain"], { "text/plain": "copy" });
+    paste(p.e);
+    expect(p.prevented).toBe(true);
+    await settle();
+    expect(of("desktop_clipboard_files").length).toBe(1);
+  });
+
   test("a paste that already carries files (or our own re-dispatch) is not touched", async () => {
     const { paste, of } = boot();
     const p = pasteEvent([]);
