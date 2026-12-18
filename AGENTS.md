@@ -215,7 +215,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [12](docs/contributing/invariants/release-and-install.md#inv-12) `GITHUB_TOKEN` for `phantombot update` isn't always safe to send.
 - [50](docs/contributing/invariants/release-and-install.md#inv-50) A progress tick must be earned. If a checklist step cannot fail, it is not a step — delete it or make it real.
 - [53](docs/contributing/invariants/release-and-install.md#inv-53) `install.ps1` must parse and run under Windows PowerShell 5.1 — that is the floor a fresh Windows box ships, and no Linux check can see it.
-- [94](docs/contributing/invariants/release-and-install.md#inv-94) An `app-v*` release in this repo must stay a DRAFT until update resolution filters by tag prefix fleet-wide.
+- [94](docs/contributing/invariants/release-and-install.md#inv-94) Fleet update resolution accepts only `vX.Y.Z` tags; an `app-v*` release stays a DRAFT until every host runs a build with that filter.
 - [95](docs/contributing/invariants/release-and-install.md#inv-95) A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
 
 ### CLI, TUI and wizards — [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md)

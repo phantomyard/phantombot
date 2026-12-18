@@ -4,12 +4,12 @@ name: app-release
 # macOS, eSigner sign Windows, then publish a DRAFT GitHub release.
 #
 # WHY A DRAFT (load-bearing, do not "fix"): this repo's release feed is also
-# phantombot's update feed. A preview-ring host takes the newest NON-DRAFT
-# entry of /releases (src/lib/githubReleases.ts) and promote.yml takes the
-# newest non-draft prerelease, so a published app-v* release would hijack
-# both on every fleet host running today's binary. Drafts are skipped by
-# both. Publishing app releases needs a tag-prefix filter in those resolvers
-# first, rolled out to the whole fleet; until then, drafts only.
+# phantombot's update feed. Current resolvers (githubReleases.ts,
+# promote.yml) accept only vX.Y.Z tags and skip app-v*, but hosts built
+# BEFORE that filter take the newest non-draft entry blindly, so a published
+# app-v* release would hijack their updates. Drafts only until a build with
+# the filter is stable and every host runs it (invariant 94); --latest=false
+# always.
 #
 # Manual and main-only: nothing here fires on merge. The signing jobs use the
 # `release-signing` environment (main-only deployment policy) and FAIL if a

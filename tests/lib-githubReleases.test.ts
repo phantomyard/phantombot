@@ -12,6 +12,7 @@ import {
   detectSupportedArch,
   detectSupportedTarget,
   findLatestRelease,
+  isPhantombotReleaseTag,
   releaseAssetName,
 } from "../src/lib/githubReleases.ts";
 import { loadVaultIntoEnv, openPersonaVault } from "../src/lib/vault.ts";
@@ -545,6 +546,105 @@ describe("findLatestRelease — release channels", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error).toContain("SHA256SUMS");
+  });
+});
+
+describe("findLatestRelease — shared feed with app-v* releases", () => {
+  /** A published phantomyard-ai desktop release, as app-release.yml would cut it. */
+  const APP_RELEASE = {
+    tag_name: "app-v0.1.7",
+    published_at: "2026-12-18T00:00:00Z",
+    body: "phantomyard-ai",
+    prerelease: false,
+    draft: false,
+    assets: [
+      { name: "Phantomyard_0.1.7_x64-setup.exe", browser_download_url: "x", size: 1 },
+      { name: "SHA256SUMS", browser_download_url: "x", size: 1 },
+    ],
+  };
+  const ENGINE = { ...SAMPLE_RELEASE, prerelease: true };
+
+  function listFetch(body: unknown): typeof fetch {
+    return fakeFetch(200, body);
+  }
+
+  test("preview skips a newer published app-v* release and installs the engine", async () => {
+    const r = await findLatestRelease({
+      target: "linux-x64",
+      channel: "preview",
+      fetchImpl: listFetch([APP_RELEASE, { ...APP_RELEASE, prerelease: true }, ENGINE]),
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.release.tag).toBe("v1.0.43");
+  });
+
+  test("preview with only app releases in the window fails instead of installing one", async () => {
+    const r = await findLatestRelease({
+      target: "linux-x64",
+      channel: "preview",
+      fetchImpl: listFetch([APP_RELEASE]),
+    });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain("phantombot release");
+  });
+
+  test("stable fails closed when 'latest' points at an app release", async () => {
+    const r = await findLatestRelease({
+      target: "linux-x64",
+      channel: "stable",
+      fetchImpl: listFetch(APP_RELEASE),
+    });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain("app-v0.1.7");
+    expect(r.error).toContain("not a phantombot release");
+  });
+
+  test("stable still follows 'latest' backwards after a rollback", async () => {
+    const older = {
+      ...SAMPLE_RELEASE,
+      tag_name: "v1.0.42",
+      assets: SAMPLE_RELEASE.assets.map((a) => ({
+        ...a,
+        name: a.name.replace("v1.0.43", "v1.0.42"),
+      })),
+    };
+    const r = await findLatestRelease({
+      target: "linux-x64",
+      channel: "stable",
+      fetchImpl: listFetch(older),
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.release.tag).toBe("v1.0.42");
+  });
+});
+
+describe("isPhantombotReleaseTag", () => {
+  test("accepts exactly vMAJOR.MINOR.PATCH", () => {
+    for (const t of ["v1.1.537", "v0.0.1", "v10.20.300"]) {
+      expect(isPhantombotReleaseTag(t)).toBe(true);
+    }
+  });
+  test("rejects app tags, prefixes, suffixes and non-strings", () => {
+    for (const t of [
+      "app-v0.1.7",
+      "app-v1.1.537",
+      "1.1.537",
+      "v1.1",
+      "v1.1.537-rc1",
+      "v1.1.537\n",
+      "xv1.1.537",
+      "phantomchat-v1.1.156",
+      "",
+      undefined,
+      null,
+      42,
+    ]) {
+      expect(isPhantombotReleaseTag(t)).toBe(false);
+    }
   });
 });
 

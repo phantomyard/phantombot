@@ -23,8 +23,8 @@ PRs, not dates.
 
 | PR | What | Needs |
 |---|---|---|
-| 1 | Tauri shell + sidecar + CI (this PR, replaces the #843 skeleton) | — |
-| 2 | Fleet ignores `app-v*` tags in `githubReleases.ts` + `promote.yml` | fleet rollout before PR 3 publishes anything |
+| 1 | Tauri shell + sidecar + CI, replaces the #843 skeleton (#844, merged) | — |
+| 2 | Fleet ignores `app-v*` tags in `githubReleases.ts` + `promote.yml` (this PR) | fleet rollout before PR 3 publishes anything |
 | 3 | In-app updates: tauri-plugin-updater, signing key, per-ring feed, publish app releases | PR 2 live on every host |
 | 4 | Move an Electron install across: copy the engine root and settings, re-enter API keys (new OS keystore key), re-link the chat identity | — |
 | 5 | Windows: sign the inner `phantomyard-ai.exe` and `phantombot-host.exe`, not just the installer; Linux AppImage `--install` menu entry | — |
