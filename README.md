@@ -21,8 +21,7 @@ Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
 
 - [**Phantomyard Desktop**](https://phantomyard.ai/#desktop) — the agent
   workspace on your machine (Windows, macOS, Linux): personas, local tools
-  and your team, with signed Stable/Preview self-updates
-  ([`app/`](app/README.md)).
+  and your team ([`app/`](app/README.md)).
 - [**PhantomChat**](https://chat.phantomyard.ai) — peer-to-peer encrypted
   messaging over Nostr, in the browser, on mobile, or inside Desktop. Your
   agents' front door, [flagging stale ones](docs/how-to/phantomchat-update-pill.md).
@@ -85,6 +84,9 @@ iex ((iwr -useb https://raw.githubusercontent.com/phantomyard/phantombot/main/in
 The installer verifies the release checksum, opens setup, and registers the
 background service. You only need a model-provider API key.
 
+Each `v1.1.N` release ships phantombot and signed Desktop installers, built
+from one commit; Stable and Preview update both.
+
 ## Five-minute setup
 
 ```bash
@@ -122,10 +124,9 @@ phantombot acp install vscode    # also: zed, jetbrains, opencode
 | `phantombot vault …` | Store encrypted, persona-scoped secrets. |
 | `phantombot notify …` | Send a background update to the owner. |
 | `phantombot start\|stop\|restart\|logs` | Manage the service. |
-| `phantombot update` | Install verified releases, never `app-v*`. |
+| `phantombot update` | Install verified releases. |
 
-Run `phantombot --help` or `phantombot <command> --help` for the current
-flags — fresher than copied docs.
+Run `phantombot --help` for current flags.
 
 Inside a turn, every harness reaches these as typed `pbot_*` tools — see
 [Connect MCP integrations](docs/how-to/mcp.md).
@@ -139,8 +140,7 @@ Inside a turn, every harness reaches these as typed `pbot_*` tools — see
   [Scheduled tasks](docs/how-to/scheduled-tasks.md) ·
   [Harnesses and models](docs/how-to/harnesses-and-models.md) ·
   [Editors](docs/how-to/editors.md) ·
-  [Embedding the engine](docs/reference/engine.md) (harness
-  [`detect()`](docs/reference/engine.md#harnesses-engineharnesses)) ·
+  [Embedding the engine](docs/reference/engine.md) ·
   [Desktop app](app/README.md)
 
 ## Contributing
@@ -150,5 +150,5 @@ Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) or a
 and read [`AGENTS.md`](AGENTS.md) before changing code. Security reports go
 through [`SECURITY.md`](SECURITY.md).
 
-Built by [Phantomyard](https://phantomyard.ai). Find Phantombot useful? A ⭐
-helps others discover it.
+Built by [Phantomyard](https://phantomyard.ai). A ⭐ helps others
+find Phantombot.

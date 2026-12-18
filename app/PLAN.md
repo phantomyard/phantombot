@@ -14,8 +14,9 @@ PRs, not dates.
 - **Shell = OS glue, sidecar = logic.** Electron main's Node-only services moved
   into the sidecar with their tests; Rust holds window, tray, presence,
   permission prompts, keystore and the bridge.
-- **The engine in a release is the promoted one** (Latest phantombot release),
-  as it was for the Electron app.
+- **The engine in a release is built from the same commit** as the app and
+  ships in the same `v1.1.N` release as phantombot (one pipeline since 3b);
+  PR builds bundle the branch's engine.
 - A Rust engine (Rig) and a Solid UI port are NOT planned work. They become
   PRs only if measurements after step 1 show they are worth it.
 
