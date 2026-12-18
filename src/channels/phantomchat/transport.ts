@@ -37,6 +37,7 @@ import {
 } from "./relayAuth.ts";
 import { RelayHealthTracker } from "./relayHealth.ts";
 import { NOSTR_KIND_ACTIVITY } from "./activity.ts";
+import type { PhantombotProfileInfo } from "./profileInfo.ts";
 import {
   oggOpusDurationSeconds,
   oggOpusWaveformBase64,
@@ -364,7 +365,12 @@ export interface PhantomchatTransport extends ChannelTransport {
    * npub, and flags the account as automated. kind 0 is a replaceable event, so
    * re-publishing on each start just supersedes the previous one. Best-effort.
    */
-  publishProfile(metadata: { name: string; bot?: boolean; about?: string }): Promise<void>;
+  publishProfile(metadata: {
+    name: string;
+    bot?: boolean;
+    about?: string;
+    phantombot?: PhantombotProfileInfo;
+  }): Promise<void>;
   /**
    * Send a plaintext reply into a GROUP. `groupId` is the group identifier from
    * the inbound rumor's `['group', ...]` tag; `memberHexes` is the OTHER group
@@ -1198,6 +1204,12 @@ export class SimplePoolPhantomchatTransport implements PhantomchatTransport {
      * content is freeform JSON, so other Nostr clients simply ignore the field.
      */
     commands?: Array<{ command: string; description: string }>;
+    /**
+     * Version, update ring, built-in flag and principal tags (see
+     * profileInfo.ts). The app compares the version with the newest release on
+     * the ring and offers `/update` to a phantom that is behind.
+     */
+    phantombot?: PhantombotProfileInfo;
   }): Promise<void> {
     const content = JSON.stringify({
       name: metadata.name,
@@ -1208,6 +1220,7 @@ export class SimplePoolPhantomchatTransport implements PhantomchatTransport {
       ...(metadata.commands && metadata.commands.length > 0
         ? { commands: metadata.commands }
         : {}),
+      ...(metadata.phantombot ? { phantombot: metadata.phantombot } : {}),
     });
     const event = finalizeEvent(
       { kind: 0, created_at: Math.floor(Date.now() / 1000), tags: [], content },
