@@ -24,6 +24,10 @@ describe("phantombot profile block", () => {
       .digest("hex");
     expect(principalTag(BOT, PRINCIPAL)).toBe(expected);
     expect(principalTag(BOT.toUpperCase(), PRINCIPAL.toUpperCase())).toBe(expected);
+    // Pinned vector, shared with phantomchat src/tests/phantomchat/phantom-update.test.ts.
+    expect(principalTag(BOT, PRINCIPAL)).toBe(
+      "e9ec79c428f250ea029f18bd4edb9c61e5a77912d6b63e3fbd2c583fd8ca7dc1",
+    );
   });
 
   test("a tag is bound to its phantom: the same principal tags differently elsewhere", () => {
