@@ -121,7 +121,7 @@ phantombot acp install vscode    # also: zed, jetbrains, opencode
 | `phantombot vault …` | Store encrypted, persona-scoped secrets. |
 | `phantombot notify …` | Send a background update to the owner. |
 | `phantombot start\|stop\|restart\|logs` | Manage the service. |
-| `phantombot update` | Install a verified release. |
+| `phantombot update` | Install verified releases, never `app-v*`. |
 
 Run `phantombot --help` or `phantombot <command> --help` for the current
 flags — fresher than copied docs.
