@@ -275,6 +275,11 @@ pub struct Updater<P = (), B = ()> {
     handled_version: Option<String>,
     generation: u64,
     staged: Option<Staged<P, B>>,
+    /// The staged update has been handed to lib.rs for install. Latched
+    /// until `install_failed` (success restarts the app), so a second
+    /// "Restart and install" — e.g. pressed during the pkexec prompt — is a
+    /// no-op instead of reporting the handed-off download as gone (#848).
+    installing: bool,
 }
 
 struct Staged<P, B> {
@@ -312,6 +317,7 @@ impl<P, B> Updater<P, B> {
             handled_version: None,
             generation: 0,
             staged: None,
+            installing: false,
         }
     }
 
@@ -343,7 +349,7 @@ impl<P, B> Updater<P, B> {
         let Some(channel) = Channel::parse(channel) else {
             return false;
         };
-        if channel == self.settings.channel {
+        if channel == self.settings.channel || self.installing {
             return false;
         }
         self.generation += 1;
@@ -372,7 +378,7 @@ impl<P, B> Updater<P, B> {
     /// Start a check. None while one is already running or an update is
     /// downloading or staged: those finish first.
     pub fn begin_check(&mut self) -> Option<u64> {
-        if matches!(self.state.status, "checking" | "downloading" | "ready") {
+        if self.installing || matches!(self.state.status, "checking" | "downloading" | "ready") {
             return None;
         }
         self.generation += 1;
@@ -526,6 +532,9 @@ impl<P, B> Updater<P, B> {
     /// the staged update + bytes with them; notify installs open the release
     /// page. Either way the version is handled.
     pub fn install(&mut self) -> InstallAction<(P, B)> {
+        if self.installing {
+            return InstallAction::Nothing;
+        }
         let action = match (self.is_auto(), self.state.status) {
             (true, "ready") => {
                 let staged = self
@@ -534,7 +543,10 @@ impl<P, B> Updater<P, B> {
                     .filter(|s| s.generation == self.generation)
                     .and_then(|s| s.bytes.map(|bytes| (s.update, bytes)));
                 match staged {
-                    Some(staged) => InstallAction::InstallAndRestart(staged),
+                    Some(staged) => {
+                        self.installing = true;
+                        InstallAction::InstallAndRestart(staged)
+                    }
                     None => {
                         self.install_failed(GONE.into());
                         return InstallAction::Nothing;
@@ -555,6 +567,7 @@ impl<P, B> Updater<P, B> {
 
     /// The install itself failed after "ready": surface it, start over.
     pub fn install_failed(&mut self, err: String) {
+        self.installing = false;
         self.generation += 1;
         self.staged = None;
         self.state.status = "error";
@@ -816,6 +829,30 @@ mod tests {
         );
         // lastCheckedAt survives a restart.
         assert_eq!(updater(dir.path()).state().last_checked_at, Some(50));
+    }
+
+    #[test]
+    fn a_second_install_while_one_is_in_flight_is_a_no_op() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u = updater(dir.path());
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(Some(("0.1.9".into(), ()))), 1));
+        assert!(u.begin_download(g));
+        assert!(u.finish_download(g, Ok(()), 2));
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
+        // Pressed again while the first install runs (pkexec prompt up).
+        assert_eq!(u.install(), InstallAction::Nothing);
+        assert_eq!(u.state().status, "ready", "no error over a live install");
+        assert_eq!(u.state().error, None);
+        assert_eq!(u.begin_check(), None, "no check over a live install");
+        assert!(
+            !u.set_channel("preview"),
+            "no ring switch over a live install"
+        );
+        // A real failure releases the latch and can be retried.
+        u.install_failed("disk full".into());
+        assert_eq!(u.state().status, "error");
+        assert!(u.begin_check().is_some());
     }
 
     #[test]
