@@ -1,6 +1,6 @@
 # PhantomChat Update pill
 
-The PhantomChat app shows a small blue **Update** pill next to a phantom that is behind: in the chat header and on its Contacts row. Tapping it sends `/update` to the phantom, the same command you could type yourself.
+The PhantomChat app shows a small blue **Update** pill next to a phantom that is behind: in the chat header, on its Contacts row and on its 1:1 chat-list row. Tapping it sends `/update` to the phantom, the same command you could type yourself.
 
 This page is the contract shared by phantombot (`src/channels/phantomchat/profileInfo.ts`) and the PhantomChat app. Change both together.
 
