@@ -209,8 +209,11 @@ async fn resolve_feed(channel: update::Channel) -> Result<url::Url, String> {
         update::Feed::Url(url) => Ok(url),
         update::Feed::NewestRelease => {
             // Same TLS stack as tauri-plugin-updater (rustls + ring), set up
-            // the way it does, so this adds no second HTTP/TLS stack.
+            // the way it does (updater.rs, same call), so this adds no second
+            // HTTP/TLS stack. Deprecated in rustls only for lacking
+            // post-quantum key exchange, which the updater shares.
             if rustls::crypto::CryptoProvider::get_default().is_none() {
+                #[allow(deprecated)]
                 let _ = rustls::crypto::ring::default_provider().install_default();
             }
             let client = reqwest::Client::builder()

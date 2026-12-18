@@ -57,13 +57,6 @@ impl Channel {
             _ => None,
         }
     }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Preview => "preview",
-        }
-    }
 }
 
 /// The update manifest every release carries (app/scripts/updater-manifest.ts).
