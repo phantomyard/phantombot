@@ -17,14 +17,13 @@ Read the repo-root AGENTS.md first; these rules add to it for `app/`.
 5. **Shell = OS glue, sidecar = logic.** Anything that does not need a native
    API (settings, keys, engine calls) belongs in `host/`, where it runs next to
    the engine and is tested with `bun test`.
-6. **Never publish an app release yet.** `app-release.yml` creates drafts
-   unless run with `publish: true`; leave that input off. Today's resolvers
-   skip `app-v*` tags, but hosts on older builds do not; publishing waits
-   until every host runs a build with the filter, v1.1.540 (invariant 94).
-   Rings are the `app-feed-preview` / `app-feed-stable` pointers, moved only
-   by `app-release.yml` (`publish: true`) and `app-promote.yml`.
+6. **The app ships in phantombot's release.** `release.yml` builds, signs
+   and publishes both products as one `v1.1.<run>` release; there are no
+   `app-v*` tags or feed releases, and none may be added. The in-app rings
+   are phantombot's: stable = `releases/latest/download/phantomyard-update.json`,
+   preview = the newest release carrying it (invariant 94, `update.rs`).
 7. Pin versions: Rust deps via `Cargo.lock`, the Tauri CLI exactly, and every
-   external action in the app workflows to a full commit sha.
+   external action in `release.yml` / `promote.yml` to a full commit sha.
 8. **Prompts are in-app; the native dialog is only a fallback.** Permission
    prompts are drawn by api.js with PhantomChat's own popup classes
    (`src/prompt.rs`); capture asks before `getUserMedia` because the webview's

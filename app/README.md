@@ -35,19 +35,21 @@ Release builds always load https://chat.phantomyard.ai.
 
 ## CI and releases
 
-- `app-ci.yml` (PRs touching `app/**`): sidecar typecheck, tests and a real
-  stdin round trip; shell fmt, clippy and tests; unsigned bundles for Linux
-  x64, macOS arm64 + x64 and Windows x64 + arm64, each running its packaged
-  sidecar (`--phantombot-probe`).
-- `app-release.yml` (manual, main-only): sidecar from the Latest phantombot
-  release, Developer ID signed and notarized DMGs, eSigner-signed Windows
-  installers, minisign-signed update artifacts plus `latest.json`, and a
-  **draft** `app-v0.1.<run>` release (this repo's release list is also
-  phantombot's update feed). `publish: true` publishes it and points the
-  preview update feed at it, only once every host runs >= v1.1.540.
-- `app-promote.yml` (manual, main-only): points the stable update feed at a
-  published `app-v<version>`; nothing is rebuilt.
-- Changes under `app/` never cut a phantombot release.
+The app is built, signed and released together with phantombot, same version.
+
+- `PR checks` (`ci.yml`): for any PR touching `app/`, phantombot code or the
+  pipeline: sidecar typecheck, tests and a real stdin round trip; shell fmt,
+  clippy and tests; unsigned bundles for Linux x64, macOS arm64 + x64 and
+  Windows x64 + arm64 with THIS branch's phantombot inside, each running its
+  packaged sidecar (`--phantombot-probe`). The installers are on the run's
+  artifacts.
+- `Release` (`release.yml`, every runtime merge to main): one prerelease
+  `v1.1.<run>` with the phantombot binaries, Developer ID signed + notarized
+  DMGs, eSigner-signed Windows installers, the Linux .deb + AppImage,
+  minisign-signed update files, `phantomyard-update.json` and `SHA256SUMS`.
+  The embedded engine is compiled from that same commit.
+- `Promote to Stable` (`promote.yml`): makes a release Latest, which is the
+  app's stable feed too; nothing is rebuilt.
 - Canonical rules: [release-and-install.md](../docs/contributing/invariants/release-and-install.md#desktop-app-releases-app),
   invariants 94 and 95.
 
@@ -55,8 +57,9 @@ Release builds always load https://chat.phantomyard.ai.
 
 - New app identity (`ai.phantomyard.desktop`): it does not read the Electron
   app's data. Moving an existing install across is a later PR (see PLAN.md).
-- In-app updates (`update.rs`, tauri-plugin-updater): each ring reads one
-  pointer, `releases/download/app-feed-<ring>/latest.json`; every download is
+- In-app updates (`update.rs`, tauri-plugin-updater): stable reads
+  `releases/latest/download/phantomyard-update.json`, preview the newest
+  release carrying that manifest; every download is
   verified against the minisign key in `tauri.conf.json` before it installs.
   Windows (NSIS), macOS (.app), AppImage and .deb (via pkexec) install
   themselves; other installs are notified and sent to the release page.

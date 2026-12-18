@@ -14,8 +14,9 @@ PRs, not dates.
 - **Shell = OS glue, sidecar = logic.** Electron main's Node-only services moved
   into the sidecar with their tests; Rust holds window, tray, presence,
   permission prompts, keystore and the bridge.
-- **The engine in a release is the promoted one** (Latest phantombot release),
-  as it was for the Electron app.
+- **The engine in a release is built from the same commit** as the app and
+  ships in the same `v1.1.N` release as phantombot (one pipeline since 3b);
+  PR builds bundle the branch's engine.
 - A Rust engine (Rig) and a Solid UI port are NOT planned work. They become
   PRs only if measurements after step 1 show they are worth it.
 
@@ -24,8 +25,9 @@ PRs, not dates.
 | PR | What | Needs |
 |---|---|---|
 | 1 | Tauri shell + sidecar + CI, replaces the #843 skeleton (#844, merged) | — |
-| 2 | Fleet ignores `app-v*` tags in `githubReleases.ts` + `promote.yml` (this PR) | fleet rollout before PR 3 publishes anything |
-| 3 | In-app updates: tauri-plugin-updater, signing key, per-ring feed, publish app releases (`publish: true`) | PR 2 live on every host before the first publish |
+| 2 | Fleet ignores `app-v*` tags in `githubReleases.ts` + `promote.yml` (#845, merged) | — |
+| 3 | In-app updates: tauri-plugin-updater, signing key, per-ring feed (#848, merged; first release app-v0.1.1) | — |
+| 3b | One pipeline: phantombot + Phantomyard in the same `v1.1.N` release, app rings = phantombot rings, app-* workflows and releases retired (this PR) | reinstall 0.1.1 installs once from the first unified release |
 | 4 | Move an Electron install across: copy the engine root and settings, re-enter API keys (new OS keystore key), re-link the chat identity | — |
 | 5 | Windows: sign the inner `phantomyard-ai.exe` and `phantombot-host.exe`, not just the installer; Linux AppImage `--install` menu entry | — |
 | 6 | Baseline vs Electron: cold start, RAM, install size, time to open a chat, per-turn overhead | first signed release |

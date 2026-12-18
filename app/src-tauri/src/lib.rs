@@ -201,14 +201,50 @@ fn on_path(program: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The ring's manifest URL. Preview reads the releases list (update.rs FEED);
+/// any failure is a failed check, never a fallback to some other feed.
+async fn resolve_feed(channel: update::Channel) -> Result<url::Url, String> {
+    let override_feed = std::env::var(update::FEED_OVERRIDE_ENV).ok();
+    match update::feed(channel, override_feed.as_deref()) {
+        update::Feed::Url(url) => Ok(url),
+        update::Feed::NewestRelease => {
+            // Same TLS stack as tauri-plugin-updater (rustls + ring), set up
+            // the way it does (updater.rs, same call), so this adds no second
+            // HTTP/TLS stack. Deprecated in rustls only for lacking
+            // post-quantum key exchange, which the updater shares.
+            if rustls::crypto::CryptoProvider::get_default().is_none() {
+                #[allow(deprecated)]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+            }
+            let client = reqwest::Client::builder()
+                .user_agent(concat!("phantomyard-desktop/", env!("CARGO_PKG_VERSION")))
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let response = client
+                .get(update::RELEASES_API)
+                .header("accept", "application/vnd.github+json")
+                .send()
+                .await
+                .map_err(|e| format!("cannot read releases: {e}"))?;
+            if !response.status().is_success() {
+                return Err(format!("cannot read releases: HTTP {}", response.status()));
+            }
+            let body = response.bytes().await.map_err(|e| e.to_string())?;
+            let releases: serde_json::Value =
+                serde_json::from_slice(&body).map_err(|e| format!("bad releases list: {e}"))?;
+            update::preview_feed_from_releases(&releases)
+                .ok_or_else(|| "no preview release carries a Phantomyard update yet".to_string())
+        }
+    }
+}
+
 fn updater_for(
     app: &AppHandle,
-    channel: update::Channel,
+    feed: url::Url,
     auto: bool,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
-    let override_feed = std::env::var(update::FEED_OVERRIDE_ENV).ok();
-    let feed = update::feed_url(channel, override_feed.as_deref());
     let mut builder = app
         .updater_builder()
         .endpoints(vec![feed])
@@ -235,7 +271,10 @@ async fn run_update_check(app: AppHandle) {
         publish_update(&app, updater.state());
         (generation, updater.channel(), updater.is_auto())
     };
-    let found = match updater_for(&app, channel, auto) {
+    let found = match resolve_feed(channel)
+        .await
+        .and_then(|feed| updater_for(&app, feed, auto))
+    {
         Ok(checker) => checker.check().await.map_err(|e| e.to_string()),
         Err(err) => Err(err),
     };

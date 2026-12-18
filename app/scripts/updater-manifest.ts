@@ -1,19 +1,22 @@
 /**
- * Writes latest.json, the Tauri static update manifest for one app release
- * (see src-tauri/src/update.rs for the feed design). app-release.yml runs it
- * on the signed, renamed assets; app-promote.yml re-checks it with
- * `--check` before pointing the stable feed at a release.
+ * Writes phantomyard-update.json, the Tauri static update manifest one
+ * phantombot release carries (see src-tauri/src/update.rs for the feed
+ * design). release.yml runs it on the signed, renamed assets and re-checks
+ * it with `--check`; promote.yml checks it again before a release becomes
+ * Stable.
  *
  * Fail closed: every platform must have its asset and its .sig, or there is
  * no manifest. A partial manifest would silently strand a whole platform.
  *
- *   bun app/scripts/updater-manifest.ts <version> <assetDir> <sigDir> > latest.json
- *   bun app/scripts/updater-manifest.ts --check <version> <latest.json>
+ *   bun app/scripts/updater-manifest.ts <version> <assetDir> <sigDir> > phantomyard-update.json
+ *   bun app/scripts/updater-manifest.ts --check <version> <phantomyard-update.json>
  */
 import {existsSync, readFileSync} from "node:fs";
 import {join} from "node:path";
 
 export const REPO = "phantomyard/phantombot";
+/** The manifest's asset name (update.rs MANIFEST_ASSET). */
+export const MANIFEST_ASSET = "phantomyard-update.json";
 
 /** Manifest key (update.rs probe_target / the plugin's {os}-{arch}-{bundle}) -> asset suffix. */
 export const PLATFORMS: Record<string, string> = {
@@ -28,11 +31,11 @@ export const PLATFORMS: Record<string, string> = {
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 export function assetName(version: string, suffix: string): string {
-  return `Phantomyard-Desktop-${version}-${suffix}`;
+  return `phantomyard-v${version}-${suffix}`;
 }
 
 export function assetUrl(version: string, name: string): string {
-  return `https://github.com/${REPO}/releases/download/app-v${version}/${name}`;
+  return `https://github.com/${REPO}/releases/download/v${version}/${name}`;
 }
 
 export interface Manifest {
@@ -100,10 +103,10 @@ if(import.meta.main) {
     const [, version, file] = args;
     const errors = checkManifest(version, JSON.parse(readFileSync(file, "utf8")));
     if(errors.length) {
-      console.error(`latest.json is not a complete app-v${version} manifest:\n  ${errors.join("\n  ")}`);
+      console.error(`${file} is not a complete v${version} Phantomyard manifest:\n  ${errors.join("\n  ")}`);
       process.exit(1);
     }
-    console.error(`latest.json ok for app-v${version}`);
+    console.error(`${file} ok for v${version}`);
   } else {
     const [version, assetDir, sigDir] = args;
     if(!version || !assetDir || !sigDir) {
