@@ -646,11 +646,8 @@ async fn desktop_clipboard_files(
     }
     let content = read_clipboard(&app).await;
     let stamp = stamp.unwrap_or_default();
-    state
-        .paste
-        .lock()
-        .unwrap()
-        .replace(content, random_id, &stamp)
+    let mut offer = state.paste.lock().unwrap();
+    offer.replace(content, random_id, &stamp)
 }
 
 /// One offered file's bytes, once.
@@ -677,7 +674,6 @@ fn desktop_clipboard_read(
 async fn read_clipboard(app: &AppHandle) -> clipboard::Content {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let ran = app.run_on_main_thread(move || {
-        use gtk::prelude::*;
         let board = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
         board.request_uris(move |board, uris| {
             let uris: Vec<String> = uris.iter().map(|u| u.to_string()).collect();
