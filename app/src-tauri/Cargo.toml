@@ -43,6 +43,9 @@ keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+# Native permission prompt on the GTK main thread (rfd's GTK backend deadlocks
+# there). Same gtk crate tao/wry already link.
+gtk = "0.19"
 
 [dev-dependencies]
 tempfile = "3"

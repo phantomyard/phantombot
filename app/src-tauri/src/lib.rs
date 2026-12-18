@@ -52,6 +52,7 @@ use crate::{
 };
 
 pub const IDENTIFIER: &str = "ai.phantomyard.desktop";
+use presence::APP_NAME;
 const MAIN: &str = "main";
 const API_JS: &str = include_str!("api.js");
 const NOT_AVAILABLE: &str = "not available to this page";
@@ -453,6 +454,82 @@ fn permission_name(kind: PermissionKind) -> Option<(&'static str, &'static str)>
     })
 }
 
+/// What the person chose in the permission prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptChoice {
+    Allow,
+    AlwaysAllow,
+    Deny,
+}
+
+fn prompt_text(what: &str) -> String {
+    format!(
+        "{APP_NAME} wants to {what}.\n\nYou can change this later in Settings → Privacy & Security → Permissions."
+    )
+}
+
+/// Linux: a GTK dialog run on the GTK main thread we are already on (the
+/// permission callback is a WebKitGTK signal). rfd must NOT be used here: its
+/// GTK backend runs dialogs on its own GTK thread and queues them on the
+/// default main context, which is this thread, blocked waiting for the
+/// answer. That deadlock froze the whole app on the first mic prompt.
+#[cfg(target_os = "linux")]
+fn ask_permission(app: &AppHandle, what: &str) -> PromptChoice {
+    use gtk::prelude::*;
+    const ALLOW: u16 = 1;
+    const ALWAYS: u16 = 2;
+    const DENY: u16 = 3;
+    let parent = app
+        .get_webview_window(MAIN)
+        .and_then(|window| window.gtk_window().ok());
+    let dialog = gtk::MessageDialog::new(
+        parent.as_ref(),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Question,
+        gtk::ButtonsType::None,
+        &prompt_text(what),
+    );
+    dialog.set_title(APP_NAME);
+    dialog.add_button("Deny", gtk::ResponseType::Other(DENY));
+    dialog.add_button("Always allow", gtk::ResponseType::Other(ALWAYS));
+    dialog.add_button("Allow", gtk::ResponseType::Other(ALLOW));
+    dialog.set_default_response(gtk::ResponseType::Other(ALLOW));
+    let response = dialog.run();
+    // SAFETY: the dialog is ours, modal and finished; nothing else holds it.
+    unsafe { dialog.destroy() };
+    match response {
+        gtk::ResponseType::Other(ALLOW) => PromptChoice::Allow,
+        gtk::ResponseType::Other(ALWAYS) => PromptChoice::AlwaysAllow,
+        _ => PromptChoice::Deny,
+    }
+}
+
+/// macOS (NSAlert) and Windows (TaskDialog): rfd's blocking dialog runs a
+/// modal loop on the calling (main) thread, which is where these callbacks run.
+#[cfg(not(target_os = "linux"))]
+fn ask_permission(app: &AppHandle, what: &str) -> PromptChoice {
+    let mut dialog = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Info)
+        .set_title(APP_NAME)
+        .set_description(prompt_text(what))
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+            "Allow".into(),
+            "Always allow".into(),
+            "Deny".into(),
+        ));
+    if let Some(window) = app.get_webview_window(MAIN) {
+        dialog = dialog.set_parent(&window);
+    }
+    match dialog.show() {
+        rfd::MessageDialogResult::Custom(label) if label == "Allow" => PromptChoice::Allow,
+        rfd::MessageDialogResult::Custom(label) if label == "Always allow" => {
+            PromptChoice::AlwaysAllow
+        }
+        rfd::MessageDialogResult::Yes => PromptChoice::Allow,
+        _ => PromptChoice::Deny,
+    }
+}
+
 /// Native Allow / Always allow / Deny prompt. Main thread only. "Always"
 /// is remembered in permissions.json.
 fn prompt_and_remember(app: &AppHandle, permission: &str, what: &str) -> bool {
@@ -463,32 +540,17 @@ fn prompt_and_remember(app: &AppHandle, permission: &str, what: &str) -> bool {
     if state.prompting.swap(true, Ordering::SeqCst) {
         return false;
     }
-    let mut dialog = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Info)
-        .set_title("Phantomyard")
-        .set_description(format!(
-            "Phantomyard wants to {what}.\n\nYou can change this later in Settings → Privacy & Security → Permissions."
-        ))
-        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-            "Allow".into(),
-            "Always allow".into(),
-            "Deny".into(),
-        ));
-    if let Some(window) = app.get_webview_window(MAIN) {
-        dialog = dialog.set_parent(&window);
-    }
-    let choice = dialog.show();
+    let choice = ask_permission(app, what);
     state.prompting.store(false, Ordering::SeqCst);
     match choice {
-        rfd::MessageDialogResult::Custom(label) if label == "Allow" => true,
-        rfd::MessageDialogResult::Custom(label) if label == "Always allow" => {
+        PromptChoice::Allow => true,
+        PromptChoice::AlwaysAllow => {
             let mut settings = state.permissions.lock().unwrap();
             permissions::grant_always(&mut settings, permission);
             save_permissions(&state, &settings);
             true
         }
-        rfd::MessageDialogResult::Yes => true,
-        _ => false,
+        PromptChoice::Deny => false,
     }
 }
 
@@ -626,14 +688,14 @@ fn quit(app: &AppHandle) {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Phantomyard", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Phantomyard", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", format!("Open {APP_NAME}"), true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", format!("Quit {APP_NAME}"), true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[&open, &PredefinedMenuItem::separator(app)?, &quit_item],
     )?;
     let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("Phantomyard")
+        .tooltip(APP_NAME)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -668,11 +730,15 @@ fn create_window(app: &AppHandle, start_hidden: bool) -> tauri::Result<()> {
     let popup_app = app.clone();
     let perm_app = app.clone();
     let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(frontend))
-        .title("Phantomyard")
+        .title(APP_NAME)
         .inner_size(1200.0, 800.0)
         .min_inner_size(420.0, 560.0)
         .visible(!start_hidden)
         .initialization_script(API_JS)
+        // Copy in the PWA goes through document.execCommand("copy"), which
+        // WebKitGTK refuses unless the page may access the clipboard (Electron
+        // allows it). Also lets WebView2 pages use it without a prompt.
+        .enable_clipboard_access()
         // The PWA takes attachments through HTML5 drag/drop (dragover/drop +
         // DataTransfer). On Windows Tauri's native handler replaces
         // WebView2's, so those DOM events would never fire.

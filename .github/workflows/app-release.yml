@@ -67,12 +67,19 @@ jobs:
           set -euo pipefail
           bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
+      # Stage FLAT: with two upload paths upload-artifact keeps the paths
+      # below their common ancestor (deb/, appimage/), and publish's
+      # `sha256sum -- *` / `gh release create dist/*` need plain files.
+      - name: Stage Linux bundles flat
+        run: |
+          set -euo pipefail
+          mkdir -p app/out-linux
+          cp app/target/release/bundle/deb/*.deb app/target/release/bundle/appimage/*.AppImage app/out-linux/
+          ls -l app/out-linux
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: app-linux-x64
-          path: |
-            app/target/release/bundle/deb/*.deb
-            app/target/release/bundle/appimage/*.AppImage
+          path: app/out-linux/*
           if-no-files-found: error
 
   macos:
@@ -181,7 +188,7 @@ jobs:
             --config "{\"version\":\"${VERSION}\"}" -- --locked
           src=$(ls target/release/bundle/nsis/*.exe)
           mkdir -p out
-          mv "$src" "out/Phantomyard-${VERSION}-windows-${{ matrix.arch }}.exe"
+          mv "$src" "out/Phantomyard-Desktop-${VERSION}-windows-${{ matrix.arch }}.exe"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: app-windows-${{ matrix.arch }}
@@ -269,7 +276,7 @@ jobs:
           password: ${{ secrets.ES_PASSWORD }}
           credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
           totp_secret: ${{ secrets.ES_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/dist/Phantomyard-${{ env.VERSION }}-windows-x64.exe
+          file_path: ${{ github.workspace }}/dist/Phantomyard-Desktop-${{ env.VERSION }}-windows-x64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
           malware_block: false
@@ -284,7 +291,7 @@ jobs:
           password: ${{ secrets.ES_PASSWORD }}
           credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
           totp_secret: ${{ secrets.ES_TOTP_SECRET }}
-          file_path: ${{ github.workspace }}/dist/Phantomyard-${{ env.VERSION }}-windows-arm64.exe
+          file_path: ${{ github.workspace }}/dist/Phantomyard-Desktop-${{ env.VERSION }}-windows-arm64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
           malware_block: false
@@ -296,7 +303,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
           for arch in x64 arm64; do
-            name="Phantomyard-${VERSION}-windows-${arch}.exe"
+            name="Phantomyard-Desktop-${VERSION}-windows-${arch}.exe"
             [ -s "signed/${name}" ] || { echo "::error::signed/${name} missing"; exit 1; }
             mv "signed/${name}" "dist/${name}"
             # Fail-closed: full cryptographic verification against the system
@@ -308,6 +315,11 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
+          set -euo pipefail
+          # Fail closed: the release takes dist/* as-is, so only plain files.
+          if find . -mindepth 1 ! -type f | grep -q .; then
+            echo "::error::dist/ holds non-files:"; find . -mindepth 1 ! -type f; exit 1
+          fi
           sha256sum -- * > SHA256SUMS && cat SHA256SUMS
 
       - name: Create DRAFT release (never publish from here, see header)
@@ -320,5 +332,5 @@ jobs:
           gh release create "app-v${VERSION}" dist/* \
             --repo "$REPO" --target "$SHA" \
             --draft --prerelease --latest=false \
-            --title "Phantomyard (phantomyard-ai) ${VERSION}" \
+            --title "Phantomyard Desktop (phantomyard-ai) ${VERSION}" \
             --notes "Test build of the phantomyard-ai desktop app from ${SHA}. Draft on purpose: see .github/workflows/app-release.yml."

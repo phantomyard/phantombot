@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Phantomyard",
+  "productName": "Phantomyard Desktop",
   "mainBinaryName": "phantomyard-ai",
   "identifier": "ai.phantomyard.desktop",
   "build": {
@@ -35,6 +35,12 @@
       "minimumSystemVersion": "12.0",
       "hardenedRuntime": true,
       "entitlements": "entitlements.mac.plist"
+    },
+    "linux": {
+      "deb": {
+        "conflicts": ["phantomyard"],
+        "replaces": ["phantomyard"]
+      }
     },
     "windows": {
       "nsis": {

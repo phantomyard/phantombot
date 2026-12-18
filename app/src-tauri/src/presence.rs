@@ -145,12 +145,17 @@ pub fn exec_token(exec: &Path) -> String {
     format!("\"{escaped}\"")
 }
 
+/// The app's display name, as PhantomChat's Electron app shows it (window
+/// title, tray, prompts, autostart entry). Must equal `productName` in
+/// tauri.conf.json; a test pins the two together.
+pub const APP_NAME: &str = "Phantomyard Desktop";
+
 pub fn autostart_entry(exec: &Path) -> String {
     [
         "[Desktop Entry]".to_string(),
         "Type=Application".into(),
         "Version=1.0".into(),
-        "Name=Phantomyard".into(),
+        format!("Name={APP_NAME}"),
         "Comment=Private, end-to-end encrypted chat with your phantoms".into(),
         format!("Exec={} {HIDDEN_FLAG}", exec_token(exec)),
         "Terminal=false".into(),
@@ -341,6 +346,34 @@ mod tests {
         assert!(detail.starts_with("no owner"));
         let (_, detail) = probe_status_notifier(|_, _| ProbeOutcome::Missing);
         assert!(detail.starts_with("no dbus tool"));
+    }
+
+    #[test]
+    fn app_name_matches_the_bundle_product_name() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["productName"], APP_NAME);
+        assert_eq!(APP_NAME, "Phantomyard Desktop");
+        assert!(autostart_entry(Path::new("/x")).contains("\nName=Phantomyard Desktop\n"));
+    }
+
+    /// Renaming productName renamed the Debian package (`phantomyard` ->
+    /// `phantomyard-desktop`); both ship /usr/bin/phantomyard-ai and the same
+    /// icons, so without Conflicts+Replaces dpkg refuses to install the new
+    /// .deb over the old one.
+    #[test]
+    fn deb_package_takes_over_the_pre_rename_package() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let deb = &conf["bundle"]["linux"]["deb"];
+        for field in ["conflicts", "replaces"] {
+            assert!(
+                deb[field]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|p| p == "phantomyard")),
+                "bundle.linux.deb.{field} must list the pre-rename package `phantomyard`"
+            );
+        }
     }
 
     #[test]

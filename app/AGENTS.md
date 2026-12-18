@@ -23,3 +23,12 @@ Read the repo-root AGENTS.md first; these rules add to it for `app/`.
    (invariant 94).
 7. Pin versions: Rust deps via `Cargo.lock`, the Tauri CLI exactly, and every
    external action in the app workflows to a full commit sha.
+8. **No blocking rfd dialog on Linux's main thread.** Webview callbacks run on
+   the GTK main thread; rfd's GTK backend queues its dialog on that same
+   thread and waits for it, which deadlocks (the first mic prompt froze the
+   app). Prompts on Linux are `gtk::MessageDialog::run()` (see
+   `ask_permission` in `lib.rs`).
+9. **The display name is `Phantomyard Desktop`** (as PhantomChat's Electron
+   app), in `presence::APP_NAME` and `productName`, pinned by a test. The
+   icons come from PhantomChat's `electron/build/icon.png`
+   (`tauri icon` regenerates the set).

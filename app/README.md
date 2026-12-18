@@ -1,6 +1,6 @@
 # phantomyard-ai (app/)
 
-The Phantomyard desktop app: PhantomChat with Electron replaced by Tauri 2.
+Phantomyard Desktop: PhantomChat with Electron replaced by Tauri 2.
 Same UI, same features, one native shell and the phantombot engine as a
 sidecar. The binary is `phantomyard-ai`.
 
