@@ -243,29 +243,47 @@ pub fn should_notify(
     !is_snoozed(remind_later_until, now)
 }
 
+/// The staged update vanished between "ready" and the install.
+pub const GONE: &str = "the downloaded update is gone; check again";
+
 /// What `install` asks lib.rs to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InstallAction {
+pub enum InstallAction<S = ()> {
     Nothing,
     /// Notify-only install: open the release page (pinned, see release_page).
     OpenPage(String),
-    /// The download is verified and staged: install it and restart.
-    InstallAndRestart,
+    /// The download is verified and staged: install it and restart. Carries
+    /// the staged update + bytes, handed over under the same lock that
+    /// checked them.
+    InstallAndRestart(S),
 }
 
 /// The updater: settings on disk, the page's state and the session-only
 /// "handled" version. Network results come back through the `finish_*` /
 /// `download_*` calls, tagged with the generation they were started under,
 /// so a result from before a ring switch is dropped instead of applied.
-pub struct Updater {
+///
+/// The updater also OWNS the update a check found (`P`) and its verified
+/// bytes once downloaded (`B`). They change only inside the same
+/// generation-checked calls that change `state`, so a stale result can
+/// never touch the artifact of a newer check (#848 review: a held Stable
+/// check used to wipe a ready Preview download before being rejected).
+pub struct Updater<P = (), B = ()> {
     file: std::path::PathBuf,
     settings: UpdateSettings,
     state: UpdateState,
     handled_version: Option<String>,
     generation: u64,
+    staged: Option<Staged<P, B>>,
 }
 
-impl Updater {
+struct Staged<P, B> {
+    generation: u64,
+    update: P,
+    bytes: Option<B>,
+}
+
+impl<P, B> Updater<P, B> {
     pub fn new(
         data_dir: &std::path::Path,
         current_version: String,
@@ -293,6 +311,7 @@ impl Updater {
             state,
             handled_version: None,
             generation: 0,
+            staged: None,
         }
     }
 
@@ -328,6 +347,7 @@ impl Updater {
             return false;
         }
         self.generation += 1;
+        self.staged = None;
         self.handled_version = None;
         self.settings = UpdateSettings {
             channel,
@@ -361,17 +381,19 @@ impl Updater {
         Some(self.generation)
     }
 
-    /// A check finished: `Ok(Some(v))` = v is newer on this ring, `Ok(None)`
-    /// = up to date. Returns whether the result applied (same generation).
+    /// A check finished: `Ok(Some((v, update)))` = v is newer on this ring,
+    /// `Ok(None)` = up to date. Returns whether the result applied (same
+    /// generation). A stale result changes NOTHING, the staged update included.
     pub fn finish_check(
         &mut self,
         generation: u64,
-        result: Result<Option<String>, String>,
+        result: Result<Option<(String, P)>, String>,
         now: i64,
     ) -> bool {
         if generation != self.generation {
             return false;
         }
+        self.staged = None;
         match result {
             Ok(found) => {
                 self.settings.last_checked_at = Some(now);
@@ -380,7 +402,12 @@ impl Updater {
                 self.state.error = None;
                 self.state.progress_percent = None;
                 match found {
-                    Some(version) => {
+                    Some((version, update)) => {
+                        self.staged = Some(Staged {
+                            generation,
+                            update,
+                            bytes: None,
+                        });
                         self.state.status = "available";
                         self.state.release_url = release_page(&version);
                         self.state.available_version = Some(version);
@@ -412,6 +439,17 @@ impl Updater {
         true
     }
 
+    /// The update to download for this generation, while it is downloading.
+    pub fn download_target(&self, generation: u64) -> Option<&P> {
+        if generation != self.generation || self.state.status != "downloading" {
+            return None;
+        }
+        self.staged
+            .as_ref()
+            .filter(|s| s.generation == generation)
+            .map(|s| &s.update)
+    }
+
     /// Progress; true when the page should hear about it (whole percent moved).
     pub fn download_progress(&mut self, generation: u64, percent: u8) -> bool {
         if generation != self.generation || self.state.status != "downloading" {
@@ -425,15 +463,26 @@ impl Updater {
         true
     }
 
+    /// A download finished. Its verified bytes are staged only when this is
+    /// still the current generation; a stale download is dropped whole.
     pub fn finish_download(
         &mut self,
         generation: u64,
-        result: Result<(), String>,
+        result: Result<B, String>,
         now: i64,
     ) -> bool {
         if generation != self.generation || self.state.status != "downloading" {
             return false;
         }
+        let result = result.and_then(|bytes| {
+            match self.staged.as_mut().filter(|s| s.generation == generation) {
+                Some(staged) => {
+                    staged.bytes = Some(bytes);
+                    Ok(())
+                }
+                None => Err(GONE.to_string()),
+            }
+        });
         match result {
             Ok(()) => {
                 self.state.status = "ready";
@@ -473,18 +522,32 @@ impl Updater {
         );
     }
 
-    /// "Update now". Auto installs act once the download is staged; notify
-    /// installs open the release page. Either way the version is handled.
-    pub fn install(&mut self) -> InstallAction {
+    /// "Update now". Auto installs act once the download is staged, taking
+    /// the staged update + bytes with them; notify installs open the release
+    /// page. Either way the version is handled.
+    pub fn install(&mut self) -> InstallAction<(P, B)> {
         let action = match (self.is_auto(), self.state.status) {
-            (true, "ready") => InstallAction::InstallAndRestart,
+            (true, "ready") => {
+                let staged = self
+                    .staged
+                    .take()
+                    .filter(|s| s.generation == self.generation)
+                    .and_then(|s| s.bytes.map(|bytes| (s.update, bytes)));
+                match staged {
+                    Some(staged) => InstallAction::InstallAndRestart(staged),
+                    None => {
+                        self.install_failed(GONE.into());
+                        return InstallAction::Nothing;
+                    }
+                }
+            }
             (false, "available") => match &self.state.release_url {
                 Some(url) => InstallAction::OpenPage(url.clone()),
                 None => InstallAction::Nothing,
             },
             _ => InstallAction::Nothing,
         };
-        if action != InstallAction::Nothing {
+        if !matches!(action, InstallAction::Nothing) {
             self.dismiss();
         }
         action
@@ -493,6 +556,7 @@ impl Updater {
     /// The install itself failed after "ready": surface it, start over.
     pub fn install_failed(&mut self, err: String) {
         self.generation += 1;
+        self.staged = None;
         self.state.status = "error";
         self.state.progress_percent = None;
         self.state.error = Some(err);
@@ -570,7 +634,7 @@ mod tests {
     #[test]
     fn state_shape_and_ring_switch_persist() {
         let dir = tempfile::tempdir().unwrap();
-        let mut u = Updater::new(dir.path(), "0.1.7".into(), ("notify", Some("why")));
+        let mut u: Updater = Updater::new(dir.path(), "0.1.7".into(), ("notify", Some("why")));
         let v = serde_json::to_value(u.state()).unwrap();
         assert_eq!(v["channel"], json!("stable"));
         assert_eq!(v["capability"], json!("notify"));
@@ -725,7 +789,7 @@ mod tests {
         let g = u.begin_check().unwrap();
         assert_eq!(u.state().status, "checking");
         assert_eq!(u.begin_check(), None, "one check at a time");
-        assert!(u.finish_check(g, Ok(Some("0.1.9".into())), 50));
+        assert!(u.finish_check(g, Ok(Some(("0.1.9".into(), ()))), 50));
         assert_eq!(u.state().status, "available");
         assert_eq!(u.state().last_checked_at, Some(50));
         assert_eq!(
@@ -742,7 +806,7 @@ mod tests {
         assert!(u.finish_download(g, Ok(()), 60));
         assert_eq!(u.state().status, "ready");
         assert!(u.state().notify_pending);
-        assert_eq!(u.install(), InstallAction::InstallAndRestart);
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
         assert!(!u.state().notify_pending);
         u.install_failed("disk full".into());
         assert_eq!(u.state().status, "error");
@@ -757,9 +821,9 @@ mod tests {
     #[test]
     fn notify_flow_opens_the_pinned_page_only() {
         let dir = tempfile::tempdir().unwrap();
-        let mut u = Updater::new(dir.path(), "0.1.7".into(), ("notify", Some("r")));
+        let mut u: Updater = Updater::new(dir.path(), "0.1.7".into(), ("notify", Some("r")));
         let g = u.begin_check().unwrap();
-        u.finish_check(g, Ok(Some("0.1.9".into())), 1);
+        u.finish_check(g, Ok(Some(("0.1.9".into(), ()))), 1);
         assert!(!u.begin_download(g), "notify installs never download");
         assert_eq!(
             u.install(),
@@ -796,7 +860,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut u = updater(dir.path());
         let g = u.begin_check().unwrap();
-        u.finish_check(g, Ok(Some("0.1.9".into())), 1);
+        u.finish_check(g, Ok(Some(("0.1.9".into(), ()))), 1);
         assert!(u.begin_download(g));
         assert!(u.set_channel("preview"));
         assert_eq!(u.state().status, "idle");
@@ -808,11 +872,71 @@ mod tests {
         assert_eq!(u.state().status, "idle");
         let g2 = u.begin_check().unwrap();
         assert!(
-            !u.finish_check(g, Ok(Some("0.2.0".into())), 3),
+            !u.finish_check(g, Ok(Some(("0.2.0".into(), ()))), 3),
             "stale check dropped"
         );
         assert!(u.finish_check(g2, Ok(None), 3));
         assert_eq!(u.state().status, "up-to-date");
+    }
+
+    /// #848 review (Kai): Stable check held, switch to Preview, Preview
+    /// downloads and reaches "ready", THEN the old Stable check returns
+    /// "up to date". The stale result must not touch the staged download.
+    #[test]
+    fn stale_check_cannot_wipe_a_newer_staged_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u: Updater<&str, Vec<u8>> = Updater::new(dir.path(), "0.1.7".into(), AUTO);
+        let stable = u.begin_check().unwrap();
+        assert!(u.set_channel("preview"));
+        let preview = u.begin_check().unwrap();
+        assert!(u.finish_check(preview, Ok(Some(("0.2.0".into(), "preview-update"))), 1));
+        assert!(u.begin_download(preview));
+        assert_eq!(u.download_target(preview), Some(&"preview-update"));
+        assert_eq!(
+            u.download_target(stable),
+            None,
+            "old ring gets nothing to download"
+        );
+        assert!(u.finish_download(preview, Ok(vec![1, 2, 3]), 2));
+        assert_eq!(u.state().status, "ready");
+
+        // The held Stable results land now, both shapes, plus a stale download.
+        assert!(!u.finish_check(stable, Ok(None), 3));
+        assert!(!u.finish_check(stable, Ok(Some(("0.1.9".into(), "stable-update"))), 3));
+        assert!(!u.finish_check(stable, Err("offline".into()), 3));
+        assert!(!u.finish_download(stable, Ok(vec![9]), 3));
+        assert_eq!(u.state().status, "ready");
+        assert_eq!(u.state().progress_percent, Some(100));
+
+        assert_eq!(
+            u.install(),
+            InstallAction::InstallAndRestart(("preview-update", vec![1, 2, 3])),
+            "Update now installs the Preview download"
+        );
+    }
+
+    /// A ring switch drops the old ring's staged update and its bytes, and a
+    /// "ready" whose artifact vanished fails loudly instead of installing.
+    #[test]
+    fn ring_switch_drops_the_staged_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u: Updater<&str, Vec<u8>> = Updater::new(dir.path(), "0.1.7".into(), AUTO);
+        let g = u.begin_check().unwrap();
+        assert!(u.finish_check(g, Ok(Some(("0.1.9".into(), "stable-update"))), 1));
+        assert!(u.begin_download(g));
+        assert!(u.set_channel("preview"));
+        assert_eq!(u.download_target(g), None);
+        assert!(
+            !u.finish_download(g, Ok(vec![1]), 2),
+            "old download dropped"
+        );
+        assert_eq!(u.install(), InstallAction::Nothing);
+        assert_eq!(
+            u.state().status,
+            "idle",
+            "nothing staged, nothing to install"
+        );
+        assert!(u.staged.is_none());
     }
 
     /// The pubkey baked into every build must belong to the key in the

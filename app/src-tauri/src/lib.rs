@@ -69,9 +69,9 @@ struct AppState {
     permissions: Mutex<PermissionSettings>,
     presence: Mutex<PresenceSettings>,
     capability: Mutex<PresenceCapability>,
-    updater: Mutex<Updater>,
-    /// The update the last check found, and its verified bytes once downloaded.
-    pending_update: Mutex<Option<PendingUpdate>>,
+    /// Update state AND the staged update + verified bytes, under one lock
+    /// so a stale check can never touch a newer download (see update.rs).
+    updater: Mutex<AppUpdater>,
     /// A real quit: a closed window no longer hides to the tray.
     quitting: AtomicBool,
     /// A native permission prompt is open (see `on_permission`).
@@ -86,11 +86,7 @@ struct AppState {
     logger: Arc<Logger>,
 }
 
-struct PendingUpdate {
-    generation: u64,
-    update: tauri_plugin_updater::Update,
-    bytes: Option<Vec<u8>>,
-}
+type AppUpdater = Updater<tauri_plugin_updater::Update, Vec<u8>>;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -248,24 +244,11 @@ async fn run_update_check(app: AppHandle) {
             .logger
             .write("W", "update", &format!("check failed: {err}"));
     }
-    let version = found
-        .as_ref()
-        .ok()
-        .and_then(|u| u.as_ref().map(|u| u.version.clone()));
-    {
-        let mut pending = state.pending_update.lock().unwrap();
-        *pending = match &found {
-            Ok(Some(update)) => Some(PendingUpdate {
-                generation,
-                update: update.clone(),
-                bytes: None,
-            }),
-            _ => None,
-        };
-    }
+    let found = found.map(|u| u.map(|u| (u.version.clone(), u)));
     let download = {
+        // Generation check, state and staged update change together.
         let mut updater = state.updater.lock().unwrap();
-        if !updater.finish_check(generation, found.map(|_| version.clone()), now_ms()) {
+        if !updater.finish_check(generation, found, now_ms()) {
             return;
         }
         let download = updater.begin_download(generation);
@@ -279,12 +262,14 @@ async fn run_update_check(app: AppHandle) {
 
 async fn download_update(app: AppHandle, generation: u64) {
     let state = app.state::<AppState>();
-    let update = {
-        let pending = state.pending_update.lock().unwrap();
-        match pending.as_ref() {
-            Some(p) if p.generation == generation => p.update.clone(),
-            _ => return,
-        }
+    let Some(update) = state
+        .updater
+        .lock()
+        .unwrap()
+        .download_target(generation)
+        .cloned()
+    else {
+        return;
     };
     let mut received: u64 = 0;
     let progress_app = app.clone();
@@ -307,46 +292,21 @@ async fn download_update(app: AppHandle, generation: u64) {
         )
         .await
         .map_err(|e| e.to_string());
-    let outcome = match result {
-        Ok(bytes) => {
-            let mut pending = state.pending_update.lock().unwrap();
-            match pending.as_mut() {
-                Some(p) if p.generation == generation => {
-                    p.bytes = Some(bytes);
-                    Ok(())
-                }
-                _ => return,
-            }
-        }
-        Err(err) => {
-            state
-                .logger
-                .write("W", "update", &format!("download failed: {err}"));
-            Err(err)
-        }
-    };
+    if let Err(err) = &result {
+        state
+            .logger
+            .write("W", "update", &format!("download failed: {err}"));
+    }
     let mut updater = state.updater.lock().unwrap();
-    if updater.finish_download(generation, outcome, now_ms()) {
+    if updater.finish_download(generation, result, now_ms()) {
         publish_update(&app, updater.state());
     }
 }
 
 /// Stop the engine, install the staged update, restart. Windows never
 /// returns: the plugin hands over to the NSIS installer and exits.
-async fn install_update(app: AppHandle) {
+async fn install_update(app: AppHandle, update: tauri_plugin_updater::Update, bytes: Vec<u8>) {
     let state = app.state::<AppState>();
-    let staged = state
-        .pending_update
-        .lock()
-        .unwrap()
-        .as_mut()
-        .and_then(|p| p.bytes.take().map(|bytes| (p.update.clone(), bytes)));
-    let Some((update, bytes)) = staged else {
-        let mut updater = state.updater.lock().unwrap();
-        updater.install_failed("the downloaded update is gone; check again".into());
-        publish_update(&app, updater.state());
-        return;
-    };
     state.quitting.store(true, Ordering::SeqCst);
     if let Some(host) = state.host.get().cloned() {
         if host.running() {
@@ -391,7 +351,6 @@ async fn update_set_channel(app: AppHandle, channel: Value) -> update::UpdateSta
         let mut updater = state.updater.lock().unwrap();
         let switched = updater.set_channel(channel.as_str().unwrap_or_default());
         if switched {
-            *state.pending_update.lock().unwrap() = None;
             publish_update(&app, updater.state());
         }
         switched
@@ -433,8 +392,8 @@ fn update_install_now(app: AppHandle, state: tauri::State<AppState>) -> bool {
             use tauri_plugin_opener::OpenerExt;
             app.opener().open_url(url, None::<&str>).is_ok()
         }
-        InstallAction::InstallAndRestart => {
-            tauri::async_runtime::spawn(install_update(app.clone()));
+        InstallAction::InstallAndRestart((update, bytes)) => {
+            tauri::async_runtime::spawn(install_update(app.clone(), update, bytes));
             true
         }
     }
@@ -1341,7 +1300,6 @@ pub fn run() {
                 presence: Mutex::new(presence_settings),
                 capability: Mutex::new(capability.clone()),
                 updater: Mutex::new(updater),
-                pending_update: Mutex::new(None),
                 quitting: AtomicBool::new(false),
                 prompting: AtomicBool::new(false),
                 prompts: Mutex::new(HashMap::new()),

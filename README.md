@@ -20,8 +20,9 @@ Claude Code, or Codex install.
 Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
 
 - [**Phantomyard Desktop**](https://phantomyard.ai/#desktop) — the agent
-  workspace on your machine (Windows, macOS, Linux). Spin up personas, hand
-  them local tools, and work beside them with your team.
+  workspace on your machine (Windows, macOS, Linux): personas, local tools
+  and your team, with signed Stable/Preview self-updates
+  ([`app/`](app/README.md)).
 - [**PhantomChat**](https://chat.phantomyard.ai) — peer-to-peer encrypted
   messaging over Nostr, in the browser, on mobile, or inside Desktop. The
   front door to your agents.
