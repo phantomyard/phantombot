@@ -357,6 +357,25 @@ mod tests {
         assert!(autostart_entry(Path::new("/x")).contains("\nName=Phantomyard Desktop\n"));
     }
 
+    /// Renaming productName renamed the Debian package (`phantomyard` ->
+    /// `phantomyard-desktop`); both ship /usr/bin/phantomyard-ai and the same
+    /// icons, so without Conflicts+Replaces dpkg refuses to install the new
+    /// .deb over the old one.
+    #[test]
+    fn deb_package_takes_over_the_pre_rename_package() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let deb = &conf["bundle"]["linux"]["deb"];
+        for field in ["conflicts", "replaces"] {
+            assert!(
+                deb[field]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|p| p == "phantomyard")),
+                "bundle.linux.deb.{field} must list the pre-rename package `phantomyard`"
+            );
+        }
+    }
+
     #[test]
     fn linux_autostart_entry_quotes_the_path() {
         let entry = autostart_entry(Path::new("/home/a b/$x/P%.AppImage"));

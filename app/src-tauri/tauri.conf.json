@@ -36,6 +36,12 @@
       "hardenedRuntime": true,
       "entitlements": "entitlements.mac.plist"
     },
+    "linux": {
+      "deb": {
+        "conflicts": ["phantomyard"],
+        "replaces": ["phantomyard"]
+      }
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"
