@@ -52,7 +52,7 @@ use crate::{
     permissions::{Decision, PermissionSettings},
     presence::{PresenceCapability, PresenceSettings},
     prompt::PromptChoice,
-    update::Updater,
+    update::{InstallAction, Updater},
 };
 
 pub const IDENTIFIER: &str = "ai.phantomyard.desktop";
@@ -69,7 +69,9 @@ struct AppState {
     permissions: Mutex<PermissionSettings>,
     presence: Mutex<PresenceSettings>,
     capability: Mutex<PresenceCapability>,
-    updater: Mutex<Updater>,
+    /// Update state AND the staged update + verified bytes, under one lock
+    /// so a stale check can never touch a newer download (see update.rs).
+    updater: Mutex<AppUpdater>,
     /// A real quit: a closed window no longer hides to the tray.
     quitting: AtomicBool,
     /// A native permission prompt is open (see `on_permission`).
@@ -83,6 +85,8 @@ struct AppState {
     host_stopped: AtomicBool,
     logger: Arc<Logger>,
 }
+
+type AppUpdater = Updater<tauri_plugin_updater::Update, Vec<u8>>;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -169,35 +173,250 @@ fn publish_update(app: &AppHandle, state: &update::UpdateState) {
     let _ = app.emit_to(MAIN, "desktop:update-state", state);
 }
 
+/// What this install can do about updates (see update::capability).
+fn update_capability() -> (&'static str, Option<&'static str>) {
+    use tauri::utils::{config::BundleType, platform::bundle_type};
+    let install = match bundle_type() {
+        None => update::Install::Unbundled,
+        Some(BundleType::Nsis) => update::Install::Nsis,
+        Some(BundleType::App) | Some(BundleType::Dmg) => update::Install::App,
+        Some(BundleType::AppImage) => update::Install::AppImage,
+        Some(BundleType::Deb) => update::Install::Deb,
+        Some(_) => update::Install::Other,
+    };
+    let exe = std::env::current_exe().unwrap_or_default();
+    let exe = exe.to_string_lossy();
+    update::capability(update::CapabilityInput {
+        install,
+        debug_build: cfg!(debug_assertions),
+        has_pkexec: on_path("pkexec"),
+        read_only_location: cfg!(target_os = "macos")
+            && (exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/")),
+    })
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+fn updater_for(
+    app: &AppHandle,
+    channel: update::Channel,
+    auto: bool,
+) -> Result<tauri_plugin_updater::Updater, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let override_feed = std::env::var(update::FEED_OVERRIDE_ENV).ok();
+    let feed = update::feed_url(channel, override_feed.as_deref());
+    let mut builder = app
+        .updater_builder()
+        .endpoints(vec![feed])
+        .map_err(|e| e.to_string())?
+        .timeout(Duration::from_secs(30));
+    if !auto {
+        // Notify-only: ask with a key the manifest has, we only want the version.
+        if let Some(target) = update::probe_target(std::env::consts::OS, std::env::consts::ARCH) {
+            builder = builder.target(target);
+        }
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// One check on the current ring; an auto install then downloads in the
+/// background and reports "ready". Never holds the updater lock across I/O.
+async fn run_update_check(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let (generation, channel, auto) = {
+        let mut updater = state.updater.lock().unwrap();
+        let Some(generation) = updater.begin_check() else {
+            return;
+        };
+        publish_update(&app, updater.state());
+        (generation, updater.channel(), updater.is_auto())
+    };
+    let found = match updater_for(&app, channel, auto) {
+        Ok(checker) => checker.check().await.map_err(|e| e.to_string()),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = &found {
+        state
+            .logger
+            .write("W", "update", &format!("check failed: {err}"));
+    }
+    let found = found.map(|u| u.map(|u| (u.version.clone(), u)));
+    let download = {
+        // Generation check, state and staged update change together.
+        let mut updater = state.updater.lock().unwrap();
+        if !updater.finish_check(generation, found, now_ms()) {
+            return;
+        }
+        let download = updater.begin_download(generation);
+        publish_update(&app, updater.state());
+        download
+    };
+    if download {
+        download_update(app.clone(), generation).await;
+    }
+}
+
+async fn download_update(app: AppHandle, generation: u64) {
+    let state = app.state::<AppState>();
+    let Some(update) = state
+        .updater
+        .lock()
+        .unwrap()
+        .download_target(generation)
+        .cloned()
+    else {
+        return;
+    };
+    let mut received: u64 = 0;
+    let progress_app = app.clone();
+    // download() verifies the minisign signature before it returns bytes.
+    let result = update
+        .download(
+            move |chunk, total| {
+                received += chunk as u64;
+                let Some(total) = total.filter(|t| *t > 0) else {
+                    return;
+                };
+                let percent = ((received.min(total) * 100) / total) as u8;
+                let state = progress_app.state::<AppState>();
+                let mut updater = state.updater.lock().unwrap();
+                if updater.download_progress(generation, percent) {
+                    publish_update(&progress_app, updater.state());
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string());
+    if let Err(err) = &result {
+        state
+            .logger
+            .write("W", "update", &format!("download failed: {err}"));
+    }
+    let mut updater = state.updater.lock().unwrap();
+    if updater.finish_download(generation, result, now_ms()) {
+        publish_update(&app, updater.state());
+    }
+}
+
+/// Stop the engine, install the staged update, restart. Windows never
+/// returns: the plugin hands over to the NSIS installer and exits.
+async fn install_update(app: AppHandle, update: tauri_plugin_updater::Update, bytes: Vec<u8>) {
+    let state = app.state::<AppState>();
+    state.quitting.store(true, Ordering::SeqCst);
+    if let Some(host) = state.host.get().cloned() {
+        if host.running() {
+            host.shutdown(Duration::from_secs(5)).await;
+        }
+        state.host_stopped.store(true, Ordering::SeqCst);
+    }
+    state
+        .logger
+        .write("I", "update", &format!("installing {}", update.version));
+    // Blocking: dpkg under pkexec waits for the password prompt.
+    let result = tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()));
+    match result {
+        Ok(()) => app.restart(),
+        Err(err) => {
+            state
+                .logger
+                .write("W", "update", &format!("install failed: {err}"));
+            // The engine was stopped for the install: bring the app back to
+            // a working state rather than leaving it half-quit.
+            state.quitting.store(false, Ordering::SeqCst);
+            state.host_stopped.store(false, Ordering::SeqCst);
+            let mut updater = state.updater.lock().unwrap();
+            updater.install_failed(format!("install failed: {err}"));
+            publish_update(&app, updater.state());
+        }
+    }
+}
+
 #[tauri::command]
 fn update_get_state(state: tauri::State<AppState>) -> update::UpdateState {
     state.updater.lock().unwrap().state().clone()
 }
 
 #[tauri::command]
-fn update_set_channel(
-    app: AppHandle,
-    state: tauri::State<AppState>,
-    channel: Value,
-) -> update::UpdateState {
-    let mut updater = state.updater.lock().unwrap();
-    if updater.set_channel(channel.as_str().unwrap_or_default()) {
-        updater.check();
-        publish_update(&app, updater.state());
+async fn update_set_channel(app: AppHandle, channel: Value) -> update::UpdateState {
+    let switched = {
+        let state = app.state::<AppState>();
+        let mut updater = state.updater.lock().unwrap();
+        let switched = updater.set_channel(channel.as_str().unwrap_or_default());
+        if switched {
+            publish_update(&app, updater.state());
+        }
+        switched
+    };
+    // A ring switch is an explicit act: check now, not up to a day later.
+    if switched {
+        run_update_check(app.clone()).await;
     }
-    updater.state().clone()
+    app.state::<AppState>()
+        .updater
+        .lock()
+        .unwrap()
+        .state()
+        .clone()
 }
 
 #[tauri::command]
-fn update_check_now(state: tauri::State<AppState>) -> update::UpdateState {
-    let mut updater = state.updater.lock().unwrap();
-    updater.check();
-    updater.state().clone()
+async fn update_check_now(app: AppHandle) -> update::UpdateState {
+    run_update_check(app.clone()).await;
+    app.state::<AppState>()
+        .updater
+        .lock()
+        .unwrap()
+        .state()
+        .clone()
 }
 
 #[tauri::command]
-fn update_install_now(state: tauri::State<AppState>) -> bool {
-    state.updater.lock().unwrap().install()
+fn update_install_now(app: AppHandle, state: tauri::State<AppState>) -> bool {
+    let action = {
+        let mut updater = state.updater.lock().unwrap();
+        let action = updater.install();
+        publish_update(&app, updater.state());
+        action
+    };
+    match action {
+        InstallAction::Nothing => false,
+        InstallAction::OpenPage(url) => {
+            use tauri_plugin_opener::OpenerExt;
+            app.opener().open_url(url, None::<&str>).is_ok()
+        }
+        InstallAction::InstallAndRestart((update, bytes)) => {
+            tauri::async_runtime::spawn(install_update(app.clone(), update, bytes));
+            true
+        }
+    }
+}
+
+/// Background checks: once FIRST_CHECK_DELAY_SECS after launch if one is
+/// due, then hourly ticks that check when a day has passed (sleep-safe).
+fn schedule_update_checks(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(update::FIRST_CHECK_DELAY_SECS)).await;
+        loop {
+            let due = app
+                .state::<AppState>()
+                .updater
+                .lock()
+                .unwrap()
+                .check_due(now_ms());
+            if due {
+                run_update_check(app.clone()).await;
+            }
+            tokio::time::sleep(Duration::from_secs(update::CHECK_TICK_SECS)).await;
+        }
+    });
 }
 
 #[tauri::command]
@@ -996,6 +1215,9 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // pubkey + feed come from tauri.conf.json / update.rs; the PWA's
+        // capability grants none of the plugin's own JS commands.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             desktop_get_version,
             desktop_get_platform,
@@ -1061,7 +1283,15 @@ pub fn run() {
                 logger.write("I", "presence", &format!("no tray: {reason}"));
             }
             let start_hidden = presence::should_start_hidden(&args, &capability);
-            let updater = Updater::new(&data_dir, handle.package_info().version.to_string());
+            let update_capability = update_capability();
+            if let Some(reason) = update_capability.1 {
+                logger.write("I", "update", &format!("notify-only: {reason}"));
+            }
+            let updater = Updater::new(
+                &data_dir,
+                handle.package_info().version.to_string(),
+                update_capability,
+            );
             app.manage(AppState {
                 data_dir: data_dir.clone(),
                 frontend,
@@ -1079,6 +1309,7 @@ pub fn run() {
                 logger: logger.clone(),
             });
             apply_start_at_login(&handle);
+            schedule_update_checks(handle.clone());
             create_window(&handle, start_hidden)?;
             #[cfg(target_os = "macos")]
             {

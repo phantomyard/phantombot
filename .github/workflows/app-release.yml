@@ -1,15 +1,20 @@
 name: app-release
 
 # phantomyard-ai release: build all targets, Developer ID sign + notarize
-# macOS, eSigner sign Windows, then publish a DRAFT GitHub release.
+# macOS, eSigner sign Windows, minisign every update artifact, write the
+# update manifest (latest.json), then create the app-v<version> release.
 #
-# WHY A DRAFT (load-bearing, do not "fix"): this repo's release feed is also
+# DRAFT BY DEFAULT (load-bearing): this repo's release feed is also
 # phantombot's update feed. Current resolvers (githubReleases.ts,
-# promote.yml) accept only vX.Y.Z tags and skip app-v*, but hosts built
-# BEFORE that filter take the newest non-draft entry blindly, so a published
-# app-v* release would hijack their updates. Drafts only until a build with
-# the filter is stable and every host runs it (invariant 94); --latest=false
-# always.
+# promote.yml) accept only vX.Y.Z tags and skip app-v* / app-feed-*, but
+# hosts built BEFORE that filter (pre-v1.1.540) take the newest non-draft
+# entry blindly, so a published app release would hijack their updates.
+# Run with `publish: true` only once every host runs >= v1.1.540 (invariant
+# 94). Published app releases are always --prerelease --latest=false: the
+# app's own rings live in the app-feed-* pointers, never in GitHub's flags.
+#
+# publish: true also points the PREVIEW feed (release app-feed-preview,
+# asset latest.json) at this build. Stable moves only via app-promote.yml.
 #
 # Manual and main-only: nothing here fires on merge. The signing jobs use the
 # `release-signing` environment (main-only deployment policy) and FAIL if a
@@ -17,6 +22,11 @@ name: app-release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish (not draft) + update the preview feed. ONLY once every phantombot host runs >= v1.1.540."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -70,11 +80,16 @@ jobs:
       # Stage FLAT: with two upload paths upload-artifact keeps the paths
       # below their common ancestor (deb/, appimage/), and publish's
       # `sha256sum -- *` / `gh release create dist/*` need plain files.
+      # Fixed names: latest.json (updater-manifest.ts) links them by name,
+      # and GitHub rewrites spaces in asset names.
       - name: Stage Linux bundles flat
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p app/out-linux
-          cp app/target/release/bundle/deb/*.deb app/target/release/bundle/appimage/*.AppImage app/out-linux/
+          cp app/target/release/bundle/deb/*.deb "app/out-linux/Phantomyard-Desktop-${VERSION}-linux-x64.deb"
+          cp app/target/release/bundle/appimage/*.AppImage "app/out-linux/Phantomyard-Desktop-${VERSION}-linux-x64.AppImage"
           ls -l app/out-linux
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -147,10 +162,29 @@ jobs:
           set -euo pipefail
           dmg=$(ls target/release/bundle/dmg/*.dmg)
           scripts/notarize-dmg.sh "$dmg"
+      # The in-app updater installs a tar.gz of the signed .app (the plugin
+      # drops the first path component, so the .app is the top entry).
+      # Stapling it is best effort: the DMG's notarization already covers
+      # it, and an app the updater downloads carries no quarantine flag.
+      - name: Stage DMG + updater archive
+        working-directory: app
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-macos
+          app=$(ls -d target/release/bundle/macos/*.app)
+          xcrun stapler staple "$app" || echo "::warning::could not staple the .app (DMG is notarized)"
+          codesign --verify --deep --strict "$app"
+          cp target/release/bundle/dmg/*.dmg "out-macos/Phantomyard-Desktop-${VERSION}-macos-${ARCH}.dmg"
+          COPYFILE_DISABLE=1 tar -czf "out-macos/Phantomyard-Desktop-${VERSION}-macos-${ARCH}.app.tar.gz" \
+            -C "$(dirname "$app")" "$(basename "$app")"
+          ls -l out-macos
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: app-macos-${{ matrix.arch }}
-          path: app/target/release/bundle/dmg/*.dmg
+          path: app/out-macos/*
           if-no-files-found: error
 
   windows:
@@ -204,7 +238,8 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      # Only for app/scripts/verify-authenticode.sh (the fail-closed guard).
+      # app/scripts (verify-authenticode.sh, updater-manifest.ts) plus, in
+      # cone mode, app/package.json + bun.lock for the pinned Tauri CLI.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -312,6 +347,34 @@ jobs:
             app/scripts/verify-authenticode.sh "dist/${name}" "${EXPECTED_SIGNER}"
           done
 
+      # AFTER Authenticode: a signature over the pre-signing .exe would not
+      # match the bytes users download. The key is the one whose public half
+      # is plugins.updater.pubkey in tauri.conf.json (update.rs pins it).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+        working-directory: app
+      - name: Sign the update artifacts + write latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] \
+            || { echo "::error::missing TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)"; exit 1; }
+          sigs="$RUNNER_TEMP/updater-sigs"
+          mkdir -p "$sigs"
+          for suffix in linux-x64.deb linux-x64.AppImage macos-arm64.app.tar.gz macos-x64.app.tar.gz windows-x64.exe windows-arm64.exe; do
+            f="dist/Phantomyard-Desktop-${VERSION}-${suffix}"
+            [ -s "$f" ] || { echo "::error::$f missing"; exit 1; }
+            bun app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
+            mv "$f.sig" "$sigs/"
+          done
+          # Fails closed on any missing platform (updater-manifest.test.ts).
+          bun app/scripts/updater-manifest.ts "$VERSION" dist "$sigs" > "$RUNNER_TEMP/latest.json"
+          bun app/scripts/updater-manifest.ts --check "$VERSION" "$RUNNER_TEMP/latest.json"
+          cp "$RUNNER_TEMP/latest.json" dist/latest.json
+          cat dist/latest.json
+
       - name: Checksums
         working-directory: dist
         run: |
@@ -322,15 +385,42 @@ jobs:
           fi
           sha256sum -- * > SHA256SUMS && cat SHA256SUMS
 
-      - name: Create DRAFT release (never publish from here, see header)
+      - name: Create the release (DRAFT unless publish, see header)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISH" = "true" ]; then
+            gh release create "app-v${VERSION}" dist/* \
+              --repo "$REPO" --target "$SHA" \
+              --prerelease --latest=false \
+              --title "Phantomyard Desktop ${VERSION}" \
+              --notes "Phantomyard Desktop (phantomyard-ai) ${VERSION}, built from ${SHA}. Preview ring; Stable once promoted with app-promote.yml."
+          else
+            gh release create "app-v${VERSION}" dist/* \
+              --repo "$REPO" --target "$SHA" \
+              --draft --prerelease --latest=false \
+              --title "Phantomyard Desktop (phantomyard-ai) ${VERSION}" \
+              --notes "Test build of the phantomyard-ai desktop app from ${SHA}. Draft on purpose: see .github/workflows/app-release.yml."
+          fi
+
+      # The release (and its assets) exist before the pointer moves, so a
+      # client never reads a manifest whose downloads 404.
+      - name: Point the preview feed at this build
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          gh release create "app-v${VERSION}" dist/* \
-            --repo "$REPO" --target "$SHA" \
-            --draft --prerelease --latest=false \
-            --title "Phantomyard Desktop (phantomyard-ai) ${VERSION}" \
-            --notes "Test build of the phantomyard-ai desktop app from ${SHA}. Draft on purpose: see .github/workflows/app-release.yml."
+          if ! gh release view app-feed-preview --repo "$REPO" >/dev/null 2>&1; then
+            gh release create app-feed-preview --repo "$REPO" --target "$SHA" \
+              --prerelease --latest=false \
+              --title "Phantomyard Desktop update feed: preview" \
+              --notes "Pointer for the in-app updater (latest.json). Not a release; see app/src-tauri/src/update.rs."
+          fi
+          gh release upload app-feed-preview dist/latest.json --repo "$REPO" --clobber

@@ -17,10 +17,12 @@ Read the repo-root AGENTS.md first; these rules add to it for `app/`.
 5. **Shell = OS glue, sidecar = logic.** Anything that does not need a native
    API (settings, keys, engine calls) belongs in `host/`, where it runs next to
    the engine and is tested with `bun test`.
-6. **Never publish an app release yet.** `app-release.yml` creates drafts on
-   purpose. Today's resolvers skip `app-v*` tags, but hosts on older builds do
-   not; publishing waits until every host runs a build with the filter
-   (invariant 94).
+6. **Never publish an app release yet.** `app-release.yml` creates drafts
+   unless run with `publish: true`; leave that input off. Today's resolvers
+   skip `app-v*` tags, but hosts on older builds do not; publishing waits
+   until every host runs a build with the filter, v1.1.540 (invariant 94).
+   Rings are the `app-feed-preview` / `app-feed-stable` pointers, moved only
+   by `app-release.yml` (`publish: true`) and `app-promote.yml`.
 7. Pin versions: Rust deps via `Cargo.lock`, the Tauri CLI exactly, and every
    external action in the app workflows to a full commit sha.
 8. **Prompts are in-app; the native dialog is only a fallback.** Permission

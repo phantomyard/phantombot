@@ -77,8 +77,9 @@ version string can't carry that information.
 The phantomyard-ai desktop app lives in `app/` of this repo and releases on its
 own track, separate from phantombot's:
 
-- **Isolation.** `ci.yml` and `release.yml` classify `app/*` and the two
-  `app-*.yml` workflows as non-runtime, so an app-only PR runs neither the
+- **Isolation.** `ci.yml` and `release.yml` classify `app/*` and the three
+  release-side app workflows (`app-ci.yml`, `app-release.yml`,
+  `app-promote.yml`) as non-runtime, so an app-only PR runs neither the
   phantombot suite nor a phantombot release. `app-ci.yml` is path-filtered to
   `app/**` + `.github/workflows/app-*.yml` and sees no secrets. The
   sidecar's tests (`app/host/*.test.ts`) also run in phantombot's own
@@ -87,10 +88,32 @@ own track, separate from phantombot's:
   and its signing jobs run in the `release-signing` environment (restrict it to
   `main`): `APPLE_CSC_LINK` (base64 .p12), `APPLE_CSC_KEY_PASSWORD`,
   `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` for Developer ID
-  signing + notarization, and the `ES_*` eSigner secrets for Windows. Missing
-  secrets stop the run before signing.
-- **Tags** are `app-v0.1.<run>`, and the release is always a **draft** — see
-  invariant 94.
+  signing + notarization, the `ES_*` eSigner secrets for Windows, and
+  `TAURI_SIGNING_PRIVATE_KEY` + `_PASSWORD` (the updater's minisign key, id
+  `D9BAB9EBD40EDFEB`). Missing secrets stop the run before signing.
+- **Tags** are `app-v0.1.<run>`. The release is a **draft** unless the run sets
+  `publish: true`, and that input stays unused until every host runs a build
+  with the tag filter (v1.1.540) — see invariant 94. A published app release
+  is still `--prerelease --latest=false`.
+- **In-app updates use two feed pointers, Preview and Stable.** The app checks
+  `releases/download/app-feed-<ring>/latest.json` for its ring (Settings ›
+  Updates). `app-release.yml` minisign-signs each update artifact AFTER
+  Authenticode (the signature covers the final bytes) and writes
+  `latest.json`; with `publish: true` it moves `app-feed-preview` to the new
+  release. `app-promote.yml` (manual, main-only) moves `app-feed-stable` to an
+  already-published `app-v<version>`, reusing its signed files — nothing is
+  rebuilt. Rings live only in these pointers, never in GitHub's
+  prerelease/latest flags.
+- **The updater key is irreplaceable.** Every installed app trusts only the
+  public key in `tauri.conf.json` (pinned by
+  `built_in_pubkey_verifies_the_release_key`). Lose or rotate the private key
+  and installed apps can never auto-update again; rotation means shipping a
+  new pubkey in a release signed by the OLD key first.
+- **Update state and the staged download share one lock.** The page's update
+  state and the downloaded, verified update both live in `update::Updater` and
+  change only in generation-checked calls, so a check from before a ring
+  switch can't clear or replace a newer staged download
+  (`stale_check_cannot_wipe_a_newer_staged_download`).
 - **One version everywhere.** The run's `0.1.<run>` goes to Tauri (`--config
   version`), and the app reports Tauri's package version, so the running app
   says what its installer says (`Cargo.toml` stays `0.1.0`).
@@ -154,7 +177,7 @@ This repo's release list is phantombot's update feed, and phantomyard-ai's `app-
 - `promote.yml` picks the newest non-draft phantombot prerelease and refuses an explicit non-phantombot `tag` input;
 - `app/host/build.ts` refuses a non-phantombot `latest` for the bundled engine.
 
-Tests: `tests/lib-githubReleases.test.ts` ("shared feed with app-v* releases"; proven against the pre-filter resolver). Hosts built before this filter still take the newest non-draft entry blindly, so `app-release.yml` keeps creating drafts only (`--draft --prerelease --latest=false`) until a build with the filter is promoted to stable and every host has updated to it. Publishing an app release before then is a fleet incident, not a tidy-up. Even after that, an app release is always created with `--latest=false`: the stable ring's fail-closed check keeps hosts safe, but it also freezes them until `promote.yml` re-points `latest`.
+Tests: `tests/lib-githubReleases.test.ts` ("shared feed with app-v* releases"; proven against the pre-filter resolver). Hosts built before this filter still take the newest non-draft entry blindly, so `app-release.yml` creates drafts (`--draft --prerelease --latest=false`) unless it is run with `publish: true`, and that input is used only once a build with the filter (v1.1.540) is stable and every host has updated to it. Publishing an app release before then is a fleet incident, not a tidy-up. A published app release is still `--prerelease --latest=false`, and so are the in-app updater's feed pointers `app-feed-preview` / `app-feed-stable` (a `latest.json` each, moved by `app-release.yml` and `app-promote.yml`): the app's rings live in those pointers, never in GitHub's flags, and the tag filter skips them like any other non-`vX.Y.Z` tag. Even after that, an app release is always created with `--latest=false`: the stable ring's fail-closed check keeps hosts safe, but it also freezes them until `promote.yml` re-points `latest`.
 
 <a id="inv-95"></a>
 ### 95. A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
