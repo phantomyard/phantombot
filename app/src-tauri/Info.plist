@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Phantomyard uses the microphone for voice messages and calls.</string>
+	<string>Phantomyard Desktop uses the microphone for voice messages and calls.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Phantomyard uses the camera for video calls and sharing photos.</string>
+	<string>Phantomyard Desktop uses the camera for video calls and sharing photos.</string>
 </dict>
 </plist>

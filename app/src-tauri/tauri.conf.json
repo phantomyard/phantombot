@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Phantomyard",
+  "productName": "Phantomyard Desktop",
   "mainBinaryName": "phantomyard-ai",
   "identifier": "ai.phantomyard.desktop",
   "build": {
