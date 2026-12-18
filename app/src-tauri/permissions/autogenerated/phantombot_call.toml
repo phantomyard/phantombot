@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phantombot-call"
+description = "Enables the phantombot_call command without any pre-configured scope."
+commands.allow = ["phantombot_call"]
+
+[[permission]]
+identifier = "deny-phantombot-call"
+description = "Denies the phantombot_call command without any pre-configured scope."
+commands.deny = ["phantombot_call"]

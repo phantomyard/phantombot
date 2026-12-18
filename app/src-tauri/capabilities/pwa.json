@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pwa",
+  "description": "The PhantomChat PWA in the main window: the desktop API and event listening, for every path on https://chat.phantomyard.ai only. The URL is origin-only on purpose (Tauri expands it to <origin>/**; a /* glob stops at the first slash) - see src/acl.rs.",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "https://chat.phantomyard.ai"
+    ]
+  },
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-desktop-api"
+  ]
+}

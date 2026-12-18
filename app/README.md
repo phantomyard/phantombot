@@ -1,45 +1,62 @@
 # phantomyard-ai (app/)
 
-The Phantomyard desktop app: a Rust core, a Tauri 2 shell and a lean Solid UI.
-It will replace PhantomChat (Electron) and, phase by phase, the TypeScript
-phantombot runtime. The plan, phases and decisions are in [PLAN.md](PLAN.md).
+The Phantomyard desktop app: PhantomChat with Electron replaced by Tauri 2.
+Same UI, same features, one native shell and the phantombot engine as a
+sidecar. The binary is `phantomyard-ai`.
 
-**Status: Phase 0 skeleton.** The window opens and shows the core version over
-the Tauri bridge. Nothing else works yet.
-
-## Layout
+The UI is the PhantomChat PWA, loaded from https://chat.phantomyard.ai. It is
+GPL-3 and lives in the phantomchat repo; this app only loads it, so everything
+here is MIT. The page talks to the desktop through `window.phantomchatDesktop`,
+the same API the Electron app exposed, so the PWA runs unchanged.
 
 | Path | What |
 |---|---|
-| `crates/core/` | `phantomyard-core`: all product logic. The `Provider` trait is the engine seam (Rig goes behind it). |
-| `src-tauri/` | Tauri 2 shell (`phantomyard-ai` binary): window, tray, updater, OS glue. Thin on purpose. |
-| `ui/` | Solid 1.x + TypeScript + Vite. Only `src/core.ts` may talk to the core. |
-| `scripts/` | Release helpers: macOS DMG notarization, the fail-closed Windows signature check (`verify-authenticode.sh`) and its real-signature test. |
+| `src-tauri/` | Rust shell (the Electron main process): window, tray, start at login, permission prompts, the bridge to the sidecar, diagnostics log. `src/api.js` injects `window.phantomchatDesktop`. |
+| `host/` | The phantombot sidecar (Bun, compiled from this repo's `src/`): the engine bridge plus the desktop services Electron main ran (Decision Model, Embeddings, Voice models, Local tools, Scan). Moved here from the phantomchat repo with their tests. |
+| `scripts/` | Release helpers: macOS DMG notarization, the fail-closed Windows signature check and its real-signature test. |
+| `static/` | Placeholder `frontendDist` Tauri requires; never shown. |
+| `PLAN.md` | Where this goes next, as a PR train. |
 
 ## Build
 
-Needs Rust stable, [Bun](https://bun.sh), and on Linux the WebKitGTK deps:
-`libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`.
+Needs Rust stable, [Bun](https://bun.sh), and on Linux
+`libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf`.
 
 ```sh
-cd app/ui && bun install && cd ..
-bun ui/node_modules/@tauri-apps/cli/tauri.js dev      # run with hot reload
-bun ui/node_modules/@tauri-apps/cli/tauri.js build    # local unsigned bundle
-cargo test --workspace                                # core tests
+bun install && (cd app && bun install)
+bun app/host/build.ts                                # the sidecar, this tree's engine
+cd app && bun node_modules/@tauri-apps/cli/tauri.js build   # local unsigned bundle
+cargo test --workspace                               # shell tests
+bun test app/host                                    # sidecar tests (from the repo root)
 ```
+
+A debug build may load a local PWA: `PHANTOMYARD_FRONTEND_ORIGIN=http://localhost:8080`.
+Release builds always load https://chat.phantomyard.ai.
 
 ## CI and releases
 
-- `app-ci.yml` runs on PRs touching `app/**`: fmt, clippy, tests, UI build, and
-  unsigned bundles for Linux x64, macOS arm64 + x64 and Windows x64 + arm64.
-- `app-release.yml` is manual and main-only: Developer ID signs and notarizes the
-  DMGs, eSigner signs the Windows installers, and creates a **draft**
-  `app-v0.1.<run>` release. Drafts only, because this repo's release list is
-  also phantombot's update feed (see the workflow header).
+- `app-ci.yml` (PRs touching `app/**`): sidecar typecheck, tests and a real
+  stdin round trip; shell fmt, clippy and tests; unsigned bundles for Linux
+  x64, macOS arm64 + x64 and Windows x64 + arm64, each running its packaged
+  sidecar (`--phantombot-probe`).
+- `app-release.yml` (manual, main-only): sidecar from the Latest phantombot
+  release, Developer ID signed and notarized DMGs, eSigner-signed Windows
+  installers, and a **draft** `app-v0.1.<run>` release (this repo's release
+  list is also phantombot's update feed).
 - Changes under `app/` never cut a phantombot release.
-- Canonical rules (draft-only, signing environment, fail-closed Windows
-  signature check): [release-and-install.md](../docs/contributing/invariants/release-and-install.md#desktop-app-releases-app),
+- Canonical rules: [release-and-install.md](../docs/contributing/invariants/release-and-install.md#desktop-app-releases-app),
   invariants 94 and 95.
 
-The UI is **not** deployed to GitHub Pages; the current PWA stays as it is
-until this app replaces it (PLAN.md, Phase 5).
+## Differences from the Electron app
+
+- New app identity (`ai.phantomyard.desktop`): it does not read the Electron
+  app's data. Moving an existing install across is a later PR (see PLAN.md).
+- In-app updates are not wired yet: app releases are drafts, so there is no
+  feed. The Updates tab shows that reason.
+- macOS WKWebView has no Web Notifications API; `api.js` supplies one backed
+  by UNUserNotificationCenter (`notify_mac.rs`) under the same permission
+  policy, with the lifecycle the PWA uses: `close()` removes the alert, a
+  click or dismissal fires `onclick`/`onclose`, a same-tag alert replaces the
+  older one (`src/api.test.ts`).
+- Tauri's native drag/drop handler is off for the window, so the PWA's HTML5
+  attachment drops work on Windows (WebView2).

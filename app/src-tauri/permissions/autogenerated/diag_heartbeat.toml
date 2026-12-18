@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-diag-heartbeat"
+description = "Enables the diag_heartbeat command without any pre-configured scope."
+commands.allow = ["diag_heartbeat"]
+
+[[permission]]
+identifier = "deny-diag-heartbeat"
+description = "Denies the diag_heartbeat command without any pre-configured scope."
+commands.deny = ["diag_heartbeat"]

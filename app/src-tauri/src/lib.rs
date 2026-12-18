@@ -1,19 +1,917 @@
-//! Tauri shell. Thin on purpose: windows, tray, updater and OS glue live here;
-//! every piece of product logic lives in `phantomyard-core` and is exposed to
-//! the UI as a command.
+//! phantomyard-ai: the PhantomChat desktop app with Electron replaced by Tauri.
+//!
+//! The UI is the PhantomChat PWA, loaded unchanged from chat.phantomyard.ai
+//! (it is GPL-3 and lives in the phantomchat repo; this app only loads it).
+//! The page talks to the desktop through `window.phantomchatDesktop`
+//! (src/api.js), the same API the Electron preload exposed. The phantombot
+//! engine runs as a sidecar (app/host), started on first use.
+//!
+//! This file is the Electron main process's job: window, tray, presence,
+//! permission prompts and the command surface. Policy lives in the modules,
+//! which are unit-tested without Tauri.
 
-use phantomyard_core::AppInfo;
+mod acl;
+mod bridge;
+mod diagnostics;
+mod host;
+mod keystore;
+mod methods;
+mod notification;
+#[cfg(target_os = "macos")]
+mod notify_mac;
+mod permissions;
+mod presence;
+mod store;
+mod update;
 
-/// First command the UI calls; proves the core <-> webview bridge end to end.
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+    time::Duration,
+};
+
+use serde_json::{json, Value};
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::{NewWindowResponse, PermissionKind, PermissionResponse},
+    AppHandle, Emitter, Manager, RunEvent, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+use url::Url;
+
+use crate::{
+    bridge::{desktop_fallback, external_link, frontend_url, is_app_url, node_platform},
+    diagnostics::Logger,
+    host::{check_request, failure, HostClient, HostEvent, HostOptions},
+    permissions::{Decision, PermissionSettings},
+    presence::{PresenceCapability, PresenceSettings},
+    update::Updater,
+};
+
+pub const IDENTIFIER: &str = "ai.phantomyard.desktop";
+const MAIN: &str = "main";
+const API_JS: &str = include_str!("api.js");
+const NOT_AVAILABLE: &str = "not available to this page";
+const SIDECAR: &str = "phantombot-host";
+
+struct AppState {
+    data_dir: PathBuf,
+    frontend: Url,
+    host: OnceLock<HostClient>,
+    permissions: Mutex<PermissionSettings>,
+    presence: Mutex<PresenceSettings>,
+    capability: Mutex<PresenceCapability>,
+    updater: Mutex<Updater>,
+    /// A real quit: a closed window no longer hides to the tray.
+    quitting: AtomicBool,
+    /// A permission prompt is open (see `on_permission`).
+    prompting: AtomicBool,
+    host_stopped: AtomicBool,
+    logger: Arc<Logger>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn sidecar_path() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.parent()
+        .map(|d| d.join(format!("{SIDECAR}{}", std::env::consts::EXE_SUFFIX)))
+        .unwrap_or_default()
+}
+
+/// The bridge, built on first use: the app key comes from the OS keystore,
+/// which can block, so never on the main thread.
+fn ensure_host(app: &AppHandle) -> HostClient {
+    let state = app.state::<AppState>();
+    state
+        .host
+        .get_or_init(|| {
+            let events = app.clone();
+            let logger = state.logger.clone();
+            HostClient::new(HostOptions {
+                binary: sidecar_path(),
+                root: state.data_dir.join("phantombot"),
+                data: state.data_dir.clone(),
+                app_key: keystore::app_key(),
+                on_event: Box::new(move |event| {
+                    let payload = match event {
+                        HostEvent::Turn { turn_id, data } => {
+                            json!({"turnId": turn_id, "event": data})
+                        }
+                        HostEvent::Channel { persona, data } => {
+                            json!({"persona": persona, "phantomchat": data})
+                        }
+                    };
+                    let _ = events.emit_to(MAIN, "desktop:phantombot-event", payload);
+                }),
+                on_log: Box::new(move |line| logger.write("I", "phantombot", &line)),
+            })
+        })
+        .clone()
+}
+
+fn from_app(webview: &Webview, state: &AppState) -> bool {
+    webview.label() == MAIN
+        && webview
+            .url()
+            .map(|url| is_app_url(&url, &state.frontend))
+            .unwrap_or(false)
+}
+
+// ─── Commands: keep in lockstep with src/api.js ────────────────────────────
+
 #[tauri::command]
-fn app_info() -> AppInfo {
-    phantomyard_core::app_info()
+fn desktop_get_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn desktop_get_platform() -> &'static str {
+    node_platform()
+}
+
+#[tauri::command]
+fn desktop_open_external(
+    app: AppHandle,
+    webview: Webview,
+    state: tauri::State<AppState>,
+    url: Value,
+) {
+    if !from_app(&webview, &state) {
+        return;
+    }
+    if let Some(url) = url.as_str().and_then(external_link) {
+        use tauri_plugin_opener::OpenerExt;
+        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+    }
+}
+
+fn publish_update(app: &AppHandle, state: &update::UpdateState) {
+    let _ = app.emit_to(MAIN, "desktop:update-state", state);
+}
+
+#[tauri::command]
+fn update_get_state(state: tauri::State<AppState>) -> update::UpdateState {
+    state.updater.lock().unwrap().state().clone()
+}
+
+#[tauri::command]
+fn update_set_channel(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    channel: Value,
+) -> update::UpdateState {
+    let mut updater = state.updater.lock().unwrap();
+    if updater.set_channel(channel.as_str().unwrap_or_default()) {
+        updater.check();
+        publish_update(&app, updater.state());
+    }
+    updater.state().clone()
+}
+
+#[tauri::command]
+fn update_check_now(state: tauri::State<AppState>) -> update::UpdateState {
+    let mut updater = state.updater.lock().unwrap();
+    updater.check();
+    updater.state().clone()
+}
+
+#[tauri::command]
+fn update_install_now(state: tauri::State<AppState>) -> bool {
+    state.updater.lock().unwrap().install()
+}
+
+#[tauri::command]
+fn update_remind_later(app: AppHandle, state: tauri::State<AppState>) -> update::UpdateState {
+    let mut updater = state.updater.lock().unwrap();
+    updater.remind_later(now_ms());
+    publish_update(&app, updater.state());
+    updater.state().clone()
+}
+
+#[tauri::command]
+fn update_dismiss(app: AppHandle, state: tauri::State<AppState>) -> update::UpdateState {
+    let mut updater = state.updater.lock().unwrap();
+    updater.dismiss();
+    updater.refresh_notify(now_ms());
+    publish_update(&app, updater.state());
+    updater.state().clone()
+}
+
+fn save_permissions(state: &AppState, settings: &PermissionSettings) {
+    let file = state.data_dir.join(permissions::PERMISSION_SETTINGS_FILE);
+    if let Err(err) = store::write_json(&file, settings) {
+        state
+            .logger
+            .write("W", "permissions", &format!("could not persist: {err}"));
+    }
+}
+
+#[tauri::command]
+fn permissions_get(state: tauri::State<AppState>) -> PermissionSettings {
+    state.permissions.lock().unwrap().clone()
+}
+
+/// The renderer is untrusted input for our own config file: both arguments
+/// are validated, and the returned state is the source of truth.
+#[tauri::command]
+fn permissions_set(
+    state: tauri::State<AppState>,
+    permission: Value,
+    setting: Value,
+) -> PermissionSettings {
+    let mut settings = state.permissions.lock().unwrap();
+    let (Some(permission), Some(setting)) = (
+        permission
+            .as_str()
+            .filter(|p| permissions::is_valid_name(p)),
+        setting
+            .as_str()
+            .and_then(permissions::PermissionSetting::parse),
+    ) else {
+        return settings.clone();
+    };
+    permissions::apply_setting(&mut settings, permission, setting);
+    save_permissions(&state, &settings);
+    settings.clone()
+}
+
+/// Atomic reset: grants for permissions the tab never lists go too.
+#[tauri::command]
+fn permissions_reset(state: tauri::State<AppState>) -> PermissionSettings {
+    let mut settings = state.permissions.lock().unwrap();
+    *settings = PermissionSettings::default();
+    save_permissions(&state, &settings);
+    settings.clone()
+}
+
+fn presence_state(state: &AppState) -> presence::PresenceState {
+    presence::state(
+        *state.presence.lock().unwrap(),
+        state.capability.lock().unwrap().clone(),
+    )
+}
+
+#[tauri::command]
+fn presence_get(state: tauri::State<AppState>) -> presence::PresenceState {
+    presence_state(&state)
+}
+
+#[tauri::command]
+fn presence_set(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    patch: Value,
+) -> presence::PresenceState {
+    {
+        let mut settings = state.presence.lock().unwrap();
+        presence::apply_patch(&mut settings, &patch);
+        let file = state.data_dir.join(presence::PRESENCE_FILE);
+        if let Err(err) = store::write_json(&file, &*settings) {
+            state
+                .logger
+                .write("W", "presence", &format!("could not persist: {err}"));
+        }
+    }
+    apply_start_at_login(&app);
+    presence_state(&state)
+}
+
+/// The phantombot bridge: one general channel into the bundled engine, so a
+/// new PWA feature needs no new desktop build.
+#[tauri::command]
+async fn phantombot_call(
+    app: AppHandle,
+    webview: Webview,
+    method: Value,
+    params: Option<Value>,
+) -> Value {
+    let state = app.state::<AppState>();
+    if !from_app(&webview, &state) {
+        return failure("forbidden", NOT_AVAILABLE);
+    }
+    let method = method.as_str().unwrap_or_default();
+    match check_request(method, params, false) {
+        Ok(params) => ensure_host(&app).call(method, params).await,
+        Err(refused) => refused,
+    }
+}
+
+/// The other page APIs (decisionModel, embeddings, voiceModels, localPersonas,
+/// localTools): run by the sidecar with the page's positional arguments.
+#[tauri::command]
+async fn desktop_call(
+    app: AppHandle,
+    webview: Webview,
+    method: Value,
+    args: Option<Value>,
+) -> Value {
+    let state = app.state::<AppState>();
+    let method = method.as_str().unwrap_or_default().to_string();
+    if !from_app(&webview, &state) {
+        return desktop_fallback(&method, NOT_AVAILABLE);
+    }
+    let args = args.filter(Value::is_array).unwrap_or_else(|| json!([]));
+    let params = match check_request(&method, Some(json!({"args": args})), true) {
+        Ok(params) => params,
+        Err(refused) => {
+            let message = refused["error"]["message"]
+                .as_str()
+                .unwrap_or("refused")
+                .to_string();
+            return desktop_fallback(&method, &message);
+        }
+    };
+    let result = ensure_host(&app).call(&method, params).await;
+    if result["ok"] == json!(true) {
+        return result["value"].clone();
+    }
+    let message = result["error"]["message"]
+        .as_str()
+        .unwrap_or("phantombot is unavailable");
+    desktop_fallback(&method, message)
+}
+
+/// Web Notifications for macOS WKWebView, which has none (see api.js).
+/// Resolves true once the OS accepted the notification, so the shim can fire
+/// `show` or `error` the way a real Notification would.
+#[tauri::command]
+async fn desktop_notify(
+    app: AppHandle,
+    webview: Webview,
+    id: String,
+    title: String,
+    body: String,
+    silent: Option<bool>,
+) -> bool {
+    let state = app.state::<AppState>();
+    if !from_app(&webview, &state) || !notification::valid_id(&id) {
+        return false;
+    }
+    let decision = permissions::resolve("notifications", true, &state.permissions.lock().unwrap());
+    if decision != Decision::Allow {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        notify_mac::show(&id, &title, &body, silent.unwrap_or(false), move |ok| {
+            let _ = tx.send(ok);
+        });
+        rx.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // The shim only installs where the webview lacks Notification
+        // (macOS); this path is a plain banner with no lifecycle.
+        let _ = (id, silent);
+        use tauri_plugin_notification::NotificationExt;
+        app.notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .is_ok()
+    }
+}
+
+/// `Notification.close()` from the shim: remove that one notification from
+/// Notification Center, shown or pending.
+#[tauri::command]
+fn desktop_notify_close(webview: Webview, state: tauri::State<AppState>, id: String) {
+    if from_app(&webview, &state) && notification::valid_id(&id) {
+        #[cfg(target_os = "macos")]
+        notify_mac::close(&id);
+    }
+}
+
+#[tauri::command]
+async fn desktop_notify_permission(
+    app: AppHandle,
+    webview: Webview,
+    ask: Option<bool>,
+) -> &'static str {
+    let state = app.state::<AppState>();
+    if !from_app(&webview, &state) {
+        return "denied";
+    }
+    let decision = permissions::resolve("notifications", true, &state.permissions.lock().unwrap());
+    match decision {
+        Decision::Allow => "granted",
+        Decision::Deny => "denied",
+        Decision::Prompt if !ask.unwrap_or(true) => "default",
+        Decision::Prompt => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = tx.send(prompt_and_remember(
+                    &handle,
+                    "notifications",
+                    "show notifications",
+                ));
+            });
+            if rx.await.unwrap_or(false) {
+                "granted"
+            } else {
+                "denied"
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn diag_heartbeat(state: tauri::State<AppState>, visible: bool, frame_wait_ms: u64) {
+    state.logger.heartbeat(visible, frame_wait_ms);
+}
+
+// ─── Permissions ───────────────────────────────────────────────────────────
+
+/// Electron's permission names, which permissions.json and the PWA's
+/// Permissions tab use. Unknown kinds are denied.
+fn permission_name(kind: PermissionKind) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        PermissionKind::Microphone => ("media", "use your microphone"),
+        PermissionKind::Camera => ("media", "use your camera"),
+        PermissionKind::Geolocation => ("geolocation", "know your location"),
+        PermissionKind::Notifications => ("notifications", "show notifications"),
+        PermissionKind::ClipboardRead => ("clipboard-read", "read your clipboard"),
+        PermissionKind::DisplayCapture => ("display-capture", "capture your screen"),
+        PermissionKind::Midi => ("midi", "use MIDI devices"),
+        PermissionKind::Sensors => ("sensors", "use motion sensors"),
+        PermissionKind::MediaKeySystemAccess => ("mediaKeySystem", "play protected media"),
+        PermissionKind::LocalFonts => ("local-fonts", "see your installed fonts"),
+        PermissionKind::WindowManagement => ("window-management", "manage windows"),
+        _ => return None,
+    })
+}
+
+/// Native Allow / Always allow / Deny prompt. Main thread only. "Always"
+/// is remembered in permissions.json.
+fn prompt_and_remember(app: &AppHandle, permission: &str, what: &str) -> bool {
+    let state = app.state::<AppState>();
+    // The dialog runs a nested event loop, so a second request can arrive
+    // while one is open. It is denied rather than stacked; the page can ask
+    // again.
+    if state.prompting.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let mut dialog = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Info)
+        .set_title("Phantomyard")
+        .set_description(format!(
+            "Phantomyard wants to {what}.\n\nYou can change this later in Settings → Privacy & Security → Permissions."
+        ))
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+            "Allow".into(),
+            "Always allow".into(),
+            "Deny".into(),
+        ));
+    if let Some(window) = app.get_webview_window(MAIN) {
+        dialog = dialog.set_parent(&window);
+    }
+    let choice = dialog.show();
+    state.prompting.store(false, Ordering::SeqCst);
+    match choice {
+        rfd::MessageDialogResult::Custom(label) if label == "Allow" => true,
+        rfd::MessageDialogResult::Custom(label) if label == "Always allow" => {
+            let mut settings = state.permissions.lock().unwrap();
+            permissions::grant_always(&mut settings, permission);
+            save_permissions(&state, &settings);
+            true
+        }
+        rfd::MessageDialogResult::Yes => true,
+        _ => false,
+    }
+}
+
+fn on_permission(app: &AppHandle, webview: &Webview, kind: PermissionKind) -> PermissionResponse {
+    let state = app.state::<AppState>();
+    let Some((permission, what)) = permission_name(kind) else {
+        return PermissionResponse::Deny;
+    };
+    let trusted = from_app(webview, &state);
+    let decision = permissions::resolve(permission, trusted, &state.permissions.lock().unwrap());
+    let allowed = match decision {
+        Decision::Allow => true,
+        Decision::Deny => false,
+        Decision::Prompt => prompt_and_remember(app, permission, what),
+    };
+    if allowed {
+        PermissionResponse::Allow
+    } else {
+        PermissionResponse::Deny
+    }
+}
+
+// ─── Presence ──────────────────────────────────────────────────────────────
+
+fn detect_capability() -> PresenceCapability {
+    let sandboxed = std::env::var_os("SNAP").is_some() || std::env::var_os("FLATPAK_ID").is_some();
+    let (autostart, autostart_reason) =
+        presence::autostart_capability(!cfg!(debug_assertions), sandboxed);
+    if !cfg!(target_os = "linux") {
+        return PresenceCapability {
+            tray: true,
+            autostart,
+            tray_reason: None,
+            autostart_reason,
+        };
+    }
+    let (tray, detail) = presence::probe_status_notifier(run_probe);
+    PresenceCapability {
+        tray,
+        autostart,
+        tray_reason: (!tray).then_some(detail),
+        autostart_reason,
+    }
+}
+
+/// One dbus probe, given 1.5 s.
+fn run_probe(command: &str, args: &[String]) -> presence::ProbeOutcome {
+    let child = std::process::Command::new(command)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return presence::ProbeOutcome::Missing
+        }
+        Err(_) => return presence::ProbeOutcome::Exit(None),
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return presence::ProbeOutcome::Exit(status.code());
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            return presence::ProbeOutcome::Exit(None);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Reconcile the OS login entry with the stored choice, on boot and on every
+/// change, so a wiped entry heals.
+fn apply_start_at_login(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let capability = state.capability.lock().unwrap().clone();
+    if !capability.autostart {
+        return;
+    }
+    let on = presence::effective(&state.presence.lock().unwrap(), &capability).start_at_login;
+    if cfg!(target_os = "linux") {
+        let Ok(home) = app.path().home_dir() else {
+            return;
+        };
+        let file = presence::autostart_path(&home);
+        let exe = std::env::current_exe().unwrap_or_default();
+        let target = presence::autostart_target(std::env::var("APPIMAGE").ok().as_deref(), &exe);
+        let result = if on {
+            file.parent()
+                .map(std::fs::create_dir_all)
+                .unwrap_or(Ok(()))
+                .and_then(|_| std::fs::write(&file, presence::autostart_entry(&target)))
+        } else {
+            match std::fs::remove_file(&file) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            }
+        };
+        if let Err(err) = result {
+            state
+                .logger
+                .write("W", "presence", &format!("login entry: {err}"));
+        }
+        return;
+    }
+    use tauri_plugin_autostart::ManagerExt;
+    let launcher = app.autolaunch();
+    let result = if on {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    };
+    if let Err(err) = result {
+        state
+            .logger
+            .write("W", "presence", &format!("login entry: {err}"));
+    }
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn quit(app: &AppHandle) {
+    app.state::<AppState>()
+        .quitting
+        .store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Phantomyard", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Phantomyard", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&open, &PredefinedMenuItem::separator(app)?, &quit_item],
+    )?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Phantomyard")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main_window(app),
+            "quit" => quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+// ─── Window ────────────────────────────────────────────────────────────────
+
+fn create_window(app: &AppHandle, start_hidden: bool) -> tauri::Result<()> {
+    let state = app.state::<AppState>();
+    let frontend = state.frontend.clone();
+    let nav_app = app.clone();
+    let nav_frontend = frontend.clone();
+    let popup_app = app.clone();
+    let perm_app = app.clone();
+    let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(frontend))
+        .title("Phantomyard")
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(420.0, 560.0)
+        .visible(!start_hidden)
+        .initialization_script(API_JS)
+        // The PWA takes attachments through HTML5 drag/drop (dragover/drop +
+        // DataTransfer). On Windows Tauri's native handler replaces
+        // WebView2's, so those DOM events would never fire.
+        .disable_drag_drop_handler()
+        // Navigation away from the app is blocked; https links go to the OS.
+        .on_navigation(move |url| {
+            if is_app_url(url, &nav_frontend) {
+                return true;
+            }
+            if let Some(url) = external_link(url.as_str()) {
+                use tauri_plugin_opener::OpenerExt;
+                let _ = nav_app.opener().open_url(url.as_str(), None::<&str>);
+            }
+            false
+        })
+        // No renderer-created windows; https links go to the OS.
+        .on_new_window(move |url, _features| {
+            if let Some(url) = external_link(url.as_str()) {
+                use tauri_plugin_opener::OpenerExt;
+                let _ = popup_app.opener().open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_permission_request(move |webview, kind| on_permission(&perm_app, &webview, kind))
+        .build()?;
+    let close_app = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let state = close_app.state::<AppState>();
+            let hides = presence::close_hides_window(
+                state.quitting.load(Ordering::SeqCst),
+                &state.presence.lock().unwrap(),
+                &state.capability.lock().unwrap(),
+            );
+            if hides {
+                api.prevent_close();
+                if let Some(window) = close_app.get_webview_window(MAIN) {
+                    let _ = window.hide();
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// `--log-path` and `--phantombot-probe` answer and exit before any GUI.
+fn run_cli(args: &[String]) -> Option<i32> {
+    if args.iter().any(|a| a == "--log-path") {
+        match diagnostics::log_dir(IDENTIFIER) {
+            Some(dir) => println!("{}", dir.join(diagnostics::LOG_FILE_NAME).display()),
+            None => return Some(1),
+        }
+        return Some(0);
+    }
+    if args.iter().any(|a| a == "--phantombot-probe") {
+        // Packaging probe: proves the bundled engine runs on this install.
+        let out = std::process::Command::new(sidecar_path())
+            .arg("--version")
+            .output();
+        let ok = out
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            .map(|v| v["phantombot"].is_string() && v["pi"].is_string())
+            .unwrap_or(false);
+        println!(
+            "{}",
+            if ok {
+                "phantombot probe: ok"
+            } else {
+                "phantombot probe: FAILED"
+            }
+        );
+        return Some(if ok { 0 } else { 1 });
+    }
+    None
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_info])
-        .run(tauri::generate_context!())
-        .expect("error while running phantomyard-ai");
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = run_cli(&args) {
+        std::process::exit(code);
+    }
+
+    let app = tauri::Builder::default()
+        // Single instance: a second launch brings the window back, even from the tray.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app)
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![presence::HIDDEN_FLAG]),
+        ))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![
+            desktop_get_version,
+            desktop_get_platform,
+            desktop_open_external,
+            update_get_state,
+            update_set_channel,
+            update_check_now,
+            update_install_now,
+            update_remind_later,
+            update_dismiss,
+            permissions_get,
+            permissions_set,
+            permissions_reset,
+            presence_get,
+            presence_set,
+            phantombot_call,
+            desktop_call,
+            desktop_notify,
+            desktop_notify_close,
+            desktop_notify_permission,
+            diag_heartbeat,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let logger = Arc::new(Logger::new(diagnostics::log_dir(IDENTIFIER).as_deref()));
+            logger.write(
+                "I",
+                "boot",
+                &format!("phantomyard-ai {}", handle.package_info().version),
+            );
+            let frontend = frontend_url(
+                cfg!(debug_assertions),
+                std::env::var("PHANTOMYARD_FRONTEND_ORIGIN").ok().as_deref(),
+            );
+            // A debug build's local PWA gets pwa.json's permissions for its
+            // own origin; release builds never add a capability at runtime.
+            #[cfg(debug_assertions)]
+            if let Some(origin) = acl::dev_capability_origin(true, &frontend) {
+                let mut dev = tauri::ipc::CapabilityBuilder::new(acl::DEV_CAPABILITY_ID)
+                    .remote(origin.clone())
+                    .window(MAIN);
+                for permission in acl::pwa_permissions() {
+                    dev = dev.permission(permission);
+                }
+                app.add_capability(dev)?;
+                logger.write("I", "boot", &format!("debug frontend override: {origin}"));
+            }
+            let permissions =
+                store::read_json::<Value>(&data_dir.join(permissions::PERMISSION_SETTINGS_FILE))
+                    .map(|raw| permissions::parse_settings(&raw))
+                    .unwrap_or_default();
+            let presence_settings = presence::normalize(
+                store::read_json::<Value>(&data_dir.join(presence::PRESENCE_FILE)).as_ref(),
+            );
+            let capability = detect_capability();
+            if let Some(reason) = &capability.tray_reason {
+                logger.write("I", "presence", &format!("no tray: {reason}"));
+            }
+            let start_hidden = presence::should_start_hidden(&args, &capability);
+            let updater = Updater::new(&data_dir, handle.package_info().version.to_string());
+            app.manage(AppState {
+                data_dir: data_dir.clone(),
+                frontend,
+                host: OnceLock::new(),
+                permissions: Mutex::new(permissions),
+                presence: Mutex::new(presence_settings),
+                capability: Mutex::new(capability.clone()),
+                updater: Mutex::new(updater),
+                quitting: AtomicBool::new(false),
+                prompting: AtomicBool::new(false),
+                host_stopped: AtomicBool::new(false),
+                logger: logger.clone(),
+            });
+            apply_start_at_login(&handle);
+            create_window(&handle, start_hidden)?;
+            #[cfg(target_os = "macos")]
+            {
+                let events = handle.clone();
+                let ready = notify_mac::init(move |id, kind| {
+                    if kind == "click" {
+                        show_main_window(&events);
+                    }
+                    let _ = events.emit_to(
+                        MAIN,
+                        "desktop:notification",
+                        json!({"id": id, "kind": kind}),
+                    );
+                });
+                if !ready {
+                    logger.write("W", "notify", "not a bundled app: native notifications off");
+                }
+            }
+            if capability.tray {
+                if let Err(err) = build_tray(&handle) {
+                    // No tray means close must quit again, and a hidden start
+                    // has no way back: drop the capability and show.
+                    logger.write("W", "presence", &format!("tray failed: {err}"));
+                    let state = handle.state::<AppState>();
+                    let mut cap = state.capability.lock().unwrap();
+                    cap.tray = false;
+                    cap.tray_reason = Some(format!("tray could not be built: {err}"));
+                    show_main_window(&handle);
+                }
+            }
+            // Provider contacts answer while the app is open, before any page
+            // call: the host starts every hosted channel with an allowlist.
+            if data_dir.join("phantombot").exists() {
+                let boot = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    ensure_host(&boot).call("info", json!({})).await;
+                });
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building phantomyard-ai");
+
+    app.run(|app, event| match event {
+        // Let the engine cancel its turns and release its root before the app goes.
+        RunEvent::ExitRequested { api, code, .. } => {
+            let state = app.state::<AppState>();
+            state.quitting.store(true, Ordering::SeqCst);
+            let Some(host) = state.host.get().cloned() else {
+                return;
+            };
+            if state.host_stopped.load(Ordering::SeqCst) || !host.running() {
+                return;
+            }
+            api.prevent_exit();
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                host.shutdown(Duration::from_secs(5)).await;
+                handle
+                    .state::<AppState>()
+                    .host_stopped
+                    .store(true, Ordering::SeqCst);
+                handle.exit(code.unwrap_or(0));
+            });
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main_window(app),
+        _ => {}
+    });
 }
