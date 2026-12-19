@@ -281,7 +281,7 @@ describe("purgeDeletedMessages", () => {
       filesRemoved: 1,
       cleanupPending: 0,
     });
-    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [] });
+    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [], gen: { turns: {}, files: {} } });
     expect(existsSync(file)).toBe(false);
     expect(indexed[0]!.text).toBe(DELETED_PLACEHOLDER);
   });
@@ -328,7 +328,7 @@ describe("purgeDeletedMessages", () => {
     expect(retry.known).toBe(0); // the ledger rows are gone...
     expect(indexed.map((t) => t.text)).toEqual([DELETED_PLACEHOLDER]); // ...the index work is not
     expect(retry.cleanupPending).toBe(0);
-    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [] });
+    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [], gen: { turns: {}, files: {} } });
   });
 
   test("a failed attachment removal is kept and retried by the next drain", async () => {
@@ -364,7 +364,103 @@ describe("purgeDeletedMessages", () => {
     const d = await drainRedactionCleanup({ memory, persona: PERSONA, inboxRoot: root });
     expect(d).toEqual({ filesRemoved: 1, pending: 0 });
     expect(existsSync(file)).toBe(false);
-    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [] });
+    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [], gen: { turns: {}, files: {} } });
+  });
+
+  describe("overlapping deletes of two lines in one turn", () => {
+    // REGRESSION (#841 review): two drains overlapped. The older one held a
+    // snapshot from before the second redaction, wrote it back after the newer
+    // drain finished (the second line searchable again), and cleared the
+    // cleanup row by turn id, so nothing was left to repair it.
+    const SECRET_A = "ghp_overlapSecretAAAA1";
+    const SECRET_B = "ghp_overlapSecretBBBB2";
+
+    async function seed(): Promise<void> {
+      for (const [id, text] of [["ov-a", SECRET_A], ["ov-b", SECRET_B]] as const) {
+        await memory.recordInboundMessage({
+          persona: PERSONA,
+          sender: ALICE,
+          messageIds: [id],
+          conversation: CONV,
+          text,
+        });
+      }
+      await persistPair(`${SECRET_A}\n\n${SECRET_B}`);
+    }
+
+    /** A last-writer-wins stand-in for the turn search index. */
+    function fakeIndex() {
+      const rows = new Map<number, string>();
+      let releaseA!: () => void;
+      let enteredA!: () => void;
+      const gate = new Promise<void>((r) => (releaseA = r));
+      const entered = new Promise<void>((r) => (enteredA = r));
+      const heldWriter = async (_p: string, turns: Turn[]) => {
+        const snap = turns.map((t) => [t.id, t.text] as const);
+        enteredA();
+        await gate;
+        for (const [id, text] of snap) rows.set(id, text);
+      };
+      const writer = async (_p: string, turns: Turn[]) => {
+        for (const t of turns) rows.set(t.id, t.text);
+      };
+      return { rows, heldWriter, writer, releaseA, entered };
+    }
+
+    test("the older drain never writes stale text over the newer one", async () => {
+      await seed();
+      const ix = fakeIndex();
+      const root = join(workdir, "inbox");
+      const a = purgeDeletedMessages({
+        memory, persona: PERSONA, sender: ALICE, messageIds: ["ov-a"],
+        inboxRoot: root, redactIndex: ix.heldWriter,
+      });
+      await ix.entered; // A has read the turn with only SECRET_A redacted
+      const b = purgeDeletedMessages({
+        memory, persona: PERSONA, sender: ALICE, messageIds: ["ov-b"],
+        inboxRoot: root, redactIndex: ix.writer,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      ix.releaseA();
+      const [ra, rb] = await Promise.all([a, b]);
+
+      expect([...ix.rows.values()]).toEqual([`${DELETED_PLACEHOLDER}\n\n${DELETED_PLACEHOLDER}`]);
+      expect(ra.cleanupPending + rb.cleanupPending).toBe(0);
+      expect((await memory.listRedactionCleanup(PERSONA)).turns).toEqual([]);
+    });
+
+    test("an older successful drain keeps the newer failed drain's retry", async () => {
+      await seed();
+      const ix = fakeIndex();
+      const root = join(workdir, "inbox");
+      const a = purgeDeletedMessages({
+        memory, persona: PERSONA, sender: ALICE, messageIds: ["ov-a"],
+        inboxRoot: root, redactIndex: ix.heldWriter,
+      });
+      await ix.entered;
+      const b = purgeDeletedMessages({
+        memory, persona: PERSONA, sender: ALICE, messageIds: ["ov-b"],
+        inboxRoot: root,
+        redactIndex: async () => {
+          throw new Error("database is locked");
+        },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      ix.releaseA();
+      const [, rb] = await Promise.all([a, b]);
+
+      expect(rb.cleanupPending).toBe(1);
+      const owed = await memory.listRedactionCleanup(PERSONA);
+      expect(owed.turns.map((t) => t.text)).toEqual([
+        `${DELETED_PLACEHOLDER}\n\n${DELETED_PLACEHOLDER}`,
+      ]);
+      const d = await drainRedactionCleanup({
+        memory, persona: PERSONA, inboxRoot: root, redactIndex: ix.writer,
+      });
+      expect(d.pending).toBe(0);
+      expect([...ix.rows.values()]).toEqual([`${DELETED_PLACEHOLDER}\n\n${DELETED_PLACEHOLDER}`]);
+      expect((await memory.listRedactionCleanup(PERSONA)).turns).toEqual([]);
+    });
   });
 
   test("isInside refuses the root itself and paths outside it", () => {

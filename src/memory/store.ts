@@ -30,6 +30,7 @@ import {
   type RedactInboundMessageInput,
   type RedactInboundMessageResult,
   type RedactionCleanup,
+  type RedactionCleanupGen,
 } from "./messageLedger.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -271,6 +272,13 @@ export interface TopDurableFactsOptions {
   minConfidence?: number;
 }
 
+/** Cleanup a redaction still owes, with the generation each row was read at. */
+export interface RedactionCleanupOwed {
+  turns: Turn[];
+  files: string[];
+  gen: RedactionCleanupGen;
+}
+
 export interface MemoryStore {
   /** Persist one turn. Auto-stamps created_at to "now" UTC. */
   appendTurn(turn: AppendTurnInput): Promise<void>;
@@ -398,9 +406,17 @@ export interface MemoryStore {
    * (to re-index) and inbox files (to remove). Recorded atomically with the
    * redaction; a turn that no longer exists is cleared and not returned.
    */
-  listRedactionCleanup(persona: string): Promise<{ turns: Turn[]; files: string[] }>;
-  /** Mark cleanup done. Call only after the index rewrite / file removal succeeded. */
-  clearRedactionCleanup(persona: string, done: Partial<RedactionCleanup>): Promise<void>;
+  listRedactionCleanup(persona: string): Promise<RedactionCleanupOwed>;
+  /**
+   * Mark cleanup done. Call only after the index rewrite / file removal
+   * succeeded, passing the `gen` it was listed at: a row a later redaction
+   * re-owed is kept.
+   */
+  clearRedactionCleanup(
+    persona: string,
+    done: Partial<RedactionCleanup>,
+    gen?: Partial<RedactionCleanupGen>,
+  ): Promise<void>;
   /** First of `messageIds` the sender has deleted, if any (tombstone check). */
   isInboundMessageDeleted(
     persona: string,
@@ -1863,11 +1879,9 @@ class SqliteMemoryStore implements MemoryStore {
     return { ...result, turns: mapDisplayRows(rows) };
   }
 
-  async listRedactionCleanup(
-    persona: string,
-  ): Promise<{ turns: Turn[]; files: string[] }> {
+  async listRedactionCleanup(persona: string): Promise<RedactionCleanupOwed> {
     const owed = ledgerListCleanup(this.db, persona);
-    if (owed.turnIds.length === 0) return { turns: [], files: owed.files };
+    if (owed.turnIds.length === 0) return { turns: [], files: owed.files, gen: owed.gen };
     const marks = owed.turnIds.map(() => "?").join(",");
     const rows = this.db
       .query(
@@ -1878,14 +1892,15 @@ class SqliteMemoryStore implements MemoryStore {
     const found = new Set(rows.map((r) => Number(r.id)));
     const gone = owed.turnIds.filter((id) => !found.has(id));
     if (gone.length > 0) ledgerClearCleanup(this.db, persona, { turnIds: gone });
-    return { turns: mapDisplayRows(rows), files: owed.files };
+    return { turns: mapDisplayRows(rows), files: owed.files, gen: owed.gen };
   }
 
   async clearRedactionCleanup(
     persona: string,
     done: Partial<RedactionCleanup>,
+    gen?: Partial<RedactionCleanupGen>,
   ): Promise<void> {
-    ledgerClearCleanup(this.db, persona, done);
+    ledgerClearCleanup(this.db, persona, done, gen);
   }
 
   async isInboundMessageDeleted(

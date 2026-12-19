@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS redaction_cleanup (
   kind         TEXT NOT NULL,
   ref          TEXT NOT NULL,
   created_at   TEXT NOT NULL,
+  gen          INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (persona, kind, ref)
 );
 
@@ -344,10 +345,12 @@ export function redactInboundMessage(
     const att = rows.find((r) => r.att)?.att;
     // The index row and the inbox file are cleaned outside this transaction:
     // record that work here, atomically with the redaction, so it survives a
-    // failure after the ledger rows are gone.
+    // failure after the ledger rows are gone. A row already owed is bumped to a
+    // new generation: a drain that read the older one must not clear it.
     const pending = db.prepare(
-      `INSERT OR IGNORE INTO redaction_cleanup (persona, kind, ref, created_at)
-       VALUES (?, ?, ?, ?)`,
+      `INSERT INTO redaction_cleanup (persona, kind, ref, created_at, gen)
+       VALUES (?, ?, ?, ?, 1)
+       ON CONFLICT (persona, kind, ref) DO UPDATE SET gen = gen + 1`,
     );
     for (const id of turnIds) pending.run(input.persona, "index", String(id), now.toISOString());
     if (att) pending.run(input.persona, "file", att, now.toISOString());
@@ -382,30 +385,69 @@ export interface RedactionCleanup {
   files: string[];
 }
 
-export function listRedactionCleanup(db: Database, persona: string): RedactionCleanup {
+/**
+ * The generation each owed row was read at. A redaction of an already-owed
+ * turn bumps it, so clearing with the generation a drain processed leaves
+ * newer work in place.
+ */
+export interface RedactionCleanupGen {
+  turns: Record<number, number>;
+  files: Record<string, number>;
+}
+
+export function listRedactionCleanup(
+  db: Database,
+  persona: string,
+): RedactionCleanup & { gen: RedactionCleanupGen } {
   const rows = db
-    .query("SELECT kind, ref FROM redaction_cleanup WHERE persona = ? ORDER BY created_at, ref")
-    .all(persona) as Array<{ kind: string; ref: string }>;
-  const out: RedactionCleanup = { turnIds: [], files: [] };
+    .query(
+      "SELECT kind, ref, gen FROM redaction_cleanup WHERE persona = ? ORDER BY created_at, ref",
+    )
+    .all(persona) as Array<{ kind: string; ref: string; gen: number }>;
+  const out: RedactionCleanup & { gen: RedactionCleanupGen } = {
+    turnIds: [],
+    files: [],
+    gen: { turns: {}, files: {} },
+  };
   for (const r of rows) {
     if (r.kind === "index") {
       const id = Number(r.ref);
-      if (Number.isInteger(id)) out.turnIds.push(id);
+      if (Number.isInteger(id)) {
+        out.turnIds.push(id);
+        out.gen.turns[id] = r.gen;
+      }
     } else if (r.kind === "file") {
       out.files.push(r.ref);
+      out.gen.files[r.ref] = r.gen;
     }
   }
   return out;
 }
 
+/**
+ * Remove done cleanup rows. With `gen`, a row is removed only if it is still
+ * at the generation that was processed; a row a later redaction bumped stays.
+ */
 export function clearRedactionCleanup(
   db: Database,
   persona: string,
   done: Partial<RedactionCleanup>,
+  gen?: Partial<RedactionCleanupGen>,
 ): void {
   const del = db.prepare("DELETE FROM redaction_cleanup WHERE persona = ? AND kind = ? AND ref = ?");
+  const delAt = db.prepare(
+    "DELETE FROM redaction_cleanup WHERE persona = ? AND kind = ? AND ref = ? AND gen = ?",
+  );
   db.transaction(() => {
-    for (const id of done.turnIds ?? []) del.run(persona, "index", String(id));
-    for (const f of done.files ?? []) del.run(persona, "file", f);
+    for (const id of done.turnIds ?? []) {
+      const g = gen?.turns?.[id];
+      if (g === undefined) del.run(persona, "index", String(id));
+      else delAt.run(persona, "index", String(id), g);
+    }
+    for (const f of done.files ?? []) {
+      const g = gen?.files?.[f];
+      if (g === undefined) del.run(persona, "file", f);
+      else delAt.run(persona, "file", f, g);
+    }
   }).immediate();
 }

@@ -15,7 +15,11 @@
  *   3. removes the inbox file of an attachment, but only inside the inbox root.
  *
  * Steps 2 and 3 are cleared from the cleanup record only once they succeed,
- * so a transient failure is retried (`drainRedactionCleanup`).
+ * so a transient failure is retried (`drainRedactionCleanup`). Drains for one
+ * persona run one at a time, each reading the turns fresh, and clear a record
+ * only at the generation they read, so an overlapping delete of another line
+ * in the same turn can neither be overwritten by stale text nor lose its
+ * retry record.
  *
  * It never logs message text, and it never throws back into the listener.
  */
@@ -82,6 +86,9 @@ export type DrainRedactionCleanupInput = Pick<
   "memory" | "persona" | "redactIndex" | "removeFile" | "inboxRoot"
 >;
 
+/** Tail of each persona's drain chain: drains run strictly one after another. */
+const drainChains = new Map<string, Promise<unknown>>();
+
 /**
  * Do the cleanup redactions still owe: rewrite the index rows of redacted
  * turns (dropping their embeddings) and remove inbox files. Each item is
@@ -89,7 +96,20 @@ export type DrainRedactionCleanupInput = Pick<
  * busy file) is retried by the next call — every delete, and server start.
  * A file outside the inbox root is never touched; its record is cleared.
  */
-export async function drainRedactionCleanup(
+export function drainRedactionCleanup(
+  input: DrainRedactionCleanupInput,
+): Promise<{ filesRemoved: number; pending: number }> {
+  const prev = drainChains.get(input.persona) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(() => drainOnce(input));
+  const tail = run.catch(() => {});
+  drainChains.set(input.persona, tail);
+  void tail.then(() => {
+    if (drainChains.get(input.persona) === tail) drainChains.delete(input.persona);
+  });
+  return run;
+}
+
+async function drainOnce(
   input: DrainRedactionCleanupInput,
 ): Promise<{ filesRemoved: number; pending: number }> {
   const redactIndex = input.redactIndex ?? defaultRedactIndex;
@@ -101,9 +121,11 @@ export async function drainRedactionCleanup(
   if (owed.turns.length > 0) {
     try {
       await redactIndex(input.persona, owed.turns);
-      await input.memory.clearRedactionCleanup(input.persona, {
-        turnIds: owed.turns.map((t) => t.id),
-      });
+      await input.memory.clearRedactionCleanup(
+        input.persona,
+        { turnIds: owed.turns.map((t) => t.id) },
+        { turns: owed.gen.turns },
+      );
     } catch (e) {
       pending += owed.turns.length;
       log.warn("phantomchat: delete — index rewrite failed, kept for retry", {
@@ -118,7 +140,11 @@ export async function drainRedactionCleanup(
         await removeFile(file);
         filesRemoved += 1;
       }
-      await input.memory.clearRedactionCleanup(input.persona, { files: [file] });
+      await input.memory.clearRedactionCleanup(
+        input.persona,
+        { files: [file] },
+        { files: owed.gen.files },
+      );
     } catch (e) {
       pending += 1;
       log.warn("phantomchat: delete — attachment removal failed, kept for retry", {
