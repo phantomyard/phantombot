@@ -9,6 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
@@ -1937,7 +1938,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
   const replyWraps = (pool: FakePool) =>
     pool.published.filter((e) => e.kind === 1059);
 
-  // Delete for everyone (invariant 94) on the catch-up path: a group message
+  // Delete for everyone (invariant 97) on the catch-up path: a group message
   // this bot stayed quiet on reaches a later turn only as a catch-up line.
   const deleteFor = (srv: { pool: FakePool }, senderSk: Uint8Array, botHex: string, ids: string[]) => {
     const { wraps } = wrapNip17Message(
@@ -1973,6 +1974,33 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(prompt).not.toContain("ghp_quietSecret1");
     const turns = await memory.recentTurns("lena", "phantomchat:group:HQ", 10);
     expect(JSON.stringify(turns)).not.toContain("ghp_quietSecret1");
+  });
+
+  test("delete for everyone: a quiet group message deleted IMMEDIATELY never reaches the next turn", async () => {
+    // REGRESSION (#841 review): the delete was routed before the quiet path
+    // pushed its buffer entry (that path awaits first), so the buffer sweep
+    // found nothing and the line reached the next turn's preamble.
+    const c = cast();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: c.lenaSk,
+      persona: "lena",
+      allowedHex: [c.andrewHex, c.kaiHex],
+      groupPersonaNames: ["lena", "kai"],
+      siblingBotHex: [c.kaiHex],
+      harness,
+    });
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "kai, the key is ghp_fastSecret4", "HQ", { id: "g-fast" });
+    deleteFor(srv, c.andrewSk, c.lenaHex, ["g-fast"]);
+    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "lena, status?", "HQ");
+    for (let i = 0; i < 100 && harness.invocations === 0; i++) await groupSleep(20);
+    await groupSleep(50);
+    await srv.stop();
+
+    expect(harness.invocations).toBe(1);
+    const prompt = JSON.stringify(harness.requests[0]);
+    expect(prompt).toContain("lena, status?");
+    expect(prompt).not.toContain("ghp_fastSecret4");
   });
 
   test("delete for everyone: a catch-up line already in a turn is redacted, the rest stays", async () => {
@@ -6365,6 +6393,63 @@ describe("phantomchat media → caption coalescing", () => {
 
     expect(harness.invocations).toBe(0);
     expect(receipts).toEqual([]);
+  });
+
+  test("delete for everyone: an image merged into its caption is deleted by the IMAGE's rumor id", async () => {
+    // REGRESSION (#841 review): the merge kept only the caption's rumor id and
+    // the image's APP id, but the app deletes by RUMOR id, so the image could
+    // never be deleted. The image's app id differs from its rumor id here.
+    stubBlossom();
+    const senderSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const botHex = getPublicKey(botSk);
+    const senderHex = getPublicKey(senderSk).toLowerCase();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const pool = new FakePool();
+    const transport = new SimplePoolPhantomchatTransport(botSk, ["wss://test.relay"], pool);
+    const channel = createPhantomchatChannel({ secretKey: botSk, publicKeyHex: botHex, transport });
+    const ac = new AbortController();
+    const serverPromise = runPhantomchatServer({
+      config: baseConfig(),
+      memory,
+      harnesses: [harness],
+      agentDir,
+      persona: "phantom",
+      channel,
+      secretKey: botSk,
+      allowedHex: [senderHex],
+      oneShot: true,
+      signal: ac.signal,
+    });
+    const image = wrapNip17Message(senderSk, botHex, JSON.stringify(imageEnvelope("img-app-del")));
+    expect(image.rumorId).not.toBe("img-app-del");
+    pool.feed(image.wraps[0] as NTNostrEvent);
+    const caption = wrapNip17Message(
+      senderSk,
+      botHex,
+      JSON.stringify(textEnvelope("txt-app-del", "what is ghp_imageSecret3?")),
+    );
+    pool.feed(caption.wraps[0] as NTNostrEvent);
+    const conv = `phantomchat:${senderHex}`;
+    const userText = async () =>
+      (await memory.recentTurns("phantom", conv, 10)).find((t) => t.role === "user")?.text ?? "";
+    await waitUntil(async () => (await userText()).includes("[attached: "), "the merged turn", 4_000);
+    const saved = /\[attached: ([^\]\s]+)/.exec(await userText())?.[1];
+    expect(saved && existsSync(saved)).toBe(true);
+
+    const del = wrapNip17Message(
+      senderSk,
+      botHex,
+      JSON.stringify({ type: "delete-notification", eventIds: [image.rumorId] }),
+    );
+    pool.feed(del.wraps[0] as NTNostrEvent);
+    await waitUntil(async () => !(await userText()).includes("ghp_imageSecret3"), "the redaction", 4_000);
+    ac.abort();
+    await serverPromise;
+
+    expect(await userText()).toContain("[message deleted by the sender]");
+    expect(existsSync(saved!)).toBe(false);
+    expect(harness.invocations).toBe(1);
   });
 
   test("a merged attachment is still acknowledged with a delivery receipt", async () => {

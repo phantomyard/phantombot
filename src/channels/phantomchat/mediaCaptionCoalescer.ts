@@ -245,7 +245,20 @@ export class MediaCaptionCoalescer {
       first.messageId !== undefined && first.messageId !== msg.messageId
         ? [first.messageId]
         : undefined;
-    this.dispatchNow({ ...msg, media: first.media }, alsoReceipt);
+    // Its rumor id rides along too: the app names a deleted message by rumor
+    // id, and the merge would otherwise keep only the caption's.
+    const absorbedRumorIds = [
+      ...(first.absorbedRumorIds ?? []),
+      ...(first.rumorId !== undefined && first.rumorId !== msg.rumorId ? [first.rumorId] : []),
+    ];
+    this.dispatchNow(
+      {
+        ...msg,
+        media: first.media,
+        ...(absorbedRumorIds.length > 0 ? { absorbedRumorIds } : {}),
+      },
+      alsoReceipt,
+    );
     // Extra files from the same burst keep today's behaviour — their own
     // (uncaptioned) turns, QUEUED behind the captioned one. They must not
     // interrupt: a follower's interrupt flushes the merged message enqueued a

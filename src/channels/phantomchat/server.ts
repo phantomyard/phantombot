@@ -128,7 +128,7 @@ import {
   type MediaCaptionDispatchOptions,
 } from "./mediaCaptionCoalescer.ts";
 import { mkdir, writeFile } from "node:fs/promises";
-import { purgeDeletedMessages } from "./messageDelete.ts";
+import { drainRedactionCleanup, purgeDeletedMessages } from "./messageDelete.ts";
 import { join } from "node:path";
 import {
   abortReasonString,
@@ -937,8 +937,12 @@ export async function runPhantomchatServer(
     // Only fetch kind-0 for keys whose name we would show; a stranger must not
     // make us fetch profiles of its choosing.
     if (nameVouched(hex, msg.conversationId)) await ensureProfiles([hex]);
+    // Deleted already (a tombstone from before a restart, or a delete that
+    // landed during the await above): never buffer it.
+    if (await deletedIdOf(hex, ledgerIds(msg))) return;
     const state = groupChats.get(msg.conversationId);
     if (!state) return;
+    if (deletedInProcess(hex, ledgerIds(msg))) return;
     const entry = quietEntry(msg, senderLabel(hex, msg.conversationId), text);
     state.buffer.push(entry);
     while (state.buffer.length > GROUP_BUFFER_MAX) state.buffer.shift();
@@ -1030,9 +1034,10 @@ export async function runPhantomchatServer(
   type BatchItem = { msg: ChannelMessage; chatter: boolean };
   // ===================== INBOUND MESSAGE LEDGER =====================
   // Every id a message is known by: the app id (receipts), the rumor id (what
-  // the app names in a delete-notification) and ids the coalescer absorbed.
+  // the app names in a delete-notification) and the app and rumor ids of a
+  // message the coalescer absorbed.
   const ledgerIds = (msg: ChannelMessage, alsoReceipt?: string[]): string[] =>
-    [msg.messageId, msg.rumorId, ...(alsoReceipt ?? [])].filter(
+    [msg.messageId, msg.rumorId, ...(msg.absorbedRumorIds ?? []), ...(alsoReceipt ?? [])].filter(
       (id): id is string => typeof id === "string" && id.length > 0,
     );
   const ledgerConversation = (msg: ChannelMessage): string =>
@@ -1116,6 +1121,28 @@ export async function runPhantomchatServer(
   };
   // A delete-for-everyone also takes the message out of every catch-up buffer,
   // so a quiet group message never reaches a later turn once it is deleted.
+  // Every (sender, id) deleted since this process started, written
+  // SYNCHRONOUSLY when the delete is routed. The group buffer checks it in its
+  // await-free sections, so a delete that lands before its quiet message is
+  // buffered (or while that message waits in the queue) still keeps the line
+  // out of the next turn. Bounded; the persisted tombstones cover the rest.
+  const deletedKeys = new Set<string>();
+  const DELETED_KEYS_MAX = 10_000;
+  const noteDeleted = (sender: string, messageIds: string[]): void => {
+    const who = sender.toLowerCase();
+    for (const id of messageIds) {
+      deletedKeys.delete(`${who}\n${id}`);
+      deletedKeys.add(`${who}\n${id}`);
+    }
+    for (const k of deletedKeys) {
+      if (deletedKeys.size <= DELETED_KEYS_MAX) break;
+      deletedKeys.delete(k);
+    }
+  };
+  const deletedInProcess = (sender: string, ids: string[]): boolean => {
+    const who = sender.toLowerCase();
+    return ids.some((id) => deletedKeys.has(`${who}\n${id}`));
+  };
   const dropDeletedFromBuffers = (sender: string, messageIds: string[]): number => {
     const wanted = new Set(messageIds);
     const who = sender.toLowerCase();
@@ -1176,7 +1203,9 @@ export async function runPhantomchatServer(
 
     // DELETED BEFORE IT RAN: the sender deleted this message for everyone
     // while it waited in the queue. Run no turn for it.
-    const deletedId = await deletedIdOf(msg.senderId, ledgerIds(msg, alsoReceipt));
+    const deletedId =
+      deletedInProcess(msg.senderId, ledgerIds(msg, alsoReceipt)) ||
+      (await deletedIdOf(msg.senderId, ledgerIds(msg, alsoReceipt)));
     if (deletedId) {
       log.info("phantomchat: skipping a message its sender deleted", {
         persona: input.persona,
@@ -1274,7 +1303,9 @@ export async function runPhantomchatServer(
 
         if (!decision.reply) {
           const entry =
-            bufText.length > 0 ? quietEntry(msg, fromLabel, bufText) : undefined;
+            bufText.length > 0 && !deletedInProcess(senderHex, ledgerIds(msg, alsoReceipt))
+              ? quietEntry(msg, fromLabel, bufText)
+              : undefined;
           if (entry) state.buffer.push(entry);
           while (state.buffer.length > GROUP_BUFFER_MAX) state.buffer.shift();
           groupChats.set(msg.conversationId, state);
@@ -1291,6 +1322,12 @@ export async function runPhantomchatServer(
 
         // We're replying: hand the harness the messages we observed but stayed
         // quiet through as a context preamble, then mark the buffer delivered.
+        // A delete can land BEFORE its quiet message reached the buffer (the
+        // quiet paths await first), so dropDeletedFromBuffers found nothing
+        // then: drop it here, synchronously, before the model sees the line.
+        state.buffer = state.buffer.filter(
+          (e) => !(e.sender && e.ids && deletedInProcess(e.sender, e.ids)),
+        );
         const undelivered = state.buffer.filter((e) => !e.delivered);
         groupContext = formatGroupContext(undelivered) || undefined;
         for (const e of undelivered) {
@@ -2622,6 +2659,16 @@ export async function runPhantomchatServer(
     throw new Error("phantomchat channel does not implement listen()");
   }
 
+  // Finish any delete cleanup (index rewrite, inbox file) an earlier run could
+  // not: tracked in inFlight, never blocks startup, never throws.
+  {
+    const p = drainRedactionCleanup({ memory: input.memory, persona: input.persona })
+      .then(() => {})
+      .catch(() => {});
+    inFlight.add(p);
+    void p.finally(() => inFlight.delete(p));
+  }
+
   // Route ONE inbound message to its handler: a reaction turn, an inline slash
   // command, or a normal turn on the per-conversation chain. Extracted from the
   // listen() loop so the media→caption coalescer below can dispatch a message it
@@ -2636,6 +2683,7 @@ export async function runPhantomchatServer(
       // reply) but is tracked in inFlight so shutdown waits for it. Any sender
       // the gate admits may delete; the ledger matches only their OWN messages.
       if (authorize(msg) === "drop") return;
+      noteDeleted(msg.senderId, msg.deletion.messageIds);
       dropDeletedFromBuffers(msg.senderId, msg.deletion.messageIds);
       const p = purgeDeletedMessages({
         memory: input.memory,

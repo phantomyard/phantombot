@@ -20,13 +20,16 @@
  */
 
 import {
+  clearRedactionCleanup as ledgerClearCleanup,
   isInboundMessageDeleted as ledgerIsDeleted,
+  listRedactionCleanup as ledgerListCleanup,
   MESSAGE_LEDGER_SCHEMA,
   recordInboundMessage as ledgerRecord,
   type RecordInboundMessageInput,
   redactInboundMessage as ledgerRedact,
   type RedactInboundMessageInput,
   type RedactInboundMessageResult,
+  type RedactionCleanup,
 } from "./messageLedger.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -390,6 +393,14 @@ export interface MemoryStore {
   redactInboundMessage(
     input: RedactInboundMessageInput,
   ): Promise<RedactInboundMessageResult & { turns: Turn[] }>;
+  /**
+   * Cleanup a redaction still owes outside the turns table: the redacted turns
+   * (to re-index) and inbox files (to remove). Recorded atomically with the
+   * redaction; a turn that no longer exists is cleared and not returned.
+   */
+  listRedactionCleanup(persona: string): Promise<{ turns: Turn[]; files: string[] }>;
+  /** Mark cleanup done. Call only after the index rewrite / file removal succeeded. */
+  clearRedactionCleanup(persona: string, done: Partial<RedactionCleanup>): Promise<void>;
   /** First of `messageIds` the sender has deleted, if any (tombstone check). */
   isInboundMessageDeleted(
     persona: string,
@@ -1850,6 +1861,31 @@ class SqliteMemoryStore implements MemoryStore {
       )
       .all(...result.turnIds) as RawDisplayRow[];
     return { ...result, turns: mapDisplayRows(rows) };
+  }
+
+  async listRedactionCleanup(
+    persona: string,
+  ): Promise<{ turns: Turn[]; files: string[] }> {
+    const owed = ledgerListCleanup(this.db, persona);
+    if (owed.turnIds.length === 0) return { turns: [], files: owed.files };
+    const marks = owed.turnIds.map(() => "?").join(",");
+    const rows = this.db
+      .query(
+        `SELECT id, persona, conversation, role, text, created_at, embeddable, source, origin
+           FROM turns WHERE persona = ? AND id IN (${marks}) ORDER BY id ASC`,
+      )
+      .all(persona, ...owed.turnIds) as RawDisplayRow[];
+    const found = new Set(rows.map((r) => Number(r.id)));
+    const gone = owed.turnIds.filter((id) => !found.has(id));
+    if (gone.length > 0) ledgerClearCleanup(this.db, persona, { turnIds: gone });
+    return { turns: mapDisplayRows(rows), files: owed.files };
+  }
+
+  async clearRedactionCleanup(
+    persona: string,
+    done: Partial<RedactionCleanup>,
+  ): Promise<void> {
+    ledgerClearCleanup(this.db, persona, done);
   }
 
   async isInboundMessageDeleted(

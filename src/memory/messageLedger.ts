@@ -43,6 +43,12 @@
  * once the turn persists (see `isInboundMessageDeleted` and the server's
  * post-turn re-check).
  *
+ * The work outside this database (the turn index row and its embedding, the
+ * inbox file) is recorded in `redaction_cleanup` IN THE SAME TRANSACTION that
+ * redacts the turn and drops the ledger rows. The caller removes a cleanup row
+ * only once that work succeeded, so a transient index or file failure is
+ * retried (`listRedactionCleanup`) rather than lost with the ledger rows.
+ *
  * Retention: ledger rows older than LEDGER_RETENTION_DAYS and tombstones older
  * than TOMBSTONE_RETENTION_DAYS are pruned on write. A delete for an older
  * message finds no ledger row and is a no-op, which is logged.
@@ -78,6 +84,14 @@ CREATE TABLE IF NOT EXISTS inbound_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_inbound_messages_time
   ON inbound_messages (persona, received_at);
+
+CREATE TABLE IF NOT EXISTS redaction_cleanup (
+  persona      TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  ref          TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (persona, kind, ref)
+);
 
 CREATE TABLE IF NOT EXISTS deleted_messages (
   persona      TEXT NOT NULL,
@@ -328,6 +342,15 @@ export function redactInboundMessage(
     }
 
     const att = rows.find((r) => r.att)?.att;
+    // The index row and the inbox file are cleaned outside this transaction:
+    // record that work here, atomically with the redaction, so it survives a
+    // failure after the ledger rows are gone.
+    const pending = db.prepare(
+      `INSERT OR IGNORE INTO redaction_cleanup (persona, kind, ref, created_at)
+       VALUES (?, ?, ?, ?)`,
+    );
+    for (const id of turnIds) pending.run(input.persona, "index", String(id), now.toISOString());
+    if (att) pending.run(input.persona, "file", att, now.toISOString());
     return {
       known: true,
       conversation: rows[0]!.conversation,
@@ -351,4 +374,38 @@ export function isInboundMessageDeleted(
     if (stmt.get(persona, sender.toLowerCase(), id)) return id;
   }
   return undefined;
+}
+
+/** Cleanup still owed after a redaction: index rows to rewrite, files to remove. */
+export interface RedactionCleanup {
+  turnIds: number[];
+  files: string[];
+}
+
+export function listRedactionCleanup(db: Database, persona: string): RedactionCleanup {
+  const rows = db
+    .query("SELECT kind, ref FROM redaction_cleanup WHERE persona = ? ORDER BY created_at, ref")
+    .all(persona) as Array<{ kind: string; ref: string }>;
+  const out: RedactionCleanup = { turnIds: [], files: [] };
+  for (const r of rows) {
+    if (r.kind === "index") {
+      const id = Number(r.ref);
+      if (Number.isInteger(id)) out.turnIds.push(id);
+    } else if (r.kind === "file") {
+      out.files.push(r.ref);
+    }
+  }
+  return out;
+}
+
+export function clearRedactionCleanup(
+  db: Database,
+  persona: string,
+  done: Partial<RedactionCleanup>,
+): void {
+  const del = db.prepare("DELETE FROM redaction_cleanup WHERE persona = ? AND kind = ? AND ref = ?");
+  db.transaction(() => {
+    for (const id of done.turnIds ?? []) del.run(persona, "index", String(id));
+    for (const f of done.files ?? []) del.run(persona, "file", f);
+  }).immediate();
 }

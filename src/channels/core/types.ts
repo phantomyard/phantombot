@@ -192,6 +192,14 @@ export interface ChannelMessage {
    */
   rumorId?: string;
   /**
+   * RUMOR IDS OF ABSORBED MESSAGES (optional; phantomchat only). When the
+   * media-caption coalescer merges a held attachment into the caption that
+   * follows it, the attachment's own rumor id lives on only here. The app
+   * deletes by rumor id, so the ledger records these with the merged message.
+   * Never receipted: delivery receipts use app ids (`alsoReceipt`).
+   */
+  absorbedRumorIds?: string[];
+  /**
    * DELETE FOR EVERYONE (optional; phantomchat only). Set when the sender
    * deleted earlier messages of their own (the app's gift-wrapped
    * `delete-notification`). Carries no text and runs no turn: the server

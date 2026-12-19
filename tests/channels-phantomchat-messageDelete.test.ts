@@ -21,7 +21,11 @@ import {
 } from "../src/memory/messageLedger.ts";
 import { formatGroupContext, formatGroupContextLine } from "../src/channels/core/routing.ts";
 import { createPhantomchatChannel } from "../src/channels/phantomchat/channel.ts";
-import { isInside, purgeDeletedMessages } from "../src/channels/phantomchat/messageDelete.ts";
+import {
+  drainRedactionCleanup,
+  isInside,
+  purgeDeletedMessages,
+} from "../src/channels/phantomchat/messageDelete.ts";
 import { runPhantomchatServer } from "../src/channels/phantomchat/server.ts";
 import {
   SimplePoolPhantomchatTransport,
@@ -270,9 +274,97 @@ describe("purgeDeletedMessages", () => {
         indexed.push(...turns);
       },
     });
-    expect(out).toEqual({ known: 1, turnsRedacted: 1, factsDropped: 0, filesRemoved: 1 });
+    expect(out).toEqual({
+      known: 1,
+      turnsRedacted: 1,
+      factsDropped: 0,
+      filesRemoved: 1,
+      cleanupPending: 0,
+    });
+    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [] });
     expect(existsSync(file)).toBe(false);
     expect(indexed[0]!.text).toBe(DELETED_PLACEHOLDER);
+  });
+
+  test("a failed index rewrite is kept and retried by the next delete", async () => {
+    // REGRESSION (#841 review): the ledger rows went with the redaction, so a
+    // transient index failure stranded the original FTS row and embedding and
+    // a retry of the same delete was a no-op.
+    const secret = "ghp_indexRetrySecret5";
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["ix-1"],
+      conversation: CONV,
+      text: secret,
+    });
+    await persistPair(secret);
+
+    const first = await purgeDeletedMessages({
+      memory,
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["ix-1"],
+      inboxRoot: join(workdir, "inbox"),
+      redactIndex: async () => {
+        throw new Error("database is locked");
+      },
+    });
+    expect(first.turnsRedacted).toBe(1);
+    expect(first.cleanupPending).toBe(1);
+    expect((await memory.listRedactionCleanup(PERSONA)).turns).toHaveLength(1);
+
+    const indexed: Turn[] = [];
+    const retry = await purgeDeletedMessages({
+      memory,
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["ix-1"],
+      inboxRoot: join(workdir, "inbox"),
+      redactIndex: async (_p, turns) => {
+        indexed.push(...turns);
+      },
+    });
+    expect(retry.known).toBe(0); // the ledger rows are gone...
+    expect(indexed.map((t) => t.text)).toEqual([DELETED_PLACEHOLDER]); // ...the index work is not
+    expect(retry.cleanupPending).toBe(0);
+    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [] });
+  });
+
+  test("a failed attachment removal is kept and retried by the next drain", async () => {
+    const root = join(workdir, "inbox");
+    await mkdir(join(root, "conv"), { recursive: true });
+    const file = join(root, "conv", "busy.png");
+    await writeFile(file, "png");
+    await memory.recordInboundMessage({
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["f-1"],
+      conversation: CONV,
+      text: `[attached: ${file}]`,
+      attachmentPath: file,
+    });
+    await persistPair(`[attached: ${file}]`);
+
+    const first = await purgeDeletedMessages({
+      memory,
+      persona: PERSONA,
+      sender: ALICE,
+      messageIds: ["f-1"],
+      inboxRoot: root,
+      redactIndex: async () => {},
+      removeFile: async () => {
+        throw new Error("EBUSY");
+      },
+    });
+    expect(first.filesRemoved).toBe(0);
+    expect(first.cleanupPending).toBe(1);
+    expect(existsSync(file)).toBe(true);
+
+    const d = await drainRedactionCleanup({ memory, persona: PERSONA, inboxRoot: root });
+    expect(d).toEqual({ filesRemoved: 1, pending: 0 });
+    expect(existsSync(file)).toBe(false);
+    expect(await memory.listRedactionCleanup(PERSONA)).toEqual({ turns: [], files: [] });
   });
 
   test("isInside refuses the root itself and paths outside it", () => {
