@@ -1,4 +1,4 @@
-# phantomyard-ai — plan (revised 2026-12-17)
+# phantomyard-ai — plan (revised 2026-12-19)
 
 Goal: two repos in the end, phantomops and this one, renamed `phantomyard-ai`
 once PhantomChat's Electron app is retired. Work is planned and reported as
@@ -17,8 +17,11 @@ PRs, not dates.
 - **The engine in a release is built from the same commit** as the app and
   ships in the same `v1.1.N` release as phantombot (one pipeline since 3b);
   PR builds bundle the branch's engine.
-- A Rust engine (Rig) and a Solid UI port are NOT planned work. They become
-  PRs only if measurements after step 1 show they are worth it.
+- **End state: one binary, `phantomyard-ai`, on every machine.** It replaces
+  `phantombot`, `phantombot-host` and the PhantomChat Electron app, and its
+  own migration removes them. The Rust port (Rig) is planned work and starts
+  now (decided 2026-12-19, see "Single binary" below).
+- A lean Solid UI is still NOT planned work; the desktop keeps the PWA.
 
 ## PR train
 
@@ -28,10 +31,54 @@ PRs, not dates.
 | 2 | Fleet ignores `app-v*` tags in `githubReleases.ts` + `promote.yml` (#845, merged) | — |
 | 3 | In-app updates: tauri-plugin-updater, signing key, per-ring feed (#848, merged; first release app-v0.1.1) | — |
 | 3b | One pipeline: phantombot + Phantomyard in the same `v1.1.N` release, app rings = phantombot rings, app-* workflows and releases retired (this PR) | reinstall 0.1.1 installs once from the first unified release |
-| 4 | Move an Electron install across: copy the engine root and settings, re-enter API keys (new OS keystore key), re-link the chat identity | — |
+| 4 | ~~Move an Electron install across~~: folded into the single-binary migration (S-last) so it is written once, in Rust | — |
 | 5 | Windows: sign the inner `phantomyard-ai.exe` and `phantombot-host.exe`, not just the installer; Linux AppImage `--install` menu entry | — |
 | 6 | Baseline vs Electron: cold start, RAM, install size, time to open a chat, per-turn overhead | first signed release |
-| 7 | Retire the Electron app: last Electron update points users at phantomyard-ai | PRs 3-4 |
+| 7 | ~~Retire the Electron app~~: folded into the single-binary hand-over (S-last) | — |
+
+## Single binary (Rust port)
+
+Decided with the principal 2026-12-19.
+
+- **One binary everywhere**, desktop and server. On Linux it links GTK/WebKit,
+  so servers install those libraries with the package (about 150 MB, unused).
+  A screen is needed only for `--desktop`.
+- **Commands.** No arguments = the TUI in the terminal (no window);
+  `--desktop` = Phantomyard Desktop (installers create shortcuts that run
+  this); `-p` = one headless answer; `serve` = the phantom as a service;
+  every current `phantombot` command (`notify`, `task`, `memory`, ...) keeps
+  its name and flags.
+- **Front door first, engine one area at a time.** The Rust binary owns the
+  command line from its first PR. A command it has not ported yet is handed to
+  today's TypeScript engine, so the fleet never stops working mid-port. Each
+  area switches over only when the same contract tests pass against Rust.
+- **`phantombot-host` stays until the engine runs in-process.** Today the
+  engine is TypeScript and must be a second program; once the port is done it
+  runs inside `phantomyard-ai` and the sidecar is deleted. No interim
+  "pack the sidecar inside the binary" step.
+- **Same files, no conversion.** The Rust engine reads today's
+  `identity.json`, vault, `memory.sqlite`, tasks and chat keys as they are.
+  `identity.json` and the phantoms' chat keys are never rewritten: a changed
+  byte makes every vault unreadable and loses the chat identity.
+- **Migration and clean-up come last**, written once in Rust: detect an
+  existing phantombot or PhantomChat install, copy, verify, switch over, keep
+  a backup, and remove the old programs only after the switch is proven. A
+  failure at any step leaves the old install working.
+- **The fleet migrates itself.** The last phantombot update and the last
+  Electron update install `phantomyard-ai` and hand over; no manual
+  reinstall.
+- **`phantombot` becomes a symlink** to `phantomyard-ai` (the binary checks
+  the name it was called by) so existing scripts, tasks and prompts keep
+  working. It is only created after the port, and removed once nothing calls
+  it.
+
+| PR | What | Needs |
+|---|---|---|
+| S1 | Rust front door: no args = TUI, `--desktop`, `-p`, `serve`; unported commands go to the TypeScript engine; headless start on a server proven in CI | — |
+| S2+ | Port one area per PR (memory, vault, tasks, channels, harness chain, judge, ...), each gated by the existing contract tests | S1 |
+| S-host | Engine in-process; `phantombot-host` removed from the bundle | all S2+ |
+| S-last | `migrate` + clean-up of phantombot and PhantomChat, `phantombot` symlink, last phantombot + Electron updates hand over | S-host |
+| S-end | Remove the `phantombot` symlink and old names | nothing calls them |
 
 ## Open risks
 
