@@ -64,6 +64,17 @@ Decided with the principal 2026-12-19.
   existing phantombot or PhantomChat install, copy, verify, switch over, keep
   a backup, and remove the old programs only after the switch is proven. A
   failure at any step leaves the old install working.
+- **Electron's encrypted API keys move too, and are proven before removal.**
+  PhantomChat Electron keeps the decision-model, embeddings and voice-model
+  API keys under Electron `safeStorage` (OS keychain / DPAPI / libsecret),
+  which only Electron can decrypt. So the last Electron update itself
+  decrypts them and hands them to `phantomyard-ai`'s own encrypted store.
+  `phantomyard-ai` then proves recovery: every handed-over key decrypts, and
+  each provider's check passes or the key matches byte-for-byte. Only then
+  are the Electron app and its `userData` removed. If any key fails, Electron
+  stays installed and the user is told which key to re-enter; the encrypted
+  originals stay in the migration backup either way. Persona identity
+  preservation does not cover these keys.
 - **The fleet migrates itself.** The last phantombot update and the last
   Electron update install `phantomyard-ai` and hand over; no manual
   reinstall.
@@ -77,7 +88,7 @@ Decided with the principal 2026-12-19.
 | S1 | Rust front door: no args = TUI, `--desktop`, `-p`, `serve`; unported commands go to the TypeScript engine; headless start on a server proven in CI | — |
 | S2+ | Port one area per PR (memory, vault, tasks, channels, harness chain, judge, ...), each gated by the existing contract tests | S1 |
 | S-host | Engine in-process; `phantombot-host` removed from the bundle | all S2+ |
-| S-last | `migrate` + clean-up of phantombot and PhantomChat, `phantombot` symlink, last phantombot + Electron updates hand over | S-host |
+| S-last | `migrate` + clean-up of phantombot and PhantomChat, `phantombot` symlink, last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |
 | S-end | Remove the `phantombot` symlink and old names | nothing calls them |
 
 ## Open risks
