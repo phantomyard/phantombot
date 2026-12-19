@@ -121,7 +121,7 @@ The compatibility durable-facts extractor uses
 | `PHANTOMBOT_TURN_REGISTRY`, `PHANTOMBOT_TURN_REGISTRY_DIR` | Disable or relocate the active-turn registry. |
 | `PHANTOMBOT_TURN_DIGEST`, `PHANTOMBOT_TURN_DIGEST_DIR` | Disable or relocate background-turn digests. |
 | `PHANTOMBOT_WORKSPACE_LOCKS`, `PHANTOMBOT_WORKSPACE_LOCK_DIR` | Disable or relocate advisory workspace claims. |
-| `PHANTOMBOT_PROCESS_START_PROBE` | Disable helper-based process identity probing on macOS/Windows. |
+| `PHANTOMBOT_PROCESS_START_PROBE` | Disable helper-based process identity probing on macOS (Windows reads the kernel and spawns nothing). |
 | `PHANTOMBOT_AUDIT_TOOL_CALLS`, `PHANTOMBOT_AUDIT_RETENTION_DAYS` | Control tool-call audit recording and retention. |
 | `PHANTOMBOT_SANDBOX`, `PHANTOMBOT_EXEC_NAMES` | Control the sandbox and executable allow-list compatibility surface. |
 | `PHANTOMBOT_UPDATE_CHANNEL`, `PHANTOMBOT_UPDATE_REPO` | Override update ring and release repository. |

@@ -82,6 +82,7 @@ import { readRegistry, registryEnabled } from "./turnRegistry.ts";
 import {
   isProcessAlive,
   processStartToken,
+  sameStartToken,
   selfStartToken,
   type ProcessAliveProbe,
   type ProcessStartProbe,
@@ -367,7 +368,7 @@ function ticketOwnerGone(
   if (!isAlive(holder.pid)) return true;
   if (holder.pid_start !== undefined) {
     const observed = startToken(holder.pid);
-    if (observed !== null && observed !== holder.pid_start) return true;
+    if (observed !== null && !sameStartToken(holder.pid_start, observed)) return true;
   }
   return false;
 }

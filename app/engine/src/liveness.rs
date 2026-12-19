@@ -6,15 +6,17 @@
 //!
 //!   Linux    field 22 of /proc/<pid>/stat (start time in clock ticks)
 //!   macOS    `ps -o lstart= -p <pid>`, trimmed
-//!   Windows  `wmic process where ProcessId=<pid> get CreationDate`, falling
-//!            back to PowerShell's `Get-CimInstance` (ISO 8601), pinned to
-//!            whichever answered first
+//!   Windows  `GetProcessTimes` creation time, printed the way the older
+//!            wmic/PowerShell probes printed it (`format_windows_start`)
+//!
+//! Windows tokens are also compared by instant (`same_start_token`), so the two
+//! shapes and a changed UTC offset still name the same process.
 //!
 //! "Cannot tell" is `None` and never counts as a match or a mismatch.
 
 use serde_json::Value;
 use std::sync::OnceLock;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
 /// `isProcessAlive`: signal 0 succeeds, or fails only for permission.
@@ -52,7 +54,11 @@ pub fn start_token(pid: i32) -> Option<String> {
         let tail = stat.get(stat.rfind(')').map_or(0, |i| i + 2)..)?;
         tail.split(' ').nth(19).map(str::to_string)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        win::start_token(pid)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         cached(pid)
     }
@@ -76,16 +82,16 @@ pub fn is_same_process(pid: Option<&Value>, pid_start: Option<&Value>) -> bool {
     }
     match start_token(pid) {
         None => true,
-        Some(seen) => crate::js::eq_str(pid_start, &seen),
+        Some(seen) => same_start_token(pid_start, &seen),
     }
 }
 
 /// One cached answer per pid, and when it was asked.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 type TokenCache = Mutex<HashMap<i32, (Option<String>, Instant)>>;
 
-/// macOS and Windows spawn a probe, so answers are kept 15 s per pid.
-#[cfg(not(target_os = "linux"))]
+/// macOS spawns a probe, so answers are kept 15 s per pid.
+#[cfg(not(any(target_os = "linux", windows)))]
 fn cached(pid: i32) -> Option<String> {
     static CACHE: OnceLock<TokenCache> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -96,9 +102,7 @@ fn cached(pid: i32) -> Option<String> {
     }
     #[cfg(target_os = "macos")]
     let token = mac_token(pid);
-    #[cfg(windows)]
-    let token = win::start_token(pid);
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(target_os = "macos"))]
     let token: Option<String> = None;
     let mut map = cache.lock().ok()?;
     if map.len() >= 256 {
@@ -108,7 +112,7 @@ fn cached(pid: i32) -> Option<String> {
     token
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 enum Probe {
     Answered(String),
     Unusable,
@@ -117,7 +121,7 @@ enum Probe {
 /// `runProbe`: stdout of a short-lived command, killed after 3 s. A missing
 /// or forbidden binary, or a timeout, makes the probe unusable; any other
 /// failure is an empty answer.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn run_probe(cmd: &str, args: &[String]) -> Probe {
     use std::{
         io::{ErrorKind, Read},
@@ -130,11 +134,6 @@ fn run_probe(cmd: &str, args: &[String]) -> Probe {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
@@ -229,21 +228,178 @@ pub fn parse_windows_start(out: &str) -> Option<String> {
     None
 }
 
+/// 100 ns ticks between 1601-01-01 (FILETIME) and 1970-01-01 (Unix).
+const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+
+/// Days since 1970-01-01 for a proleptic Gregorian date.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The date for days since 1970-01-01.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if m <= 2 {
+            yoe + era * 400 + 1
+        } else {
+            yoe + era * 400
+        },
+        m,
+        d,
+    )
+}
+
+/// `formatWindowsStart`: a FILETIME creation time in local time, as wmic
+/// (`cim`, `20261219172004.069169+060`) or PowerShell's round-trip format
+/// (`2026-12-19T17:20:04.0691690+01:00`) printed it. Cut to microseconds,
+/// which is what WMI carries.
+pub fn format_windows_start(filetime: u64, cim: bool, offset_minutes: i32) -> String {
+    let micros = (filetime as i64 - FILETIME_UNIX_EPOCH as i64).div_euclid(10);
+    let local = micros + i64::from(offset_minutes) * 60_000_000;
+    let secs = local.div_euclid(1_000_000);
+    let frac = local.rem_euclid(1_000_000);
+    let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
+    let t = secs.rem_euclid(86_400);
+    let (h, mi, se) = (t / 3600, t / 60 % 60, t % 60);
+    let sign = if offset_minutes < 0 { '-' } else { '+' };
+    let a = offset_minutes.unsigned_abs();
+    if cim {
+        format!("{y:04}{mo:02}{d:02}{h:02}{mi:02}{se:02}.{frac:06}{sign}{a:03}")
+    } else {
+        format!(
+            "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{se:02}.{frac:06}0{sign}{:02}:{:02}",
+            a / 60,
+            a % 60
+        )
+    }
+}
+
+/// `windowsStartMicros`: the instant a Windows token names (microseconds
+/// since 1970), or `None` for anything that is not one of the two shapes.
+pub fn windows_start_micros(token: &str) -> Option<i64> {
+    static ISO: OnceLock<regex::Regex> = OnceLock::new();
+    static CIM: OnceLock<regex::Regex> = OnceLock::new();
+    let iso = ISO.get_or_init(|| {
+        regex::Regex::new(
+            r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,7}))?(Z|([+-])(\d{2}):(\d{2}))$",
+        )
+        .expect("static regex")
+    });
+    let cim = CIM.get_or_init(|| {
+        regex::Regex::new(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{6})([+-])(\d{1,4})$")
+            .expect("static regex")
+    });
+    let n = |c: &regex::Captures, i: usize| {
+        c.get(i)
+            .map_or(0, |m| m.as_str().parse::<i64>().unwrap_or(0))
+    };
+    let (c, frac, off) = if let Some(c) = iso.captures(token) {
+        let frac = c.get(7).map_or("", |m| m.as_str()).to_string();
+        let off = if &c[8] == "Z" {
+            0
+        } else {
+            let v = n(&c, 10) * 60 + n(&c, 11);
+            if &c[9] == "-" {
+                -v
+            } else {
+                v
+            }
+        };
+        (c, frac, off)
+    } else {
+        let c = cim.captures(token)?;
+        let frac = c[7].to_string();
+        let v = n(&c, 9);
+        let off = if &c[8] == "-" { -v } else { v };
+        (c, frac, off)
+    };
+    let (y, mo, d, h, mi, se) = (n(&c, 1), n(&c, 2), n(&c, 3), n(&c, 4), n(&c, 5), n(&c, 6));
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let mut us = format!("{frac:0<6}");
+    us.truncate(6);
+    let secs = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se - off * 60;
+    Some(secs * 1_000_000 + us.parse::<i64>().ok()?)
+}
+
+/// `sameStartToken`: equal strings, or two Windows tokens for the same
+/// microsecond (±1, in case WMI rounds where we cut). A non-string recorded
+/// value never matches.
+pub fn same_start_token(recorded: Option<&Value>, observed: &str) -> bool {
+    let Some(Value::String(r)) = recorded else {
+        return false;
+    };
+    if r == observed {
+        return true;
+    }
+    match (windows_start_micros(r), windows_start_micros(observed)) {
+        (Some(a), Some(b)) => (a - b).abs() <= 1,
+        _ => false,
+    }
+}
+
 #[cfg(windows)]
 mod win {
-    use super::{run_probe, Probe};
-    use std::sync::Mutex;
+    use std::sync::OnceLock;
 
     type Handle = *mut core::ffi::c_void;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const ERROR_INVALID_PARAMETER: i32 = 87;
     const STILL_ACTIVE: u32 = 259;
 
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        millis: u16,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
         fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
+        fn GetProcessTimes(
+            process: Handle,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            tz: *const core::ffi::c_void,
+            utc: *const SystemTime,
+            local: *mut SystemTime,
+        ) -> i32;
+        fn SystemTimeToFileTime(st: *const SystemTime, ft: *mut FileTime) -> i32;
     }
 
     /// What libuv's `kill(pid, 0)` answers: no such process is dead, a
@@ -266,62 +422,69 @@ mod win {
         }
     }
 
-    #[derive(Clone, Copy, PartialEq)]
-    enum Rung {
-        Wmic,
-        PowerShell,
+    fn as_u64(ft: FileTime) -> u64 {
+        (u64::from(ft.high) << 32) | u64::from(ft.low)
     }
 
-    /// `undefined` = not discovered yet, `null` = nothing on this box answers.
-    static CHOICE: Mutex<Option<Option<Rung>>> = Mutex::new(None);
-
-    fn argv(rung: Rung, pid: i32) -> (&'static str, Vec<String>) {
-        match rung {
-            Rung::Wmic => (
-                "wmic",
-                vec!["process".into(), "where".into(), format!("ProcessId={pid}"), "get".into(), "CreationDate".into()],
-            ),
-            Rung::PowerShell => (
-                "powershell.exe",
-                vec![
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-Command".into(),
-                    format!(
-                        "$p = Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\"; if ($p) {{ $p.CreationDate.ToString(\"o\") }}"
-                    ),
-                ],
-            ),
-        }
-    }
-
-    /// `windowsStartToken`.
-    pub fn start_token(pid: i32) -> Option<String> {
-        if pid <= 0 || !super::probe_enabled() {
-            return None;
-        }
-        let mut choice = CHOICE.lock().ok()?;
-        if *choice == Some(None) {
-            return None;
-        }
-        let pinned = choice.flatten();
-        let ladder: Vec<Rung> = pinned.map_or(vec![Rung::Wmic, Rung::PowerShell], |p| vec![p]);
-        for rung in ladder {
-            let (cmd, args) = argv(rung, pid);
-            match run_probe(cmd, &args) {
-                Probe::Answered(out) => {
-                    *choice = Some(Some(rung));
-                    return super::parse_windows_start(&out);
-                }
-                Probe::Unusable if pinned.is_some() => {
-                    *choice = None;
-                    return None;
-                }
-                Probe::Unusable => {}
+    /// Local offset from UTC, in minutes, at that instant (this zone's rules).
+    fn offset_minutes(utc: FileTime) -> Option<i32> {
+        let (mut st, mut local, mut lft) = (
+            SystemTime::default(),
+            SystemTime::default(),
+            FileTime::default(),
+        );
+        // SAFETY: out-pointers to locals; a NULL zone means the active one.
+        unsafe {
+            if FileTimeToSystemTime(&utc, &mut st) == 0
+                || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &st, &mut local) == 0
+                || SystemTimeToFileTime(&local, &mut lft) == 0
+            {
+                return None;
             }
         }
-        *choice = Some(None);
-        None
+        // SYSTEMTIME keeps milliseconds only; round the difference to minutes.
+        let diff = as_u64(lft) as i64 - as_u64(utc) as i64;
+        i32::try_from((diff + 300_000_000).div_euclid(600_000_000)).ok()
+    }
+
+    /// Which shape would an older phantombot's probe print here? wmic's, when
+    /// it is installed (it was asked first), else PowerShell's.
+    fn has_wmic() -> bool {
+        static HAS: OnceLock<bool> = OnceLock::new();
+        *HAS.get_or_init(|| {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            std::path::Path::new(&root)
+                .join("System32\\wbem\\WMIC.exe")
+                .is_file()
+        })
+    }
+
+    /// `nativeWindowsStartToken`: the kernel's creation time, no child process.
+    pub fn start_token(pid: i32) -> Option<String> {
+        if pid <= 0 {
+            return None;
+        }
+        let mut times = [FileTime::default(); 4];
+        // SAFETY: plain Win32 calls on a handle we own and close.
+        let ok = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+            if h.is_null() {
+                return None;
+            }
+            let [c, e, k, u] = &mut times;
+            let ok = GetProcessTimes(h, c, e, k, u);
+            CloseHandle(h);
+            ok
+        };
+        let created = times[0];
+        if ok == 0 || as_u64(created) == 0 {
+            return None;
+        }
+        Some(super::format_windows_start(
+            as_u64(created),
+            has_wmic(),
+            offset_minutes(created)?,
+        ))
     }
 }
 
@@ -365,6 +528,89 @@ mod tests {
         assert_eq!(pid_of(Some(&json!(1.5))), None);
         assert_eq!(pid_of(Some(&json!("12"))), None);
         assert_eq!(pid_of(Some(&json!(12))), Some(12));
+    }
+
+    // 2026-12-19T16:20:04.069169Z plus 3 sub-microsecond ticks.
+    const FT: u64 = 1_797_697_204_000 * 10_000 + 691_693 + FILETIME_UNIX_EPOCH;
+
+    #[test]
+    fn windows_start_formats_match_the_typescript_engine() {
+        assert_eq!(
+            format_windows_start(FT, false, 60),
+            "2026-12-19T17:20:04.0691690+01:00"
+        );
+        assert_eq!(
+            format_windows_start(FT, false, 0),
+            "2026-12-19T16:20:04.0691690+00:00"
+        );
+        assert_eq!(
+            format_windows_start(FT, false, -330),
+            "2026-12-19T10:50:04.0691690-05:30"
+        );
+        assert_eq!(
+            format_windows_start(FT, true, 60),
+            "20261219172004.069169+060"
+        );
+        assert_eq!(
+            format_windows_start(FT, true, -300),
+            "20261219112004.069169-300"
+        );
+        for cim in [true, false] {
+            let t = format_windows_start(FT, cim, 120);
+            assert_eq!(parse_windows_start(&t).as_deref(), Some(t.as_str()));
+        }
+    }
+
+    #[test]
+    fn windows_tokens_match_by_instant() {
+        let s = |v: &str| Value::String(v.into());
+        let iso = format_windows_start(FT, false, 60);
+        assert!(same_start_token(
+            Some(&s(&format_windows_start(FT, true, 0))),
+            &iso
+        ));
+        assert!(same_start_token(
+            Some(&s(&format_windows_start(FT, false, 120))),
+            &iso
+        ));
+        assert_eq!(
+            windows_start_micros("2026-12-19T16:20:04.069169Z"),
+            windows_start_micros(&iso)
+        );
+        let utc = format_windows_start(FT, false, 0);
+        assert!(same_start_token(
+            Some(&s("2026-12-19T16:20:04.0691700+00:00")),
+            &utc
+        ));
+        assert!(!same_start_token(
+            Some(&s("2026-12-19T16:20:04.0691710+00:00")),
+            &utc
+        ));
+        assert!(!same_start_token(
+            Some(&s("20261219162004.069171+000")),
+            &utc
+        ));
+        assert!(same_start_token(Some(&s("12345")), "12345"));
+        assert!(!same_start_token(Some(&s("12345")), "12346"));
+        assert!(!same_start_token(Some(&json!(12345)), "12345"));
+        assert!(!same_start_token(None, "12345"));
+        assert_eq!(windows_start_micros("Sat Dec 19 16:20:04 2026"), None);
+        assert_eq!(windows_start_micros("98765"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_token_comes_from_the_kernel() {
+        let me = std::process::id() as i32;
+        let t = start_token(me).expect("GetProcessTimes answers for ourselves");
+        assert_eq!(parse_windows_start(&t).as_deref(), Some(t.as_str()));
+        let at = windows_start_micros(&t).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros() as i64;
+        assert!(at <= now && now - at < 3_600_000_000, "{t}");
+        assert_eq!(start_token(0x7fff_fffc), None);
     }
 
     #[test]

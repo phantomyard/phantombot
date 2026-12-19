@@ -222,7 +222,7 @@ fn ticket_owner_gone(t: &Ticket) -> bool {
     }
     if let Some(recorded) = holder.get("pid_start") {
         if let Some(observed) = liveness::start_token(pid) {
-            if !js::eq_str(Some(recorded), &observed) {
+            if !liveness::same_start_token(Some(recorded), &observed) {
                 return true;
             }
         }

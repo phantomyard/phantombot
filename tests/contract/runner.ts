@@ -38,7 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { processStartToken } from "../../src/lib/processLiveness.ts";
+import { nativeWindowsStartToken, processStartToken } from "../../src/lib/processLiveness.ts";
 
 export interface Impl {
   /** argv prefix, e.g. ["bun", "src/index.ts"] or ["/path/phantomyard-ai"]. */
@@ -375,10 +375,9 @@ export function skipped(c: Case): boolean {
 }
 
 /**
- * Windows only: how long the engines' start-token probe takes in the env the
- * cases run with. Every token in the expectations depends on it answering
- * inside its 3 s budget, so a slow box shows up here before it shows up as
- * missing `pid_start` fields.
+ * Windows only: what each start-token source answers in the env the cases run
+ * with. Both engines read the kernel (`GetProcessTimes`); the wmic and
+ * PowerShell lines are what an older phantombot would see, for comparison.
  */
 export function windowsProbeReport(): string | undefined {
   if (process.platform !== "win32") return undefined;
@@ -412,7 +411,7 @@ export function windowsProbeReport(): string | undefined {
       const err = (r.stderr ?? "").trim().split(/\r?\n/)[0] ?? "";
       parts.push(`powershell [${label}]: ${r.error ? (r.error as NodeJS.ErrnoException).code : `exit ${r.status}`} in ${Date.now() - t} ms (${out || "no output"}${err ? `; stderr: ${err}` : ""})`);
     }
-    return `start-token probes: ${parts.join("; ")}; runner sees ${processStartToken(process.pid)}`;
+    return `start-token probes: ${parts.join("; ")}; kernel (GetProcessTimes) ${nativeWindowsStartToken(process.pid)}; runner sees ${processStartToken(process.pid)}`;
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
