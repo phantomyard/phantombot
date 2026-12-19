@@ -66,9 +66,9 @@ The project's hard-won rules are **numbered invariants**, filed by area under [`
 | `src/channels/`, `src/connectors/acp/` | [channels.md](docs/contributing/invariants/channels.md) |
 | `src/cli/tick.ts`, `src/lib/tasks.ts`, `src/lib/turnRegistry.ts`, `src/lib/turnDigest.ts`, `src/lib/workspaceLock.ts` | [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md) |
 | `src/config.ts`, `src/lib/personaConfig.ts`, `src/lib/personaDefault.ts`, `src/lib/vault*.ts`, `src/importer/` | [personas-and-config.md](docs/contributing/invariants/personas-and-config.md) |
-| `src/lib/platform.ts`, `src/lib/systemd.ts`, `src/lib/launchd.ts`, `src/lib/taskScheduler.ts`, `src/lib/maintenanceHeal.ts`, `src/lib/logRotate.ts`, `src/lib/macSigning.ts`, `src/lib/windowsPath.ts` | [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md) |
+| `src/lib/platform.ts`, `src/lib/systemd.ts`, `src/lib/launchd.ts`, `src/lib/taskScheduler.ts`, `src/lib/maintenanceHeal.ts`, `src/lib/logRotate.ts`, `src/lib/macSigning.ts`, `src/lib/windowsPath.ts`, `app/console/` | [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md) |
 | `.github/workflows/`, `app/` release + signing, `install.sh`, `install.ps1`, `src/cli/update.ts`, `src/lib/binaryUpdate.ts`, `src/version.ts` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
-| `src/tui/`, `src/lib/tuiGate.ts`, `src/cli/harness.ts`, `src/cli/voice.ts`, `src/cli/embedding.ts`, `src/cli/decision-model.ts` | [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md) |
+| `src/tui/`, `src/lib/tuiGate.ts`, `app/src-tauri/src/front.rs`, `src/cli/harness.ts`, `src/cli/voice.ts`, `src/cli/embedding.ts`, `src/cli/decision-model.ts` | [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md) |
 | `tests/` | [testing.md](docs/contributing/invariants/testing.md) |
 
 ## Build / test / typecheck
@@ -207,6 +207,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [41](docs/contributing/invariants/services-and-platforms.md#inv-41) Host maintenance must be healable from a path that does not depend on the thing being healed (issue #510).
 - [51](docs/contributing/invariants/services-and-platforms.md#inv-51) Registering a service is not starting one — "installed" must mean the same thing on all three platforms.
 - [67](docs/contributing/invariants/services-and-platforms.md#inv-67) On Windows PATH is spelled `Path`, and a persona gets the full interactive-login PATH (issue #647).
+- [100](docs/contributing/invariants/services-and-platforms.md#inv-100) On Windows a parent that waits on a console child survives Ctrl+C with its OWN handler — never `SetConsoleCtrlHandler(NULL, TRUE)`, whose ignore flag the child inherits.
 
 ### Release and install — [release-and-install.md](docs/contributing/invariants/release-and-install.md)
 
@@ -242,6 +243,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [81](docs/contributing/invariants/cli-tui-and-wizards.md#inv-81) A chat-screen row is a one-row BOX — the layout cannot wrap it, and the width it is laid out at has one source.
 - [84](docs/contributing/invariants/cli-tui-and-wizards.md#inv-84) The root `--help` is GROUPED and BOUNDED — every top-level command sits in exactly one group, and its description fits one short line.
 - [85](docs/contributing/invariants/cli-tui-and-wizards.md#inv-85) A dropped image is a PATH the terminal typed — the chat box copies it to the inbox at drop time and attaches it the way every other channel does (issue #729).
+- [99](docs/contributing/invariants/cli-tui-and-wizards.md#inv-99) `phantomyard-ai`'s front door picks Desktop only from an argv made entirely of desktop flags, and hands every other argv to the engine untouched.
 
 ### Testing — [testing.md](docs/contributing/invariants/testing.md)
 

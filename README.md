@@ -92,7 +92,7 @@ phantomyard-ai                # terminal app (Desktop when there is no terminal)
 phantomyard-ai --desktop      # Phantomyard Desktop
 phantomyard-ai -p "Hi"        # one answer, as phantombot ask; or pipe stdin
 phantomyard-ai serve          # the service, as phantombot run
-phantomyard-ai task list      # any other phantombot command
+phantomyard-ai task list      # any other command, same as phantombot
 ```
 
 `update`, `install` and `uninstall` stay with `phantombot` for now.

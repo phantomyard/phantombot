@@ -130,6 +130,13 @@ phantombot**: one pipeline, one version, one release.
 - **Signer bytes are pinned.** `publish` fetches CodeSignTool by a reviewed URL +
   sha256 and sets `CODESIGNTOOL_PATH`, so the eSigner action never downloads
   its own copy onto the `ES_*` path.
+- **The app is also a command line.** `phantomyard-ai` routes argv before any
+  GUI code (invariant 99) to `phantombot-host`, which is the full phantombot CLI
+  until the Rust port replaces it. On Windows the NSIS installer adds
+  `<install dir>\bin` (holding only the `phantomyard-ai.com` console launcher)
+  to the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);
+  the bundle job installs, reinstalls and uninstalls it and checks PATH, the
+  launcher's PE subsystem and exit codes. Ctrl+C rules: invariant 100.
 - **Windows signatures fail closed** — see invariant 95.
 
 ## Invariants
