@@ -68,6 +68,23 @@ On apps that support it, a phantom's tool steps are shown live in a quiet activi
 
 Each phantom's PhantomChat profile carries its version and update ring, so the app can show an Update pill on phantoms you run that are behind. See [PhantomChat Update pill](phantomchat-update-pill.md).
 
+### Delete a message for everyone
+
+Delete your own message in PhantomChat and tick "Also delete for <phantom>".
+The phantom then:
+
+- replaces the message with `[message deleted by the sender]` in its turn
+  history and search index, and drops its embedding;
+- drops durable facts taken from that turn;
+- removes an attached file from its inbox.
+
+A message deleted before its turn ran runs no turn. In a group, a message the
+phantom stayed quiet on is also removed from the catch-up context it would
+show in its next turn. The phantom keeps only a hash of each message to find it
+again, never a second copy. It cannot take back what the model already saw, and
+it does not change its own reply or a nightly summary already written. Only your
+own messages can be deleted this way.
+
 ### Changing a group or session from a turn
 
 A phantom can't edit a PhantomChat group itself, because membership and names

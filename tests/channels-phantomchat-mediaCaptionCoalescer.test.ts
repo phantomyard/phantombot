@@ -350,6 +350,25 @@ describe("media caption coalescing", () => {
     expect(dispatched[0]!.also).toEqual(["img-1"]);
   });
 
+  test("a merge carries the absorbed attachment's RUMOR id for delete for everyone", () => {
+    // The app deletes by rumor id; the merged message keeps the caption's, so
+    // the attachment's would otherwise be lost (#841 review).
+    const dispatched: { msg: ChannelMessage; also?: string[] }[] = [];
+    const coalescer = new MediaCaptionCoalescer({
+      windowMs: 30,
+      dispatch: (m, also) => dispatched.push({ msg: m, also }),
+    });
+
+    coalescer.accept(attachment({ messageId: "img-app", rumorId: "img-rumor" }));
+    coalescer.accept(text("what is this?", { messageId: "txt-app", rumorId: "txt-rumor" }));
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.msg.rumorId).toBe("txt-rumor");
+    expect(dispatched[0]!.msg.absorbedRumorIds).toEqual(["img-rumor"]);
+    // Receipts stay app ids only.
+    expect(dispatched[0]!.also).toEqual(["img-app"]);
+  });
+
   test("the window is measured from the FIRST attachment, not the last", async () => {
     const { coalescer, out } = makeCoalescer(40);
     coalescer.accept(attachment());

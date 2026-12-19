@@ -19,6 +19,19 @@
  * derived FTS/vector rows.
  */
 
+import {
+  clearRedactionCleanup as ledgerClearCleanup,
+  isInboundMessageDeleted as ledgerIsDeleted,
+  listRedactionCleanup as ledgerListCleanup,
+  MESSAGE_LEDGER_SCHEMA,
+  recordInboundMessage as ledgerRecord,
+  type RecordInboundMessageInput,
+  redactInboundMessage as ledgerRedact,
+  type RedactInboundMessageInput,
+  type RedactInboundMessageResult,
+  type RedactionCleanup,
+  type RedactionCleanupGen,
+} from "./messageLedger.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -259,6 +272,13 @@ export interface TopDurableFactsOptions {
   minConfidence?: number;
 }
 
+/** Cleanup a redaction still owes, with the generation each row was read at. */
+export interface RedactionCleanupOwed {
+  turns: Turn[];
+  files: string[];
+  gen: RedactionCleanupGen;
+}
+
 export interface MemoryStore {
   /** Persist one turn. Auto-stamps created_at to "now" UTC. */
   appendTurn(turn: AppendTurnInput): Promise<void>;
@@ -366,6 +386,43 @@ export interface MemoryStore {
    * quarantined rows.
    */
   purgeQuarantined(persona: string, conversation: string): Promise<number>;
+  /**
+   * Note where an inbound channel message landed (sender, ids, conversation,
+   * a hash of its text block) so a later "delete for everyone" from the same
+   * sender can find and redact it. Stores no message text. See
+   * memory/messageLedger.ts.
+   */
+  recordInboundMessage(input: RecordInboundMessageInput): Promise<void>;
+  /**
+   * Honour a sender's delete: tombstone the id, replace the message block in
+   * its user turn(s) with a placeholder, and drop durable facts taken from
+   * those turns. Only the original sender's id matches. Idempotent.
+   */
+  redactInboundMessage(
+    input: RedactInboundMessageInput,
+  ): Promise<RedactInboundMessageResult & { turns: Turn[] }>;
+  /**
+   * Cleanup a redaction still owes outside the turns table: the redacted turns
+   * (to re-index) and inbox files (to remove). Recorded atomically with the
+   * redaction; a turn that no longer exists is cleared and not returned.
+   */
+  listRedactionCleanup(persona: string): Promise<RedactionCleanupOwed>;
+  /**
+   * Mark cleanup done. Call only after the index rewrite / file removal
+   * succeeded, passing the `gen` it was listed at: a row a later redaction
+   * re-owed is kept.
+   */
+  clearRedactionCleanup(
+    persona: string,
+    done: Partial<RedactionCleanup>,
+    gen?: Partial<RedactionCleanupGen>,
+  ): Promise<void>;
+  /** First of `messageIds` the sender has deleted, if any (tombstone check). */
+  isInboundMessageDeleted(
+    persona: string,
+    sender: string,
+    messageIds: string[],
+  ): Promise<string | undefined>;
   /**
    * Full turn rows that have aged OUT of the most-recent `windowSize` turns
    * (the live-history cliff) AND have id > `afterId`, oldest first. This is
@@ -774,6 +831,7 @@ class SqliteMemoryStore implements MemoryStore {
 
   constructor(private db: Database) {
     db.exec(SCHEMA);
+    db.exec(MESSAGE_LEDGER_SCHEMA);
     // Idempotent migration for DBs created before the embeddable column
     // existed: SCHEMA's CREATE TABLE IF NOT EXISTS leaves an old `turns`
     // table untouched, so add the column in place. Existing rows default to
@@ -1276,6 +1334,9 @@ class SqliteMemoryStore implements MemoryStore {
         const turns = this.deleteStmt.run(persona, conversation).changes;
         this.deleteDurableFactCursorStmt.run(persona, conversation);
         this.deleteDurableFactPendingStmt.run(persona, conversation);
+        this.db
+          .prepare("DELETE FROM inbound_messages WHERE persona = ? AND conversation = ?")
+          .run(persona, conversation);
         return turns;
       },
     );
@@ -1797,6 +1858,57 @@ class SqliteMemoryStore implements MemoryStore {
   ): Promise<number> {
     const result = this.purgeQuarantinedStmt.run(persona, conversation);
     return result.changes;
+  }
+
+  async recordInboundMessage(input: RecordInboundMessageInput): Promise<void> {
+    ledgerRecord(this.db, input);
+  }
+
+  async redactInboundMessage(
+    input: RedactInboundMessageInput,
+  ): Promise<RedactInboundMessageResult & { turns: Turn[] }> {
+    const result = ledgerRedact(this.db, input);
+    if (result.turnIds.length === 0) return { ...result, turns: [] };
+    const marks = result.turnIds.map(() => "?").join(",");
+    const rows = this.db
+      .query(
+        `SELECT id, persona, conversation, role, text, created_at, embeddable, source, origin
+           FROM turns WHERE id IN (${marks}) ORDER BY id ASC`,
+      )
+      .all(...result.turnIds) as RawDisplayRow[];
+    return { ...result, turns: mapDisplayRows(rows) };
+  }
+
+  async listRedactionCleanup(persona: string): Promise<RedactionCleanupOwed> {
+    const owed = ledgerListCleanup(this.db, persona);
+    if (owed.turnIds.length === 0) return { turns: [], files: owed.files, gen: owed.gen };
+    const marks = owed.turnIds.map(() => "?").join(",");
+    const rows = this.db
+      .query(
+        `SELECT id, persona, conversation, role, text, created_at, embeddable, source, origin
+           FROM turns WHERE persona = ? AND id IN (${marks}) ORDER BY id ASC`,
+      )
+      .all(persona, ...owed.turnIds) as RawDisplayRow[];
+    const found = new Set(rows.map((r) => Number(r.id)));
+    const gone = owed.turnIds.filter((id) => !found.has(id));
+    if (gone.length > 0) ledgerClearCleanup(this.db, persona, { turnIds: gone });
+    return { turns: mapDisplayRows(rows), files: owed.files, gen: owed.gen };
+  }
+
+  async clearRedactionCleanup(
+    persona: string,
+    done: Partial<RedactionCleanup>,
+    gen?: Partial<RedactionCleanupGen>,
+  ): Promise<void> {
+    ledgerClearCleanup(this.db, persona, done, gen);
+  }
+
+  async isInboundMessageDeleted(
+    persona: string,
+    sender: string,
+    messageIds: string[],
+  ): Promise<string | undefined> {
+    return ledgerIsDeleted(this.db, persona, sender, messageIds);
   }
 }
 

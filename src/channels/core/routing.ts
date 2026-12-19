@@ -118,6 +118,17 @@ export function decideGroupReply(input: {
 }
 
 /**
+ * One catch-up line, exactly as `formatGroupContext` writes it. Both the sender
+ * label and the body are attacker-controlled; sanitize each so a crafted
+ * username or message can't inject a newline + forged `]` that closes the
+ * multi-line envelope early. (#161, item f). Exported so the PhantomChat
+ * message ledger can hash the line a deleted message became.
+ */
+export function formatGroupContextLine(e: { from: string; text: string }): string {
+  return `${sanitizeEnvelopeField(e.from)}: ${sanitizeEnvelopeField(e.text)}`.trim();
+}
+
+/**
  * Render the messages a bot OBSERVED but didn't reply to (aimed at another
  * bot, thread chatter, or — on PhantomChat — sibling bots' replies) into a
  * context preamble.
@@ -128,12 +139,7 @@ export function decideGroupReply(input: {
 export function formatGroupContext(
   entries: { from: string; text: string }[],
 ): string {
-  // Both the sender label and the body are attacker-controlled; sanitize each
-  // so a crafted username or message can't inject a newline + forged `]` that
-  // closes this multi-line envelope early. (#161, item f)
-  const lines = entries
-    .map((e) => `${sanitizeEnvelopeField(e.from)}: ${sanitizeEnvelopeField(e.text)}`.trim())
-    .filter((l) => l.length > 0);
+  const lines = entries.map(formatGroupContextLine).filter((l) => l.length > 0);
   if (lines.length === 0) return "";
   return [
     "[Recent group messages you saw but didn't reply to, for context:",
@@ -148,8 +154,16 @@ export function formatGroupContext(
 export interface GroupChatState {
   /** Persona names addressed by the most recent name-bearing message. */
   lastAddressed: string[];
-  /** Rolling buffer of recent group messages for context catch-up. */
-  buffer: { from: string; text: string; delivered: boolean }[];
+  /** Rolling buffer of recent group messages for context catch-up. `sender`
+   *  and `ids` (PhantomChat only) let a "delete for everyone" take an entry
+   *  out before it reaches a turn. */
+  buffer: {
+    from: string;
+    text: string;
+    delivered: boolean;
+    sender?: string;
+    ids?: string[];
+  }[];
 }
 
 /** Cap on buffered human messages retained per group chat. */

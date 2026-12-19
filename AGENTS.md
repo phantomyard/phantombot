@@ -140,6 +140,7 @@ One line per rule: its stable number, then its title. Click through for the full
 - [92](docs/contributing/invariants/channels.md#inv-92) A phantom writes a PhantomChat card only to readers whose app said it can draw one, and a card action is the sender's own input, never a browser-side tool call.
 - [93](docs/contributing/invariants/channels.md#inv-93) The PhantomChat activity bubble never carries a tool's raw arguments: only the model's redacted step description, a fixed phrasebook line, the kind, the program or tool name and a file basename, and only to readers whose app said it can draw it.
 - [96](docs/contributing/invariants/channels.md#inv-96) A phantom's PhantomChat profile carries its version, update ring and principal TAGS — never a principal pubkey — and the app's built-in engine says it is built in.
+- [97](docs/contributing/invariants/channels.md#inv-97) A PhantomChat "delete for everyone" reaches memory: the sender's OWN message is redacted from turns, the turn index, durable facts and the inbox — and the ledger that makes this possible stores a hash, never the text.
 
 ### Security perimeter — [security-perimeter.md](docs/contributing/invariants/security-perimeter.md)
 

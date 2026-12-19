@@ -185,6 +185,30 @@ export interface ChannelMessage {
    */
   messageId?: string;
   /**
+   * STABLE EVENT ID (optional; phantomchat only). The NIP-17 rumor id of the
+   * inbound message. The PhantomChat app names a message by this id when the
+   * sender deletes it for everyone, so the server records it (with
+   * `messageId`) in the inbound message ledger. See `deletion`.
+   */
+  rumorId?: string;
+  /**
+   * RUMOR IDS OF ABSORBED MESSAGES (optional; phantomchat only). When the
+   * media-caption coalescer merges a held attachment into the caption that
+   * follows it, the attachment's own rumor id lives on only here. The app
+   * deletes by rumor id, so the ledger records these with the merged message.
+   * Never receipted: delivery receipts use app ids (`alsoReceipt`).
+   */
+  absorbedRumorIds?: string[];
+  /**
+   * DELETE FOR EVERYONE (optional; phantomchat only). Set when the sender
+   * deleted earlier messages of their own (the app's gift-wrapped
+   * `delete-notification`). Carries no text and runs no turn: the server
+   * redacts those messages from memory. Only the sender's own messages match.
+   */
+  deletion?: {
+    messageIds: string[];
+  };
+  /**
    * INBOUND MEDIA (optional; currently only the phantomchat channel sets it).
    *
    * A voice note / attachment the sender wrapped as an AES-256-GCM encrypted
