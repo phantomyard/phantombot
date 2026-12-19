@@ -460,6 +460,24 @@ jobs:
             *) exe=target/release/phantomyard-ai ;;
           esac
           "$exe" --phantombot-probe
+          # S1 front door: command line runs reach the built-in phantombot and
+          # never start the GUI. No display on purpose: these must not need one.
+          front() { env -u DISPLAY -u WAYLAND_DISPLAY "$exe" "$@" 2>>"$RUNNER_TEMP/front.err"; }
+          front --version | tee "$RUNNER_TEMP/front.version"
+          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' "$RUNNER_TEMP/front.version"
+          front --help | grep 'phantomyard-ai --desktop' >/dev/null
+          front -p --help | grep 'phantombot ask' >/dev/null
+          front notify --help | grep 'phantombot notify' >/dev/null
+          code=0; front update || code=$?
+          test "$code" = 2 || { echo "update must be refused (exit 2), got $code"; exit 1; }
+          if grep -Ei 'gtk|cannot open display|webkit' "$RUNNER_TEMP/front.err"; then
+            echo 'a command line run touched the GUI stack'; exit 1
+          fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Menu shortcuts open Desktop explicitly.
+            dpkg-deb --fsys-tarfile target/release/bundle/deb/*.deb | tar -xO --wildcards '*.desktop' | tee "$RUNNER_TEMP/entry.desktop"
+            grep -Eq '^Exec=phantomyard-ai --desktop' "$RUNNER_TEMP/entry.desktop"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantomyard-unsigned-${{ matrix.name }}

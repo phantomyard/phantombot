@@ -17,6 +17,33 @@ the same API the Electron app exposed, so the PWA runs unchanged.
 | `static/` | Placeholder `frontendDist` Tauri requires; never shown. |
 | `PLAN.md` | Where this goes next, as a PR train. |
 
+## Running it
+
+One binary, a desktop app or a command line (`src-tauri/src/front.rs`):
+
+| You run | What happens |
+|---|---|
+| `phantomyard-ai` | phantombot's terminal UI in a terminal; Desktop when there is none (double-click, Start menu, Dock) |
+| `phantomyard-ai --desktop` | Phantomyard Desktop (menu shortcuts and start-at-login use this or `--hidden`) |
+| `phantomyard-ai -p "<prompt>"` | one headless answer (`phantombot ask`); `-p` alone reads the prompt from stdin |
+| `phantomyard-ai serve` | the phantom as a service (`phantombot run`) |
+| `phantomyard-ai <command>` | that phantombot command (`task`, `notify`, `memory`, ...) |
+
+Command line runs go to the built-in phantombot CLI (the `phantombot-host`
+sidecar) and use the normal phantombot data, the same personas a standalone
+phantombot on that machine sees. The desktop app keeps its own engine root
+until the migration step. `update`, `install` and `uninstall` are refused
+(exit 2) until then: they would replace or register this app's engine as the
+system phantombot. No route but Desktop starts GTK, so a Linux server runs them
+with the libraries installed and no display.
+
+On Windows the release build is a GUI program, so it has no console window on
+a double-click. From a terminal it joins the console it was started from, but
+cmd and PowerShell do not wait for a GUI program, so the prompt comes back
+before the output. Piping or redirecting the output works. A small console
+launcher next to the app (`phantomyard-ai.com`, which both shells pick before
+`.exe`) is the follow-up that fixes this.
+
 ## Build
 
 Needs Rust stable, [Bun](https://bun.sh), and on Linux

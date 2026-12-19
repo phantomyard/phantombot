@@ -5,18 +5,25 @@
  * Compiled from this repo with `bun build --compile` (app/host/build.ts), so
  * the engine it embeds is phantombot at the same commit as the app.
  *
- * One binary, three roles, dispatched before anything else runs:
+ * One binary, four roles, dispatched before anything else runs (role.ts):
  *   - `__pi <args>`: the embedded Pi engine. The engine's native harness
  *     re-executes this binary (process.execPath) with `__pi`, exactly as it
  *     re-executes the phantombot CLI.
- *   - `--version`: prints {phantombot, pi, bun} as JSON (packaging probe).
- *   - otherwise `--root <dir> --data <dir>`: open the engine on <dir> and
+ *   - `--version` alone: prints {phantombot, pi, bun} as JSON (packaging probe).
+ *   - anything not starting with `--root`: the full phantombot CLI on the
+ *     normal phantombot data (src/cliMain.ts). The phantomyard-ai front door
+ *     sends unported commands here. The CLI's self-update, service install and
+ *     editor registration are gated on a binary named `phantombot`, so they
+ *     stay off under this name.
+ *   - `--root <dir> --data <dir>`: open the engine on <dir> and
  *     serve JSON lines on stdin/stdout until stdin closes. The first stdin
  *     line is the shell's hello with the OS-keystore app key (cipher.ts);
  *     after that, engine methods (methods.ts) and the desktop services
  *     (services.ts) Electron main used to run.
  */
-import {EMBEDDED_PI_SUBCOMMAND, EMBEDDED_PI_VERSION, runEmbeddedPi} from '../../src/lib/embeddedPi.ts';
+// The CLI's import graph first, in its own order (see src/index.ts on why it stays static).
+import {runPhantombotMain} from '../../src/cliMain.ts';
+import {EMBEDDED_PI_VERSION, runEmbeddedPi} from '../../src/lib/embeddedPi.ts';
 import {createEngine} from '../../src/engine/index.ts';
 import {VERSION} from '../../src/version.ts';
 import {
@@ -34,16 +41,28 @@ import {createDispatcher, type HostMessage, type LocalToolName, type ToolRunner}
 import {createKeyCipher, parseHello} from './cipher.ts';
 import {createRouter} from './router.ts';
 import {createDesktopServices} from './services.ts';
+import {blockedMessage, hostRole} from './role.ts';
 
 const info = {phantombot: VERSION, pi: EMBEDDED_PI_VERSION, bun: Bun.version};
 
-if(process.argv[2] === EMBEDDED_PI_SUBCOMMAND) {
-  await runEmbeddedPi(process.argv.slice(3));
-} else if(process.argv.includes('--version')) {
-  process.stdout.write(JSON.stringify(info) + '\n');
-  process.exit(0);
-} else {
-  await serve();
+switch(hostRole(process.argv.slice(2))) {
+  case 'pi':
+    await runEmbeddedPi(process.argv.slice(3));
+    break;
+  case 'probe':
+    process.stdout.write(JSON.stringify(info) + '\n');
+    process.exit(0);
+    break;
+  case 'serve':
+    await serve();
+    break;
+  case 'cli':
+    await runPhantombotMain();
+    break;
+  case 'blocked':
+    process.stderr.write(blockedMessage(process.argv.slice(2).find((a) => !a.startsWith('-'))!));
+    process.exit(2);
+    break;
 }
 
 async function serve(): Promise<void> {

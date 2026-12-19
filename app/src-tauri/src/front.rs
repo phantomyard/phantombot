@@ -1,0 +1,334 @@
+//! The `phantomyard-ai` front door (S1 in app/PLAN.md): decides from argv,
+//! before any GUI code runs, whether this run is the desktop app or a command
+//! line one. Command line runs go to the built-in phantombot CLI (the
+//! `phantombot-host` sidecar), on the normal phantombot data, until each area
+//! is ported to Rust.
+//!
+//!   phantomyard-ai               TUI in a terminal; Desktop with no terminal
+//!   phantomyard-ai --desktop     Desktop (shortcuts and autostart use this or --hidden)
+//!   phantomyard-ai -p "<prompt>" one headless answer (phantombot ask)
+//!   phantomyard-ai serve         the phantom as a service (phantombot run)
+//!   phantomyard-ai <anything>    that phantombot command
+//!
+//! No Tauri types and no GTK: a Linux server without a display runs every
+//! route except Desktop.
+
+use std::{io::IsTerminal, path::Path, process::Command};
+
+pub const DESKTOP_FLAG: &str = "--desktop";
+
+/// Flags only the desktop app understands: seeing one means Desktop.
+const DESKTOP_ONLY: &[&str] = &[DESKTOP_FLAG, crate::presence::HIDDEN_FLAG];
+/// The app's own one-shot probes, answered in lib.rs before the GUI starts.
+const DESKTOP_PROBES: &[&str] = &["--log-path", "--phantombot-probe"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    Desktop,
+    /// Print the front door's commands, then the engine's `--help`.
+    Help,
+    /// Print the engine's version (same commit and version as the app).
+    Version,
+    /// Run the built-in phantombot CLI with these arguments.
+    Engine(Vec<String>),
+}
+
+/// `args` excludes argv[0]. `interactive` = a terminal on stdin and stdout.
+pub fn route(args: &[String], interactive: bool) -> Route {
+    // Older macOS hands a Finder launch a process serial number argument.
+    let args: Vec<String> = args
+        .iter()
+        .filter(|a| !a.starts_with("-psn_"))
+        .cloned()
+        .collect();
+    let Some(first) = args.first() else {
+        // Double-click, Start menu, Dock: no terminal, so the app.
+        return if interactive {
+            Route::Engine(vec![])
+        } else {
+            Route::Desktop
+        };
+    };
+    if args.iter().any(|a| DESKTOP_ONLY.contains(&a.as_str()))
+        || DESKTOP_PROBES.contains(&first.as_str())
+    {
+        return Route::Desktop;
+    }
+    match (first.as_str(), args.len()) {
+        ("--version" | "-V", 1) => Route::Version,
+        ("--help" | "-h" | "help", 1) => Route::Help,
+        ("-p" | "--print", _) => {
+            let mut engine = vec!["ask".to_string()];
+            engine.extend(args[1..].iter().cloned());
+            if args.len() == 1 && !interactive {
+                // `echo hi | phantomyard-ai -p`: the prompt is on stdin.
+                engine.push("-".into());
+            }
+            Route::Engine(engine)
+        }
+        ("serve", _) => {
+            let mut engine = vec!["run".to_string()];
+            engine.extend(args[1..].iter().cloned());
+            Route::Engine(engine)
+        }
+        _ => Route::Engine(args),
+    }
+}
+
+pub const HELP: &str = "\
+phantomyard-ai: Phantomyard Desktop and the phantombot engine, one binary.
+
+  phantomyard-ai                 terminal UI (opens Desktop when there is no terminal)
+  phantomyard-ai --desktop       Phantomyard Desktop
+  phantomyard-ai -p \"<prompt>\"   one headless answer (same as: ask)
+  phantomyard-ai serve           run the phantom as a service (same as: run)
+  phantomyard-ai <command>       any phantombot command below
+
+update, install and uninstall stay on the standalone phantombot for now.
+
+";
+
+/// Whether this run has a terminal to talk to. On Windows the release build
+/// is a GUI program, so it first joins the console it was started from.
+pub fn interactive() -> bool {
+    let attached = console::attach_parent();
+    attached || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+}
+
+/// Runs a non-Desktop route and returns the exit code (Unix replaces this
+/// process with the engine instead, so the terminal, signals and exit code
+/// are the engine's own).
+pub fn launch(route: Route, engine: &Path) -> i32 {
+    match route {
+        Route::Desktop => unreachable!("Desktop is the GUI's job"),
+        Route::Version => match engine_version(engine) {
+            Some(v) => {
+                println!("{v}");
+                0
+            }
+            None => {
+                eprintln!("phantomyard-ai: the built-in phantombot did not answer --version");
+                1
+            }
+        },
+        Route::Help => {
+            use std::io::Write;
+            print!("{HELP}");
+            let _ = std::io::stdout().flush();
+            run_engine(engine, &["--help".to_string()])
+        }
+        Route::Engine(args) => run_engine(engine, &args),
+    }
+}
+
+/// The engine's `{phantombot, pi, bun}` probe, reduced to the bare version
+/// scripts expect from `phantombot --version`.
+fn engine_version(engine: &Path) -> Option<String> {
+    let out = Command::new(engine).arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_engine_version(&out.stdout)
+}
+
+pub fn parse_engine_version(stdout: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    value["phantombot"].as_str().map(str::to_string)
+}
+
+#[cfg(unix)]
+fn run_engine(engine: &Path, args: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let err = Command::new(engine).args(args).exec();
+    eprintln!(
+        "phantomyard-ai: the built-in phantombot ({}) could not start: {err}",
+        engine.display()
+    );
+    127
+}
+
+#[cfg(windows)]
+fn run_engine(engine: &Path, args: &[String]) -> i32 {
+    console::ignore_ctrl_c();
+    match Command::new(engine).args(args).status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!(
+                "phantomyard-ai: the built-in phantombot ({}) could not start: {err}",
+                engine.display()
+            );
+            127
+        }
+    }
+}
+
+#[cfg(windows)]
+mod console {
+    //! The release build is a GUI-subsystem program (no console window on a
+    //! double-click), so a run from cmd or PowerShell has no stdio until it
+    //! joins the parent's console. The engine child inherits whatever the
+    //! std handles are at spawn time.
+    use std::{fs::OpenOptions, os::windows::io::IntoRawHandle};
+
+    type Handle = *mut core::ffi::c_void;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+        fn FreeConsole() -> i32;
+        fn GetStdHandle(which: u32) -> Handle;
+        fn SetStdHandle(which: u32, handle: Handle) -> i32;
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    fn unset(handle: Handle) -> bool {
+        handle.is_null() || handle as isize == -1
+    }
+
+    /// Joins the starting console. Std handles a script already redirected
+    /// are kept; only missing ones are pointed at the console.
+    pub fn attach_parent() -> bool {
+        // SAFETY: plain Win32 calls on this process's own console and handles.
+        unsafe {
+            if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+                return false;
+            }
+            for (which, name, write) in [
+                (STD_INPUT_HANDLE, "CONIN$", false),
+                (STD_OUTPUT_HANDLE, "CONOUT$", true),
+                (STD_ERROR_HANDLE, "CONOUT$", true),
+            ] {
+                if unset(GetStdHandle(which)) {
+                    if let Ok(file) = OpenOptions::new().read(true).write(write).open(name) {
+                        SetStdHandle(which, file.into_raw_handle() as Handle);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The Desktop route: let go of the console so the prompt is not held.
+    pub fn detach() {
+        // SAFETY: detaching from a console this process attached to.
+        unsafe {
+            FreeConsole();
+        }
+    }
+
+    /// Ctrl+C reaches the engine through the shared console; this waiting
+    /// parent must outlive it to pass its exit code on.
+    pub fn ignore_ctrl_c() {
+        // SAFETY: a null handler with add=1 ignores Ctrl+C in this process.
+        unsafe {
+            SetConsoleCtrlHandler(None, 1);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub fn attach_parent() -> bool {
+        false
+    }
+    pub fn detach() {}
+}
+
+pub use console::detach as detach_console;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn engine(args: &[&str]) -> Route {
+        Route::Engine(a(args))
+    }
+
+    #[test]
+    fn bare_run_is_the_tui_in_a_terminal_and_desktop_otherwise() {
+        assert_eq!(route(&[], true), engine(&[]));
+        assert_eq!(route(&[], false), Route::Desktop);
+        // A Finder launch on older macOS.
+        assert_eq!(route(&a(&["-psn_0_12345"]), false), Route::Desktop);
+    }
+
+    #[test]
+    fn desktop_flags_and_probes_open_the_app() {
+        for args in [
+            a(&["--desktop"]),
+            a(&["--hidden"]),
+            a(&["--hidden", "--desktop"]),
+            a(&["--log-path"]),
+            a(&["--phantombot-probe"]),
+        ] {
+            assert_eq!(route(&args, true), Route::Desktop, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn front_door_commands_map_onto_phantombot() {
+        assert_eq!(
+            route(&a(&["-p", "hi there"]), false),
+            engine(&["ask", "hi there"])
+        );
+        assert_eq!(
+            route(&a(&["--print", "hi", "--persona", "kai"]), true),
+            engine(&["ask", "hi", "--persona", "kai"])
+        );
+        assert_eq!(route(&a(&["-p"]), false), engine(&["ask", "-"]));
+        assert_eq!(route(&a(&["-p"]), true), engine(&["ask"]));
+        assert_eq!(route(&a(&["serve"]), false), engine(&["run"]));
+        assert_eq!(
+            route(&a(&["serve", "--persona", "kai"]), false),
+            engine(&["run", "--persona", "kai"])
+        );
+    }
+
+    #[test]
+    fn everything_else_passes_through_untouched() {
+        assert_eq!(
+            route(&a(&["task", "list"]), false),
+            engine(&["task", "list"])
+        );
+        assert_eq!(
+            route(&a(&["notify", "--message", "-p"]), false),
+            engine(&["notify", "--message", "-p"])
+        );
+        assert_eq!(
+            route(&a(&["ask", "--help"]), true),
+            engine(&["ask", "--help"])
+        );
+        // Blocked commands are refused by the engine itself (app/host/role.ts),
+        // so a direct phantombot-host run is covered too.
+        assert_eq!(route(&a(&["update"]), true), engine(&["update"]));
+    }
+
+    #[test]
+    fn version_and_help() {
+        assert_eq!(route(&a(&["--version"]), false), Route::Version);
+        assert_eq!(route(&a(&["-V"]), false), Route::Version);
+        assert_eq!(route(&a(&["--help"]), false), Route::Help);
+        assert_eq!(route(&a(&["help"]), false), Route::Help);
+        // `help task` is the engine's.
+        assert_eq!(
+            route(&a(&["help", "task"]), false),
+            engine(&["help", "task"])
+        );
+        assert_eq!(
+            parse_engine_version(br#"{"phantombot":"1.1.547","pi":"1.10.0","bun":"1.3"}"#),
+            Some("1.1.547".into())
+        );
+        assert_eq!(parse_engine_version(b"not json"), None);
+    }
+}

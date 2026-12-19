@@ -14,6 +14,7 @@ mod acl;
 mod bridge;
 mod clipboard;
 mod diagnostics;
+mod front;
 mod host;
 mod keystore;
 mod methods;
@@ -1239,9 +1240,16 @@ fn run_cli(args: &[String]) -> Option<i32> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    // The front door: a command line run never reaches the GUI (front.rs).
+    match front::route(args.get(1..).unwrap_or_default(), front::interactive()) {
+        front::Route::Desktop => {}
+        route => std::process::exit(front::launch(route, &sidecar_path())),
+    }
     if let Some(code) = run_cli(&args) {
         std::process::exit(code);
     }
+    // Windows: the GUI must not hold the console it was started from.
+    front::detach_console();
 
     let app = tauri::Builder::default()
         // Single instance: a second launch brings the window back, even from the tray.

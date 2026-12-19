@@ -40,8 +40,9 @@ describe("embedded pi: pin and entry", () => {
     expect(EMBEDDED_PI_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
-  test("src/index.ts dispatches the embedded subcommand before the CLI", async () => {
-    const entry = await readFile(join(import.meta.dir, "..", "src", "index.ts"), "utf8");
+  test("the CLI entry dispatches the embedded subcommand before the CLI", async () => {
+    // The entry body lives in src/cliMain.ts (also the desktop engine's CLI).
+    const entry = await readFile(join(import.meta.dir, "..", "src", "cliMain.ts"), "utf8");
     const dispatch = entry.indexOf("process.argv[2] === EMBEDDED_PI_SUBCOMMAND");
     expect(dispatch).toBeGreaterThan(-1);
     expect(dispatch).toBeLessThan(entry.indexOf("runMain("));
