@@ -95,7 +95,9 @@ phantomyard-ai serve          # the service, as phantombot run
 phantomyard-ai task list      # any other command, same as phantombot
 ```
 
-`update`, `install` and `uninstall` stay with `phantombot` for now.
+`update`, `install` and `uninstall` stay with `phantombot` for now. Ported
+commands (so far `workspace`) run natively in Rust, gated by `tests/contract/`;
+`PHANTOMYARD_NATIVE=0` uses TypeScript.
 
 ## Five-minute setup
 
