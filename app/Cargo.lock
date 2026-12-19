@@ -2813,6 +2813,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "phantomyard-ai-console",
+ "phantomyard-engine",
  "rand 0.9.5",
  "reqwest",
  "rfd",
@@ -2835,6 +2836,18 @@ dependencies = [
 [[package]]
 name = "phantomyard-ai-console"
 version = "0.1.0"
+
+[[package]]
+name = "phantomyard-engine"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
 
 [[package]]
 name = "phf"

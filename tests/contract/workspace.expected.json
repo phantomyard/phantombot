@@ -1,0 +1,539 @@
+{
+  "lock, list, query and release a fresh workspace": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a\tdefault\t(unknown)\t<TIME>\tfix the tests\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a held by (unknown) since <TIME> (fix the tests)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a is not locked\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [],
+      "turns": []
+    }
+  },
+  "relative and unnormalised paths are one lock": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/rel\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/rel held by (unknown) since <TIME>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked rel\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [],
+      "turns": []
+    }
+  },
+  "the caller's persona, conversation and turn are recorded": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/b\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/c\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a\tlena\tphantomchat:group:abc\t<TIME>\n<HOME>/ws/b\tjake\t(unknown)\t<TIME>\treview\n<HOME>/ws/c\tdefault\t(unknown)\t<TIME>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"lena\",\"conversation\":\"phantomchat:group:abc\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"turn_id\":\"t-1\",\"pid_start\":\"<START>\"}",
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"jake\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"purpose\":\"review\",\"pid_start\":\"<START>\"}",
+        "lock:c.json {\"workspace\":\"<HOME>/ws/c\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "a running turn can re-claim its own workspace": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a held by (unknown) since <TIME> (second)\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"turn_id\":\"t-1\",\"purpose\":\"second\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"started_at\":\"<TIME>\"}"
+      ]
+    }
+  },
+  "a claim held by a running turn refuses everyone else": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "workspace <HOME>/ws/a is held by phantomchat:dm:seed since <TIME> (rebase onto main)\nUse a different directory — do not wait, and do not write here.\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "workspace <HOME>/ws/a is held by phantomchat:dm:seed since <TIME> (rebase onto main)\nUse a different directory — do not wait, and do not write here.\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a held by phantomchat:dm:seed since <TIME> (rebase onto main)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a\tkai\tphantomchat:dm:seed\t<TIME>\trebase onto main\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"turn_id\":\"t-1\",\"purpose\":\"rebase onto main\"}"
+      ],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"started_at\":\"<TIME>\"}"
+      ]
+    }
+  },
+  "a finished turn's claim is taken over": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "took over <HOME>/ws/a from a dead holder — check the tree is clean\nlocked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a held by (unknown) since <TIME>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"turn_id\":\"t-2\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"started_at\":\"<TIME>\",\"finished_at\":\"<TIME>\",\"status\":\"succeeded\"}"
+      ]
+    }
+  },
+  "a crashed turn's claim is free, and status prunes it": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a is not locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"started_at\":\"<TIME>\"}"
+      ]
+    }
+  },
+  "a turn whose pid was recycled is not running": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "took over <HOME>/ws/a from a dead holder — check the tree is clean\nlocked <HOME>/ws/a\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"x\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"started_at\":\"<TIME>\"}"
+      ]
+    }
+  },
+  "a turn the registry does not know is held until an hour passes": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/c\tkai\tphantomchat:dm:seed\t<TIME>\n<HOME>/ws/a\tkai\tphantomchat:dm:seed\t<TIME>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "workspace <HOME>/ws/a is held by phantomchat:dm:seed since <TIME>\nUse a different directory — do not wait, and do not write here.\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/b\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "workspace <HOME>/ws/c is held by phantomchat:dm:seed since <TIME>\nUse a different directory — do not wait, and do not write here.\n"
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"turn_id\":\"ghost\"}",
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}",
+        "lock:c.json {\"workspace\":\"<HOME>/ws/c\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "with the registry off, a finished turn's claim stays held by age": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "workspace <HOME>/ws/a is held by phantomchat:dm:seed since <TIME>\nUse a different directory — do not wait, and do not write here.\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "took over <HOME>/ws/a from a dead holder — check the tree is clean\nlocked <HOME>/ws/a\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"started_at\":\"<TIME>\",\"finished_at\":\"<TIME>\",\"status\":\"succeeded\"}"
+      ]
+    }
+  },
+  "only the holding turn (or --force) may release": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refusing to unlock <HOME>/ws/a: it is held by phantomchat:dm:seed since <TIME> (use --force to override)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refusing to unlock <HOME>/ws/a: it is held by phantomchat:dm:seed since <TIME> (use --force to override)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked <HOME>/ws/b\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked <HOME>/ws/c\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked <HOME>/ws/c\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"started_at\":\"<TIME>\"}"
+      ]
+    }
+  },
+  "status lists live claims oldest first, with purposes": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/b\tjake\tphantomchat:dm:seed\t<TIME>\n<HOME>/ws/a\tkai\tphantomchat:dm:seed\t<TIME>\tmiddle\n<HOME>/ws/c\tkai\ttelegram:42\t<TIME>\tnewest\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"purpose\":\"middle\"}",
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"jake\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\"}",
+        "lock:c.json {\"workspace\":\"<HOME>/ws/c\",\"persona\":\"kai\",\"conversation\":\"telegram:42\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"purpose\":\"newest\"}"
+      ],
+      "turns": []
+    }
+  },
+  "corrupt and malformed records read as free and are pruned": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a is not locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}",
+        "notes.txt <raw> left alone"
+      ],
+      "turns": []
+    }
+  },
+  "a guard ticket held by a live process means contended": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: acquire contended\",\"workspace\":\"<HOME>/ws/a\"}\nanother turn is claiming <HOME>/ws/a right now — retry once, then use a different directory\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: release contended\",\"workspace\":\"<HOME>/ws/a\"}\nanother turn is claiming or releasing <HOME>/ws/a right now — retry once\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a is not locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/b\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json.guard.<UUID> {\"token\":\"seed\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"at\":\"<TIME>\"}",
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "a dead holder's ticket is ignored and removed": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "an ownerless ticket blocks for a minute, then is removed": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: acquire contended\",\"workspace\":\"<HOME>/ws/a\"}\nanother turn is claiming <HOME>/ws/a right now — retry once, then use a different directory\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/b\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json.guard.<UUID> <raw> not a ticket",
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "pruning a stale claim waits for the guard": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a is not locked\n",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: prune skipped\",\"lock\":\"lock:a.json\",\"reason\":\"contended\"}\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: prune skipped\",\"lock\":\"lock:a.json\",\"reason\":\"contended\"}\n"
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\"}",
+        "lock:a.json.guard.<UUID> {\"token\":\"seed\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"at\":\"<TIME>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "an unwritable lock directory fails open, and says so": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"warn\",\"msg\":\"workspaceLock: guard unavailable, workspace NOT claimed\",\"workspace\":\"<HOME>/ws/a\",\"error\":\"<ERROR>\"}\ncould not record the claim — the lock directory is unwritable: <HOME>/ws/a is NOT claimed and no other turn can see it.\nProceeding WITHOUT protection — check for other turns before you write here.\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: release guard unavailable\",\"workspace\":\"<HOME>/ws/b\",\"error\":\"<ERROR>\"}\ncould not remove the lock for <HOME>/ws/b — the lock directory is unwritable; the claim expires on its own when the holding turn ends\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/b held by phantomchat:dm:seed since <TIME>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        ".keep <raw> ",
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "PHANTOMBOT_WORKSPACE_LOCKS=0 switches locking off": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "workspace locking is switched off (PHANTOMBOT_WORKSPACE_LOCKS): <HOME>/ws/a is NOT claimed and no other turn can see it.\nProceeding WITHOUT protection — check for other turns before you write here.\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked <HOME>/ws/b\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/b is not locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/b\tkai\tphantomchat:dm:seed\t<TIME>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\"}"
+      ],
+      "turns": []
+    }
+  },
+  "PHANTOMBOT_WORKSPACE_LOCK_DIR moves the lock files": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "no workspaces locked\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a\tdefault\t(unknown)\t<TIME>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [],
+      "turns": []
+    }
+  }
+}

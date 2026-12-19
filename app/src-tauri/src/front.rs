@@ -10,6 +10,10 @@
 //!   phantomyard-ai serve         the phantom as a service (phantombot run)
 //!   phantomyard-ai <anything>    that phantombot command
 //!
+//! A command already ported to Rust (S2+, the `phantomyard-engine` crate in
+//! app/engine) runs in this process; every other one goes to the built-in
+//! engine. `PHANTOMYARD_NATIVE=0` sends everything to the built-in engine.
+//!
 //! No Tauri types and no GTK: a Linux server without a display runs every
 //! route except Desktop.
 
@@ -119,7 +123,10 @@ pub fn launch(route: Route, engine: &Path) -> i32 {
             let _ = std::io::stdout().flush();
             run_engine(engine, &["--help".to_string()])
         }
-        Route::Engine(args) => run_engine(engine, &args),
+        Route::Engine(args) => match phantomyard_engine::run_native(&args) {
+            Some(code) => code,
+            None => run_engine(engine, &args),
+        },
     }
 }
 

@@ -132,7 +132,8 @@ phantombot**: one pipeline, one version, one release.
   sha256 and sets `CODESIGNTOOL_PATH`, so the eSigner action never downloads
   its own copy onto the `ES_*` path.
 - **The app is also a command line.** `phantomyard-ai` routes argv before any
-  GUI code (invariant 99) to `phantombot-host`, which is the full phantombot CLI
+  GUI code (invariant 99) to the Rust engine for ported commands (invariant
+  101) and otherwise to `phantombot-host`, which is the full phantombot CLI
   until the Rust port replaces it. On Windows the NSIS installer adds
   `<install dir>\bin` (holding only the `phantomyard-ai.com` console launcher)
   to the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);

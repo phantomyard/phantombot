@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
   cachedSpawnToken,
+  formatWindowsStart,
   isSameProcess,
+  nativeWindowsStartToken,
+  processStartToken,
+  sameStartToken,
+  windowsStartMicros,
   osStartProbeEnabled,
   parseWindowsStart,
   probeOutcomeForError,
@@ -365,4 +371,98 @@ describe("probeOutcomeForError", () => {
     const outcome = probeOutcomeForError(err({ status: 1, signal: null }));
     expect(outcome).toEqual({ status: "answered", out: "" });
   });
+});
+
+// 2026-12-19T16:20:04.069169Z plus 3 sub-microsecond ticks, as a FILETIME.
+const FT = BigInt(Date.UTC(2026, 11, 19, 16, 20, 4)) * 10_000n + 691_693n + 116_444_736_000_000_000n;
+
+describe("formatWindowsStart", () => {
+  test("renders PowerShell's round-trip form, cut to microseconds", () => {
+    expect(formatWindowsStart(FT, false, 60)).toBe("2026-12-19T17:20:04.0691690+01:00");
+    expect(formatWindowsStart(FT, false, 0)).toBe("2026-12-19T16:20:04.0691690+00:00");
+    expect(formatWindowsStart(FT, false, -330)).toBe("2026-12-19T10:50:04.0691690-05:30");
+  });
+
+  test("renders wmic's CIM_DATETIME", () => {
+    expect(formatWindowsStart(FT, true, 60)).toBe("20261219172004.069169+060");
+    expect(formatWindowsStart(FT, true, -300)).toBe("20261219112004.069169-300");
+  });
+
+  test("both shapes are what parseWindowsStart accepts", () => {
+    for (const cim of [true, false]) {
+      const t = formatWindowsStart(FT, cim, 120);
+      expect(parseWindowsStart(t)).toBe(t);
+    }
+  });
+});
+
+describe("sameStartToken", () => {
+  test("equal strings match, whatever the platform", () => {
+    expect(sameStartToken("12345", "12345")).toBe(true);
+    expect(sameStartToken("12345", "12346")).toBe(false);
+    expect(sameStartToken(12345, "12345")).toBe(false);
+  });
+
+  test("Windows tokens match by instant across shape and offset", () => {
+    const iso = formatWindowsStart(FT, false, 60);
+    expect(sameStartToken(formatWindowsStart(FT, true, 0), iso)).toBe(true);
+    // A DST change between writing and reading moves the offset, not the instant.
+    expect(sameStartToken(formatWindowsStart(FT, false, 120), iso)).toBe(true);
+    expect(windowsStartMicros("2026-12-19T16:20:04.069169Z")).toBe(windowsStartMicros(iso));
+  });
+
+  test("one microsecond apart still matches (WMI may round), two does not", () => {
+    const iso = formatWindowsStart(FT, false, 0);
+    expect(sameStartToken("2026-12-19T16:20:04.0691700+00:00", iso)).toBe(true);
+    expect(sameStartToken("2026-12-19T16:20:04.0691710+00:00", iso)).toBe(false);
+    expect(sameStartToken("20261219162004.069171+000", iso)).toBe(false);
+  });
+
+  test("non-Windows tokens never match by instant", () => {
+    expect(windowsStartMicros("Sat Dec 19 16:20:04 2026")).toBeNull();
+    expect(windowsStartMicros("98765")).toBeNull();
+    expect(sameStartToken("Sat Dec 19 16:20:04 2026", "98765")).toBe(false);
+  });
+});
+
+describe.if(process.platform === "win32")("Windows kernel token", () => {
+  test("is read without spawning and is stable", () => {
+    const t = nativeWindowsStartToken(process.pid);
+    expect(typeof t).toBe("string");
+    expect(parseWindowsStart(t as string)).toBe(t as string);
+    expect(processStartToken(process.pid)).toBe(t as string);
+    const now = BigInt(Date.now()) * 1000n;
+    const at = windowsStartMicros(t as string)!;
+    expect(at <= now && now - at < 3_600_000_000n).toBe(true);
+  });
+
+  test("is null for a pid nobody holds", () => {
+    expect(nativeWindowsStartToken(0x7ffffffc)).toBeNull();
+  });
+
+  test("names the same instant as Win32_Process.CreationDate", () => {
+    // What every older phantombot reads. Skipped only where PowerShell itself
+    // cannot answer, which the CI log then shows.
+    const r = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}"; if ($p) { $p.CreationDate.ToString("o") }`,
+      ],
+      { encoding: "utf8", windowsHide: true, timeout: 90_000 },
+    );
+    const legacy = parseWindowsStart(r.stdout ?? "");
+    if (!legacy) {
+      console.warn(`PowerShell gave no CreationDate (${r.error?.message ?? r.status})`);
+      return;
+    }
+    const native = nativeWindowsStartToken(process.pid) as string;
+    console.log(`CreationDate ${legacy} vs kernel ${native}`);
+    expect(sameStartToken(legacy, native)).toBe(true);
+    // Same string too where wmic is gone (PowerShell's shape): that is what an
+    // older phantombot compares as plain text.
+    if (native.includes("T")) expect(native).toBe(legacy);
+  }, 120_000);
 });

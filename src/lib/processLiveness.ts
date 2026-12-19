@@ -37,7 +37,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 
 /** Probe seam so tests don't have to conjure real pids. */
 export type ProcessAliveProbe = (pid: number) => boolean;
@@ -143,6 +143,10 @@ export function processStartToken(pid: number): string | null {
       return cachedSpawnToken(pid, darwinStartToken);
     }
     if (process.platform === "win32") {
+      // The kernel's own answer, no child process. Only when kernel32 cannot
+      // be bound at all (not a Bun runtime) does the spawn ladder still run.
+      const native = nativeWindowsStartToken(pid);
+      if (native !== undefined) return native;
       return cachedSpawnToken(pid, windowsStartToken);
     }
   } catch {
@@ -350,6 +354,182 @@ export function windowsStartToken(
   return null;
 }
 
+/** The three kernel32 calls the Windows token needs, bound once. */
+interface Kernel32 {
+  OpenProcess(access: number, inherit: number, pid: number): number | null;
+  GetProcessTimes(
+    h: number,
+    creation: BigUint64Array,
+    exit: BigUint64Array,
+    kernel: BigUint64Array,
+    user: BigUint64Array,
+  ): number;
+  CloseHandle(h: number): number;
+}
+
+/** `undefined` = not tried yet, `null` = cannot be bound here. */
+let kernel32: Kernel32 | null | undefined;
+
+function bindKernel32(): Kernel32 | null {
+  if (kernel32 !== undefined) return kernel32;
+  try {
+    // Required lazily: bun:ffi exists only in Bun, and only Windows needs it.
+    const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+    const lib = dlopen("kernel32.dll", {
+      OpenProcess: {
+        args: [FFIType.u32, FFIType.i32, FFIType.u32],
+        returns: FFIType.ptr,
+      },
+      GetProcessTimes: {
+        args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
+    });
+    kernel32 = lib.symbols as unknown as Kernel32;
+  } catch {
+    kernel32 = null;
+  }
+  return kernel32;
+}
+
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+/**
+ * Windows token straight from the kernel: `GetProcessTimes` creation time.
+ *
+ * This replaces the wmic/PowerShell ladder as the source. Those probes are
+ * gone (wmic, Windows 11 24H2) or too slow for the hot path (a cold PowerShell
+ * took 20 s on the CI runners, so the 3 s budget made every token null). A
+ * syscall costs microseconds and has neither problem.
+ *
+ * The STRING is still the one the ladder printed, because a phantombot that
+ * predates this compares our `pid_start` with its own probe as plain text:
+ * `wmic`'s CIM_DATETIME when wmic is installed, else PowerShell's round-trip
+ * ISO form. Both carry microseconds, as WMI does, so the creation time is cut
+ * to whole microseconds. See `formatWindowsStart`.
+ *
+ * `undefined` = kernel32 cannot be bound (not Bun); `null` = can't tell.
+ */
+export function nativeWindowsStartToken(pid: number): string | null | undefined {
+  const k = bindKernel32();
+  if (!k) return undefined;
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffffffff) return null;
+  const h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+  if (!h) return null;
+  try {
+    const creation = new BigUint64Array(1);
+    const ok = k.GetProcessTimes(
+      h,
+      creation,
+      new BigUint64Array(1),
+      new BigUint64Array(1),
+      new BigUint64Array(1),
+    );
+    if (!ok || creation[0] === 0n) return null;
+    return formatWindowsStart(creation[0]!, windowsHasWmic());
+  } finally {
+    k.CloseHandle(h);
+  }
+}
+
+/** Is `wmic` on this box, i.e. which string would the old ladder print? */
+let wmicPresent: boolean | undefined;
+function windowsHasWmic(): boolean {
+  if (wmicPresent !== undefined) return wmicPresent;
+  const root = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
+  try {
+    statSync(`${root}\\System32\\wbem\\WMIC.exe`);
+    wmicPresent = true;
+  } catch {
+    wmicPresent = false;
+  }
+  return wmicPresent;
+}
+
+/** 100 ns ticks between 1601-01-01 (FILETIME) and 1970-01-01 (Unix). */
+const FILETIME_UNIX_EPOCH = 116_444_736_000_000_000n;
+
+/**
+ * A FILETIME creation time as the old probes printed it, in local time:
+ *
+ *   cim = true    `20261219162004.069169+060`         (wmic CIM_DATETIME)
+ *   cim = false   `2026-12-19T16:20:04.0691690+01:00` (PowerShell "o")
+ *
+ * Exported so the shape is testable off Windows. The Rust engine renders the
+ * same strings (`app/engine/src/liveness.rs`).
+ */
+export function formatWindowsStart(
+  filetime: bigint,
+  cim: boolean,
+  offsetMinutes?: number,
+): string {
+  const micros = (filetime - FILETIME_UNIX_EPOCH) / 10n;
+  const utcMs = Number(micros / 1000n);
+  const off = offsetMinutes ?? -new Date(utcMs).getTimezoneOffset();
+  const local = new Date(utcMs + off * 60_000);
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  const date = [local.getUTCFullYear(), local.getUTCMonth() + 1, local.getUTCDate()];
+  const time = [local.getUTCHours(), local.getUTCMinutes(), local.getUTCSeconds()];
+  const frac = p(Number(((micros % 1_000_000n) + 1_000_000n) % 1_000_000n), 6);
+  const sign = off < 0 ? "-" : "+";
+  const a = Math.abs(off);
+  if (cim) {
+    return `${p(date[0]!, 4)}${p(date[1]!)}${p(date[2]!)}${time.map((n) => p(n)).join("")}.${frac}${sign}${p(a, 3)}`;
+  }
+  return (
+    `${p(date[0]!, 4)}-${p(date[1]!)}-${p(date[2]!)}T${time.map((n) => p(n)).join(":")}` +
+    `.${frac}0${sign}${p(Math.floor(a / 60))}:${p(a % 60)}`
+  );
+}
+
+/**
+ * The instant a Windows token names, in microseconds since 1970, or null when
+ * the token is not one of the two Windows shapes (Linux and macOS tokens never
+ * are).
+ */
+export function windowsStartMicros(token: string): bigint | null {
+  let m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,7}))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(token);
+  let fields: number[];
+  let frac: string;
+  let off: number;
+  if (m) {
+    fields = m.slice(1, 7).map(Number);
+    frac = m[7] ?? "";
+    off = m[8] === "Z" ? 0 : (m[9] === "-" ? -1 : 1) * (Number(m[10]) * 60 + Number(m[11]));
+  } else {
+    m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{6})([+-])(\d{1,4})$/.exec(token);
+    if (!m) return null;
+    fields = m.slice(1, 7).map(Number);
+    frac = m[7]!;
+    off = (m[8] === "-" ? -1 : 1) * Number(m[9]);
+  }
+  const [y, mo, d, h, mi, s] = fields as [number, number, number, number, number, number];
+  const ms = Date.UTC(y, mo - 1, d, h, mi, s);
+  if (Number.isNaN(ms)) return null;
+  const us = BigInt(frac.padEnd(6, "0").slice(0, 6));
+  return (BigInt(ms) - BigInt(off) * 60_000n) * 1000n + us;
+}
+
+/**
+ * Do a recorded `pid_start` and a fresh probe name the same process?
+ *
+ * Equal strings, or two Windows tokens for the same microsecond (±1, in case
+ * WMI rounds where we truncate). The second half lets a token written by a
+ * wmic-era or PowerShell-era phantombot match this one's kernel reading, and
+ * survives a DST change between writing and reading. Anything else, including
+ * a non-string recorded value, is a different process.
+ */
+export function sameStartToken(recorded: unknown, observed: string): boolean {
+  if (recorded === observed) return true;
+  if (typeof recorded !== "string") return false;
+  const a = windowsStartMicros(recorded);
+  const b = windowsStartMicros(observed);
+  if (a === null || b === null) return false;
+  const d = a - b;
+  return d >= -1n && d <= 1n;
+}
+
 /** macOS half: `ps` is the only portable source, and it costs a fork. */
 function darwinStartToken(pid: number): string | null {
   if (!osStartProbeEnabled()) return null;
@@ -378,6 +558,7 @@ export function resetStartProbeCachesForTests(): void {
   spawnTokenCache.clear();
   winProbeChoice = undefined;
   ownStartToken = undefined;
+  wmicPresent = undefined;
 }
 
 /**
@@ -396,5 +577,5 @@ export function isSameProcess(
   if (!isAlive(pid)) return false;
   if (!pidStart) return true;
   const seen = startToken(pid);
-  return seen === null || seen === pidStart;
+  return seen === null || sameStartToken(pidStart, seen);
 }

@@ -1,0 +1,32 @@
+[package]
+name = "phantomyard-engine"
+description = "The phantombot engine, ported to Rust one area at a time (app/PLAN.md S2+). Every ported command must pass the contract tests in tests/contract/ against both engines."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No GUI crates, ever: a Linux server without a display runs every ported
+# command. Only crates already in Cargo.lock.
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+rand = "0.9"
+regex = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lib]
+name = "phantomyard_engine"
+path = "src/lib.rs"
+
+# The ported commands without the desktop app around them, for the contract
+# tests on machines that cannot build the GUI (no GTK). Not shipped.
+[[bin]]
+name = "phantomyard-native"
+path = "src/bin/phantomyard-native.rs"
+
+[dev-dependencies]
+tempfile = "3"

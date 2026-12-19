@@ -38,6 +38,7 @@ import { log } from "./logger.ts";
 import {
   isProcessAlive,
   processStartToken,
+  sameStartToken,
   type ProcessAliveProbe,
   type ProcessStartProbe,
 } from "./processLiveness.ts";
@@ -209,7 +210,7 @@ export function sweepLiveness(
     // stall timer expires. A null token means "can't tell" — trust the pid.
     if (current.pid_start) {
       const seen = startToken(current.pid);
-      if (seen !== null && seen !== current.pid_start) return "dead";
+      if (seen !== null && !sameStartToken(current.pid_start, seen)) return "dead";
     }
   }
   const beat = Date.parse(current.updated_at ?? current.started_at);
