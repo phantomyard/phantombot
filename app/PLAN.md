@@ -89,10 +89,43 @@ Decided with the principal 2026-12-19.
 | PR | What | Needs |
 |---|---|---|
 | S1 | Rust front door: no args = TUI, `--desktop`, `-p`, `serve`; unported commands go to the TypeScript engine; headless start on a server proven in CI | — |
-| S2+ | Port one area per PR (memory, vault, tasks, channels, harness chain, judge, ...), each gated by the existing contract tests | S1 |
-| S-host | Engine in-process; `phantombot-host` removed from the bundle | all S2+ |
+| S2 | Contract tests that run the real binary (`tests/contract/`), recorded from TypeScript; first port: `workspace lock/unlock/status` (`app/engine`) | S1 |
+| S3+ | Port one area per PR (vault, memory, tasks, judge, harness chain, channels, ...), each gated by its own contract suite | S2 |
+| S-host | Engine in-process; `phantombot-host` removed from the bundle | all S3+ |
 | S-last | `migrate` + clean-up of phantombot and PhantomChat, `phantombot` symlink, last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |
 | S-end | Remove the `phantombot` symlink and old names | nothing calls them |
+
+## Contract tests (S2)
+
+The engine's own unit tests call TypeScript functions, so they cannot judge a
+Rust binary. A port is judged from the outside instead, by
+`tests/contract/`:
+
+- Each area has a suite of cases (`<area>.cases.ts`): seed files, run the
+  real binary with a throwaway home, and record exit code, stdout, stderr and
+  the files left in the engine's state directories. Paths, timestamps, pids
+  and UUIDs are normalised; log lines count only for the area under test.
+- The expectations (`<area>.expected.json`) are RECORDED from the TypeScript
+  engine (`bun tests/contract/run.ts --impl ts --record`) and checked in.
+  `tests/contract-<area>.test.ts` keeps TypeScript honest against them in the
+  normal test run, so a behaviour change has to be re-recorded, and then the
+  Rust side fails until it is ported too.
+- `--alt` runs every other step on a second engine, so a claim one engine
+  writes is read, judged and released by the other. Both engines share these
+  files on a real machine until S-last.
+- Rust takes an area over only when its suite passes against
+  `phantomyard-native` (the engine crate alone, `app-core`) and against every
+  packaged app on all 5 builds (`app-bundle`): Rust, the built-in TypeScript
+  engine (`PHANTOMYARD_NATIVE=0`), and both taking turns.
+- The Rust side takes only the plain forms of a command and leaves anything
+  else (help, usage errors, parser corner cases) to TypeScript, so the port
+  never has to copy citty's quirks. `PHANTOMYARD_NATIVE=0` sends everything
+  to TypeScript, to compare or to back out.
+- A rule that only a race can show (two processes inside one guard) is a Rust
+  unit test next to the code, since one command at a time cannot reach it.
+
+Each later area adds a suite before its port, records it from TypeScript,
+then ports until it passes.
 
 ## Open risks
 

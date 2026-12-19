@@ -38,6 +38,8 @@ semver = "1"
 log = "0.4"
 # DESKTOP_FLAGS, shared with the Windows console launcher (app/console).
 phantomyard-ai-console = { path = "../console" }
+# The engine areas already ported to Rust (front.rs runs them in-process).
+phantomyard-engine = { path = "../engine" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

@@ -64,12 +64,12 @@ The project's hard-won rules are **numbered invariants**, filed by area under [`
 | `src/harnesses/`, `src/orchestrator/fallback.ts`, `src/orchestrator/resume.ts`, `src/orchestrator/softDeadline.ts`, `src/lib/harness*.ts`, `src/lib/embeddedPi.ts`, `src/lib/nativeAgentDir.ts` | [harnesses.md](docs/contributing/invariants/harnesses.md) |
 | `src/memory/`, `src/orchestrator/retrieval.ts`, `src/lib/memoryIndex.ts`, `src/lib/dailyRecall.ts`, `src/lib/nightly*.ts`, `src/cli/memory.ts`, `src/cli/nightly.ts` | [memory.md](docs/contributing/invariants/memory.md) |
 | `src/channels/`, `src/connectors/acp/` | [channels.md](docs/contributing/invariants/channels.md) |
-| `src/cli/tick.ts`, `src/lib/tasks.ts`, `src/lib/turnRegistry.ts`, `src/lib/turnDigest.ts`, `src/lib/workspaceLock.ts` | [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md) |
+| `src/cli/tick.ts`, `src/lib/tasks.ts`, `src/lib/turnRegistry.ts`, `src/lib/turnDigest.ts`, `src/lib/workspaceLock.ts`, `app/engine/src/workspace_lock.rs` | [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md) |
 | `src/config.ts`, `src/lib/personaConfig.ts`, `src/lib/personaDefault.ts`, `src/lib/vault*.ts`, `src/importer/` | [personas-and-config.md](docs/contributing/invariants/personas-and-config.md) |
 | `src/lib/platform.ts`, `src/lib/systemd.ts`, `src/lib/launchd.ts`, `src/lib/taskScheduler.ts`, `src/lib/maintenanceHeal.ts`, `src/lib/logRotate.ts`, `src/lib/macSigning.ts`, `src/lib/windowsPath.ts`, `app/console/` | [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md) |
 | `.github/workflows/`, `app/` release + signing, `install.sh`, `install.ps1`, `src/cli/update.ts`, `src/lib/binaryUpdate.ts`, `src/version.ts` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
 | `src/tui/`, `src/lib/tuiGate.ts`, `app/src-tauri/src/front.rs`, `src/cli/harness.ts`, `src/cli/voice.ts`, `src/cli/embedding.ts`, `src/cli/decision-model.ts` | [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md) |
-| `tests/` | [testing.md](docs/contributing/invariants/testing.md) |
+| `tests/`, `tests/contract/`, `app/engine/` | [testing.md](docs/contributing/invariants/testing.md) |
 
 ## Build / test / typecheck
 
@@ -249,6 +249,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 
 - [60](docs/contributing/invariants/testing.md#inv-60) The test suite never runs with the developer's real HOME.
 - [72](docs/contributing/invariants/testing.md#inv-72) Test runs never touch a live install's stores, and orphaned tasks are terminal, not retried forever (issue #632).
+- [101](docs/contributing/invariants/testing.md#inv-101) A command ported to Rust gives the TypeScript engine's RECORDED answers, alone and taking turns with TypeScript on the same files.
 
 ## Process for updating this file
 

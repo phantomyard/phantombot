@@ -395,6 +395,21 @@ jobs:
       - run: mkdir -p src-tauri/binaries && touch src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+        working-directory: .
+      - name: Contract tests, Rust engine (app/engine) and both engines mixed
+        # The ported areas give the recorded TypeScript answers
+        # (tests/contract/*.expected.json), alone and taking turns with the
+        # TypeScript engine on the same state files.
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path app/Cargo.toml -p phantomyard-engine --locked
+          native=app/target/debug/phantomyard-native
+          bun tests/contract/run.ts --impl "$native"
+          bun tests/contract/run.ts --impl "$native" --alt ts
+          bun tests/contract/run.ts --impl ts --alt "$native"
 
   app-bundle:
     # Proves the app packages on every target we ship, with THIS branch's
@@ -495,6 +510,13 @@ jobs:
             case "$out" in *no-such-ci-persona*) ;; *) echo "-p $prompt did not reach ask"; exit 1 ;; esac
             case "$out" in *"Missing required"*|*"missing PROMPT"*) echo "-p $prompt lost its prompt"; exit 1 ;; esac
           done
+          # S2+: the ported areas, answered by this app's Rust engine, then by
+          # its built-in TypeScript engine, then by both taking turns, must all
+          # give the recorded contract answers (tests/contract/). No display.
+          contract() { (cd .. && env -u DISPLAY -u WAYLAND_DISPLAY bun tests/contract/run.ts --impl "app/$exe" "$@"); }
+          contract
+          contract --env PHANTOMYARD_NATIVE=0
+          contract --alt ts
           if grep -Ei 'gtk|cannot open display|webkit' "$RUNNER_TEMP/front.err"; then
             echo 'a command line run touched the GUI stack'; exit 1
           fi
@@ -539,6 +561,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $v -notmatch '^\d+\.\d+\.\d+') { throw "--version via launcher: $LASTEXITCODE $v" }
           $h = cmd /c "phantomyard-ai notify --help"
           if (-not ($h -match 'phantombot notify')) { throw 'notify --help did not come through the launcher' }
+          $w = cmd /c "phantomyard-ai workspace status"
+          if ($LASTEXITCODE -ne 0 -or -not ($w -match 'no workspaces locked|\t')) { throw "workspace status (Rust) via launcher: $LASTEXITCODE $w" }
           cmd /c "phantomyard-ai update"
           if ($LASTEXITCODE -ne 2) { throw "update must be refused (exit 2) via the launcher, got $LASTEXITCODE" }
           Write-Host 'launcher: install, PATH, console PE, output and exit codes OK'

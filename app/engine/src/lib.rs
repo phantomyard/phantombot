@@ -1,0 +1,36 @@
+//! The phantombot engine in Rust, one area per PR (app/PLAN.md, S2+).
+//!
+//! `phantomyard-ai` asks [`run_native`] first; a command it does not take
+//! (not ported yet, or a form only the TypeScript parser handles) goes to the
+//! built-in phantombot engine as before. A ported area only takes over once
+//! the contract tests in tests/contract/ pass against it on every build.
+//!
+//! Ported so far: `workspace lock|unlock|status` (S2).
+//!
+//! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
+//! TypeScript engine, for comparing the two or backing out of a port.
+
+pub mod js;
+pub mod liveness;
+pub mod log;
+pub mod paths;
+pub mod registry;
+pub mod workspace;
+pub mod workspace_lock;
+
+/// Runs `args` (phantombot's argv without the program name) natively and
+/// returns the exit code, or `None` when the engine should run it.
+pub fn run_native(args: &[String]) -> Option<i32> {
+    if !native_enabled() {
+        return None;
+    }
+    let (command, rest) = args.split_first()?;
+    match command.as_str() {
+        "workspace" => workspace::run(rest),
+        _ => None,
+    }
+}
+
+pub fn native_enabled() -> bool {
+    js::toggle("PHANTOMYARD_NATIVE", true)
+}

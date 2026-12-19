@@ -36,8 +36,12 @@ anywhere else is data for the command (`-p -- --hidden` asks about the word
 `--hidden`); the router and the Windows launcher share one function for this
 (`console/src/lib.rs` `is_desktop_run`).
 
-Command line runs go to the built-in phantombot CLI (the `phantombot-host`
-sidecar) and use the normal phantombot data, the same personas a standalone
+Commands already ported to Rust (`engine/`, so far `workspace lock`,
+`unlock` and `status`) run inside the app; `PHANTOMYARD_NATIVE=0` sends them
+to the built-in engine instead. A port only takes over once the contract
+tests (`tests/contract/`, app/PLAN.md) give the TypeScript engine's recorded
+answers. Every other command line run goes to the built-in phantombot CLI (the `phantombot-host`
+sidecar) and uses the normal phantombot data, the same personas a standalone
 phantombot on that machine sees. The desktop app keeps its own engine root
 until the migration step. `update`, `install` and `uninstall` are refused
 (exit 2) until then: they would replace or register this app's engine as the
