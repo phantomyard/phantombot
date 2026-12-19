@@ -60,6 +60,8 @@ Decided with the principal 2026-12-19.
   `identity.json`, vault, `memory.sqlite`, tasks and chat keys as they are.
   `identity.json` and the phantoms' chat keys are never rewritten: a changed
   byte makes every vault unreadable and loses the chat identity.
+  This byte-for-byte reuse covers the standalone and persona stores only;
+  desktop settings and their API keys move through the hand-over below.
 - **Migration and clean-up come last**, written once in Rust: detect an
   existing phantombot or PhantomChat install, copy, verify, switch over, keep
   a backup, and remove the old programs only after the switch is proven. A
@@ -71,7 +73,8 @@ Decided with the principal 2026-12-19.
   decrypts them and hands them to `phantomyard-ai`'s own encrypted store.
   `phantomyard-ai` then proves recovery: every handed-over key decrypts, and
   each provider's check passes or the key matches byte-for-byte. Only then
-  are the Electron app and its `userData` removed. If any key fails, Electron
+  are the Electron app and its `userData` removed. If any key fails, or the
+  OS keychain is locked or unavailable on either side, Electron
   stays installed and the user is told which key to re-enter; the encrypted
   originals stay in the migration backup either way. Persona identity
   preservation does not cover these keys.
