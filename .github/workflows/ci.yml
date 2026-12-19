@@ -516,11 +516,15 @@ jobs:
           if (-not ($h -match 'phantombot notify')) { throw 'notify --help did not come through the launcher' }
           cmd /c "phantomyard-ai update"
           if ($LASTEXITCODE -ne 2) { throw "update must be refused (exit 2) via the launcher, got $LASTEXITCODE" }
+          Write-Host 'launcher: install, PATH, console PE, output and exit codes OK'
           Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
           if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 0) { throw 'uninstall left the PATH entry' }
           # Empty segments are dropped by the edit; every real entry must survive in order.
           $norm = { param($p) (@($p -split ';' | Where-Object { $_ }) -join ';') }
           if ((& $norm (& $userPath)) -ne (& $norm $before)) { throw "uninstall changed other PATH entries: '$before' -> '$(& $userPath)'" }
+          Write-Host 'launcher: uninstall restored the user PATH'
+          # The runner's pwsh wrapper exits with $LASTEXITCODE (the refused update's 2).
+          exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantomyard-unsigned-${{ matrix.name }}
