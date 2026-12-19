@@ -1,0 +1,144 @@
+//! `lib/logger.ts`: one JSON line per event on stderr, `{ts, level, msg,
+//! ...fields}`, filtered by `PHANTOMBOT_LOG_LEVEL` (default `info`) and passed
+//! through the same redaction as `lib/redact.ts`'s `redactForLog`.
+
+use regex::Regex;
+use serde_json::{Map, Value};
+use std::{io::Write, sync::OnceLock};
+
+#[derive(Clone, Copy)]
+pub enum Level {
+    Debug = 10,
+    Info = 20,
+    Warn = 30,
+    Error = 40,
+}
+
+impl Level {
+    fn name(self) -> &'static str {
+        match self {
+            Level::Debug => "debug",
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
+}
+
+/// The threshold. An unknown level name makes every comparison false in the
+/// TypeScript logger, so everything is logged; that is kept.
+fn min_level() -> Option<i32> {
+    match std::env::var("PHANTOMBOT_LOG_LEVEL").as_deref() {
+        Err(_) | Ok("info") => Some(20),
+        Ok("debug") => Some(10),
+        Ok("warn") => Some(30),
+        Ok("error") => Some(40),
+        Ok(_) => None,
+    }
+}
+
+pub fn emit(level: Level, msg: &str, fields: &[(&str, Value)]) {
+    if min_level().is_some_and(|min| (level as i32) < min) {
+        return;
+    }
+    let mut line = Map::new();
+    line.insert(
+        "ts".into(),
+        Value::String(crate::js::iso(crate::js::now_ms())),
+    );
+    line.insert("level".into(), Value::String(level.name().into()));
+    line.insert("msg".into(), Value::String(msg.into()));
+    for (k, v) in fields {
+        line.insert((*k).into(), v.clone());
+    }
+    let text = serialize_in_order(&line, &["ts", "level", "msg"], fields);
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(redact(&text).as_bytes());
+    let _ = err.write_all(b"\n");
+}
+
+/// serde_json's map sorts keys; the TypeScript line is in insertion order.
+fn serialize_in_order(map: &Map<String, Value>, head: &[&str], fields: &[(&str, Value)]) -> String {
+    let mut out = String::from("{");
+    let keys = head.iter().copied().chain(fields.iter().map(|(k, _)| *k));
+    let mut seen = Vec::new();
+    for k in keys {
+        if seen.contains(&k) {
+            continue;
+        }
+        seen.push(k);
+        if out.len() > 1 {
+            out.push(',');
+        }
+        out.push_str(&Value::String(k.into()).to_string());
+        out.push(':');
+        out.push_str(&map[k].to_string());
+    }
+    out.push('}');
+    out
+}
+
+pub fn debug(msg: &str, fields: &[(&str, Value)]) {
+    emit(Level::Debug, msg, fields);
+}
+
+pub fn warn(msg: &str, fields: &[(&str, Value)]) {
+    emit(Level::Warn, msg, fields);
+}
+
+/// `redactForLog`, rule for rule. JavaScript's `\b` is ASCII-only, hence
+/// `(?-u:\b)`.
+pub fn redact(text: &str) -> String {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        let b = r"(?-u:\b)";
+        [
+            (format!(r"{b}(ghp|github_pat|sk|xox[baprs])[-_][-A-Za-z0-9_]{{16,}}{b}"), "${1}_[REDACTED]"),
+            (format!(r"(?i){b}(bearer)\s+[A-Za-z0-9._~+/=-]{{12,}}"), "${1} [REDACTED]"),
+            (
+                format!(r"{b}(?:A3T[A-Z0-9]|AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{{16}}{b}"),
+                "[AWS_KEY_REDACTED]",
+            ),
+            (
+                format!(r"(?i){b}(aws_secret_access_key|aws_secret)\s*[:=]\s*([A-Za-z0-9/+=]{{40}})"),
+                "${1}=[REDACTED]",
+            ),
+            (format!(r"(?i){b}[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{{2,}}{b}"), "[EMAIL_REDACTED]"),
+            (
+                format!(r#"(?i){b}([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*)\s*=\s*([^\s"'`]+)"#),
+                "${1}=[REDACTED]",
+            ),
+            (
+                r#"(?i)("[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)"#
+                    .to_string(),
+                r#"${1}"[REDACTED]""#,
+            ),
+        ]
+        .into_iter()
+        .map(|(re, to)| (Regex::new(&re).expect("redaction rule"), to))
+        .collect()
+    });
+    let mut out = text.to_string();
+    for (re, to) in rules {
+        out = re.replace_all(&out, *to).into_owned();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn redaction_matches_redact_for_log() {
+        assert_eq!(redact("ghp_abcdefghijklmnop1234"), "ghp_[REDACTED]");
+        assert_eq!(redact("Bearer abcdefghijkl12"), "Bearer [REDACTED]");
+        assert_eq!(redact("mail a.b@example.com"), "mail [EMAIL_REDACTED]");
+        assert_eq!(redact("API_KEY=xyz rest"), "API_KEY=[REDACTED] rest");
+        assert_eq!(
+            redact(r#"{"MY_TOKEN":"a\"b","x":1}"#),
+            r#"{"MY_TOKEN":"[REDACTED]","x":1}"#
+        );
+        assert_eq!(redact("/tmp/plain/path"), "/tmp/plain/path");
+    }
+}
