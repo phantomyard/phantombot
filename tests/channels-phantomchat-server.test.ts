@@ -2461,6 +2461,53 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(um.endsWith("lena, can you rebase the branch?")).toBe(true);
   });
 
+  test("delete for everyone: a non-allow-listed team member can delete their own group message", async () => {
+    // REGRESSION (#841 review): the delete arrives 1:1 (no groupId), so the
+    // auth gate dropped a team member who is not allow-listed and their stored
+    // group message kept its text.
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex],
+      profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "morning all", "PR");
+    await groupSleep(80);
+    srv.feedGroup(t.eveSk, t.others(t.eveSk), "lena, the token is ghp_eveSecret", "PR", { id: "eve-secret" });
+    for (let i = 0; i < 100 && harness.invocations === 0; i++) await groupSleep(20);
+    await groupSleep(80);
+    const before = await memory.recentTurns("lena", "phantomchat:group:PR", 10);
+    expect(JSON.stringify(before)).toContain("ghp_eveSecret");
+    deleteFor(srv, t.eveSk, t.lenaHex, ["eve-secret"]);
+    await groupSleep(150);
+    await srv.stop();
+
+    expect(harness.invocations).toBe(1);
+    const turns = await memory.recentTurns("lena", "phantomchat:group:PR", 10);
+    expect(JSON.stringify(turns)).not.toContain("ghp_eveSecret");
+  });
+
+  test("delete for everyone: a stranger outside every team cannot reach the purge", async () => {
+    const t = team();
+    const stranger = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex],
+      profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "morning all", "PR");
+    await groupSleep(80);
+    srv.feedGroup(t.eveSk, t.others(t.eveSk), "lena, keep ghp_keepMe here", "PR", { id: "eve-keep" });
+    for (let i = 0; i < 100 && harness.invocations === 0; i++) await groupSleep(20);
+    await groupSleep(80);
+    deleteFor(srv, stranger, t.lenaHex, ["eve-keep"]);
+    await groupSleep(150);
+    await srv.stop();
+
+    const turns = await memory.recentTurns("lena", "phantomchat:group:PR", 10);
+    expect(JSON.stringify(turns)).toContain("ghp_keepMe");
+  });
+
   test("team group: membership comes only from the principal's latest message", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "x" }]);

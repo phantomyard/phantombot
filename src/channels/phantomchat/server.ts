@@ -570,6 +570,14 @@ export async function runPhantomchatServer(
     return name;
   };
 
+  /** Is `hex` on ANY team group's roster? For a delete-for-everyone, which
+   *  arrives 1:1 and so carries no groupId to scope it. */
+  const inAnyTeamRoster = (hex: string): boolean => {
+    const h = hex.toLowerCase();
+    for (const roster of teamRosters.values()) if (roster.has(h)) return true;
+    return false;
+  };
+
   /** Is the sender a member of a team group (not a principal DM, not a
    *  reaction)? */
   const isTeamMember = (msg: ChannelMessage): boolean =>
@@ -2682,7 +2690,10 @@ export async function runPhantomchatServer(
       // DELETE FOR EVERYONE. Runs off the per-conversation chain (no turn, no
       // reply) but is tracked in inFlight so shutdown waits for it. Any sender
       // the gate admits may delete; the ledger matches only their OWN messages.
-      if (authorize(msg) === "drop") return;
+      // The notification arrives as a 1:1 message (no groupId), so a team
+      // member who is not allow-listed would fail the gate even though their
+      // team-group message was stored: admit any current team-roster member.
+      if (authorize(msg) === "drop" && !inAnyTeamRoster(msg.senderId)) return;
       noteDeleted(msg.senderId, msg.deletion.messageIds);
       dropDeletedFromBuffers(msg.senderId, msg.deletion.messageIds);
       const p = purgeDeletedMessages({
