@@ -38,7 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { nativeWindowsStartToken, processStartToken } from "../../src/lib/processLiveness.ts";
+import { processStartToken } from "../../src/lib/processLiveness.ts";
 
 export interface Impl {
   /** argv prefix, e.g. ["bun", "src/index.ts"] or ["/path/phantomyard-ai"]. */
@@ -358,31 +358,4 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
 export function skipped(c: Case): boolean {
   if (!c.posixOnly) return false;
   return process.platform === "win32" || process.getuid?.() === 0;
-}
-
-/**
- * Windows only: what each start-token source answers in the env the cases run
- * with. Both engines read the kernel (`GetProcessTimes`); the wmic and
- * PowerShell lines are what an older phantombot would see, for comparison.
- */
-export function windowsProbeReport(): string | undefined {
-  if (process.platform !== "win32") return undefined;
-  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "pb-contract-")));
-  try {
-    const env = childEnv(makeCtx(home), { argv: [] }, { args: () => [] });
-    const cmd = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}"; if ($p) { $p.CreationDate.ToString("o") }`;
-    const parts: string[] = [];
-    for (const [name, argv] of [
-      ["wmic", ["process", "where", `ProcessId=${process.pid}`, "get", "CreationDate"]],
-      ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd]],
-    ] as const) {
-      const t = Date.now();
-      const r = spawnSync(name, [...argv], { env, encoding: "utf8", windowsHide: true, timeout: 20_000 });
-      const out = (r.stdout ?? "").trim().split(/\r?\n/).pop() ?? "";
-      parts.push(`${name}: ${r.error ? (r.error as NodeJS.ErrnoException).code : `exit ${r.status}`} in ${Date.now() - t} ms (${out || "no output"})`);
-    }
-    return `start-token probes: ${parts.join("; ")}; kernel (GetProcessTimes) ${nativeWindowsStartToken(process.pid)}; runner sees ${processStartToken(process.pid)}`;
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
 }
