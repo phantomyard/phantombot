@@ -36,7 +36,17 @@ import {
 } from "../../lib/holdRelay.ts";
 import { homedir } from "node:os";
 import type { Config } from "../../config.ts";
-import { DEFAULT_CHATTINESS, DEFAULT_TELEGRAM_STREAMING } from "../../config.ts";
+import { DEFAULT_CHATTINESS, DEFAULT_TELEGRAM_STREAMING, personaDir } from "../../config.ts";
+import {
+  SECRET_GROUP_REFUSAL,
+  SECRET_NOT_OWNER,
+  SECRET_USAGE,
+  secretNameRefusal,
+  secretNoteTurns,
+  secretValueRefusal,
+  storeVaultSecret,
+  type StoreVaultSecretResult,
+} from "./vaultSecret.ts";
 import type { Harness } from "../../harnesses/types.ts";
 import type { WriteSink } from "../../lib/io.ts";
 import { log } from "../../lib/logger.ts";
@@ -206,6 +216,15 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 export interface RunPhantomchatServerInput {
+  /**
+   * Test seam: write a vault secret (see vaultSecret.ts). Defaults to the
+   * persona vault under `config.personasDir`.
+   */
+  storeVaultSecret?: (
+    personaDir: string,
+    name: string,
+    value: string,
+  ) => Promise<StoreVaultSecretResult>;
   config: Config;
   /**
    * Every persona this daemon actually started — Telegram listeners AND
@@ -2677,6 +2696,118 @@ export async function runPhantomchatServer(
     void p.finally(() => inFlight.delete(p));
   }
 
+  // ===================== VAULT SECRET =====================
+  // A `vault-secret` envelope or a typed `/secret NAME value` (channel.ts step
+  // 7a). Never a turn: the value goes to the persona vault and nowhere else,
+  // the reply names the secret only, and a one-line note turn (no value) tells
+  // later turns that it arrived. Only the trusted principal, in a direct chat,
+  // may write. Every reply goes to the sender's DM, never into a group.
+  const storeSecret = input.storeVaultSecret ?? storeVaultSecret;
+  const runVaultSecret = async (msg: ChannelMessage): Promise<void> => {
+    const request = msg.vaultSecret!;
+    const tier = authorize(msg);
+    if (tier === "drop") return;
+    const senderHex = msg.senderId;
+    // A phantom never writes a vault and never gets a reply: a phantom's line
+    // that starts with /secret (a quoted usage line) must not start a
+    // bot-to-bot exchange. Dropped silently, value and all. The sender's
+    // kind-0 is resolved first (cached), as the turn path does.
+    await ensureProfiles([senderHex]);
+    if (isBot(senderHex)) {
+      log.info("phantomchat: vault secret", {
+        persona: input.persona,
+        sender: senderHex.slice(0, 12) + "…",
+        result: "dropped-bot",
+      });
+      return;
+    }
+    const reply = (text: string): Promise<void> =>
+      transport.sendMessage(senderHex, text).catch((e: unknown) => {
+        log.warn("phantomchat: vault secret reply failed", {
+          error: (e as Error).message,
+        });
+      });
+    if (!msg.groupId && msg.messageId) {
+      // Stop the app's retry layer re-sending the secret.
+      void transport.sendDeliveryReceipt(senderHex, msg.messageId).catch(() => {});
+    }
+    const outcome = (result: string): void =>
+      log.info("phantomchat: vault secret", {
+        persona: input.persona,
+        sender: senderHex.slice(0, 12) + "…",
+        name: request.name.slice(0, 128),
+        result,
+      });
+    if (request.problem === "group" || msg.groupId) {
+      outcome("refused-group");
+      await reply(SECRET_GROUP_REFUSAL);
+      return;
+    }
+    if (tier !== "trusted") {
+      outcome("refused-not-owner");
+      await reply(SECRET_NOT_OWNER);
+      return;
+    }
+    if (request.problem === "usage" || request.value === undefined) {
+      outcome("usage");
+      await reply(SECRET_USAGE);
+      return;
+    }
+    const refusal = secretNameRefusal(request.name);
+    if (refusal) {
+      outcome("refused-name");
+      await reply(`Not saved. ${refusal}`);
+      return;
+    }
+    const valueRefusal = secretValueRefusal(request.value);
+    if (valueRefusal) {
+      outcome("refused-value");
+      await reply(`Not saved. ${valueRefusal}`);
+      return;
+    }
+    const stored = await storeSecret(
+      personaDir(input.config, input.persona),
+      request.name,
+      request.value,
+    );
+    if (!stored.ok) {
+      outcome("failed");
+      log.warn("phantomchat: vault secret write failed", {
+        persona: input.persona,
+        name: request.name,
+        error: stored.error,
+      });
+      await reply(`Not saved. The vault write for ${request.name} failed. Check the phantombot log.`);
+      return;
+    }
+    outcome(stored.replaced ? "replaced" : "saved");
+    const note = secretNoteTurns(request.name, stored.replaced === true);
+    await input.memory
+      .appendTurnPair(
+        {
+          persona: input.persona,
+          conversation: `phantomchat:${senderHex.toLowerCase()}`,
+          role: "user",
+          text: note.user,
+          source: "principal",
+          origin: "channel",
+        },
+        {
+          persona: input.persona,
+          conversation: `phantomchat:${senderHex.toLowerCase()}`,
+          role: "assistant",
+          text: note.assistant,
+          origin: "channel",
+        },
+      )
+      .catch((e: unknown) =>
+        log.debug("phantomchat: vault secret note failed", {
+          error: (e as Error).message,
+        }),
+      );
+    await reply(note.assistant);
+  };
+
   // Route ONE inbound message to its handler: a reaction turn, an inline slash
   // command, or a normal turn on the per-conversation chain. Extracted from the
   // listen() loop so the media→caption coalescer below can dispatch a message it
@@ -2702,6 +2833,17 @@ export async function runPhantomchatServer(
         sender: msg.senderId,
         messageIds: msg.deletion.messageIds,
       }).then(() => {});
+      inFlight.add(p);
+      void p.finally(() => inFlight.delete(p));
+      return;
+    }
+    if (msg.vaultSecret) {
+      // Off the per-conversation chain (no turn), tracked so shutdown waits.
+      const p = runVaultSecret(msg).catch((e: unknown) =>
+        log.warn("phantomchat: vault secret failed", {
+          error: (e as Error).message,
+        }),
+      );
       inFlight.add(p);
       void p.finally(() => inFlight.delete(p));
       return;
@@ -2815,9 +2957,10 @@ export async function runPhantomchatServer(
         if (msg.groupMembership) await noteTeamMembership(msg).catch(() => {});
         continue;
       }
-      // A delete carries no text and no capability tags: route it straight
-      // away, before the card gate reads its (absent) tags as "cannot draw".
-      if (msg.deletion) {
+      // A delete or a vault secret carries no text and no capability tags:
+      // route it straight away, before the card gate reads its (absent) tags
+      // as "cannot draw" and before any buffer or coalescer can hold it.
+      if (msg.deletion || msg.vaultSecret) {
         route(msg);
         continue;
       }

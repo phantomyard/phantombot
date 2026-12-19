@@ -24,6 +24,32 @@ Phantombot injects the active persona's vault into the harness environment at
 spawn time. A newly saved credential is therefore available to the next turn
 without any manual environment copying or a service restart.
 
+## Send a secret from PhantomChat
+
+In a direct chat with your phantom, send one message:
+
+```text
+/secret GITHUB_TOKEN ghp_…
+```
+
+The PhantomChat app can also send it as a `vault-secret` message. The phantom
+stores the value in its vault and replies `Saved GITHUB_TOKEN in the vault.`
+
+- The message never becomes a turn. The value is not in the history, the search
+  index, the durable facts, the logs or the model's prompt. The next turns see
+  only a note that the secret arrived.
+- Only the owner can do this, and only in a direct chat. A secret sent in a
+  group is refused, because every member already received it. Rotate it.
+- Names that change how programs start or where their traffic goes (`PATH`,
+  `NODE_OPTIONS`, `LD_*`, `GIT_*`, `PHANTOMBOT_*`, `HTTPS_PROXY`,
+  `ANTHROPIC_BASE_URL` and similar) are refused. Set those with
+  `phantombot vault set` or in `config.toml`.
+- The PhantomChat app sends the secret to the phantom only. Your other devices
+  do not get a copy.
+- An older PhantomChat app keeps your typed `/secret` message on your device.
+  Delete it there. An older phantombot drops the app's `vault-secret` message
+  and does not reply, so nothing is stored.
+
 ## Give a secret to one command only
 
 `vault exec` runs one command with only the secrets you name added to its
