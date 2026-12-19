@@ -11,8 +11,10 @@ use std::path::PathBuf;
 pub const MAX_TURN_LIFETIME_MS: f64 = 60.0 * 60.0 * 1000.0;
 const RETENTION_MS: f64 = 2.0 * 60.0 * 60.0 * 1000.0;
 
+/// On unless `PHANTOMBOT_TURN_REGISTRY` says off (`NODE_ENV` is ignored, as in
+/// every compiled engine; see `workspace_lock::locks_enabled`).
 pub fn enabled() -> bool {
-    js::toggle("PHANTOMBOT_TURN_REGISTRY", js::not_test_env())
+    js::toggle("PHANTOMBOT_TURN_REGISTRY", true)
 }
 
 pub fn default_dir() -> PathBuf {

@@ -85,14 +85,6 @@ pub fn toggle(name: &str, default: bool) -> bool {
     }
 }
 
-/// `process.env.NODE_ENV !== "test"`: the engine's defaults for its own test
-/// runs, honoured so a test environment behaves the same under either engine.
-pub fn not_test_env() -> bool {
-    std::env::var("NODE_ENV")
-        .map(|v| v != "test")
-        .unwrap_or(true)
-}
-
 /// `Date.now()`.
 pub fn now_ms() -> f64 {
     ms_of(SystemTime::now())

@@ -34,8 +34,12 @@ const GUARD_ATTEMPTS: usize = 6;
 const GUARD_BACKOFF: Duration = Duration::from_millis(20);
 const GUARD_INFIX: &str = ".guard.";
 
+/// On unless `PHANTOMBOT_WORKSPACE_LOCKS` says off. The source tree also
+/// defaults it off under `NODE_ENV=test`, but every compiled engine (the
+/// phantombot release and the app's built-in one) has `NODE_ENV` baked in at
+/// build time, so no shipped engine does; this one matches them.
 pub fn locks_enabled() -> bool {
-    js::toggle("PHANTOMBOT_WORKSPACE_LOCKS", js::not_test_env())
+    js::toggle("PHANTOMBOT_WORKSPACE_LOCKS", true)
 }
 
 pub fn default_lock_dir() -> PathBuf {

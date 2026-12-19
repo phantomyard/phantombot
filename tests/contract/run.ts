@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { type CaseResult, type Impl, runCase, skipped, type Suite } from "./runner.ts";
+import { type CaseResult, type Impl, runCase, skipped, type Suite, windowsProbeReport } from "./runner.ts";
 import { workspaceSuite } from "./workspace.cases.ts";
 
 export const SUITES: Suite[] = [workspaceSuite];
@@ -67,6 +67,8 @@ if (import.meta.main) {
   const altSpec = opt("--alt");
   const alt = altSpec ? implOf(altSpec) : undefined;
   let failed = 0;
+  const probes = windowsProbeReport();
+  if (probes) console.log(probes);
   for (const suite of SUITES) {
     if (argv.includes("--record")) {
       const recorded: Record<string, CaseResult> = {};

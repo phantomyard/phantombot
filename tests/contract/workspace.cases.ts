@@ -9,6 +9,10 @@
  * recycled pid), the one-hour age ceiling, owner-only release, the guard
  * tickets (live, dead, ownerless young and old), pruning of stale and corrupt
  * records, fail-open on an unwritable directory, and the env toggles.
+ *
+ * Not here: `NODE_ENV=test` turning locks off. Only the source tree does that;
+ * `bun build --compile` bakes `NODE_ENV` in, so neither the phantombot release
+ * nor the app's built-in engine reacts to it, and the Rust port matches them.
  */
 
 import { chmodSync } from "node:fs";
@@ -245,15 +249,6 @@ export const workspaceSuite: Suite = {
         { env: { PHANTOMBOT_WORKSPACE_LOCKS: "0" }, args: (c) => ["workspace", "unlock", c.ws("b")] },
         { env: { PHANTOMBOT_WORKSPACE_LOCKS: "false" }, args: (c) => ["workspace", "status", c.ws("b")] },
         { env: { PHANTOMBOT_WORKSPACE_LOCKS: "1" }, args: () => ["workspace", "status"] },
-      ],
-    },
-    {
-      name: "NODE_ENV=test switches locking off unless asked",
-      steps: [
-        { env: { NODE_ENV: "test" }, args: (c) => ["workspace", "lock", c.ws("a")] },
-        { env: { NODE_ENV: "test", PHANTOMBOT_WORKSPACE_LOCKS: "on" }, args: (c) => ["workspace", "lock", c.ws("a")] },
-        { env: { NODE_ENV: "test" }, args: () => ["workspace", "status"] },
-        { args: () => ["workspace", "status"] },
       ],
     },
     {

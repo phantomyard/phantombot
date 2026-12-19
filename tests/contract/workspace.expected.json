@@ -513,36 +513,6 @@
       "turns": []
     }
   },
-  "NODE_ENV=test switches locking off unless asked": {
-    "steps": [
-      {
-        "exit": 0,
-        "stdout": "",
-        "stderr": "workspace locking is switched off (PHANTOMBOT_WORKSPACE_LOCKS): <HOME>/ws/a is NOT claimed and no other turn can see it.\nProceeding WITHOUT protection — check for other turns before you write here.\n"
-      },
-      {
-        "exit": 0,
-        "stdout": "locked <HOME>/ws/a\n",
-        "stderr": ""
-      },
-      {
-        "exit": 0,
-        "stdout": "no workspaces locked\n",
-        "stderr": ""
-      },
-      {
-        "exit": 0,
-        "stdout": "<HOME>/ws/a\tdefault\t(unknown)\t<TIME>\n",
-        "stderr": ""
-      }
-    ],
-    "files": {
-      "workspaces": [
-        "lock:a.json {\"workspace\":\"<HOME>/ws/a\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}"
-      ],
-      "turns": []
-    }
-  },
   "PHANTOMBOT_WORKSPACE_LOCK_DIR moves the lock files": {
     "steps": [
       {

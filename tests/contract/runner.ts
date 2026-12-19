@@ -180,7 +180,23 @@ const PASS_ENV = [
   "PATHEXT",
   "SYSTEMDRIVE",
   "PSMODULEPATH",
+  // Windows: what any real session has, and PowerShell (the start-token
+  // probe once wmic is gone) expects.
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMW6432",
+  "PROGRAMDATA",
+  "COMMONPROGRAMFILES",
+  "USERNAME",
+  "USERDOMAIN",
+  "COMPUTERNAME",
+  // Passed through, not faked: no workspace command writes there, and an
+  // empty LOCALAPPDATA leaves PowerShell without its module cache, which
+  // pushes its start-token probe past the 3 s budget.
+  "APPDATA",
+  "LOCALAPPDATA",
   "PROCESSOR_ARCHITECTURE",
+  "PROCESSOR_IDENTIFIER",
   "NUMBER_OF_PROCESSORS",
   "OS",
 ];
@@ -198,8 +214,6 @@ function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
   Object.assign(env, {
     HOME: ctx.home,
     USERPROFILE: ctx.home,
-    APPDATA: join(ctx.home, "appdata"),
-    LOCALAPPDATA: join(ctx.home, "localappdata"),
     XDG_CONFIG_HOME: join(ctx.home, "config"),
     XDG_DATA_HOME: join(ctx.home, "data"),
     XDG_STATE_HOME: ctx.stateDir,
@@ -212,6 +226,13 @@ function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
     ...step.env,
   });
   return env;
+}
+
+/** The home and lock names in a path-ish string, separators as `/`. */
+function normPath(v: string, ctx: Ctx): string {
+  let out = v.split(ctx.home).join("<HOME>");
+  for (const l of LABELS) out = out.split(ctx.lockName(l)).join(`lock:${l}.json`);
+  return out.replaceAll("\\", "/");
 }
 
 function normText(text: string, ctx: Ctx, logPrefix: string): string {
@@ -228,7 +249,11 @@ function normText(text: string, ctx: Ctx, logPrefix: string): string {
         if (!parsed.msg.startsWith(logPrefix)) continue;
         const { ts: _ts, ...rest } = parsed;
         if ("error" in rest) rest.error = "<ERROR>";
-        keep = `[log] ${JSON.stringify(rest)}`;
+        for (const [k, v] of Object.entries(rest)) {
+          if (typeof v === "string") rest[k] = normPath(v, ctx);
+        }
+        lines.push(`[log] ${JSON.stringify(rest)}`.replace(ISO, "<TIME>"));
+        continue;
       }
     }
     for (const h of homes) keep = keep.split(h).join("<HOME>");
@@ -333,4 +358,32 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
 export function skipped(c: Case): boolean {
   if (!c.posixOnly) return false;
   return process.platform === "win32" || process.getuid?.() === 0;
+}
+
+/**
+ * Windows only: how long the engines' start-token probe takes in the env the
+ * cases run with. Every token in the expectations depends on it answering
+ * inside its 3 s budget, so a slow box shows up here before it shows up as
+ * missing `pid_start` fields.
+ */
+export function windowsProbeReport(): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "pb-contract-")));
+  try {
+    const env = childEnv(makeCtx(home), { argv: [] }, { args: () => [] });
+    const cmd = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}"; if ($p) { $p.CreationDate.ToString("o") }`;
+    const parts: string[] = [];
+    for (const [name, argv] of [
+      ["wmic", ["process", "where", `ProcessId=${process.pid}`, "get", "CreationDate"]],
+      ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd]],
+    ] as const) {
+      const t = Date.now();
+      const r = spawnSync(name, [...argv], { env, encoding: "utf8", windowsHide: true, timeout: 20_000 });
+      const out = (r.stdout ?? "").trim().split(/\r?\n/).pop() ?? "";
+      parts.push(`${name}: ${r.error ? (r.error as NodeJS.ErrnoException).code : `exit ${r.status}`} in ${Date.now() - t} ms (${out || "no output"})`);
+    }
+    return `start-token probes: ${parts.join("; ")}; runner sees ${processStartToken(process.pid)}`;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }
