@@ -201,20 +201,6 @@ const PASS_ENV = [
   "OS",
 ];
 
-/**
- * Windows session variables beyond PASS_ENV. Candidates for what PowerShell's
- * CIM stack needs; reported by windowsProbeReport() before any join PASS_ENV.
- */
-const WINDOWS_EXTRA_ENV = [
-  "ALLUSERSPROFILE",
-  "PUBLIC",
-  "COMMONPROGRAMFILES(X86)",
-  "COMMONPROGRAMW6432",
-  "DRIVERDATA",
-  "PROCESSOR_LEVEL",
-  "PROCESSOR_REVISION",
-];
-
 function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
   const env: Record<string, string> = {};
   // By the name the parent really has: Windows env names are case-insensitive,
@@ -386,30 +372,14 @@ export function windowsProbeReport(): string | undefined {
     const env = childEnv(makeCtx(home), { argv: [] }, { args: () => [] });
     const cmd = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}"; if ($p) { $p.CreationDate.ToString("o") }`;
     const parts: string[] = [];
-    const real = (...keys: string[]) =>
-      Object.fromEntries(keys.flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k] as string]])));
-    // Bisect: which part of the cases' env makes PowerShell slow. Each variant
-    // is the cases' env with one group of variables put back to the runner's.
-    const variants: [string, Record<string, string>][] = [
-      ["cases env", env],
-      ["+real USERPROFILE/HOME", { ...env, ...real("USERPROFILE", "HOMEDRIVE", "HOMEPATH") }],
-      ["+real TEMP/TMP", { ...env, ...real("TEMP", "TMP") }],
-      ["+ALLUSERSPROFILE/PUBLIC/etc", { ...env, ...real(...WINDOWS_EXTRA_ENV) }],
-      ["runner env", { ...(process.env as Record<string, string>) }],
-    ];
-    const t0 = Date.now();
-    const w = spawnSync("wmic", ["process", "where", `ProcessId=${process.pid}`, "get", "CreationDate"], {
-      env, encoding: "utf8", windowsHide: true, timeout: 20_000,
-    });
-    parts.push(`wmic: ${w.error ? (w.error as NodeJS.ErrnoException).code : `exit ${w.status}`} in ${Date.now() - t0} ms`);
-    for (const [label, venv] of variants) {
+    for (const [name, argv] of [
+      ["wmic", ["process", "where", `ProcessId=${process.pid}`, "get", "CreationDate"]],
+      ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd]],
+    ] as const) {
       const t = Date.now();
-      const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], {
-        env: venv, encoding: "utf8", windowsHide: true, timeout: 20_000,
-      });
+      const r = spawnSync(name, [...argv], { env, encoding: "utf8", windowsHide: true, timeout: 20_000 });
       const out = (r.stdout ?? "").trim().split(/\r?\n/).pop() ?? "";
-      const err = (r.stderr ?? "").trim().split(/\r?\n/)[0] ?? "";
-      parts.push(`powershell [${label}]: ${r.error ? (r.error as NodeJS.ErrnoException).code : `exit ${r.status}`} in ${Date.now() - t} ms (${out || "no output"}${err ? `; stderr: ${err}` : ""})`);
+      parts.push(`${name}: ${r.error ? (r.error as NodeJS.ErrnoException).code : `exit ${r.status}`} in ${Date.now() - t} ms (${out || "no output"})`);
     }
     return `start-token probes: ${parts.join("; ")}; kernel (GetProcessTimes) ${nativeWindowsStartToken(process.pid)}; runner sees ${processStartToken(process.pid)}`;
   } finally {
