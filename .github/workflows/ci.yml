@@ -488,6 +488,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # Exit codes are checked by hand below (update must exit 2).
+          $PSNativeCommandUseErrorActionPreference = $false
           $installer = (Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1).FullName
           $dir = Join-Path $env:LOCALAPPDATA 'Phantomyard Desktop'
           $bin = Join-Path $dir 'bin'
