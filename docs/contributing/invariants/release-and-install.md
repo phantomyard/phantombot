@@ -126,7 +126,8 @@ phantombot**: one pipeline, one version, one release.
   (`Cargo.toml` stays `0.1.0`). Each desktop job asserts its sidecar reports it.
 - **The engine is this commit's.** Release and PR builds compile the sidecar
   (`app/host`) from the tree. `PHANTOMBOT_HOST_ENGINE=latest|vX.Y.Z` remain for
-  deliberate local one-offs only.
+  deliberate local one-offs only; a tag from before the S1 front door gets its
+  `src/cliMain.ts` generated from its own `src/index.ts` (`legacyCliMain`).
 - **Signer bytes are pinned.** `publish` fetches CodeSignTool by a reviewed URL +
   sha256 and sets `CODESIGNTOOL_PATH`, so the eSigner action never downloads
   its own copy onto the `ES_*` path.
