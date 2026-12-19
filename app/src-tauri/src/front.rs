@@ -15,8 +15,6 @@
 
 use std::{io::IsTerminal, path::Path, process::Command};
 
-pub const DESKTOP_FLAG: &str = "--desktop";
-
 /// Flags only the desktop app understands: seeing one means Desktop. Shared
 /// with the Windows console launcher, which must not wait on a Desktop run.
 const DESKTOP_ONLY: &[&str] = phantomyard_ai_console::DESKTOP_FLAGS;
@@ -321,7 +319,7 @@ mod tests {
 
     #[test]
     fn desktop_flags_are_shared_with_the_console_launcher() {
-        assert!(DESKTOP_ONLY.contains(&DESKTOP_FLAG));
+        assert!(DESKTOP_ONLY.contains(&"--desktop"));
         assert!(DESKTOP_ONLY.contains(&crate::presence::HIDDEN_FLAG));
         for flag in DESKTOP_ONLY {
             assert_eq!(route(&a(&[flag]), true), Route::Desktop);
