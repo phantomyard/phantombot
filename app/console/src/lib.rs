@@ -14,7 +14,7 @@
 //! files (the uninstaller, the engine) stay off PATH.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
@@ -25,6 +25,21 @@ pub const DESKTOP_FLAGS: &[&str] = &["--desktop", "--hidden"];
 /// The GUI program this launcher fronts.
 pub const APP_EXE: &str = "phantomyard-ai.exe";
 
+/// Whether these (non-empty) arguments ask for Desktop: every one of them is
+/// a desktop flag. That is exactly what shortcuts and autostart pass
+/// (`--desktop`, `--hidden`). Anything else is a command line run, so a
+/// `--hidden` inside a prompt or message (`-p -- --hidden`, `ask -- --hidden`,
+/// `notify --message --hidden`) is data for the engine, never a GUI switch.
+/// front.rs and this launcher both decide with this one function.
+pub fn is_desktop_run<S: AsRef<OsStr>>(args: &[S]) -> bool {
+    !args.is_empty()
+        && args.iter().all(|a| {
+            a.as_ref()
+                .to_str()
+                .is_some_and(|a| DESKTOP_FLAGS.contains(&a))
+        })
+}
+
 /// Whether this run opens Desktop, so the launcher must not wait for it.
 /// `interactive` = a terminal on stdin and stdout. A bare run with no
 /// terminal (e.g. output redirected) is Desktop too, as in front.rs.
@@ -32,8 +47,47 @@ pub fn opens_desktop(args: &[OsString], interactive: bool) -> bool {
     if args.is_empty() {
         return !interactive;
     }
-    args.iter()
-        .any(|a| a.to_str().is_some_and(|a| DESKTOP_FLAGS.contains(&a)))
+    is_desktop_run(args)
+}
+
+/// Keeps a waiting parent (this launcher, or the app waiting on its engine)
+/// alive through Ctrl+C and Ctrl+Break, so it can hand back the child's exit
+/// code. The child gets the event itself through the shared console.
+///
+/// A registered handler is per-process; `SetConsoleCtrlHandler(NULL, TRUE)`
+/// is not: its ignore flag is INHERITED, so a child (Bun's SIGINT included)
+/// never saw Ctrl+C. Never use the NULL form here.
+#[cfg(windows)]
+pub fn survive_ctrl_c() {
+    // SAFETY: registers a plain function as this process's console handler.
+    unsafe {
+        win::SetConsoleCtrlHandler(Some(win::swallow), 1);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn survive_ctrl_c() {}
+
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod win {
+    pub const CTRL_C_EVENT: u32 = 0;
+    pub const CTRL_BREAK_EVENT: u32 = 1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+        pub fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    }
+
+    /// Handled (TRUE) for Ctrl+C / Ctrl+Break; anything else (close, logoff,
+    /// shutdown) falls through to the default, which ends the process.
+    pub unsafe extern "system" fn swallow(event: u32) -> i32 {
+        i32::from(event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+    }
 }
 
 /// The app next to the launcher, or one folder up (the installed layout:
@@ -61,6 +115,18 @@ mod tests {
         assert!(opens_desktop(&os(&["--desktop", "--hidden"]), true));
         assert!(opens_desktop(&os(&["--hidden"]), true));
         assert!(opens_desktop(&os(&[]), false));
+        // A desktop flag that is command data is the engine's (review, Kai).
+        for args in [
+            os(&["-p", "--", "--hidden"]),
+            os(&["-p", "--hidden"]),
+            os(&["ask", "--", "--hidden"]),
+            os(&["notify", "--message", "--desktop"]),
+            os(&["--hidden", "task", "list"]),
+            os(&["--", "--desktop"]),
+        ] {
+            assert!(!opens_desktop(&args, true), "{args:?}");
+            assert!(!opens_desktop(&args, false), "{args:?}");
+        }
         // The TUI, -p, serve and every phantombot command are waited on.
         assert!(!opens_desktop(&os(&[]), true));
         for args in [

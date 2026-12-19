@@ -17,6 +17,7 @@ use std::{io::IsTerminal, path::Path, process::Command};
 
 /// Flags only the desktop app understands: seeing one means Desktop. Shared
 /// with the Windows console launcher, which must not wait on a Desktop run.
+#[cfg(test)]
 const DESKTOP_ONLY: &[&str] = phantomyard_ai_console::DESKTOP_FLAGS;
 /// The app's own one-shot probes, answered in lib.rs before the GUI starts.
 const DESKTOP_PROBES: &[&str] = &["--log-path", "--phantombot-probe"];
@@ -48,21 +49,21 @@ pub fn route(args: &[String], interactive: bool) -> Route {
             Route::Desktop
         };
     };
-    if args.iter().any(|a| DESKTOP_ONLY.contains(&a.as_str()))
-        || DESKTOP_PROBES.contains(&first.as_str())
-    {
+    // Desktop only when every argument is a desktop flag (what shortcuts and
+    // autostart pass): a `--hidden` inside a prompt or message is data.
+    if phantomyard_ai_console::is_desktop_run(&args) || DESKTOP_PROBES.contains(&first.as_str()) {
         return Route::Desktop;
     }
     match (first.as_str(), args.len()) {
         ("--version" | "-V", 1) => Route::Version,
         ("--help" | "-h" | "help", 1) => Route::Help,
         ("-p" | "--print", _) => {
+            // Passed through as typed. `ask` itself reads a piped stdin when
+            // there is no prompt, or "-" in either form (src/cli/ask.ts
+            // promptSource), so `echo hi | phantomyard-ai -p --persona kai`
+            // works without this router guessing which flags take values.
             let mut engine = vec!["ask".to_string()];
             engine.extend(args[1..].iter().cloned());
-            if args.len() == 1 && !interactive {
-                // `echo hi | phantomyard-ai -p`: the prompt is on stdin.
-                engine.push("-".into());
-            }
             Route::Engine(engine)
         }
         ("serve", _) => {
@@ -150,7 +151,9 @@ fn run_engine(engine: &Path, args: &[String]) -> i32 {
 
 #[cfg(windows)]
 fn run_engine(engine: &Path, args: &[String]) -> i32 {
-    console::ignore_ctrl_c();
+    // A per-process handler, not the inherited ignore flag: the engine must
+    // still get Ctrl+C (phantomyard_ai_console::survive_ctrl_c).
+    phantomyard_ai_console::survive_ctrl_c();
     match Command::new(engine).args(args).status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
@@ -185,10 +188,6 @@ mod console {
         fn FreeConsole() -> i32;
         fn GetStdHandle(which: u32) -> Handle;
         fn SetStdHandle(which: u32, handle: Handle) -> i32;
-        fn SetConsoleCtrlHandler(
-            handler: Option<unsafe extern "system" fn(u32) -> i32>,
-            add: i32,
-        ) -> i32;
     }
 
     fn unset(handle: Handle) -> bool {
@@ -223,15 +222,6 @@ mod console {
         // SAFETY: detaching from a console this process attached to.
         unsafe {
             FreeConsole();
-        }
-    }
-
-    /// Ctrl+C reaches the engine through the shared console; this waiting
-    /// parent must outlive it to pass its exit code on.
-    pub fn ignore_ctrl_c() {
-        // SAFETY: a null handler with add=1 ignores Ctrl+C in this process.
-        unsafe {
-            SetConsoleCtrlHandler(None, 1);
         }
     }
 }
@@ -289,12 +279,36 @@ mod tests {
             route(&a(&["--print", "hi", "--persona", "kai"]), true),
             engine(&["ask", "hi", "--persona", "kai"])
         );
-        assert_eq!(route(&a(&["-p"]), false), engine(&["ask", "-"]));
+        // A piped prompt is ask's to read (src/cli/ask.ts promptSource).
+        assert_eq!(route(&a(&["-p"]), false), engine(&["ask"]));
         assert_eq!(route(&a(&["-p"]), true), engine(&["ask"]));
+        assert_eq!(
+            route(&a(&["-p", "--persona", "kai", "-"]), false),
+            engine(&["ask", "--persona", "kai", "-"])
+        );
         assert_eq!(route(&a(&["serve"]), false), engine(&["run"]));
         assert_eq!(
             route(&a(&["serve", "--persona", "kai"]), false),
             engine(&["run", "--persona", "kai"])
+        );
+    }
+
+    #[test]
+    fn desktop_flags_inside_command_data_stay_command_data() {
+        // Review (Kai): these opened GTK and dropped the command.
+        for args in [
+            a(&["-p", "--", "--hidden"]),
+            a(&["-p", "--hidden"]),
+            a(&["ask", "--", "--hidden"]),
+            a(&["notify", "--message", "--desktop"]),
+            a(&["--", "--desktop"]),
+        ] {
+            assert!(matches!(route(&args, false), Route::Engine(_)), "{args:?}");
+            assert!(matches!(route(&args, true), Route::Engine(_)), "{args:?}");
+        }
+        assert_eq!(
+            route(&a(&["-p", "--", "--hidden"]), false),
+            engine(&["ask", "--", "--hidden"])
         );
     }
 

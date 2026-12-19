@@ -58,13 +58,10 @@ Deletes [propagate](docs/how-to/channels.md#delete-a-message-for-everyone).
 ## Built-in web browser
 
 Phantoms can read rendered pages, click, type, and inspect screenshots with
-`phantombot browser`. It uses Bun.WebView and an installed Chrome-family browser,
-with isolated persona profiles and lazy startup. Sandboxed turns get temporary
-profiles with crash cleanup; page downloads are denied. Each tab supports an optional
-`open --user-agent "custom UA"` override (`--user-agent ""` resets to Chrome). The first open
-test-launches installed browsers and keeps the first that starts. Existing Playwright
-Chromium caches are also detected after native installs and before Snap builds
-(cached builds need Linux sandbox support or Windows sandbox file permissions);
+`phantombot browser`. It uses Bun.WebView and an installed Chrome-family browser
+(or a Playwright Chromium cache), with isolated persona profiles and lazy startup.
+Sandboxed turns get temporary profiles; page downloads are denied. Tabs take an
+optional `open --user-agent "custom UA"`.
 `phantombot browser list` / `browser use <chrome|chromium|brave|edge|path|auto>`
 switch it per persona. See the [browser guide](docs/reference/browser.md).
 
@@ -86,7 +83,19 @@ The installer verifies the release checksum, opens setup, and registers the
 background service. You only need a model-provider API key.
 
 Each `v1.1.N` release ships phantombot and signed Desktop installers, built
-from one commit; Stable and Preview update both.
+from one commit; Stable and Preview update both. Desktop's `phantomyard-ai`
+binary is also a command line on the same personas
+([details](app/README.md#running-it)):
+
+```bash
+phantomyard-ai                # terminal app (Desktop when there is no terminal)
+phantomyard-ai --desktop      # Phantomyard Desktop
+phantomyard-ai -p "Hi"        # one answer, as phantombot ask; or pipe stdin
+phantomyard-ai serve          # the service, as phantombot run
+phantomyard-ai task list      # any other phantombot command
+```
+
+`update`, `install` and `uninstall` stay with `phantombot` for now.
 
 ## Five-minute setup
 

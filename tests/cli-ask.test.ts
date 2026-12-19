@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { Readable } from "node:stream";
 
-import { readAllStdin, runAsk } from "../src/cli/ask.ts";
+import { promptSource, readAllStdin, runAsk } from "../src/cli/ask.ts";
 import type { Config } from "../src/config.ts";
 import type {
   Harness,
@@ -440,3 +440,59 @@ test("ask inherits only an authenticated command task cancellation capability (#
     else process.env[ENV_TASK_CAPABILITY] = prior;
   }
 }, 20000);
+
+describe("promptSource: where ask takes its prompt from", () => {
+  test("an argument, \"-\" in either citty form, a pipe, or nothing", () => {
+    expect(promptSource("hi", ["hi"], true)).toEqual({ kind: "arg", prompt: "hi" });
+    // `ask -- -`: citty keeps the marker as the positional.
+    expect(promptSource("-", ["--", "-"], true)).toEqual({ kind: "stdin" });
+    // `ask -` / `ask --persona kai -`: citty swallows a bare "-" as an option.
+    expect(promptSource(undefined, ["-"], false)).toEqual({ kind: "stdin" });
+    expect(promptSource(undefined, ["--persona", "kai", "-"], false)).toEqual({ kind: "stdin" });
+    // No prompt, piped stdin: `echo hi | phantomyard-ai -p --persona kai`.
+    expect(promptSource(undefined, ["--persona", "kai"], false)).toEqual({ kind: "stdin" });
+    // No prompt in a terminal is a usage error, not a hang on Ctrl-D.
+    expect(promptSource(undefined, [], true)).toEqual({ kind: "missing" });
+    // A literal prompt after `--` is the prompt, even one that looks like a flag.
+    expect(promptSource("--hidden", ["--", "--hidden"], true)).toEqual({ kind: "arg", prompt: "--hidden" });
+  });
+});
+
+describe("ask -, run as the real CLI", () => {
+  async function pipedAsk(args: string[]): Promise<{ code: number | null; stderr: string }> {
+    const home = await mkdtemp(join(tmpdir(), "phantombot-ask-stdin-"));
+    try {
+      const proc = Bun.spawnSync(
+        [process.execPath, "src/index.ts", "ask", "--persona", "no-such-scratch-persona", ...args],
+        {
+          stdin: new TextEncoder().encode("hi from stdin\n"),
+          env: {
+            ...process.env,
+            HOME: home,
+            USERPROFILE: home,
+            XDG_CONFIG_HOME: join(home, ".config"),
+            XDG_DATA_HOME: join(home, ".local/share"),
+            XDG_STATE_HOME: join(home, ".local/state"),
+            XDG_CACHE_HOME: join(home, ".cache"),
+            PHANTOMBOT_CONFIG: join(home, "config.toml"),
+            PHANTOMBOT_STATE: join(home, "state.json"),
+            PHANTOMBOT_PERSONAS_DIR: join(home, "personas"),
+          },
+        },
+      );
+      return { code: proc.exitCode, stderr: new TextDecoder().decode(proc.stderr) };
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+
+  for (const args of [["-"], [], ["--", "-"]]) {
+    test(`reads the piped prompt: ask --persona x ${args.join(" ")}`, async () => {
+      const { stderr } = await pipedAsk(args);
+      // Past the parser: it fails on the scratch persona, not on PROMPT.
+      expect(stderr).not.toContain("Missing required positional");
+      expect(stderr).not.toContain("missing PROMPT");
+      expect(stderr).toContain("no-such-scratch-persona");
+    }, 30_000);
+  }
+});

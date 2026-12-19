@@ -293,9 +293,11 @@ export default defineCommand({
   args: {
     prompt: {
       type: "positional",
-      required: true,
+      // Not `required`: citty parses a bare "-" as an option, so the stdin
+      // marker never arrives here. promptSource() reads it from rawArgs.
+      required: false,
       description:
-        'The prompt to send. Quote it if it has spaces. Pass "-" to read from stdin instead.',
+        'The prompt to send. Quote it if it has spaces. Pass "-" (or pipe stdin and omit it) to read from stdin instead.',
     },
     persona: {
       type: "string",
@@ -320,9 +322,21 @@ export default defineCommand({
       default: false,
     },
   },
-  async run({ args }) {
-    let prompt = String(args.prompt ?? "");
-    if (prompt === "-") {
+  async run({ args, rawArgs }) {
+    const source = promptSource(
+      args.prompt === undefined ? undefined : String(args.prompt),
+      rawArgs ?? [],
+      Boolean(process.stdin.isTTY),
+    );
+    if (source.kind === "missing") {
+      process.stderr.write(
+        'phantombot ask: missing PROMPT. Pass it as an argument, or "-" / a pipe to read stdin.\n',
+      );
+      process.exitCode = 2;
+      return;
+    }
+    let prompt = source.kind === "arg" ? source.prompt : "";
+    if (source.kind === "stdin") {
       try {
         prompt = await readAllStdin();
       } catch (e) {
@@ -340,6 +354,30 @@ export default defineCommand({
     });
   },
 });
+
+export type PromptSource =
+  | { kind: "arg"; prompt: string }
+  | { kind: "stdin" }
+  | { kind: "missing" };
+
+/**
+ * Where `ask` takes its prompt from. "-" means stdin, whether citty kept it as
+ * the positional (after `--`) or swallowed it as an option (a bare `-` before
+ * `--`, seen only in rawArgs). With no prompt at all, a piped stdin is the
+ * prompt (`echo hi | phantomyard-ai -p --persona kai`); a terminal is not.
+ */
+export function promptSource(
+  prompt: string | undefined,
+  rawArgs: readonly string[],
+  stdinIsTTY: boolean,
+): PromptSource {
+  if (prompt === "-") return { kind: "stdin" };
+  if (prompt !== undefined) return { kind: "arg", prompt };
+  const end = rawArgs.indexOf("--");
+  const options = end === -1 ? rawArgs : rawArgs.slice(0, end);
+  if (options.includes("-")) return { kind: "stdin" };
+  return stdinIsTTY ? { kind: "missing" } : { kind: "stdin" };
+}
 
 /**
  * Read all of stdin to a string. Refuses to read from a TTY — if the

@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use phantomyard_ai_console::{locate_app, opens_desktop, APP_EXE};
+use phantomyard_ai_console::{locate_app, opens_desktop, survive_ctrl_c, APP_EXE};
 
 fn main() {
     // process::exit, not ExitCode: Windows exit codes are 32-bit.
@@ -42,7 +42,7 @@ fn run() -> i32 {
 
     // Ctrl+C reaches the app and its engine through the shared console; this
     // launcher must outlive them to pass the exit code on.
-    ignore_ctrl_c();
+    survive_ctrl_c();
     match command.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => fail(&app, err),
@@ -53,21 +53,3 @@ fn fail(app: &std::path::Path, err: std::io::Error) -> i32 {
     eprintln!("phantomyard-ai: could not start {}: {err}", app.display());
     127
 }
-
-#[cfg(windows)]
-fn ignore_ctrl_c() {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetConsoleCtrlHandler(
-            handler: Option<unsafe extern "system" fn(u32) -> i32>,
-            add: i32,
-        ) -> i32;
-    }
-    // SAFETY: a null handler with add=1 ignores Ctrl+C in this process only.
-    unsafe {
-        SetConsoleCtrlHandler(None, 1);
-    }
-}
-
-#[cfg(not(windows))]
-fn ignore_ctrl_c() {}

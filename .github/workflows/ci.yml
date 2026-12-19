@@ -438,6 +438,11 @@ jobs:
       - run: bun install --frozen-lockfile
         timeout-minutes: 10
         working-directory: app
+      - name: Console launcher tests (Ctrl+C reaches the app)
+        # Runs the real launcher in a private console and presses Ctrl+C.
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: cargo test -p phantomyard-ai-console --locked
       - name: Compile the phantombot sidecar from this branch
         shell: bash
         env:
@@ -470,6 +475,26 @@ jobs:
           front notify --help | grep 'phantombot notify' >/dev/null
           code=0; front update || code=$?
           test "$code" = 2 || { echo "update must be refused (exit 2), got $code"; exit 1; }
+          # A real piped prompt and a literal desktop flag as the prompt, on a
+          # scratch home and a persona that does not exist: both must get past
+          # the parser to ask (which then refuses the persona), never to GTK.
+          ask_home="$RUNNER_TEMP/ask-home"; mkdir -p "$ask_home"
+          ask() {
+            env -u DISPLAY -u WAYLAND_DISPLAY HOME="$ask_home" USERPROFILE="$ask_home" \
+              XDG_CONFIG_HOME="$ask_home/c" XDG_DATA_HOME="$ask_home/d" XDG_STATE_HOME="$ask_home/s" \
+              "$exe" "$@" 2>&1 >/dev/null | tee -a "$RUNNER_TEMP/front.err" || true
+          }
+          for prompt in "piped:" "piped:-" "literal:--hidden" "literal:--desktop"; do
+            kind=${prompt%%:*}; arg=${prompt#*:}
+            if [ "$kind" = piped ]; then
+              out=$(echo hi | ask -p --persona no-such-ci-persona $arg)
+            else
+              out=$(ask -p --persona no-such-ci-persona -- "$arg" </dev/null)
+            fi
+            echo "-p $prompt: $out"
+            case "$out" in *no-such-ci-persona*) ;; *) echo "-p $prompt did not reach ask"; exit 1 ;; esac
+            case "$out" in *"Missing required"*|*"missing PROMPT"*) echo "-p $prompt lost its prompt"; exit 1 ;; esac
+          done
           if grep -Ei 'gtk|cannot open display|webkit' "$RUNNER_TEMP/front.err"; then
             echo 'a command line run touched the GUI stack'; exit 1
           fi
