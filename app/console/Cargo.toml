@@ -1,0 +1,18 @@
+[package]
+name = "phantomyard-ai-console"
+description = "phantomyard-ai.com: the Windows console launcher cmd and PowerShell wait on (the app itself is a GUI program)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No dependencies on purpose: the launcher is a few hundred KB and the app
+# shares DESKTOP_FLAGS with it (src-tauri/src/front.rs).
+[lib]
+name = "phantomyard_ai_console"
+path = "src/lib.rs"
+
+[[bin]]
+name = "phantomyard-ai-console"
+path = "src/main.rs"

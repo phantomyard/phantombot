@@ -478,6 +478,47 @@ jobs:
             dpkg-deb --fsys-tarfile target/release/bundle/deb/*.deb | tar -xO --wildcards '*.desktop' | tee "$RUNNER_TEMP/entry.desktop"
             grep -Eq '^Exec=phantomyard-ai --desktop' "$RUNNER_TEMP/entry.desktop"
           fi
+      - name: Windows console launcher (installed)
+        # Installs the NSIS build for this user and proves a shell finds the
+        # console launcher first (PATHEXT .COM before .EXE), the launcher is a
+        # console program the shell waits on, output and exit codes pass
+        # through, and uninstall takes the PATH entry back out.
+        if: runner.os == 'Windows'
+        working-directory: app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:LOCALAPPDATA 'Phantomyard Desktop'
+          $bin = Join-Path $dir 'bin'
+          $userPath = { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+          $before = & $userPath
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          $com = Join-Path $bin 'phantomyard-ai.com'
+          if (-not (Test-Path $com)) { throw "missing $com" }
+          if ((Get-ChildItem $bin).Count -ne 1) { throw "bin must hold only the launcher: $((Get-ChildItem $bin).Name)" }
+          $after = & $userPath
+          if (@($after -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw "user PATH lacks $bin exactly once: $after" }
+          # Reinstalling over the top (an update) keeps one entry.
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw 'reinstall duplicated the PATH entry' }
+          # PE optional header Subsystem: 3 = console (shell waits), 2 = GUI.
+          $pe = [IO.File]::ReadAllBytes($com); $off = [BitConverter]::ToInt32($pe, 0x3C)
+          if ([BitConverter]::ToUInt16($pe, $off + 0x5C) -ne 3) { throw 'launcher is not a console program' }
+          $env:Path = "$bin;$env:Path"
+          $found = (Get-Command phantomyard-ai).Source
+          if ($found -ine $com) { throw "a shell runs $found, not the launcher" }
+          $v = cmd /c "phantomyard-ai --version"
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^\d+\.\d+\.\d+') { throw "--version via launcher: $LASTEXITCODE $v" }
+          $h = cmd /c "phantomyard-ai notify --help"
+          if (-not ($h -match 'phantombot notify')) { throw 'notify --help did not come through the launcher' }
+          cmd /c "phantomyard-ai update"
+          if ($LASTEXITCODE -ne 2) { throw "update must be refused (exit 2) via the launcher, got $LASTEXITCODE" }
+          Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
+          if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 0) { throw 'uninstall left the PATH entry' }
+          # Empty segments are dropped by the edit; every real entry must survive in order.
+          $norm = { param($p) (@($p -split ';' | Where-Object { $_ }) -join ';') }
+          if ((& $norm (& $userPath)) -ne (& $norm $before)) { throw "uninstall changed other PATH entries: '$before' -> '$(& $userPath)'" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phantomyard-unsigned-${{ matrix.name }}

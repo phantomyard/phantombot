@@ -14,6 +14,7 @@ the same API the Electron app exposed, so the PWA runs unchanged.
 | `src-tauri/` | Rust shell (the Electron main process): window, tray, start at login, permission prompts, the bridge to the sidecar, diagnostics log. `src/api.js` injects `window.phantomchatDesktop`. |
 | `host/` | The phantombot sidecar (Bun, compiled from this repo's `src/`): the engine bridge plus the desktop services Electron main ran (Decision Model, Embeddings, Voice models, Local tools, Scan). Moved here from the phantomchat repo with their tests. |
 | `scripts/` | Release helpers: macOS DMG notarization, the fail-closed Windows signature check and its real-signature test. |
+| `console/` | `phantomyard-ai.com`, the Windows console launcher (built by `scripts/console-launcher.ts` on Windows). |
 | `static/` | Placeholder `frontendDist` Tauri requires; never shown. |
 | `PLAN.md` | Where this goes next, as a PR train. |
 
@@ -37,12 +38,15 @@ until the migration step. `update`, `install` and `uninstall` are refused
 system phantombot. No route but Desktop starts GTK, so a Linux server runs them
 with the libraries installed and no display.
 
-On Windows the release build is a GUI program, so it has no console window on
-a double-click. From a terminal it joins the console it was started from, but
-cmd and PowerShell do not wait for a GUI program, so the prompt comes back
-before the output. Piping or redirecting the output works. A small console
-launcher next to the app (`phantomyard-ai.com`, which both shells pick before
-`.exe`) is the follow-up that fixes this.
+On Windows the release build is a GUI program, so a double-click opens no
+console window, and cmd and PowerShell would not wait for it. Typed in a shell,
+`phantomyard-ai` is instead `phantomyard-ai.com` (`console/`), a small console
+launcher both shells pick before `.exe` (PATHEXT). It runs the app with the
+same arguments and console, waits, and passes the exit code back; Desktop runs
+(`--desktop`, `--hidden`) are started and not waited on. The installer puts it
+alone in `<install dir>\bin` and adds that folder to the user's PATH
+(`src-tauri/windows/hooks.nsh`); uninstall takes the entry out again. Open a
+new terminal after installing.
 
 ## Build
 

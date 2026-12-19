@@ -17,8 +17,9 @@ use std::{io::IsTerminal, path::Path, process::Command};
 
 pub const DESKTOP_FLAG: &str = "--desktop";
 
-/// Flags only the desktop app understands: seeing one means Desktop.
-const DESKTOP_ONLY: &[&str] = &[DESKTOP_FLAG, crate::presence::HIDDEN_FLAG];
+/// Flags only the desktop app understands: seeing one means Desktop. Shared
+/// with the Windows console launcher, which must not wait on a Desktop run.
+const DESKTOP_ONLY: &[&str] = phantomyard_ai_console::DESKTOP_FLAGS;
 /// The app's own one-shot probes, answered in lib.rs before the GUI starts.
 const DESKTOP_PROBES: &[&str] = &["--log-path", "--phantombot-probe"];
 
@@ -89,10 +90,12 @@ update, install and uninstall stay on the standalone phantombot for now.
 ";
 
 /// Whether this run has a terminal to talk to. On Windows the release build
-/// is a GUI program, so it first joins the console it was started from.
+/// is a GUI program, so it first joins the console it was started from;
+/// joining one is not enough on its own, since `echo hi | phantomyard-ai -p`
+/// has a console but its stdin is a pipe.
 pub fn interactive() -> bool {
-    let attached = console::attach_parent();
-    attached || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+    let _joined = console::attach_parent();
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 /// Runs a non-Desktop route and returns the exit code (Unix replaces this
@@ -166,7 +169,9 @@ fn run_engine(engine: &Path, args: &[String]) -> i32 {
 mod console {
     //! The release build is a GUI-subsystem program (no console window on a
     //! double-click), so a run from cmd or PowerShell has no stdio until it
-    //! joins the parent's console. The engine child inherits whatever the
+    //! joins the parent's console. Typed in a shell, `phantomyard-ai` is the
+    //! console launcher (app/console, `phantomyard-ai.com`), which the shell
+    //! waits on; this is the console the app joins. The engine child inherits whatever the
     //! std handles are at spawn time.
     use std::{fs::OpenOptions, os::windows::io::IntoRawHandle};
 
@@ -312,6 +317,19 @@ mod tests {
         // Blocked commands are refused by the engine itself (app/host/role.ts),
         // so a direct phantombot-host run is covered too.
         assert_eq!(route(&a(&["update"]), true), engine(&["update"]));
+    }
+
+    #[test]
+    fn desktop_flags_are_shared_with_the_console_launcher() {
+        assert!(DESKTOP_ONLY.contains(&DESKTOP_FLAG));
+        assert!(DESKTOP_ONLY.contains(&crate::presence::HIDDEN_FLAG));
+        for flag in DESKTOP_ONLY {
+            assert_eq!(route(&a(&[flag]), true), Route::Desktop);
+            assert!(phantomyard_ai_console::opens_desktop(
+                &[std::ffi::OsString::from(flag)],
+                true
+            ));
+        }
     }
 
     #[test]
