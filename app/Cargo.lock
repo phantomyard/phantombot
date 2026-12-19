@@ -2812,6 +2812,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-user-notifications",
+ "phantomyard-ai-console",
  "rand 0.9.5",
  "reqwest",
  "rfd",
@@ -2830,6 +2831,10 @@ dependencies = [
  "tokio",
  "url",
 ]
+
+[[package]]
+name = "phantomyard-ai-console"
+version = "0.1.0"
 
 [[package]]
 name = "phf"

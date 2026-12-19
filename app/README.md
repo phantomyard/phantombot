@@ -14,8 +14,49 @@ the same API the Electron app exposed, so the PWA runs unchanged.
 | `src-tauri/` | Rust shell (the Electron main process): window, tray, start at login, permission prompts, the bridge to the sidecar, diagnostics log. `src/api.js` injects `window.phantomchatDesktop`. |
 | `host/` | The phantombot sidecar (Bun, compiled from this repo's `src/`): the engine bridge plus the desktop services Electron main ran (Decision Model, Embeddings, Voice models, Local tools, Scan). Moved here from the phantomchat repo with their tests. |
 | `scripts/` | Release helpers: macOS DMG notarization, the fail-closed Windows signature check and its real-signature test. |
+| `console/` | `phantomyard-ai.com`, the Windows console launcher (built by `scripts/console-launcher.ts` on Windows). |
 | `static/` | Placeholder `frontendDist` Tauri requires; never shown. |
 | `PLAN.md` | Where this goes next, as a PR train. |
+
+## Running it
+
+One binary, a desktop app or a command line (`src-tauri/src/front.rs`):
+
+| You run | What happens |
+|---|---|
+| `phantomyard-ai` | phantombot's terminal UI in a terminal; Desktop when there is none (double-click, Start menu, Dock) |
+| `phantomyard-ai --desktop` | Phantomyard Desktop (menu shortcuts and start-at-login use this or `--hidden`) |
+| `phantomyard-ai -p "<prompt>"` | one headless answer (`phantombot ask`); with no prompt, a piped stdin is the prompt (`echo hi \| phantomyard-ai -p --persona kai`) |
+| `phantomyard-ai serve` | the phantom as a service (`phantombot run`) |
+| `phantomyard-ai <command>` | that phantombot command (`task`, `notify`, `memory`, ...) |
+
+Desktop is chosen only when EVERY argument is a desktop flag (`--desktop`,
+`--hidden`), which is what shortcuts and start-at-login pass. A desktop flag
+anywhere else is data for the command (`-p -- --hidden` asks about the word
+`--hidden`); the router and the Windows launcher share one function for this
+(`console/src/lib.rs` `is_desktop_run`).
+
+Command line runs go to the built-in phantombot CLI (the `phantombot-host`
+sidecar) and use the normal phantombot data, the same personas a standalone
+phantombot on that machine sees. The desktop app keeps its own engine root
+until the migration step. `update`, `install` and `uninstall` are refused
+(exit 2) until then: they would replace or register this app's engine as the
+system phantombot. No route but Desktop starts GTK, so a Linux server runs them
+with the libraries installed and no display.
+
+On Windows the release build is a GUI program, so a double-click opens no
+console window, and cmd and PowerShell would not wait for it. Typed in a shell,
+`phantomyard-ai` is instead `phantomyard-ai.com` (`console/`), a small console
+launcher both shells pick before `.exe` (PATHEXT). It runs the app with the
+same arguments and console, waits, and passes the exit code back. While it
+waits it survives Ctrl+C with its own handler, so the app and its engine still
+get Ctrl+C (never `SetConsoleCtrlHandler(NULL, TRUE)`, whose ignore flag the
+children inherit; `console/tests/ctrl_c.rs` proves it in a private console).
+Desktop runs
+(`--desktop`, `--hidden`) are started and not waited on. The installer puts it
+alone in `<install dir>\bin` and adds that folder to the user's PATH
+(`src-tauri/windows/hooks.nsh`); uninstall takes the entry out again. Open a
+new terminal after installing.
 
 ## Build
 

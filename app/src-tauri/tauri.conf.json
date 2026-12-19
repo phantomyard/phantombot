@@ -43,7 +43,8 @@
         ],
         "replaces": [
           "phantomyard"
-        ]
+        ],
+        "desktopTemplate": "linux/phantomyard-ai.desktop"
       }
     },
     "windows": {
