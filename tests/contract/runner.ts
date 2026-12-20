@@ -86,6 +86,8 @@ export interface Case {
    */
   fallback?: boolean;
   setup?: (ctx: Ctx) => void;
+  /** Runs after the steps and the snapshot, even when a step threw. */
+  teardown?: (ctx: Ctx) => void;
   steps: Step[];
 }
 
@@ -216,6 +218,27 @@ const PASS_ENV = [
   "NUMBER_OF_PROCESSORS",
   "OS",
 ];
+
+/**
+ * Run the TypeScript engine of this tree in a case's home, with a step's
+ * environment, from a `setup`: state a case starts from that only the engine
+ * itself can produce (a search index it has refreshed). Throws on a non-zero
+ * exit, so a broken setup cannot pass as a recorded answer.
+ */
+export function runTs(ctx: Ctx, args: string[], env: Record<string, string> = {}): string {
+  const impl: Impl = { argv: [process.execPath, join(import.meta.dir, "..", "..", "src", "index.ts")] };
+  const r = spawnSync(impl.argv[0]!, [...impl.argv.slice(1), ...args], {
+    cwd: ctx.home,
+    env: childEnv(ctx, impl, { args: () => args, env }),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 120_000,
+    windowsHide: true,
+  });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw new Error(`setup: ${args.join(" ")} exited ${r.status}: ${r.stderr}`);
+  return r.stdout;
+}
 
 function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
   const env: Record<string, string> = {};
@@ -371,6 +394,9 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
           },
     };
   } finally {
+    try {
+      c.teardown?.(ctx);
+    } catch {}
     try {
       chmodSync(ctx.lockDir, 0o755);
     } catch {}

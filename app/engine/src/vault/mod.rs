@@ -10,23 +10,23 @@
 //! stays TypeScript.
 
 mod exec;
-mod identity;
-mod resolve;
-mod store;
+pub(crate) mod identity;
+pub(crate) mod resolve;
+pub(crate) mod store;
 
 #[cfg(test)]
 mod testvec;
 
 use std::io::{IsTerminal, Read, Write};
 
-struct Args<'a> {
-    positionals: Vec<&'a str>,
+pub(crate) struct Args<'a> {
+    pub(crate) positionals: Vec<&'a str>,
     flags: Vec<(&'a str, Option<&'a str>)>,
 }
 
 /// A value the engine's parser would read the same way: not empty, not
 /// flag-like, not numeric-looking (mri turns `007` into `7`).
-fn plain_value(v: &str) -> bool {
+pub(crate) fn plain_value(v: &str) -> bool {
     !v.is_empty() && !v.starts_with('-') && !looks_numeric(v)
 }
 
@@ -38,7 +38,7 @@ fn looks_numeric(s: &str) -> bool {
 /// Positionals (at most `max`) and the allowed flags, or `None` for any
 /// shape the native parser does not take. `numeric` flags may carry a plain
 /// decimal integer.
-fn parse<'a>(
+pub(crate) fn parse<'a>(
     args: &'a [String],
     max: usize,
     valued: &[&str],
@@ -95,13 +95,13 @@ fn parse<'a>(
 }
 
 impl<'a> Args<'a> {
-    fn value(&self, name: &str) -> Option<&'a str> {
+    pub(crate) fn value(&self, name: &str) -> Option<&'a str> {
         self.flags
             .iter()
             .find(|(n, _)| *n == name)
             .and_then(|(_, v)| *v)
     }
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.flags.iter().any(|(n, _)| *n == name)
     }
 }
@@ -113,13 +113,13 @@ fn env_var_name(name: &str) -> bool {
         && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-fn out(text: &str) {
+pub(crate) fn out(text: &str) {
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(text.as_bytes());
     let _ = o.flush();
 }
 
-fn err(text: &str) {
+pub(crate) fn err(text: &str) {
     let mut e = std::io::stderr().lock();
     let _ = e.write_all(text.as_bytes());
     let _ = e.flush();
