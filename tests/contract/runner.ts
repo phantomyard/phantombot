@@ -76,6 +76,8 @@ export interface Case {
   name: string;
   /** Needs POSIX permissions (a read-only directory). */
   posixOnly?: boolean;
+  /** Needs a Unix shell and signals (skipped on Windows only). */
+  unixOnly?: boolean;
   /**
    * The Rust side deliberately hands this case to TypeScript (a write or a
    * warning only TypeScript does). Skipped against the bare Rust engine
@@ -385,11 +387,12 @@ export function isBareNative(impl: Impl | undefined): boolean {
 
 /**
  * Cases that cannot run here: a read-only directory means nothing to root or
- * Windows, and a `fallback` case has no TypeScript to fall back to in the
+ * Windows, a `unixOnly` case needs a Unix shell, and a `fallback` case has no TypeScript to fall back to in the
  * bare Rust engine.
  */
 export function skipped(c: Case, impl?: Impl, alt?: Impl): boolean {
   if (c.fallback && (isBareNative(impl) || isBareNative(alt))) return true;
+  if (c.unixOnly && process.platform === "win32") return true;
   if (!c.posixOnly) return false;
   return process.platform === "win32" || process.getuid?.() === 0;
 }

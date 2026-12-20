@@ -9,6 +9,10 @@
  * persona's own key. `--alt` makes the two engines take turns on the same
  * vault, so a row one writes is read, overwritten and removed by the other.
  *
+ * The `exec` cases are `unixOnly`: they need bash and POSIX signals, and the
+ * Rust side takes `exec` only on Unix (Windows keeps TypeScript's Job Object
+ * tree kill).
+ *
  * `fallback` cases are the ones the Rust side hands to TypeScript on purpose
  * (app/engine/src/vault/resolve.rs): a fresh persona whose identity and vault
  * TypeScript creates, the legacy plaintext import, a retired mirror the
@@ -249,6 +253,7 @@ export const vaultSuite: Suite = {
     },
     {
       name: "exec exposes only the named secrets and redacts their values",
+      unixOnly: true,
       setup: (c) => seedPersona(c, "phantom", { ALPHA: "alpha-secret", BETA: "beta-secret", GAMMA: "g" }),
       steps: [
         {
@@ -270,6 +275,7 @@ export const vaultSuite: Suite = {
     },
     {
       name: "exec refuses bad input and reports the command's exit",
+      unixOnly: true,
       setup: (c) => seedPersona(c, "phantom", { ALPHA: "a1" }),
       steps: [
         { args: () => ["vault", "exec", "echo hi", "--secrets", "BAD-NAME"] },
@@ -281,6 +287,7 @@ export const vaultSuite: Suite = {
     },
     {
       name: "exec kills the whole command tree at the timeout",
+      unixOnly: true,
       setup: (c) => seedPersona(c, "phantom"),
       steps: [
         { args: () => ["vault", "exec", "echo started; (sleep 30; echo child) & sleep 30; echo late", "--timeout", "1"] },
@@ -289,6 +296,7 @@ export const vaultSuite: Suite = {
     },
     {
       name: "the launch persona's vault does not leak into another persona's command",
+      unixOnly: true,
       setup: (c) => {
         seedPersona(c, "phantom", { SHARED: "from-phantom", ONLY_PHANTOM: "p" });
         seedPersona(c, "kai", { SHARED: "from-kai" });
