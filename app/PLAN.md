@@ -90,7 +90,8 @@ Decided with the principal 2026-12-19.
 |---|---|---|
 | S1 | Rust front door: no args = TUI, `--desktop`, `-p`, `serve`; unported commands go to the TypeScript engine; headless start on a server proven in CI | — |
 | S2 | Contract tests that run the real binary (`tests/contract/`), recorded from TypeScript; first port: `workspace lock/unlock/status` (`app/engine`) | S1 |
-| S3+ | Port one area per PR (vault, memory, tasks, judge, harness chain, channels, ...), each gated by its own contract suite | S2 |
+| S3 | Vault: `vault list/get/set/unset/exec` plain forms (`app/engine/src/vault/`); help, errors and `vaultMigrate` stay TypeScript; never creates an identity or a vault | S2 |
+| S3+ | Port one area per PR (memory, tasks, judge, harness chain, channels, ...), each gated by its own contract suite | S3 |
 | S-host | Engine in-process; `phantombot-host` removed from the bundle | all S3+ |
 | S-last | `migrate` + clean-up of phantombot and PhantomChat, `phantombot` symlink, last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |
 | S-end | Remove the `phantombot` symlink and old names | nothing calls them |
