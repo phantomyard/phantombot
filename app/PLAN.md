@@ -62,6 +62,10 @@ Decided with the principal 2026-12-19.
 - **Until R9, ported areas are not routed.** S1-T1 commands stay routed as
   they are; R1-R8 code is reached only through `phantomyard-native` and the
   contract suites, so Preview keeps running one engine per area at a time.
+  The packaged app's front door has a contract-only gate,
+  `PHANTOMYARD_CONTRACT_ROUTE=<area>`, set only by the contract runner: it
+  routes that one R area to Rust so the suite proves it on all 5 builds in the
+  PR that ports it, not first at R9. Without the gate R1-R8 go to TypeScript.
 - **Same files, no conversion.** The Rust engine reads today's
   `identity.json`, vault, `memory.sqlite`, tasks and chat keys as they are.
   `identity.json` and the phantoms' chat keys are never rewritten: a changed
@@ -102,21 +106,22 @@ Decided with the principal 2026-12-19.
 | S3 | Vault: `vault list/get/set/unset/exec` plain forms (`app/engine/src/vault/`); help, errors and `vaultMigrate` stay TypeScript; never creates an identity or a vault | S2 |
 | S3 memory D | `memory search` read-only in Rust (`app/engine/src/memory/`): one pipeline for BM25, link-graph and hybrid search, the query embedded over HTTPS; TypeScript stays the only index writer and searches whenever its refresh would change anything (invariant 103) | S3 |
 | S3 tasks T1 | `task list`, `show` and `log` read-only in Rust (`app/engine/src/tasks/`); local times via `app/engine/src/localtime.rs`, handed to TypeScript in any zone Rust cannot name with certainty (the Americas) and on macOS and Windows; TypeScript stays the only writer of the task tables (invariant 104) | S3 |
-| R1 | Memory writes: journal, drawers, search index (notes + turns), embeddings, capture log, backup, heartbeat's mechanical steps; nightly's LLM steps wait for R3 | T1 |
-| R2 | Tasks in full: `task add`/`cancel`, schedule parser, `tick` scheduler | R1 |
-| R3 | Harness chain, orchestrator, turn engine (claude / pi / native); nightly, heartbeat and durable-fact LLM steps | R1 |
+| R1 | Memory writes: journal, drawers, search index (notes + turns), embeddings, capture log, backup, heartbeat's mechanical steps; nightly's LLM steps wait for R3; adds the `PHANTOMYARD_CONTRACT_ROUTE` gate | T1 |
+| R2 | Tasks: `task add`/`cancel` and the schedule parser; `tick` moves with R3, since it runs agent turns | R1 |
+| R3 | Harness chain, orchestrator, turn engine (claude / pi / native); `tick` scheduler (`runTaskWake` dispatches turns and writes the turn index); nightly, heartbeat and durable-fact LLM steps | R1 |
 | R4 | Threat judge + sandbox | R3 |
-| R5 | Channels: PhantomChat, Telegram, p2p, nostr, voice | R3 |
-| R6 | MCP, browser, connectors, `pbot_*` tools | R3 |
+| R5 | Channels: PhantomChat, Telegram, p2p, nostr, voice (they build the threat screen; `runTurn` holds untrusted turns without one) | R3, R4 |
+| R6 | MCP, browser, connectors, `pbot_*` tools (`pbot_notify` and `pbot_group` call channels, `pbot_task` calls tasks) | R2, R3, R5 |
 | R7 | Remaining CLI, install, update, services, Windows scheduler | R2-R6 |
-| R8 | TUI in Rust: same screens, keys and flows as the Ink TUI, checked against frames recorded from it first | R3 |
+| R8 | TUI in Rust: same screens, keys and flows as the Ink TUI, checked against frames recorded from it first (it calls channel commands and status, the MCP hub and the CLI flows) | R1-R7 |
 | R9 | Switch: Rust is the only engine; delete all TypeScript, Bun and `phantombot-host`; Preview 100% Rust | R1-R8 |
-| R10 | Headless upgrade Stable -> Preview on the rig and the VPS, fixed until clean; then the principal promotes Stable | R9 |
-| S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | R9 |
+| S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), the hand-over in the last phantombot + Electron updates; Electron API keys handed over and recovery verified before Electron is removed. Merged to Preview before R10; the hand-over reaches the fleet only with the Stable promote after R10 | R9 |
+| R10 | Headless upgrade Stable -> Preview on the rig and the VPS through S-last's migrate path, fixed until clean; then the principal promotes Stable, which ships the hand-over | S-last |
 | S-end | Remove other old names; the `phantombot` alias is never removed | nothing calls them |
 
-At most two R PRs are open at once: R1, then R2 with R3, R4 with R6, R5 with
-R8, then R7, then R9 + R10.
+At most two R PRs are open at once: R1, then R2 with R3, then R4 (alongside
+R2 if it is still open), then R5, R6, R7, R8 and R9 in turn, then S-last, then
+R10. After R3 the dependencies are a chain, so the tail is sequential.
 
 ## Contract tests (S2)
 
@@ -137,9 +142,12 @@ Rust binary. A port is judged from the outside instead, by
   writes is read, judged and released by the other. Both engines share these
   files on a real machine until S-last.
 - Rust takes an area over only when its suite passes against
-  `phantomyard-native` (the engine crate alone, `app-core`) and against every
-  packaged app on all 5 builds (`app-bundle`): Rust, the built-in TypeScript
-  engine (`PHANTOMYARD_NATIVE=0`), and both taking turns.
+  `phantomyard-native` (the engine crate alone, `app-core`, Ubuntu only) and
+  against every packaged app on all 5 builds (`app-bundle`): Rust, the
+  built-in TypeScript engine (`PHANTOMYARD_NATIVE=0`), and both taking turns.
+  For R1-R8, which are not routed before R9, the contract runner sets
+  `PHANTOMYARD_CONTRACT_ROUTE=<area>` so the packaged app's Rust and `--alt`
+  runs really reach the Rust code on macOS and Windows too.
 - The Rust side takes only the plain forms of a command and leaves anything
   else (help, usage errors, parser corner cases) to TypeScript, so the port
   never has to copy citty's quirks. `PHANTOMYARD_NATIVE=0` sends everything
