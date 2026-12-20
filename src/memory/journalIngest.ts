@@ -28,6 +28,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { log } from "../lib/logger.js";
+import { ensureMemoryDbSchema } from "./dbSchema.ts";
 import { enableWalMode } from "./store.ts";
 import { indexOpenDay } from "./journalRender.ts";
 import {
@@ -208,6 +209,7 @@ export async function openJournalStore(
   const db = new Database(dbPath, { create: true });
   db.exec("PRAGMA busy_timeout = 5000");
   await enableWalMode(db);
+  ensureMemoryDbSchema(db);
   const store = new JournalStore(db);
   return { store, db, close: () => db.close() };
 }

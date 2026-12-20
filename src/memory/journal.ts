@@ -38,8 +38,10 @@
 
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-
+import { ensureJournalSchema } from "./dbSchema.ts";
 import { normalizeFact } from "./store.ts";
+
+export { ensureJournalSchema, JOURNAL_SCHEMA } from "./dbSchema.ts";
 
 /**
  * Where a journal row came from. This is an ORIGIN axis, not a trust tier —
@@ -86,56 +88,6 @@ export interface AppendJournalInput {
   createdAt?: Date;
 }
 
-export const JOURNAL_SCHEMA = `
-CREATE TABLE IF NOT EXISTS journal_entries (
-  -- sha256(persona, date, content_norm), first 16 hex. Content-derived, so a
-  -- re-ingest of the same markdown is free and an append is idempotent.
-  id            TEXT PRIMARY KEY,
-  persona       TEXT NOT NULL,
-  date          TEXT NOT NULL,
-  content       TEXT NOT NULL,
-  -- De-dupe key: normalizeFact(content), the same normalizer the drawers and
-  -- the durable-fact pool use. Two restatements differing only in whitespace,
-  -- case or trailing punctuation collide here instead of both being stored.
-  content_norm  TEXT NOT NULL,
-  -- Comma-separated tag SET (e.g. 'decision,lesson'). A COLUMN, not a copy:
-  -- this is the field whose absence made a two-tag capture write two rows.
-  tags          TEXT NOT NULL DEFAULT '',
-  source        TEXT NOT NULL DEFAULT 'self',
-  conversation  TEXT,
-  created_at    TEXT NOT NULL,
-  UNIQUE (persona, date, content_norm)
-);
-CREATE INDEX IF NOT EXISTS idx_journal_entries_day
-  ON journal_entries (persona, date, created_at);
-CREATE INDEX IF NOT EXISTS idx_journal_entries_tagged
-  ON journal_entries (persona, date, tags);
-
--- One row per day that has been RENDERED to markdown and verified.
---
--- The rows are the write path; the markdown is a derived artefact the nightly
--- produces once the day is closed. This table is the handshake between them,
--- and it exists so that pruning a day's rows is conditional on evidence that
--- the artefact actually landed — not on the clock. fingerprint is a hash of
--- the markdown as READ BACK FROM DISK, so a truncated write, a full disk or a
--- read-only mount leaves the day unverified and its rows intact.
-CREATE TABLE IF NOT EXISTS journal_days (
-  persona     TEXT NOT NULL,
-  date        TEXT NOT NULL,
-  rendered_at TEXT NOT NULL,
-  fingerprint TEXT NOT NULL,
-  entry_count INTEGER NOT NULL,
-  -- NULL until the rows are dropped. Set on the NEXT successful nightly after
-  -- the render verified, so there is always at least one full day where the
-  -- content exists in both places.
-  pruned_at   TEXT,
-  PRIMARY KEY (persona, date)
-);
-`;
-
-export function ensureJournalSchema(db: Database): void {
-  db.exec(JOURNAL_SCHEMA);
-}
 
 /** Stable row id — sha256 over persona, date and NORMALIZED content. */
 export function journalEntryId(

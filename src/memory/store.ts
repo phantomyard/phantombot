@@ -23,7 +23,6 @@ import {
   clearRedactionCleanup as ledgerClearCleanup,
   isInboundMessageDeleted as ledgerIsDeleted,
   listRedactionCleanup as ledgerListCleanup,
-  MESSAGE_LEDGER_SCHEMA,
   recordInboundMessage as ledgerRecord,
   type RecordInboundMessageInput,
   redactInboundMessage as ledgerRedact,
@@ -38,6 +37,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { assertTestWritable } from "../lib/testGuard.ts";
+import { ensureMemoryDbSchema, ensureStoreSchema } from "./dbSchema.ts";
 import type { FactSource } from "../config.ts";
 
 export type Role = "user" | "assistant";
@@ -641,135 +641,6 @@ export interface MemoryStore {
   close(): Promise<void>;
 }
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS turns (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  persona      TEXT NOT NULL,
-  conversation TEXT NOT NULL,
-  role         TEXT NOT NULL CHECK (role IN ('user','assistant')),
-  text         TEXT NOT NULL,
-  created_at   TEXT NOT NULL,
-  -- 1 = indexable (default), 0 = QUARANTINED untrusted payload that must
-  -- replay in history but never reach the search index. See Turn.embeddable.
-  embeddable   INTEGER NOT NULL DEFAULT 1,
-  -- Provenance tier for durable-fact extraction:
-  -- 'principal' | 'self' | 'other' | 'unverified'. New assistant turns land
-  -- 'unverified' (own unconfirmed voice); legacy rows default to 'principal'
-  -- and the pre-provenance migration backfilled assistant rows to 'self'.
-  source       TEXT NOT NULL DEFAULT 'principal',
-  -- ORIGIN axis (how the turn was produced), orthogonal to the source
-  -- TRUST axis: 'channel' | 'task' | 'notification' | 'internal'.
-  -- Legacy rows default to 'channel'. See Turn.origin.
-  origin       TEXT NOT NULL DEFAULT 'channel'
-);
-CREATE INDEX IF NOT EXISTS idx_turns_persona_conv_time
-  ON turns (persona, conversation, created_at);
-CREATE INDEX IF NOT EXISTS idx_turns_persona_time
-  ON turns (persona, created_at);
-
-CREATE TABLE IF NOT EXISTS capture_log (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  persona      TEXT NOT NULL,
-  conversation TEXT NOT NULL,
-  tags         TEXT NOT NULL,
-  created_at   TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_capture_persona_conv_time
-  ON capture_log (persona, conversation, created_at);
-
--- Durable facts extracted at the eviction cliff. De-duplicated PER PERSONA
--- (not per conversation) by fact_norm (normalized text): every conversation
--- shares one persona-wide pool. confidence is the best seen, source is the
--- highest-trust asserter seen, last_seen_at tracks recency. The conversation
--- column is retained as origin provenance only — NOT part of key or read scope.
--- Read back per-turn with a plain SELECT — no LLM on the read path.
-CREATE TABLE IF NOT EXISTS durable_facts (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
-  persona        TEXT NOT NULL,
-  conversation   TEXT NOT NULL,
-  fact           TEXT NOT NULL,
-  fact_norm      TEXT NOT NULL,
-  confidence     REAL NOT NULL DEFAULT 0.5,
-  -- Provenance tier: 'principal' | 'self' | 'other' | 'unverified'. Drives
-  -- read-path weighting + decay and write-path retirement. Legacy rows →
-  -- 'principal'. A fact promotes to a higher tier when re-asserted on a
-  -- higher-trust turn (unverified → principal when the owner confirms it).
-  source         TEXT NOT NULL DEFAULT 'principal',
-  source_turn_id INTEGER,
-  created_at     TEXT NOT NULL,
-  last_seen_at   TEXT NOT NULL,
-  UNIQUE (persona, fact_norm)
-);
-CREATE INDEX IF NOT EXISTS idx_durable_facts_rank
-  ON durable_facts (persona, confidence DESC, last_seen_at DESC);
-
--- Per-conversation cursor for the durable-fact extractor: the highest
--- turns.id ever CLAIMED, so newly-evicted turns aren't re-claimed from the top
--- each pass. Monotonic — it only ever rises. Retrying a turn that failed after
--- the cursor passed it is driven by durable_fact_pending (below), NOT by
--- lowering this cursor, which is what keeps concurrent passes race-free.
-CREATE TABLE IF NOT EXISTS durable_fact_cursor (
-  persona                TEXT NOT NULL,
-  conversation           TEXT NOT NULL,
-  last_extracted_turn_id INTEGER NOT NULL DEFAULT 0,
-  updated_at             TEXT NOT NULL,
-  PRIMARY KEY (persona, conversation)
-);
-
--- In-flight lease ledger for the durable-fact extractor (claim/commit/release).
--- A row means "turn_id has been CLAIMED but not yet committed". lease_expires_at
--- (epoch ms) is the crash-recovery deadline: once now >= it, the lease is stale
--- and the turn is re-claimable even though it sits below the cursor. On a
--- successful extraction the row is DELETED (commit); on a harness failure it is
--- released (lease set to 0 = immediately re-claimable). This per-turn state is
--- what makes extraction at-least-once under concurrency + failure: a turn is
--- never dropped just because the cursor advanced past it (Kai, PR #320).
--- lease_token: a per-claim ownership token (see claimEvictedTxn). Every
--- commit/release is gated on it, so a write from a pass that no longer holds
--- the lease — because deleteConversation wiped the row, or the lease expired and another
--- pass re-stamped it — is discarded instead of corrupting the store (Kai, #320).
-CREATE TABLE IF NOT EXISTS durable_fact_pending (
-  persona          TEXT NOT NULL,
-  conversation     TEXT NOT NULL,
-  turn_id          INTEGER NOT NULL,
-  lease_expires_at INTEGER NOT NULL,
-  lease_token      TEXT NOT NULL DEFAULT '',
-  updated_at       TEXT NOT NULL,
-  PRIMARY KEY (persona, conversation, turn_id)
-);
-CREATE INDEX IF NOT EXISTS idx_durable_fact_pending_conv
-  ON durable_fact_pending (persona, conversation, turn_id);
-
--- Extraction REQUEST queue (issue #626). A row means "a turn in this
--- conversation persisted and wants an eviction-cliff extraction pass". It is
--- written by SHORT-LIVED processes (tick, ask) with a plain awaited INSERT —
--- they must never run the extraction's model call themselves, because their
--- teardown closes this DB under the fire-and-forget pass and the facts are
--- lost silently. The long-lived daemon drains this table: run the pass, then
--- delete the row (a failed pass keeps its row and is retried). Deduped by
--- PRIMARY KEY — N turns in one conversation collapse to one request.
-CREATE TABLE IF NOT EXISTS durable_fact_extract_requests (
-  persona      TEXT NOT NULL,
-  conversation TEXT NOT NULL,
-  requested_at TEXT NOT NULL,
-  generation   INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (persona, conversation)
-);
-
--- Live-context watermark for /reset. A row means "replay only turns with
--- id > reset_turn_id in this conversation's live history window". The turns
--- themselves are NEVER deleted — /reset draws a line, it does not destroy the
--- record, so retrieval, the turn index, and durable-fact extraction keep
--- seeing the full history. Monotonic: the watermark only ever
--- rises, so a reset can't un-hide turns an earlier reset already hid.
-CREATE TABLE IF NOT EXISTS conversation_reset (
-  persona       TEXT NOT NULL,
-  conversation  TEXT NOT NULL,
-  reset_turn_id INTEGER NOT NULL DEFAULT 0,
-  updated_at    TEXT NOT NULL,
-  PRIMARY KEY (persona, conversation)
-);
-`;
 
 interface RawDisplayRow {
   id: number;
@@ -830,128 +701,7 @@ class SqliteMemoryStore implements MemoryStore {
   private closed = false;
 
   constructor(private db: Database) {
-    db.exec(SCHEMA);
-    db.exec(MESSAGE_LEDGER_SCHEMA);
-    // Idempotent migration for DBs created before the embeddable column
-    // existed: SCHEMA's CREATE TABLE IF NOT EXISTS leaves an old `turns`
-    // table untouched, so add the column in place. Existing rows default to
-    // 1 (indexable) — the pre-quarantine behaviour, which is correct since
-    // nothing written before this column was ever a quarantined payload.
-    const hasEmbeddable = (
-      db.query("PRAGMA table_info(turns)").all() as Array<{ name: string }>
-    ).some((c) => c.name === "embeddable");
-    if (!hasEmbeddable) {
-      db.exec(
-        "ALTER TABLE turns ADD COLUMN embeddable INTEGER NOT NULL DEFAULT 1",
-      );
-    }
-    // Idempotent migration: add turns.source (provenance tier). Existing user
-    // turns were the principal and assistant turns were the persona itself, so
-    // backfill assistant → 'self' and leave the rest at the 'principal' default.
-    const hasTurnSource = (
-      db.query("PRAGMA table_info(turns)").all() as Array<{ name: string }>
-    ).some((c) => c.name === "source");
-    if (!hasTurnSource) {
-      db.exec(
-        "ALTER TABLE turns ADD COLUMN source TEXT NOT NULL DEFAULT 'principal'",
-      );
-      db.exec("UPDATE turns SET source = 'self' WHERE role = 'assistant'");
-    }
-    // Idempotent migration: add turns.origin (origin axis — see Turn.origin).
-    // Existing rows default to 'channel'. Two deterministic retro-tags are
-    // applied, both keyed on markers the writers emit verbatim rather than on
-    // any fuzzy guess:
-    //   - notify.ts prefixes every persisted notification with
-    //     "[notification] ", so an assistant row with that exact prefix is a
-    //     notification and nothing else can be.
-    //   - tick task wakes run in a conversation keyed "tick:<id>"; heartbeat
-    //     and nightly run under "system:<...>".
-    // Anything unmatched stays 'channel', which is the pre-column behaviour.
-    const hasTurnOrigin = (
-      db.query("PRAGMA table_info(turns)").all() as Array<{ name: string }>
-    ).some((c) => c.name === "origin");
-    if (!hasTurnOrigin) {
-      db.exec(
-        "ALTER TABLE turns ADD COLUMN origin TEXT NOT NULL DEFAULT 'channel'",
-      );
-      db.exec("UPDATE turns SET origin = 'task' WHERE conversation LIKE 'tick:%'");
-      db.exec(
-        "UPDATE turns SET origin = 'internal' WHERE conversation LIKE 'system:%'",
-      );
-      db.exec(
-        "UPDATE turns SET origin = 'notification' " +
-          "WHERE role = 'assistant' AND text LIKE '[notification] %'",
-      );
-    }
-    // Migration: re-scope durable_facts from (persona, conversation) to
-    // (persona) + add the `source` provenance column. Changing a UNIQUE
-    // constraint needs a table rebuild in SQLite, so we detect the pre-PR shape
-    // by the absent `source` column and rebuild in one transaction: collapse
-    // duplicate (persona, fact_norm) rows keeping MAX(confidence) + latest
-    // last_seen_at, stamp legacy rows 'principal' (they predate provenance), and
-    // swap in the persona-wide unique + rank index. A fresh DB already got the
-    // new shape from SCHEMA above, so `source` is present and this is skipped.
-    const durableFactsExists = (
-      db
-        .query(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name='durable_facts'",
-        )
-        .all() as Array<{ name: string }>
-    ).length > 0;
-    const hasFactSource =
-      durableFactsExists &&
-      (
-        db.query("PRAGMA table_info(durable_facts)").all() as Array<{
-          name: string;
-        }>
-      ).some((c) => c.name === "source");
-    if (durableFactsExists && !hasFactSource) {
-      db.transaction(() => {
-        db.exec(`
-          CREATE TABLE durable_facts_new (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            persona        TEXT NOT NULL,
-            conversation   TEXT NOT NULL,
-            fact           TEXT NOT NULL,
-            fact_norm      TEXT NOT NULL,
-            confidence     REAL NOT NULL DEFAULT 0.5,
-            source         TEXT NOT NULL DEFAULT 'principal',
-            source_turn_id INTEGER,
-            created_at     TEXT NOT NULL,
-            last_seen_at   TEXT NOT NULL,
-            UNIQUE (persona, fact_norm)
-          );
-          INSERT INTO durable_facts_new
-            (persona, conversation, fact, fact_norm, confidence, source,
-             source_turn_id, created_at, last_seen_at)
-          SELECT persona, MIN(conversation), MIN(fact), fact_norm,
-                 MAX(confidence), 'principal', MIN(source_turn_id),
-                 MIN(created_at), MAX(last_seen_at)
-          FROM durable_facts
-          GROUP BY persona, fact_norm;
-          DROP TABLE durable_facts;
-          ALTER TABLE durable_facts_new RENAME TO durable_facts;
-          CREATE INDEX IF NOT EXISTS idx_durable_facts_rank
-            ON durable_facts (persona, confidence DESC, last_seen_at DESC);
-        `);
-      })();
-    }
-    // Idempotent migration: add durable_fact_extract_requests.generation (the
-    // monotonic CAS token) for DBs created by an earlier revision of the
-    // #626 queue, whose CREATE TABLE had requested_at as the only version
-    // marker. Existing rows start at generation 1 — they were enqueued
-    // before the column existed, so no snapshot can hold a stale 0.
-    const hasExtractGeneration = (
-      db
-        .query("PRAGMA table_info(durable_fact_extract_requests)")
-        .all() as Array<{ name: string }>
-    ).some((c) => c.name === "generation");
-    if (!hasExtractGeneration) {
-      db.exec(
-        "ALTER TABLE durable_fact_extract_requests " +
-          "ADD COLUMN generation INTEGER NOT NULL DEFAULT 1",
-      );
-    }
+    ensureStoreSchema(db);
     this.appendStmt = db.prepare(
       "INSERT INTO turns (persona, conversation, role, text, created_at, embeddable, source, origin) " +
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2049,6 +1799,7 @@ export async function openMemoryStore(path: string): Promise<MemoryStore> {
   db.exec("PRAGMA busy_timeout = 5000");
   await enableWalMode(db);
   db.exec("PRAGMA foreign_keys = ON");
+  ensureMemoryDbSchema(db);
   const store = new SqliteMemoryStore(db);
   store.dbPath = path;
   return store;

@@ -48,6 +48,9 @@ import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { FactSource } from "../config.ts";
 import { asFactSource, normalizeFact } from "./store.ts";
+import { ensureDrawerSchema } from "./dbSchema.ts";
+
+export { DRAWER_SCHEMA, ensureDrawerSchema } from "./dbSchema.ts";
 
 /** The five drawers, in the order the distill stage writes them. */
 export const DRAWER_KINDS = [
@@ -202,43 +205,6 @@ export interface FileDrawerEntryInput {
   assertedAt?: Date;
 }
 
-export const DRAWER_SCHEMA = `
-CREATE TABLE IF NOT EXISTS drawer_entries (
-  id                 TEXT PRIMARY KEY,
-  persona            TEXT NOT NULL,
-  kind               TEXT NOT NULL,
-  content            TEXT NOT NULL,
-  -- De-dupe key: normalizeFact(content). Two restatements that differ only in
-  -- whitespace, case or trailing punctuation collide here instead of both
-  -- being filed. Same normalizer the durable-fact pool uses.
-  content_norm       TEXT NOT NULL,
-  weight             REAL NOT NULL DEFAULT 1,
-  status             TEXT NOT NULL DEFAULT 'active',
-  supersedes         TEXT,
-  source             TEXT NOT NULL DEFAULT 'self',
-  origin             TEXT,
-  asserted_at        TEXT NOT NULL,
-  last_reaffirmed_at TEXT NOT NULL,
-  UNIQUE (persona, kind, content_norm)
-);
-CREATE INDEX IF NOT EXISTS idx_drawer_entries_rank
-  ON drawer_entries (persona, kind, status, last_reaffirmed_at DESC);
-CREATE INDEX IF NOT EXISTS idx_drawer_entries_supersedes
-  ON drawer_entries (persona, supersedes);
--- Nightly commitment review cursor (#767): when each commitment was last put
--- in front of the review stage, so the walk moves on instead of re-reading
--- the same oldest rows every night. Its own table: drawer_entries is untouched.
-CREATE TABLE IF NOT EXISTS commitment_reviews (
-  persona     TEXT NOT NULL,
-  id          TEXT NOT NULL,
-  reviewed_at TEXT NOT NULL,
-  PRIMARY KEY (persona, id)
-);
-`;
-
-export function ensureDrawerSchema(db: Database): void {
-  db.exec(DRAWER_SCHEMA);
-}
 
 /**
  * Stable entry id — sha256 over persona, kind and NORMALIZED content, first 16

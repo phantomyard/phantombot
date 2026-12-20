@@ -192,6 +192,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [71](docs/contributing/invariants/memory.md#inv-71) Embedding providers are interchangeable transports, not interchangeable vector spaces.
 - [73](docs/contributing/invariants/memory.md#inv-73) The nightly renders the just-closed day BEFORE it builds the sweep queue (issue #633).
 - [86](docs/contributing/invariants/memory.md#inv-86) Drawer rows reach every turn and the index, in BULK — and the prompt never promises the whole drawer (issue #758).
+- [102](docs/contributing/invariants/memory.md#inv-102) memory.sqlite has ONE schema, defined in ONE file, with ONE version number — and only TypeScript changes it (#852 S3 memory, D0).
 
 ### Scheduler and concurrency — [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md)
 
