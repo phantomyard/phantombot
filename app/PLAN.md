@@ -1,4 +1,4 @@
-# phantomyard-ai — plan (revised 2026-12-19)
+# phantomyard-ai — plan (revised 2026-12-20)
 
 Goal: two repos in the end, phantomops and this one, renamed `phantomyard-ai`
 once PhantomChat's Electron app is retired. Work is planned and reported as
@@ -48,21 +48,32 @@ Decided with the principal 2026-12-19.
   this); `-p` = one headless answer; `serve` = the phantom as a service;
   every current `phantombot` command (`notify`, `task`, `memory`, ...) keeps
   its name and flags.
-- **Front door first, engine one area at a time.** The Rust binary owns the
-  command line from its first PR. A command it has not ported yet is handed to
-  today's TypeScript engine, so the fleet never stops working mid-port. Each
-  area switches over only when the same contract tests pass against Rust.
-- **`phantombot-host` stays until the engine runs in-process.** Today the
-  engine is TypeScript and must be a second program; once the port is done it
-  runs inside `phantomyard-ai` and the sidecar is deleted. No interim
-  "pack the sidecar inside the binary" step.
+- **Big-bang switch (decided 2026-12-20, supersedes area-by-area).** The
+  remaining engine is built in Rust alongside TypeScript, one area per PR
+  (R1-R8 below), each proven by its contract suite against the TypeScript
+  engine it replaces. TypeScript stays the live engine on Preview until R9,
+  which switches everything to Rust and deletes all TypeScript and Bun in one
+  PR. No new TypeScript is written from R1 on: fixes and features go into the
+  Rust side. Loading Rust into the TypeScript process was rejected: Bun's
+  SQLite is private, so a Rust library would bring a second SQLite copy into
+  one process on the same files, and on Linux and macOS a `close()` in one copy
+  drops the other's POSIX locks (a documented corruption path). Separate
+  processes sharing the files, as the fleet does today, are safe.
+- **Until R9, ported areas are not routed.** S1-T1 commands stay routed as
+  they are; R1-R8 code is reached only through `phantomyard-native` and the
+  contract suites, so Preview keeps running one engine per area at a time.
+  The packaged app's front door has a contract-only gate,
+  `PHANTOMYARD_CONTRACT_ROUTE=<area>`, set only by the contract runner: it
+  routes that one R area to Rust so the suite proves it on all 5 builds in the
+  PR that ports it, not first at R9. Without the gate R1-R8 go to TypeScript.
 - **Same files, no conversion.** The Rust engine reads today's
   `identity.json`, vault, `memory.sqlite`, tasks and chat keys as they are.
   `identity.json` and the phantoms' chat keys are never rewritten: a changed
   byte makes every vault unreadable and loses the chat identity.
   This byte-for-byte reuse covers the standalone and persona stores only;
   desktop settings and their API keys move through the hand-over below.
-- **Migration and clean-up come last**, written once in Rust: detect an
+- **Migration and clean-up come just before the switch** (S-last, merged
+  before R9), written once in Rust: detect an
   existing phantombot or PhantomChat install, copy, verify, switch over, keep
   a backup, and remove the old programs only after the switch is proven. A
   failure at any step leaves the old install working.
@@ -96,10 +107,22 @@ Decided with the principal 2026-12-19.
 | S3 | Vault: `vault list/get/set/unset/exec` plain forms (`app/engine/src/vault/`); help, errors and `vaultMigrate` stay TypeScript; never creates an identity or a vault | S2 |
 | S3 memory D | `memory search` read-only in Rust (`app/engine/src/memory/`): one pipeline for BM25, link-graph and hybrid search, the query embedded over HTTPS; TypeScript stays the only index writer and searches whenever its refresh would change anything (invariant 103) | S3 |
 | S3 tasks T1 | `task list`, `show` and `log` read-only in Rust (`app/engine/src/tasks/`); local times via `app/engine/src/localtime.rs`, handed to TypeScript in any zone Rust cannot name with certainty (the Americas) and on macOS and Windows; TypeScript stays the only writer of the task tables (invariant 104) | S3 |
-| S3+ | Port one area per PR (memory, tasks, judge, harness chain, channels, ...), each gated by its own contract suite | S3 |
-| S-host | Engine in-process; `phantombot-host` removed from the bundle | all S3+ |
-| S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |
+| R1 | Memory writes: journal, drawers, search index (notes + turns), embeddings, capture log, backup, heartbeat's mechanical steps; nightly's LLM steps wait for R3; adds the `PHANTOMYARD_CONTRACT_ROUTE` gate | T1 |
+| R2 | Tasks: `task add`/`cancel` and the schedule parser (`nextFire`); `tick` moves with R4 | R1 |
+| R3 | Harness chain, orchestrator, turn engine (claude / pi / native); nightly, heartbeat and durable-fact LLM steps. Until R4, an untrusted turn is held, as `runTurn` does today with no threat screen | R1 |
+| R4 | Threat judge + sandbox; `tick` scheduler (`runTaskWake` builds the screen on every non-system wake, dispatches turns, writes the turn index, and `recordRun` recomputes `next_run_at` with R2's `nextFire`) | R2, R3 |
+| R5 | Channels: PhantomChat, Telegram, p2p, nostr, voice (they build the threat screen; `runTurn` holds untrusted turns without one) | R3, R4 |
+| R6 | MCP, browser, connectors, `pbot_*` tools (`pbot_notify` and `pbot_group` call channels, `pbot_task` calls tasks) | R2, R3, R5 |
+| R7 | Remaining CLI, install, update, services, Windows scheduler; help, usage errors and parser corner cases for EVERY command, including the S1-R6 ones that hand those to TypeScript today; the contract runner rewritten in Rust (cases and expectations as data files) so the suites outlive Bun | R2-R6 |
+| R8 | TUI in Rust: same screens, keys and flows as the Ink TUI, checked against frames recorded from it first (it calls channel commands and status, the MCP hub and the CLI flows) | R1-R7 |
+| S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), the hand-over in the last phantombot + Electron updates; Electron API keys handed over and recovery verified before Electron is removed. Built and contract-tested unrouted (like R1-R8) and merged BEFORE R9, so the first Rust-only Preview release already carries it; the hand-over reaches the fleet only with the Stable promote after R10 | R1-R8 |
+| R9 | Switch: Rust is the only engine; delete all TypeScript, Bun and `phantombot-host`; Preview 100% Rust. Keeps the legacy update contract: the release still publishes `phantombot-<tag>-<target>` (now the Rust binary, which answers as `phantombot` by its call name), so a Preview host's TypeScript `phantombot update` fetches it, its services keep calling `phantombot`, and its first run goes through S-last's migrate. The desktop bundle drops the `phantombot-host` sidecar in the same release, and the app updater replaces the whole bundle | S-last |
+| R10 | Headless upgrade on the rig and the VPS, fixed until clean: Stable -> Preview AND a Preview host that was on the last pre-R9 release -> R9+, both through S-last's migrate path; then the principal promotes Stable, which ships the hand-over | R9 |
 | S-end | Remove other old names; the `phantombot` alias is never removed | nothing calls them |
+
+At most two R PRs are open at once: R1, then R2 with R3, then R4 (after
+both), then R5, R6, R7, R8, S-last, R9 and R10 in turn. After R2 and R3 the
+dependencies are a chain, so the tail is sequential.
 
 ## Contract tests (S2)
 
@@ -111,21 +134,33 @@ Rust binary. A port is judged from the outside instead, by
   real binary with a throwaway home, and record exit code, stdout, stderr and
   the files left in the engine's state directories. Paths, timestamps, pids
   and UUIDs are normalised; log lines count only for the area under test.
-- The expectations (`<area>.expected.json`) are RECORDED from the TypeScript
-  engine (`bun tests/contract/run.ts --impl ts --record`) and checked in.
+- Until R9, the expectations (`<area>.expected.json`) are RECORDED from the
+  TypeScript engine (`bun tests/contract/run.ts --impl ts --record`) and
+  checked in.
   `tests/contract-<area>.test.ts` keeps TypeScript honest against them in the
   normal test run, so a behaviour change has to be re-recorded, and then the
   Rust side fails until it is ported too.
 - `--alt` runs every other step on a second engine, so a claim one engine
   writes is read, judged and released by the other. Both engines share these
-  files on a real machine until S-last.
+  files on a real machine until R9.
 - Rust takes an area over only when its suite passes against
-  `phantomyard-native` (the engine crate alone, `app-core`) and against every
-  packaged app on all 5 builds (`app-bundle`): Rust, the built-in TypeScript
-  engine (`PHANTOMYARD_NATIVE=0`), and both taking turns.
-- The Rust side takes only the plain forms of a command and leaves anything
-  else (help, usage errors, parser corner cases) to TypeScript, so the port
-  never has to copy citty's quirks. `PHANTOMYARD_NATIVE=0` sends everything
+  `phantomyard-native` (the engine crate alone, `app-core`, Ubuntu only) and
+  against every packaged app on all 5 builds (`app-bundle`): Rust, the
+  built-in TypeScript engine (`PHANTOMYARD_NATIVE=0`), and both taking turns.
+  For R1-R8, which are not routed before R9, the contract runner sets
+  `PHANTOMYARD_CONTRACT_ROUTE=<area>` so the packaged app's Rust and `--alt`
+  runs really reach the Rust code on macOS and Windows too.
+- **After R9 the suites stay, frozen.** R7 rewrites the runner in Rust and
+  moves the cases to data files; at R9 the TypeScript recording step, the
+  `--impl ts`/`--alt` modes and `tests/contract-<area>.test.ts` go with
+  TypeScript, and the checked-in expectations become golden files that the
+  Rust runner replays against `phantomyard-native` and every packaged build.
+  A deliberate behaviour change after R9 edits the expectation by hand in the
+  same PR.
+- Until R7, the Rust side takes only the plain forms of a command and leaves
+  anything else (help, usage errors, parser corner cases) to TypeScript. R7
+  ports those for every command, each recorded by a contract case first, so
+  R9 deletes no user-visible help or error text without a Rust owner. `PHANTOMYARD_NATIVE=0` sends everything
   to TypeScript, to compare or to back out.
 - A rule that only a race can show (two processes inside one guard) is a Rust
   unit test next to the code, since one command at a time cannot reach it.
