@@ -9,7 +9,7 @@
 //! left exactly as it was.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
 
@@ -30,9 +30,9 @@ pub fn vault_path(persona_dir: &Path) -> PathBuf {
 }
 
 /// `deriveVaultKey`: HKDF-SHA256, no salt, info = the versioned label.
-pub fn derive_key(secret_key: &[u8; 32]) -> [u8; 32] {
+pub fn derive_key(secret_key: &[u8; 32]) -> Key<Aes256Gcm> {
     let hk = hkdf::Hkdf::<sha2::Sha256>::new(None, secret_key);
-    let mut okm = [0u8; 32];
+    let mut okm = Key::<Aes256Gcm>::default();
     hk.expand(VAULT_HKDF_INFO, &mut okm)
         .expect("32 bytes is a valid HKDF-SHA256 length");
     okm
@@ -59,8 +59,7 @@ impl Vault {
         let _: String = db.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
         db.execute_batch("PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;")?;
         db.execute_batch(SCHEMA)?;
-        let key = derive_key(secret_key);
-        let cipher = Aes256Gcm::new_from_slice(&key).expect("32-byte key");
+        let cipher = Aes256Gcm::new(&derive_key(secret_key));
         Ok(Vault { db, cipher })
     }
 
