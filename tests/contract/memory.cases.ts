@@ -200,7 +200,10 @@ function indexSnapshot(c: Ctx): string[] {
   } catch {}
   const out: string[] = [];
   for (const name of names) {
-    const db = new Database(join(dir, name), { readonly: true });
+    // Read-write, never created: a read-only handle on a WAL file whose -shm
+    // is gone cannot open with the macOS system SQLite (SQLITE_CANTOPEN), and
+    // the snapshot only ever reads.
+    const db = new Database(join(dir, name), { readwrite: true, create: false });
     try {
       const v = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
       out.push(`${name} user_version=${v}`);

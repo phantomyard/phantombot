@@ -361,6 +361,7 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
   };
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "pb-contract-")));
   const ctx = makeCtx(home);
+  let failed = true;
   try {
     mkdirSync(join(home, "ws", "rel"), { recursive: true });
     c.setup?.(ctx);
@@ -384,7 +385,7 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
         stderr: norm(r.stderr, ctx),
       });
     });
-    return {
+    const result = {
       steps,
       files: suite.files
         ? suite.files(ctx)
@@ -393,6 +394,8 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
             turns: snapshot(ctx.turnDir, ctx, LABELS),
           },
     };
+    failed = false;
+    return result;
   } finally {
     try {
       c.teardown?.(ctx);
@@ -400,7 +403,13 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
     try {
       chmodSync(ctx.lockDir, 0o755);
     } catch {}
-    rmSync(home, { recursive: true, force: true });
+    try {
+      // Windows can hold a just-closed handle for a moment.
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (e) {
+      // Never let cleanup hide the case's own error.
+      if (!failed) throw e;
+    }
   }
 }
 
