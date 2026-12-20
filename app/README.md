@@ -37,7 +37,8 @@ anywhere else is data for the command (`-p -- --hidden` asks about the word
 (`console/src/lib.rs` `is_desktop_run`).
 
 Commands already ported to Rust (`engine/`, so far `workspace lock`,
-`unlock` and `status`, and `vault list`, `get`, `set`, `unset` and `exec`)
+`unlock` and `status`, `vault list`, `get`, `set`, `unset` and `exec`,
+`memory search`, and `task list`, `show` and `log`)
 run inside the app; `PHANTOMYARD_NATIVE=0` sends them
 to the built-in engine instead. A port only takes over once the contract
 tests (`tests/contract/`, app/PLAN.md) give the TypeScript engine's recorded

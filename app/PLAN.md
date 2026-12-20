@@ -95,6 +95,7 @@ Decided with the principal 2026-12-19.
 | S2 | Contract tests that run the real binary (`tests/contract/`), recorded from TypeScript; first port: `workspace lock/unlock/status` (`app/engine`) | S1 |
 | S3 | Vault: `vault list/get/set/unset/exec` plain forms (`app/engine/src/vault/`); help, errors and `vaultMigrate` stay TypeScript; never creates an identity or a vault | S2 |
 | S3 memory D | `memory search` read-only in Rust (`app/engine/src/memory/`): one pipeline for BM25, link-graph and hybrid search, the query embedded over HTTPS; TypeScript stays the only index writer and searches whenever its refresh would change anything (invariant 103) | S3 |
+| S3 tasks T1 | `task list`, `show` and `log` read-only in Rust (`app/engine/src/tasks/`); local times via `app/engine/src/localtime.rs`, handed to TypeScript in any zone Rust cannot name with certainty (the Americas) and on macOS and Windows; TypeScript stays the only writer of the task tables (invariant 104) | S3 |
 | S3+ | Port one area per PR (memory, tasks, judge, harness chain, channels, ...), each gated by its own contract suite | S3 |
 | S-host | Engine in-process; `phantombot-host` removed from the bundle | all S3+ |
 | S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |

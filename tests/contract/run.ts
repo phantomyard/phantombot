@@ -17,10 +17,11 @@ import { join, resolve } from "node:path";
 
 import { type CaseResult, type Impl, runCase, skipped, type Suite } from "./runner.ts";
 import { memorySuite } from "./memory.cases.ts";
+import { tasksSuite } from "./tasks.cases.ts";
 import { vaultSuite } from "./vault.cases.ts";
 import { workspaceSuite } from "./workspace.cases.ts";
 
-export const SUITES: Suite[] = [workspaceSuite, vaultSuite, memorySuite];
+export const SUITES: Suite[] = [workspaceSuite, vaultSuite, memorySuite, tasksSuite];
 const ROOT = resolve(import.meta.dir, "..", "..");
 
 export function expectedPath(suite: Suite): string {

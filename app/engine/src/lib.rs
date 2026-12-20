@@ -6,18 +6,20 @@
 //! the contract tests in tests/contract/ pass against it on every build.
 //!
 //! Ported so far: `workspace lock|unlock|status` (S2), `vault
-//! list|get|set|unset|exec` (S3), `memory search` (S3 memory, D).
+//! list|get|set|unset|exec` (S3), `memory search` (S3 memory, D), `task list|show|log` (tasks, T1).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
 
 pub mod js;
 pub mod liveness;
+pub mod localtime;
 pub mod log;
 pub mod memdb;
 pub mod memory;
 pub mod paths;
 pub mod registry;
+pub mod tasks;
 pub mod vault;
 pub mod workspace;
 pub mod workspace_lock;
@@ -33,6 +35,7 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "workspace" => workspace::run(rest),
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
+        "task" => tasks::run(rest),
         _ => None,
     }
 }

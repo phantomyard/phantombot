@@ -200,6 +200,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [19](docs/contributing/invariants/scheduler-and-concurrency.md#inv-19) A turn is registered for its lifetime, and `tick` defers a wake while the principal is talking (issue #391).
 - [20](docs/contributing/invariants/scheduler-and-concurrency.md#inv-20) A background turn reports what it did, and a shared checkout can be claimed (issue #405).
 - [70](docs/contributing/invariants/scheduler-and-concurrency.md#inv-70) A wake's budget is config, and three things are derived from it — never re-hard-code one of them (issue #668).
+- [104](docs/contributing/invariants/scheduler-and-concurrency.md#inv-104) Rust reads the task tables only as TypeScript would print them, and hands every local time it cannot name with certainty to TypeScript (#852 tasks, T1).
 
 ### Services and platforms — [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md)
 
