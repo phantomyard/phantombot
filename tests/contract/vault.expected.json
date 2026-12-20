@@ -1,0 +1,587 @@
+{
+  "set, get, list and unset on the default persona's vault": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no entries in the vault)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved GITHUB_TOKEN to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved API_KEY to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "ghp_example value\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "API_KEY\nGITHUB_TOKEN\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "from-stdin\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved GITHUB_TOKEN to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "removed API_KEY from the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "removed API_KEY from the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "API_KEY not set\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "rotated\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "GITHUB_TOKEN\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  GITHUB_TOKEN = \"rotated\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "values round-trip exactly: unicode, spaces, newlines, an empty value": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "saved UNICODE to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "pässwörd ✓ 🔑\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved SPACES to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "  padded  \n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved CRLF to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved TWO_LINES to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "one\ntwo\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved EMPTY to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "written by the seeder\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  CRLF = \"line\" (nonce 12, <TIME>)",
+        "  EMPTY = \"\" (nonce 12, <TIME>)",
+        "  SEEDED = \"written by the seeder\" (nonce 12, <TIME>)",
+        "  SPACES = \"  padded  \" (nonce 12, <TIME>)",
+        "  TWO_LINES = \"one\\ntwo\\n\" (nonce 12, <TIME>)",
+        "  UNICODE = \"pässwörd ✓ 🔑\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "an empty or missing stdin never overwrites a secret": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "phantombot vault set: stdin was empty; refusing to overwrite with an empty value (use --allow-empty if that is intended, or `vault unset NAME` to remove it)\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "phantombot vault set: stdin was empty; refusing to overwrite with an empty value (use --allow-empty if that is intended, or `vault unset NAME` to remove it)\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "phantombot vault set: stdin was empty; refusing to overwrite with an empty value (use --allow-empty if that is intended, or `vault unset NAME` to remove it)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "original\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  KEEP = \"original\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "names are checked before anything is written": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "'1BAD' is not a valid env var name (alphanumerics + underscore, must start with letter or underscore).\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "'A-B' is not a valid env var name (alphanumerics + underscore, must start with letter or underscore).\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "'A.B' is not a valid env var name.\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not-an-env-name not set\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "PHANTOMBOT_PRIMARY_MODEL is a setting, not a secret: it now lives in config.toml and the vault is no longer read for it. Run `phantombot harness` (or `/model` in chat) to set it, or edit [harnesses] in config.toml directly.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "PHANTOMBOT_CLAUDE_MODEL_KAI is a setting, not a secret: it now lives in config.toml and the vault is no longer read for it. Run `phantombot harness` (or `/model` in chat) to set it, or edit [harnesses] in config.toml directly.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "PHANTOMBOT_PERSONA routes a process to a phantom, so a phantom's vault is never read for it. Pass `--persona <name>`, set it in the environment phantombot starts in, or change the default with `phantombot persona`.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "PHANTOMBOT_DEFAULT_PERSONA routes a process to a phantom, so a phantom's vault is never read for it. Pass `--persona <name>`, set it in the environment phantombot starts in, or change the default with `phantombot persona`.\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "saved _ok_lower_1 to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "_ok_lower_1\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  _ok_lower_1 = \"fine\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "--persona, then PHANTOMBOT_PERSONA, then the default picks the vault": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "phantom\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "kai\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "lena\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved ONLY_LENA to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "ONLY_LENA\nWHO\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "WHO\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "removed WHO from the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no entries in the vault)\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "kai/identity.json seeded",
+        "kai/vault.sqlite",
+        "  WHO = \"kai\" (nonce 12, <TIME>)",
+        "lena/identity.json seeded",
+        "lena/vault.sqlite",
+        "  ONLY_LENA = \"x\" (nonce 12, <TIME>)",
+        "  WHO = \"lena\" (nonce 12, <TIME>)",
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite"
+      ],
+      "legacy": []
+    }
+  },
+  "state.json, then config.toml, choose the default persona and personas dir": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "lena\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "kai\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "kai\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "lena\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "lena\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "kai/identity.json seeded",
+        "kai/vault.sqlite",
+        "  WHO = \"kai\" (nonce 12, <TIME>)",
+        "lena/identity.json seeded",
+        "lena/vault.sqlite",
+        "  WHO = \"lena\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "exec exposes only the named secrets and redacts their values": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "A=«ALPHA» B=unset G=unset O=kept\n",
+        "stderr": "raw «ALPHA»\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "«ALPHA»|«GAMMA»\n«GAMMA»-«ALPHA»\n",
+        "stderr": ""
+      },
+      {
+        "exit": 7,
+        "stdout": "no secrets\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  ALPHA = \"alpha-secret\" (nonce 12, <TIME>)",
+        "  BETA = \"beta-secret\" (nonce 12, <TIME>)",
+        "  GAMMA = \"g\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "exec refuses bad input and reports the command's exit": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "'BAD-NAME' is not a valid env var name.\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "MISSING not set\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "vault exec: empty command\n"
+      },
+      {
+        "exit": 143,
+        "stdout": "",
+        "stderr": ""
+      },
+      {
+        "exit": 3,
+        "stdout": "out\n",
+        "stderr": "err\n"
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  ALPHA = \"a1\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "exec kills the whole command tree at the timeout": {
+    "steps": [
+      {
+        "exit": 124,
+        "stdout": "started\n",
+        "stderr": "vault exec: killed after 1s\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "quick\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite"
+      ],
+      "legacy": []
+    }
+  },
+  "the launch persona's vault does not leak into another persona's command": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "«SHARED» unset\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "unset unset\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "kai/identity.json seeded",
+        "kai/vault.sqlite",
+        "  SHARED = \"from-kai\" (nonce 12, <TIME>)",
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  ONLY_PHANTOM = \"p\" (nonce 12, <TIME>)",
+        "  SHARED = \"from-phantom\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "a fresh home: TypeScript creates the identity and the vault": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no entries in the vault)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved FIRST to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "FIRST\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json <NEW NSEC>",
+        "phantom/vault.sqlite",
+        "  FIRST = \"1\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "a persona whose nsec is only in phantomchat.json is migrated by TypeScript": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no entries in the vault)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no entries in the vault)\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/phantomchat.json",
+        "phantom/vault.sqlite"
+      ],
+      "legacy": []
+    }
+  },
+  "a legacy plaintext ~/.env is imported by TypeScript first": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "legacy-value\n",
+        "stderr": "[log] {\"level\":\"info\",\"msg\":\"vault-migrate: fanned ~/.env into all persona vaults\",\"personaCount\":1,\"keyCount\":\"[REDACTED]\"}\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "LEGACY_KEY\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  LEGACY_KEY = \"legacy-value\" (nonce 12, <TIME>)"
+      ],
+      "legacy": [
+        ".env",
+        ".env.migrated-to-vault"
+      ]
+    }
+  },
+  "a retired mirror in the launch vault is evicted by TypeScript": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "KEEP\n",
+        "stderr": "[log] {\"level\":\"warn\",\"msg\":\"vault: withheld 1 retired config.toml mirror — these are settings, not secrets, and they outranked config.toml on every startup./n  PHANTOMBOT_PRIMARY_MODEL: dropped from the vault; harnesses.pi.routing.primary_model = /\"new/\" now applies.\",\"superseded\":[\"PHANTOMBOT_PRIMARY_MODEL\"],\"orphaned\":[]}\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "KEEP\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  KEEP = \"k\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "an undecryptable row is TypeScript's to report": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"warn\",\"msg\":\"vault: 1 undecryptable key (BROKEN) — skipped; other secrets loaded normally\",\"count\":1,\"keys\":[\"BROKEN\"]}\n\n ERROR  Unsupported state or unable to authenticate data\n\n ERROR  Unsupported state or unable to authenticate data\n\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "fine\n",
+        "stderr": "[log] {\"level\":\"warn\",\"msg\":\"vault: 1 undecryptable key (BROKEN) — skipped; other secrets loaded normally\",\"count\":1,\"keys\":[\"BROKEN\"]}\n"
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  BROKEN = <undecryptable> (nonce 12, <TIME>)",
+        "  GOOD = \"fine\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "a config.toml that will not parse is TypeScript's to report": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  Invalid TOML document: incomplete key-value declaration: no value specified\n\n1:  default_persona = \n                      ^\n\n ERROR  Invalid TOML document: incomplete key-value declaration: no value specified\n\n1:  default_persona = \n                      ^\n\n"
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  GOOD = \"fine\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  }
+}
