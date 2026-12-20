@@ -82,11 +82,14 @@ function writeNotes(c: Ctx, persona: string): void {
   c.write(join(d, "kb", "projects", "archive"), "kept.md", "rustacean gateway kept\n");
 }
 
+// Statements here use db.query(), never db.prepare(): Bun releases a
+// prepare()d statement only when it is finalized, so close() leaves the file
+// open and Windows then cannot delete the case's temp home (EBUSY).
 function seedDrawers(c: Ctx, persona: string, rows: Array<[string, string, string, string]>): void {
   mkdirSync(dataDir(c), { recursive: true });
   const db = new Database(memoryDb(c));
   ensureMemoryDbSchema(db);
-  const ins = db.prepare(
+  const ins = db.query(
     "INSERT INTO drawer_entries (id, persona, kind, content, content_norm, status, asserted_at, last_reaffirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
   for (const [id, kind, content, status] of rows) {
@@ -115,7 +118,7 @@ function seed(c: Ctx, config = "", env: Record<string, string> = {}): void {
 
 function addTurns(c: Ctx, persona: string): void {
   const db = new Database(indexPath(c, persona));
-  const ins = db.prepare(
+  const ins = db.query(
     "INSERT INTO turn_docs (path, persona, conversation, role, turn_id, source, audience, origin, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   ins.run(`turns/${persona}/telegram%3A1/1`, persona, "telegram:1", "user", 1, "principal", "private", "channel", "[user 2026-12-01T10:00:00.000Z]\nIs the rustacean gateway up?");
@@ -130,7 +133,7 @@ const f32 = (v: number[]) => Buffer.from(new Float32Array(v).buffer);
 function addVectors(c: Ctx, persona: string): void {
   const db = new Database(indexPath(c, persona));
   const paths = (db.query("SELECT path FROM files ORDER BY path").all() as Array<{ path: string }>).map((r) => r.path);
-  const note = db.prepare(
+  const note = db.query(
     "INSERT INTO note_embeddings (path, chunk_idx, vec, text_sha, space_fingerprint, embedded_at) VALUES (?, ?, ?, 'sha', ?, 't')",
   );
   for (const p of paths) {
@@ -140,7 +143,7 @@ function addVectors(c: Ctx, persona: string): void {
   // Another space, and a quarantine tombstone: neither may count.
   note.run("kb/runbooks/restart.md", 7, f32(mockVector("other")), "v1:other");
   note.run("kb/runbooks/orphan.md", 9, Buffer.alloc(0), SPACE.fingerprint);
-  const turn = db.prepare(
+  const turn = db.query(
     "INSERT INTO turn_embeddings (path, vec, text_sha, space_fingerprint, embedded_at) VALUES (?, ?, 'sha', ?, 't')",
   );
   for (const r of db.query("SELECT path FROM turn_docs ORDER BY path").all() as Array<{ path: string }>) {
@@ -151,7 +154,7 @@ function addVectors(c: Ctx, persona: string): void {
 
 function addWrongSizeVector(c: Ctx, persona: string): void {
   const db = new Database(indexPath(c, persona));
-  db.prepare(
+  db.query(
     "INSERT INTO note_embeddings (path, chunk_idx, vec, text_sha, space_fingerprint, embedded_at) VALUES (?, 5, ?, 'sha', ?, 't')",
   ).run("kb/concepts/gateway.md", f32([0.5, 0.5, 0.5, 0.5]), SPACE.fingerprint);
   db.close();
