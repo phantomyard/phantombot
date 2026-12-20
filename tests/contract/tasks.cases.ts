@@ -207,7 +207,7 @@ export const tasksSuite: Suite = {
   files: (c) => ({ memory: dbSnapshot(c) }),
   // The recording machine's hostname must not leak into the expected file:
   // CI runners have other names. "some-other-host" stays literal on purpose.
-  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").split(`(host ${hostname()},`).join("(host <HOST>,"),
+  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").replace(/\bGMT\+0\b/g, "GMT").split(`(host ${hostname()},`).join("(host <HOST>,"),
   cases: [
     {
       name: "an empty queue, and ids that are not there",
@@ -241,7 +241,7 @@ export const tasksSuite: Suite = {
       name: "log: runs newest first, flags, and the 120-unit excerpt cut",
       unixOnly: true,
       setup: seedQueue,
-      steps: [step(["log", "2"]), step(["log", "1"]), step(["log", "2"], { TZ: "Europe/London" })],
+      steps: [step(["log", "2"]), step(["log", "1"]), step(["log", "2"], { TZ: "Asia/Kolkata" })],
     },
     {
       name: "--persona and PHANTOMBOT_PERSONA pick the queue",
@@ -265,6 +265,14 @@ export const tasksSuite: Suite = {
       steps: [step(["list"]), step(["show", "1"]), step(["show", "2"]), step(["show", "3"])],
     },
     // ---- handed to TypeScript -------------------------------------------
+    {
+      // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0` (normText folds both).
+      name: "a zone at a zero offset (London in winter)",
+      fallback: true,
+      unixOnly: true,
+      setup: seedQueue,
+      steps: [step(["list"], { TZ: "Europe/London" }), step(["log", "2"], { TZ: "Europe/Lisbon" })],
+    },
     {
       name: "a zone with an abbreviated name (CST)",
       fallback: true,

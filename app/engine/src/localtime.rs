@@ -12,6 +12,9 @@
 //!   alias or a zone under Europe/, Asia/, Africa/, Australia/ or Indian/
 //!   (every zone there is offset-named, checked against Bun's ICU for all of
 //!   them); `TZDIR`, a POSIX rule in `TZ`, anything else: `None`;
+//! - the offset is not zero in an offset-named zone: Bun's ICU prints that
+//!   `GMT` in some versions and `GMT+0` in others (London in winter: 1.4
+//!   `GMT`, 1.5 `GMT+0`), so Rust cannot know which one TypeScript prints;
 //! - the local year is 2000-2100 and the offset is whole minutes (older
 //!   dates carry local-mean-time offsets ICU prints with seconds);
 //! - Unix only: the offset comes from the C library, which reads the same
@@ -83,6 +86,8 @@ pub fn render(l: &Local, naming: Naming) -> Option<String> {
     let zone = match naming {
         Naming::Utc if l.offset_s == 0 => "UTC".to_string(),
         Naming::Utc => return None,
+        // ICU prints zero as `GMT` or `GMT+0` depending on the Bun build.
+        Naming::Offset if l.offset_s == 0 => return None,
         Naming::Offset => gmt_offset(l.offset_s),
     };
     let h12 = match l.hour % 12 {
@@ -236,11 +241,6 @@ mod tests {
                 "Wed, Jul 15, 2026, 12:30 PM UTC",
             ),
             (
-                l(2026, 1, 15, 4, 0, 0, 0),
-                Naming::Offset,
-                "Thu, Jan 15, 2026, 12:00 AM GMT",
-            ),
-            (
                 l(2026, 1, 15, 4, 5, 30, 19800),
                 Naming::Offset,
                 "Thu, Jan 15, 2026, 05:30 AM GMT+5:30",
@@ -264,6 +264,12 @@ mod tests {
         for (local, n, want) in cases {
             assert_eq!(render(&local, n).as_deref(), Some(want));
         }
+    }
+
+    #[test]
+    fn a_zero_offset_outside_utc_is_typescripts() {
+        // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0`.
+        assert_eq!(render(&l(2026, 12, 20, 0, 16, 0, 0), Naming::Offset), None);
     }
 
     #[test]
