@@ -26,38 +26,86 @@ import { openMemoryStore } from "../src/memory/store.ts";
 
 /** sha256 of {@link shape} per released version. Append; never edit. */
 const SHAPES: Record<number, string> = {
-  1: "a07e2c6958a79902430fde73337a7b5b083849cc4efd12a2af63ddc838bb0793",
+  1: "3ec6ba1318bbc0599c926c9f2c5f721615370716c04757431d8d1bf18d3e8597",
 };
 
 /**
- * The file's shape, independent of column ORDER and of DDL text: an ALTER
- * appends a column to the stored CREATE statement differently from a fresh
- * CREATE, and the two must count as the same schema.
+ * The file's shape, independent of column ORDER and of DDL whitespace: an
+ * ALTER appends a column to the stored CREATE statement differently from a
+ * fresh CREATE, and the two must count as the same schema. It covers every
+ * semantic a writer can trip over: columns (incl. hidden/generated), CHECK
+ * constraints, column collations, foreign keys, WITHOUT ROWID / STRICT,
+ * indexes (columns, order, collation, uniqueness, partial predicate), and
+ * any trigger or view.
  */
 function shape(db: Database): string {
-  const tables = db
+  const objects = db
     .query(
-      "SELECT name FROM sqlite_master WHERE type = 'table' " +
-        "AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      "SELECT type, name, tbl_name, sql FROM sqlite_master " +
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
     )
-    .all() as Array<{ name: string }>;
+    .all() as Array<{ type: string; name: string; tbl_name: string; sql: string | null }>;
+  const sqlOf = new Map(objects.map((o) => [o.name, o.sql ?? ""]));
+  const tables = objects.filter((o) => o.type === "table");
   const out = tables.map(({ name }) => {
+    const meta = db
+      .query("SELECT wr, strict FROM pragma_table_list WHERE name = ?")
+      .get(name) as { wr: number; strict: number } | null;
+    const defs = tableDefs(sqlOf.get(name) ?? "");
+    const collate = new Map<string, string>();
+    for (const d of defs) {
+      const m = d.match(/^"?(\w+)"?\s.*\bcollate\s+(\w+)/);
+      if (m && !/^(constraint|primary|unique|check|foreign)\b/.test(d))
+        collate.set(m[1] ?? "", m[2] ?? "");
+    }
     const cols = (
-      db.query(`PRAGMA table_info("${name}")`).all() as Array<{
+      db.query(`PRAGMA table_xinfo("${name}")`).all() as Array<{
         name: string;
         type: string;
         notnull: number;
         dflt_value: string | null;
         pk: number;
+        hidden: number;
       }>
     )
-      .map((c) => [c.name, c.type, c.notnull, c.dflt_value, c.pk])
+      .map((c) => [
+        c.name,
+        c.type,
+        c.notnull,
+        c.dflt_value,
+        c.pk,
+        c.hidden,
+        collate.get(c.name.toLowerCase()) ?? null,
+      ])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const checks = defs.flatMap(checkClauses).sort();
+    const fks = Object.values(
+      (
+        db.query(`PRAGMA foreign_key_list("${name}")`).all() as Array<{
+          id: number;
+          seq: number;
+          table: string;
+          from: string;
+          to: string | null;
+          on_update: string;
+          on_delete: string;
+          match: string;
+        }>
+      ).reduce<Record<number, string[]>>((acc, f) => {
+        (acc[f.id] ??= [`${f.table}|${f.on_update}|${f.on_delete}|${f.match}`])[
+          f.seq + 1
+        ] = `${f.from}->${f.to}`;
+        return acc;
+      }, {}),
+    )
+      .map((g) => g.join(";"))
+      .sort();
     const indexes = (
       db.query(`PRAGMA index_list("${name}")`).all() as Array<{
         name: string;
         unique: number;
         origin: string;
+        partial: number;
       }>
     )
       .map((ix) => {
@@ -65,20 +113,100 @@ function shape(db: Database): string {
           db.query(`PRAGMA index_xinfo("${ix.name}")`).all() as Array<{
             name: string | null;
             desc: number;
+            coll: string | null;
             key: number;
           }>
         )
           .filter((c) => c.key === 1)
-          .map((c) => `${c.name}${c.desc ? " DESC" : ""}`);
+          .map((c) => `${c.name}${c.desc ? " DESC" : ""} ${c.coll}`);
         // Autoindex names are positional (sqlite_autoindex_<t>_N); key them
         // by what they cover instead.
         const label = ix.origin === "c" ? ix.name : ix.origin;
-        return [label, ix.unique, on.join(",")];
+        const where = ix.partial
+          ? norm((sqlOf.get(ix.name) ?? "").replace(/^[\s\S]*?\bWHERE\b/i, ""))
+          : null;
+        return [label, ix.unique, on.join(","), where];
       })
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    return { name, cols, indexes };
+    return { name, wr: meta?.wr ?? 0, strict: meta?.strict ?? 0, cols, checks, fks, indexes };
   });
-  return JSON.stringify(out);
+  const other = objects
+    .filter((o) => o.type === "trigger" || o.type === "view")
+    .map((o) => [o.type, o.name, norm(o.sql ?? "")]);
+  return JSON.stringify(other.length ? { tables: out, other } : out);
+}
+
+/** Lower-cased, comment-free, whitespace-insensitive SQL (string literals kept). */
+function norm(sql: string): string {
+  let out = "";
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") {
+      const j = sql.indexOf("'", i + 1);
+      const end = j < 0 ? sql.length : j + 1;
+      out += sql.slice(i, end);
+      i = end - 1;
+    } else if (ch === "-" && sql[i + 1] === "-") {
+      while (i < sql.length && sql[i] !== "\n") i++;
+      out += " ";
+    } else if (ch === "/" && sql[i + 1] === "*") {
+      const j = sql.indexOf("*/", i + 2);
+      i = j < 0 ? sql.length : j + 1;
+      out += " ";
+    } else out += (ch ?? "").toLowerCase();
+  }
+  return out
+    .replace(/\s+/g, " ")
+    .replace(/\s*([(),=<>])\s*/g, "$1")
+    .trim();
+}
+
+/** The top-level column/constraint definitions of a CREATE TABLE, normalised. */
+function tableDefs(sql: string): string[] {
+  const s = norm(sql);
+  const open = s.indexOf("(");
+  if (open < 0) return [];
+  const defs: string[] = [];
+  let depth = 0;
+  let cur = "";
+  let inStr = false;
+  for (let i = open + 1; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "'") inStr = !inStr;
+    if (!inStr && ch === "(") depth++;
+    if (!inStr && ch === ")") {
+      if (depth === 0) break;
+      depth--;
+    }
+    if (!inStr && depth === 0 && ch === ",") {
+      defs.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur.trim()) defs.push(cur.trim());
+  return defs;
+}
+
+/** Every CHECK(...) inside one definition, keyed by the column it sits on. */
+function checkClauses(def: string): string[] {
+  const owner = /^(constraint|primary|unique|check|foreign)\b/.test(def)
+    ? "<table>"
+    : (def.match(/^"?(\w+)"?/)?.[1] ?? "?");
+  const found: string[] = [];
+  const re = /\bcheck\(/g;
+  for (let m = re.exec(def); m; m = re.exec(def)) {
+    let depth = 0;
+    let inStr = false;
+    let j = m.index + m[0].length - 1;
+    for (; j < def.length; j++) {
+      if (def[j] === "'") inStr = !inStr;
+      if (inStr) continue;
+      if (def[j] === "(") depth++;
+      if (def[j] === ")" && --depth === 0) break;
+    }
+    found.push(`${owner}:${def.slice(m.index + 5, j + 1)}`);
+  }
+  return found;
 }
 
 /**
@@ -96,7 +224,7 @@ const LEGACY_DEFAULTS: Record<string, string> = {
 function freshDefaults(legacyShape: string): string {
   const parsed = JSON.parse(legacyShape) as Array<{
     name: string;
-    cols: Array<[string, string, number, string | null, number]>;
+    cols: Array<Array<string | number | null>>;
   }>;
   for (const t of parsed) {
     for (const c of t.cols) {
@@ -184,7 +312,7 @@ describe("memory.sqlite schema version", () => {
     const legacy = freshDefaults(shape(db));
     const want = JSON.parse(shape(ref)) as Array<{
       name: string;
-      cols: Array<[string, string, number, string | null, number]>;
+      cols: Array<Array<string | number | null>>;
     }>;
     for (const t of want)
       for (const c of t.cols)
@@ -196,6 +324,64 @@ describe("memory.sqlite schema version", () => {
     ).toEqual({ origin: "notification", source: "self", embeddable: 1 });
     ref.close();
     db.close();
+  });
+
+  describe("the fingerprint sees every constraint change (mutations)", () => {
+    // Rebuild the CURRENT schema from its own DDL with one edit applied, and
+    // prove the shape moves. A mutation the shape cannot see is a schema
+    // change that could ship under the same version number.
+    const ddl = (): Array<{ type: string; sql: string }> => {
+      const db = fresh();
+      const rows = db
+        .query(
+          "SELECT type, sql FROM sqlite_master WHERE sql IS NOT NULL " +
+            "AND name NOT LIKE 'sqlite_%' ORDER BY type = 'table' DESC, name",
+        )
+        .all() as Array<{ type: string; sql: string }>;
+      db.close();
+      return rows;
+    };
+    const rebuild = (edit: (sql: string) => string): string => {
+      const db = new Database(":memory:");
+      for (const r of ddl()) db.exec(edit(r.sql));
+      const got = shape(db);
+      db.close();
+      return got;
+    };
+    const base = (() => {
+      const db = fresh();
+      const s = shape(db);
+      db.close();
+      return s;
+    })();
+
+    test("an unedited rebuild has the same shape (control)", () => {
+      expect(rebuild((s) => s)).toBe(base);
+    });
+
+    const mutations: Array<[string, string | RegExp, string]> = [
+      ["widen turns.role CHECK", "('user','assistant')", "('user','assistant','system')"],
+      ["drop task_runs foreign key", "REFERENCES tasks(id)", ""],
+      ["add an ON DELETE action", "REFERENCES tasks(id)", "REFERENCES tasks(id) ON DELETE CASCADE"],
+      ["add a table CHECK", /\)\s*$/, ", CHECK (1 = 1))"],
+      ["add a column collation", /conversation TEXT NOT NULL/, "conversation TEXT NOT NULL COLLATE NOCASE"],
+      ["make an index partial", /(CREATE INDEX idx_tasks_active_next[^;]*)$/, "$1 WHERE active = 1"],
+      ["change an index collation", /(CREATE INDEX idx_turns_persona_time\s+ON turns\s*\(\s*persona)/, "$1 COLLATE NOCASE"],
+      ["make a table STRICT", /(CREATE TABLE capture_log[\s\S]*\))\s*$/, "$1 STRICT"],
+    ];
+    for (const [label, from, to] of mutations) {
+      test(label, () => {
+        let hit = false;
+        const got = rebuild((sql) => {
+          if (hit) return sql;
+          const next = typeof from === "string" ? sql.replace(from, to) : sql.replace(from, to);
+          if (next !== sql) hit = true;
+          return next;
+        });
+        expect(hit).toBe(true); // the mutation found its target
+        expect(got).not.toBe(base);
+      });
+    }
   });
 
   test("the stamp never goes down (a rollback keeps a newer file trusted)", () => {
