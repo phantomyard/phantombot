@@ -181,13 +181,17 @@ fn local(ms: i64) -> Option<Local> {
 }
 
 /// `formatLocal(new Date(ms))`, or `None` when TypeScript should print it.
-#[cfg(unix)]
+///
+/// Linux only: Bun on macOS formats with Apple's ICU (`Dec 20, 2026 at 05:05 PM`,
+/// not `, `), and on Windows Bun does not take its zone from `TZ`; both hand
+/// every local time to TypeScript.
+#[cfg(target_os = "linux")]
 pub fn format_local(ms: i64) -> Option<String> {
     let n = zone()?;
     render(&local(ms)?, n)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 pub fn format_local(_ms: i64) -> Option<String> {
     None
 }

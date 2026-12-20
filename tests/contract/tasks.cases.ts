@@ -15,7 +15,10 @@
  *
  * Cases that print a local time are `unixOnly`: on Windows Rust hands every
  * local time to TypeScript (app/engine/src/localtime.rs), and Bun there does
- * not take its zone from `TZ`. The date-free cases run everywhere.
+ * not take its zone from `TZ`. The date-free cases run everywhere. On macOS
+ * Rust hands every local time to TypeScript too (Bun there uses Apple's ICU,
+ * which joins date and time with " at "), so there the local-time cases are
+ * hand-over cases and normText folds " at " back to the recorded ", ".
  *
  * `fallback` cases are the ones Rust hands to TypeScript on purpose: a zone
  * Rust does not name with certainty, a time not in the engine's ISO form, a
@@ -199,6 +202,9 @@ function dbSnapshot(c: Ctx): string[] {
 }
 
 const AMS = { TZ: "Europe/Amsterdam" };
+const MAC = process.platform === "darwin";
+/** On macOS every local time is TypeScript's (app/engine/src/localtime.rs). */
+const macHandsOver = (cs: Suite["cases"]): Suite["cases"] => (MAC ? cs.map((c) => (c.unixOnly ? { ...c, fallback: true } : c)) : cs);
 const step = (args: string[], env: Record<string, string> = AMS) => ({ args: () => ["task", ...args], env });
 
 export const tasksSuite: Suite = {
@@ -207,8 +213,8 @@ export const tasksSuite: Suite = {
   files: (c) => ({ memory: dbSnapshot(c) }),
   // The recording machine's hostname must not leak into the expected file:
   // CI runners have other names. "some-other-host" stays literal on purpose.
-  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").replace(/\bGMT\+0\b/g, "GMT").split(`(host ${hostname()},`).join("(host <HOST>,"),
-  cases: [
+  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").replace(/\bGMT\+0\b/g, "GMT").replace(/(\d{4}) at (\d{1,2}:\d{2})/g, "$1, $2").split(`(host ${hostname()},`).join("(host <HOST>,"),
+  cases: macHandsOver([
     {
       name: "an empty queue, and ids that are not there",
       setup: prime,
@@ -343,5 +349,5 @@ export const tasksSuite: Suite = {
       setup: prime,
       steps: [step(["list", "--persona", "ghost"], {})],
     },
-  ],
+  ]),
 };
