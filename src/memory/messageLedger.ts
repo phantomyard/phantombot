@@ -56,6 +56,8 @@
 
 import type { Database } from "bun:sqlite";
 
+export { MESSAGE_LEDGER_SCHEMA } from "./dbSchema.ts";
+
 /** Ledger rows live this long. A delete for an older message is a no-op. */
 export const LEDGER_RETENTION_DAYS = 90;
 /** Tombstones only need to outlive a queued or running turn. */
@@ -67,41 +69,6 @@ const MAX_TURN_CHARS_SCANNED = 2_000_000;
 /** What a deleted message block reads as afterwards. */
 export const DELETED_PLACEHOLDER = "[message deleted by the sender]";
 
-export const MESSAGE_LEDGER_SCHEMA = `
-CREATE TABLE IF NOT EXISTS inbound_messages (
-  persona          TEXT NOT NULL,
-  sender           TEXT NOT NULL,
-  message_id       TEXT NOT NULL,
-  kind             TEXT NOT NULL,
-  message_key      TEXT NOT NULL,
-  conversation     TEXT NOT NULL,
-  text_sha256      TEXT NOT NULL,
-  text_len         INTEGER NOT NULL,
-  attachment_path  TEXT,
-  after_turn_id    INTEGER NOT NULL,
-  received_at      TEXT NOT NULL,
-  PRIMARY KEY (persona, sender, message_id, kind)
-);
-CREATE INDEX IF NOT EXISTS idx_inbound_messages_time
-  ON inbound_messages (persona, received_at);
-
-CREATE TABLE IF NOT EXISTS redaction_cleanup (
-  persona      TEXT NOT NULL,
-  kind         TEXT NOT NULL,
-  ref          TEXT NOT NULL,
-  created_at   TEXT NOT NULL,
-  gen          INTEGER NOT NULL DEFAULT 1,
-  PRIMARY KEY (persona, kind, ref)
-);
-
-CREATE TABLE IF NOT EXISTS deleted_messages (
-  persona      TEXT NOT NULL,
-  sender       TEXT NOT NULL,
-  message_id   TEXT NOT NULL,
-  deleted_at   TEXT NOT NULL,
-  PRIMARY KEY (persona, sender, message_id)
-);
-`;
 
 export interface RecordInboundMessageInput {
   persona: string;

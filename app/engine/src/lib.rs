@@ -14,6 +14,7 @@
 pub mod js;
 pub mod liveness;
 pub mod log;
+pub mod memdb;
 pub mod paths;
 pub mod registry;
 pub mod vault;

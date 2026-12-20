@@ -206,80 +206,6 @@ export type TaskAddResult =
   | { ok: true; id: number; task: Task }
   | { ok: false; error: string };
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS tasks (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  persona         TEXT NOT NULL,
-  description     TEXT NOT NULL,
-  schedule        TEXT NOT NULL,
-  prompt          TEXT NOT NULL,
-  created_at      TEXT NOT NULL,
-  last_run_at     TEXT,
-  next_run_at     TEXT NOT NULL,
-  run_count       INTEGER NOT NULL DEFAULT 0,
-  next_review_at  TEXT NOT NULL,
-  review_count    INTEGER NOT NULL DEFAULT 0,
-  active          INTEGER NOT NULL DEFAULT 1,
-  one_off         INTEGER NOT NULL DEFAULT 0,
-  expires_at      TEXT,
-  max_runs        INTEGER,
-  silent          INTEGER NOT NULL DEFAULT 0,
-  created_by      TEXT NOT NULL DEFAULT '',
-  command         TEXT,
-  command_secrets TEXT NOT NULL DEFAULT '[]',
-  claim           TEXT
-);
-
-CREATE TABLE IF NOT EXISTS task_runs (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  task_id         INTEGER NOT NULL REFERENCES tasks(id),
-  fired_at        TEXT NOT NULL,
-  status          TEXT NOT NULL DEFAULT 'ok',
-  exit_code       INTEGER NOT NULL DEFAULT 0,
-  output_excerpt  TEXT NOT NULL DEFAULT '',
-  delivered       INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_tasks_persona_active_next
-  ON tasks (persona, active, next_run_at);
-CREATE INDEX IF NOT EXISTS idx_tasks_active_next
-  ON tasks (active, next_run_at);
-CREATE INDEX IF NOT EXISTS idx_task_runs_task_id
-  ON task_runs (task_id);
-`;
-
-// Migration: add new columns if they don't exist.
-const MIGRATIONS: string[] = [
-  // v1 → v2: one-off + expiry + audit columns
-  `ALTER TABLE tasks ADD COLUMN one_off INTEGER NOT NULL DEFAULT 0`,
-  `ALTER TABLE tasks ADD COLUMN expires_at TEXT`,
-  `ALTER TABLE tasks ADD COLUMN max_runs INTEGER`,
-  `ALTER TABLE tasks ADD COLUMN silent INTEGER NOT NULL DEFAULT 0`,
-  `ALTER TABLE tasks ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`,
-  // v2 -> v3: command-backed tasks that do not wake an LLM harness
-  `ALTER TABLE tasks ADD COLUMN command TEXT`,
-  // v3 -> v4: least-privilege env for command-backed tasks
-  `ALTER TABLE tasks ADD COLUMN command_secrets TEXT NOT NULL DEFAULT '[]'`,
-  // v4 -> v5 (issue #631): dispatch claim for claim-then-dispatch tick —
-  // JSON {claimed_at, host, pid}. Set under the tick lock during selection,
-  // cleared by the runner that owns the run. A stale row (pid dead) is
-  // reclaimed by the next tick; it is the only thing stopping a second
-  // tick from double-firing a one-off once the tick lock stops covering
-  // the run itself.
-  `ALTER TABLE tasks ADD COLUMN claim TEXT`,
-];
-
-/**
- * True only for SQLite's "duplicate column name: X" — the benign signal that
- * an ADD COLUMN migration already ran. Matched on the message because
- * bun:sqlite doesn't expose a stable structured code for it. Any other error
- * (disk full, locked DB, etc.) returns false so the caller rethrows it.
- */
-function isDuplicateColumnError(e: unknown): boolean {
-  const msg = e instanceof Error ? e.message : String(e);
-  return /duplicate column name/i.test(msg);
-}
-
 interface RawTaskRow {
   id: number;
   persona: string;
@@ -386,26 +312,7 @@ export class TaskStore {
     private db: Database,
     private ownsConnection = false,
   ) {
-    db.exec(SCHEMA);
-    this.applyMigrations();
-  }
-
-  private applyMigrations(): void {
-    // Run all migrations idempotently. The ONLY benign error is "the column
-    // already exists" — that's how we make ADD COLUMN idempotent on an
-    // already-current DB. Everything else (disk full, locked DB, corrupt
-    // schema, a typo'd migration) is a REAL failure: a blanket catch here
-    // would swallow it and leave the schema silently half-migrated, which
-    // surfaces much later as baffling "no such column" crashes. So we match
-    // the duplicate-column error narrowly and rethrow anything else loudly.
-    for (const sql of MIGRATIONS) {
-      try {
-        this.db.exec(sql);
-      } catch (e) {
-        if (isDuplicateColumnError(e)) continue; // expected no-op on current DB
-        throw e;
-      }
-    }
+    ensureTaskSchema(db);
   }
 
   /**
@@ -907,6 +814,10 @@ export class TaskStore {
 }
 
 import { assertTestWritable } from "./testGuard.ts";
+import {
+  ensureMemoryDbSchema,
+  ensureTaskSchema,
+} from "../memory/dbSchema.ts";
 
 /**
  * Open a TaskStore by path. Creates parent dirs if needed and runs the
@@ -925,5 +836,6 @@ export async function openTaskStore(path: string): Promise<TaskStore> {
   // Shared DB across processes (tick vs. run): block-and-retry on a busy
   // writer instead of throwing SQLITE_BUSY immediately. See store.ts.
   db.exec("PRAGMA busy_timeout = 5000");
+  ensureMemoryDbSchema(db);
   return new TaskStore(db, /* ownsConnection */ true);
 }

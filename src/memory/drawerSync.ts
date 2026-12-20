@@ -60,35 +60,9 @@ import {
   type IngestResult,
 } from "./drawerIngest.ts";
 import { relevanceFirst } from "./drawerRelevance.ts";
+import { ensureMemoryDbSchema } from "./dbSchema.ts";
 import { enableWalMode } from "./store.ts";
 
-/**
- * Content hashes of the markdown files last ingested, so an unchanged drawer
- * costs one read and one hash instead of a full parse-and-upsert pass.
- *
- * Deliberately hashes CONTENT rather than trusting mtime+size: the drawers are
- * appended to by the heartbeat and rewritten wholesale by the nightly
- * compaction stage, and a rewrite that lands in the same millisecond at the
- * same length is exactly the case where a skipped sync would strand the rows
- * on stale text with nothing to signal it.
- */
-const SYNC_STATE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS drawer_sync_state (
-  persona     TEXT NOT NULL,
-  path        TEXT NOT NULL,
-  content_sha TEXT NOT NULL,
-  synced_at   TEXT NOT NULL,
-  PRIMARY KEY (persona, path)
-);
-
-CREATE TABLE IF NOT EXISTS drawer_hold_state (
-  persona       TEXT NOT NULL,
-  path          TEXT NOT NULL,
-  reason        TEXT NOT NULL,
-  first_held_at TEXT NOT NULL,
-  PRIMARY KEY (persona, path)
-);
-`;
 
 export interface DrawerSyncResult {
   /** Per-drawer ingest counts. Absent for drawers skipped as unchanged. */
@@ -114,7 +88,7 @@ export async function openDrawerStore(
   const db = new Database(dbPath, { create: true });
   db.exec("PRAGMA busy_timeout = 5000");
   await enableWalMode(db);
-  db.exec(SYNC_STATE_SCHEMA);
+  ensureMemoryDbSchema(db);
   const store = new DrawerStore(db);
   return { store, db, close: () => db.close() };
 }
