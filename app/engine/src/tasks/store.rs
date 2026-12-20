@@ -106,6 +106,11 @@ fn safe(n: i64) -> Option<i64> {
     (-SAFE < n && n < SAFE).then_some(n)
 }
 
+/// 10000-01-01T00:00:00.000Z. `js::iso` prints four-digit years only; JS
+/// `toISOString()` switches to an expanded `+YYYYYY` year from here (up to
+/// `+275760-09-13`), so a later claim time is TypeScript's.
+const ISO_4_DIGIT_END: i64 = 253_402_300_800_000;
+
 /// `parseTaskClaim`: a cell serde_json reads exactly as `JSON.parse` would.
 /// Wrong field types are "no claim" in both engines; a value Rust could not
 /// print or probe identically (a fractional or huge time, a pid that is not a
@@ -125,9 +130,7 @@ fn claim(raw: Option<String>) -> Option<Option<Claim>> {
     else {
         return Some(None);
     };
-    let at = at
-        .as_i64()
-        .filter(|n| (0..8_640_000_000_000_000).contains(n))?;
+    let at = at.as_i64().filter(|n| (0..ISO_4_DIGIT_END).contains(n))?;
     let pid = pid.as_i64().filter(|p| *p > 0)?;
     Some(Some(Claim {
         claimed_at: at,
@@ -288,6 +291,17 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claim_times_past_year_9999_are_typescripts() {
+        let c = |at: i64| claim(Some(format!(r#"{{"claimed_at":{at},"pid":1,"host":"h"}}"#)));
+        let last = ISO_4_DIGIT_END - 1;
+        assert_eq!(crate::js::iso(last as f64), "9999-12-31T23:59:59.999Z");
+        assert_eq!(c(last).unwrap().unwrap().claimed_at, last);
+        // JS prints +010000-01-01T00:00:00.000Z here; Rust must hand over.
+        assert_eq!(c(ISO_4_DIGIT_END), None);
+        assert_eq!(c(8_640_000_000_000_000 - 1), None);
+    }
 
     #[test]
     fn only_canonical_times() {
