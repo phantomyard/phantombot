@@ -188,7 +188,7 @@ function dbSnapshot(c: Ctx): string[] {
     const mode = (db.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode;
     const out = [`user_version=${v} journal_mode=${mode}`];
     for (const r of db.query("SELECT * FROM tasks ORDER BY id").all() as Array<Record<string, unknown>>) {
-      out.push(JSON.stringify({ ...r, claim: r.claim ? String(r.claim).replace(/"pid":\d+/, '"pid":"<PID>"') : r.claim }));
+      out.push(JSON.stringify({ ...r, claim: r.claim ? String(r.claim).replace(/"pid":\d+/, '"pid":"<PID>"').replace(`"host":${JSON.stringify(hostname())}`, '"host":"<HOST>"') : r.claim }));
     }
     const runs = (db.query("SELECT count(*) AS n FROM task_runs").get() as { n: number }).n;
     out.push(`task_runs: ${runs}`);
@@ -205,7 +205,9 @@ export const tasksSuite: Suite = {
   area: "tasks",
   logPrefix: "task",
   files: (c) => ({ memory: dbSnapshot(c) }),
-  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)"),
+  // The recording machine's hostname must not leak into the expected file:
+  // CI runners have other names. "some-other-host" stays literal on purpose.
+  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").split(`(host ${hostname()},`).join("(host <HOST>,"),
   cases: [
     {
       name: "an empty queue, and ids that are not there",

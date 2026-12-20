@@ -219,12 +219,12 @@
       },
       {
         "exit": 0,
-        "stdout": "id:           1\ndescription:  running now\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host hz-phantombot, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:00 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for running now\n",
+        "stdout": "id:           1\ndescription:  running now\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host <HOST>, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:00 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for running now\n",
         "stderr": ""
       },
       {
         "exit": 0,
-        "stdout": "id:           2\ndescription:  runner died\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host hz-phantombot, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:01 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for runner died\n",
+        "stdout": "id:           2\ndescription:  runner died\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host <HOST>, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:01 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for runner died\n",
         "stderr": ""
       },
       {
@@ -236,8 +236,8 @@
     "files": {
       "memory": [
         "user_version=1 journal_mode=wal",
-        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"running now\",\"schedule\":\"\",\"prompt\":\"prompt for running now\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"hz-phantombot\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
-        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"runner died\",\"schedule\":\"\",\"prompt\":\"prompt for runner died\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:01:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"hz-phantombot\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"running now\",\"schedule\":\"\",\"prompt\":\"prompt for running now\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"<HOST>\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"runner died\",\"schedule\":\"\",\"prompt\":\"prompt for runner died\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:01:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"<HOST>\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"other host\",\"schedule\":\"\",\"prompt\":\"prompt for other host\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:02:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"some-other-host\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
         "task_runs: 0"
       ]
