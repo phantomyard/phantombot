@@ -57,12 +57,16 @@ pub fn open(path: &Path) -> Option<Index> {
     }
     // Readers never write; this makes it so.
     db.execute_batch("PRAGMA query_only = 1").ok()?;
+    // One snapshot for the version, the metadata, the freshness checks and the
+    // search. The version read is the transaction's first read, so it pins the
+    // snapshot: a TypeScript upgrade committed after it is invisible here,
+    // and an accepted snapshot can never carry an unsupported version.
+    db.execute_batch("BEGIN").ok()?;
     let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()?;
     if v != MEMORY_INDEX_SCHEMA_VERSION {
         return None;
     }
-    // One snapshot for the freshness checks and the search.
-    db.execute_batch("BEGIN").ok()?;
+    after_version_check();
     let meta = |key: &str| -> Option<String> {
         db.query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0))
             .optional()
@@ -74,6 +78,26 @@ pub fn open(path: &Path) -> Option<Index> {
         return None;
     }
     Some(Index { db })
+}
+
+/// Test-only pause between a version check and the reads it guards, so a
+/// test can commit a concurrent upgrade exactly there. A no-op in builds.
+#[cfg(not(test))]
+fn after_version_check() {}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_VERSION: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn after_version_check() {
+    AFTER_VERSION.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f()
+        }
+    });
 }
 
 /// One file `walkMarkdown` finds.
@@ -266,10 +290,16 @@ pub fn desired_drawers(db_path: &Path, persona: &str) -> Option<Option<HashMap<S
     db.busy_timeout(std::time::Duration::from_millis(5000))
         .ok()?;
     let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
-    if !mode.eq_ignore_ascii_case("wal") || !crate::memdb::native_ok(&db) {
+    if !mode.eq_ignore_ascii_case("wal") {
         return None;
     }
     db.execute_batch("PRAGMA query_only = 1").ok()?;
+    // The stamp and the rows come from one snapshot (see `open`).
+    db.execute_batch("BEGIN").ok()?;
+    if !crate::memdb::native_ok(&db) {
+        return None;
+    }
+    after_version_check();
     let mut q = db
         .prepare("SELECT kind, id, content, status FROM drawer_entries WHERE persona = ?")
         .ok()?;
@@ -295,4 +325,85 @@ pub fn desired_drawers(db_path: &Path, persona: &str) -> Option<Option<HashMap<S
         );
     }
     Some(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wal(path: &Path, ddl: &str) {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch(&format!("PRAGMA journal_mode = WAL; {ddl}"))
+            .unwrap();
+    }
+
+    /// While `f` runs, every version check commits `user_version = 2` (and
+    /// `extra`) to `path` from a second connection, as a TypeScript upgrade
+    /// racing the reader would.
+    fn racing_upgrade<T>(path: &Path, extra: &'static str, f: impl FnOnce() -> T) -> T {
+        let p = path.to_path_buf();
+        AFTER_VERSION.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let w = Connection::open(&p).unwrap();
+                w.execute_batch(&format!(
+                    "BEGIN IMMEDIATE; {extra} PRAGMA user_version = 2; COMMIT"
+                ))
+                .unwrap();
+            }))
+        });
+        let out = f();
+        AFTER_VERSION.with(|h| *h.borrow_mut() = None);
+        out
+    }
+
+    fn version(c: &Connection) -> i64 {
+        c.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_accepted_index_snapshot_never_has_an_unsupported_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ix.sqlite");
+        wal(
+            &path,
+            &format!(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO meta VALUES ('notes_schema_version', '{NOTES_SCHEMA_VERSION}'),
+                                         ('turn_schema_version', '{TURN_SCHEMA_VERSION}');
+                 PRAGMA user_version = {MEMORY_INDEX_SCHEMA_VERSION};"
+            ),
+        );
+        let ix = racing_upgrade(&path, "", || open(&path)).expect("v1 was current at the check");
+        // The upgrade committed after the check; the snapshot still shows v1.
+        assert_eq!(version(&ix.db), MEMORY_INDEX_SCHEMA_VERSION);
+        drop(ix);
+        // And the next open sees v2 and hands over to TypeScript.
+        assert!(open(&path).is_none());
+    }
+
+    #[test]
+    fn drawer_rows_come_from_the_snapshot_the_stamp_was_checked_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite");
+        wal(
+            &path,
+            &format!(
+                "CREATE TABLE drawer_entries (persona TEXT, kind TEXT, id TEXT, content TEXT, status TEXT);
+                 INSERT INTO drawer_entries VALUES ('p', 'norms', 'a', 'old', 'active');
+                 PRAGMA user_version = {};",
+                crate::memdb::MEMORY_DB_SCHEMA_VERSION
+            ),
+        );
+        let got = racing_upgrade(
+            &path,
+            "INSERT INTO drawer_entries VALUES ('p', 'norms', 'b', 'v2 row', 'active');",
+            || desired_drawers(&path, "p"),
+        )
+        .expect("v1 was current at the check")
+        .unwrap();
+        // Only the v1 snapshot's row: the v2 write is not mixed in.
+        assert_eq!(got.keys().collect::<Vec<_>>(), vec!["drawers/norms/a.md"]);
+        assert!(desired_drawers(&path, "p").is_none());
+    }
 }
