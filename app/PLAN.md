@@ -81,10 +81,13 @@ Decided with the principal 2026-12-19.
 - **The fleet migrates itself.** The last phantombot update and the last
   Electron update install `phantomyard-ai` and hand over; no manual
   reinstall.
-- **`phantombot` becomes a symlink** to `phantomyard-ai` (the binary checks
-  the name it was called by) so existing scripts, tasks and prompts keep
-  working. It is only created after the port, and removed once nothing calls
-  it.
+- **`phantombot` becomes a permanent alias** of `phantomyard-ai` (the binary
+  checks the name it was called by) so existing scripts, tasks, prompts and
+  muscle memory keep working. It is only created after the port and is never
+  removed: we cannot know that no one's scripts still call it. On Linux and
+  macOS it is a symlink; on Windows, where symlinks need admin rights, it is a
+  hard link or a small `phantombot.exe` shim. Every install and update
+  recreates it if it is missing.
 
 | PR | What | Needs |
 |---|---|---|
@@ -93,8 +96,8 @@ Decided with the principal 2026-12-19.
 | S3 | Vault: `vault list/get/set/unset/exec` plain forms (`app/engine/src/vault/`); help, errors and `vaultMigrate` stay TypeScript; never creates an identity or a vault | S2 |
 | S3+ | Port one area per PR (memory, tasks, judge, harness chain, channels, ...), each gated by its own contract suite | S3 |
 | S-host | Engine in-process; `phantombot-host` removed from the bundle | all S3+ |
-| S-last | `migrate` + clean-up of phantombot and PhantomChat, `phantombot` symlink, last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |
-| S-end | Remove the `phantombot` symlink and old names | nothing calls them |
+| S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |
+| S-end | Remove other old names; the `phantombot` alias is never removed | nothing calls them |
 
 ## Contract tests (S2)
 
