@@ -11,8 +11,10 @@ repository.workspace = true
 # command. S2 used only crates already in Cargo.lock; S3 (vault) adds the
 # two it cannot do without: rusqlite (SQLite bundled, so no system library
 # on any of the 5 builds) and aes-gcm. hkdf and toml were already in the lock.
+# serde_json parses with float_roundtrip so an embedding reads exactly as
+# JSON.parse reads it.
 [dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 rand = "0.9"
 regex = "1"
@@ -20,6 +22,12 @@ hkdf = "0.12"
 aes-gcm = "0.10"
 toml = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
+# S3 memory (D) embeds the search query over HTTPS: the same reqwest +
+# rustls/ring + tokio the desktop shell's updater already builds, so no new
+# crates enter the lockfile. A current-thread runtime, one request.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

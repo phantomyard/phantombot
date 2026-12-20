@@ -1,0 +1,592 @@
+{
+  "link-graph mode (the default): BM25F hits, then linked neighbours": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean gateway\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.387527783664,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.370906511148,\n      \"snippet\": \"«Rustacean» «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe «rustacean» «gateway» sits … \"\n    },\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.30873723079,\n      \"snippet\": \"«rustacean» «gateway» kept/n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.181962388171,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the «rustacean» «gateway»; kospel boiler … \"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Restart Restart steps for the box.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000200888715269,\n      \"snippet\": \"Rustacean «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe rustacean «gateway» sits … \"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.00000193115318417,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the rustacean «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Restart Restart steps for the box.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"front door\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 6.00108615967,\n      \"snippet\": \"Rustacean Gateway/nWhat the «front» «door» is/n/n# Gateway/n/nThe rustacean gateway sits … \"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Restart Restart steps for the box.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"kospel\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.654854025041,\n      \"snippet\": \"Heat Pump/n/nThe «kospel» boiler and the heat pump quotes. Links to … \"\n    },\n    {\n      \"path\": \"kb/runbooks/long-notes.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Long notes Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx/ud83d\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Rustacean Gateway What the front door is # Gateway The rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md). ## Limits Keep it small.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"kospel\",\n  \"results\": [\n    {\n      \"path\": \"drawers/decisions/aaaa000000000002.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 1.21600858032,\n      \"snippet\": \"decisions [aaaa000000000002]/n/n«Kospel» comfort stays at 65 C max./n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.561324069514,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the rustacean gateway; «kospel» boiler … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"heat pump\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 4.44558484552,\n      \"snippet\": \"«Heat» «Pump»/n/nThe kospel boiler and the «heat» «pump» quotes. Links to … \"\n    },\n    {\n      \"path\": \"kb/runbooks/long-notes.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Long notes Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx/ud83d\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Rustacean Gateway What the front door is # Gateway The rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md). ## Limits Keep it small.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "plain BM25 when expansion is off; limits clamp to 1..50, 0 means 5": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean gateway\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.387527783664,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.370906511148,\n      \"snippet\": \"«Rustacean» «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe «rustacean» «gateway» sits … \"\n    },\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.30873723079,\n      \"snippet\": \"«rustacean» «gateway» kept/n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.181962388171,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the «rustacean» «gateway»; kospel boiler … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000200888715269,\n      \"snippet\": \"Rustacean «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe rustacean «gateway» sits … \"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.00000193115318417,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the rustacean «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000153851907255,\n      \"snippet\": \"rustacean «gateway» kept/n\"\n    },\n    {\n      \"path\": \"kb/runbooks/orphan.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000123841059603,\n      \"snippet\": \"Orphan/n/nNothing links here; «gateway» word once./n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 9.0676658585e-7,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the rustacean «gateway»; kospel boiler … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000200888715269,\n      \"snippet\": \"Rustacean «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe rustacean «gateway» sits … \"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.00000193115318417,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the rustacean «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000153851907255,\n      \"snippet\": \"rustacean «gateway» kept/n\"\n    },\n    {\n      \"path\": \"kb/runbooks/orphan.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000123841059603,\n      \"snippet\": \"Orphan/n/nNothing links here; «gateway» word once./n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 9.0676658585e-7,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the rustacean «gateway»; kospel boiler … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000200888715269,\n      \"snippet\": \"Rustacean «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe rustacean «gateway» sits … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"restart\",\n  \"results\": [\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 1.27918393861,\n      \"snippet\": \"«Restart»/n/n«Restart» steps for the box./n\"\n    },\n    {\n      \"path\": \"kb/runbooks/long-notes.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 1.18728545612,\n      \"snippet\": \"Long notes/n/n«Restart» notes. «Restart» notes. «Restart» notes. «Restart» notes. «Restart» notes … \"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.697924720028,\n      \"snippet\": \" … See [[Heat Pump]] and [«restart»](../runbooks/«restart».md)./n/n## Limits/n/nKeep it small./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "graph expansion settings: more hops and neighbours, or none": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"front door\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 6.00108615967,\n      \"snippet\": \"Rustacean Gateway/nWhat the «front» «door» is/n/n# Gateway/n/nThe rustacean gateway sits … \"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Restart Restart steps for the box.\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/long-notes.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Long notes Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx/ud83d\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"orphan\",\n  \"results\": [\n    {\n      \"path\": \"kb/runbooks/orphan.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 3.51303679449,\n      \"snippet\": \"«Orphan»/n/nNothing links here; gateway word once./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"front door\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 6.00108615967,\n      \"snippet\": \"Rustacean Gateway/nWhat the «front» «door» is/n/n# Gateway/n/nThe rustacean gateway sits … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"front door\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 6.00108615967,\n      \"snippet\": \"Rustacean Gateway/nWhat the «front» «door» is/n/n# Gateway/n/nThe rustacean gateway sits … \"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Restart Restart steps for the box.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"front door\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 6.00108615967,\n      \"snippet\": \"Rustacean Gateway/nWhat the «front» «door» is/n/n# Gateway/n/nThe rustacean gateway sits … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "queries the FTS sanitiser rewrites, and ones that match nothing": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"café señal\",\n  \"results\": []\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"/\"rustacean/\" AND (gateway) NEAR\",\n  \"results\": []\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"!!!\",\n  \"results\": []\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"   \",\n  \"results\": []\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"zzqx nothing here\",\n  \"results\": []\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"ünïcode\",\n  \"results\": []\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "active drawer rows are searchable; closed ones are not": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"health before a deploy\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 10.9427379416,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the rustacean gateway «health» «before» «a» «deploy»./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"comfort stays\",\n  \"results\": [\n    {\n      \"path\": \"drawers/decisions/aaaa000000000002.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 6.81472106497,\n      \"snippet\": \"decisions [aaaa000000000002]/n/nKospel «comfort» «stays» at 65 C max./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"audit done\",\n  \"results\": []\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.38752585251,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» gateway health before a deploy./n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.181961481404,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the «rustacean» gateway; kospel boiler … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "conversation turns: their own scope, with provenance": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean gateway\",\n  \"results\": [\n    {\n      \"path\": \"turns/phantom/telegram%3A1/1\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 0.00000206498194946,\n      \"source\": \"principal\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[user <TIME>]/nIs the «rustacean» «gateway» up?\"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/2\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 0.00000193898305085,\n      \"source\": \"self\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[assistant <TIME>]/nThe «rustacean» «gateway» is up; kospel too.\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean gateway\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.387527783664,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.370906511148,\n      \"snippet\": \"«Rustacean» «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe «rustacean» «gateway» sits … \"\n    },\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.30873723079,\n      \"snippet\": \"«rustacean» «gateway» kept/n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.181962388171,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the «rustacean» «gateway»; kospel boiler … \"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/1\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 0.00000206498194946,\n      \"source\": \"principal\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[user <TIME>]/nIs the «rustacean» «gateway» up?\"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/2\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 0.00000193898305085,\n      \"source\": \"self\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[assistant <TIME>]/nThe «rustacean» «gateway» is up; kospel too.\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"heat pump quotes\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 6.28054209465,\n      \"snippet\": \"«Heat» «Pump»/n/nThe kospel boiler and the «heat» «pump» «quotes». Links to … \"\n    },\n    {\n      \"path\": \"turns/phantom/phantomchat%3Agroup%3Ax/3\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 1.5324768713,\n      \"snippet\": \"[user <TIME>]/n«heat» «pump» «quotes» in the group\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "--persona and PHANTOMBOT_PERSONA pick the persona searched": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"kai\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"kb/kai.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.000001,\n      \"snippet\": \"Kai note/n/nKai's «rustacean» gateway note./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"kai\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"kb/kai.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.000001,\n      \"snippet\": \"Kai note/n/nKai's «rustacean» gateway note./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.38752585251,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» gateway health before a deploy./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "kai.sqlite user_version=1",
+        "  kb/kai.md",
+        "  resolved links: 0",
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "hybrid mode: BM25 and mock-embedder vectors fused by RRF": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.30873723079,\n      \"vecScore\": 0.782415268915,\n      \"rrfScore\": 0.032266458496,\n      \"decayFactor\": 1,\n      \"snippet\": \"«rustacean» «gateway» kept/n\"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.387527783664,\n      \"vecScore\": 0.288559825039,\n      \"rrfScore\": 0.0310993249759,\n      \"decayFactor\": 1,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.370906511148,\n      \"vecScore\": 0.331397222776,\n      \"rrfScore\": 0.0310544053924,\n      \"decayFactor\": 1,\n      \"snippet\": \"«Rustacean» «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe «rustacean» «gateway» sits … \"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.181962388171,\n      \"vecScore\": 0.410196994022,\n      \"rrfScore\": 0.0307765151515,\n      \"decayFactor\": 1,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the «rustacean» «gateway»; kospel boiler … \"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/1\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 0.00000206498194946,\n      \"vecScore\": -0.052097093381,\n      \"rrfScore\": 0.0294691224269,\n      \"decayFactor\": 1,\n      \"source\": \"principal\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[user <TIME>]/nIs the «rustacean» «gateway» up?\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"kospel\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.654854025041,\n      \"vecScore\": 0.106917908564,\n      \"rrfScore\": 0.0312805474096,\n      \"decayFactor\": 1,\n      \"snippet\": \"Heat Pump/n/nThe «kospel» boiler and the heat pump quotes. Links to … \"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/2\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 0.49524111321,\n      \"vecScore\": 0.18608743871,\n      \"rrfScore\": 0.0310096153846,\n      \"decayFactor\": 1,\n      \"source\": \"self\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[assistant <TIME>]/nThe rustacean gateway is up; «kospel» too.\"\n    },\n    {\n      \"path\": \"drawers/decisions/aaaa000000000002.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 1.21600858032,\n      \"vecScore\": -0.128594454531,\n      \"rrfScore\": 0.0308861962461,\n      \"decayFactor\": 1,\n      \"snippet\": \"decisions [aaaa000000000002]/n/n«Kospel» comfort stays at 65 C max./n\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.561324069514,\n      \"vecScore\": -0.422207834841,\n      \"rrfScore\": 0.0297619047619,\n      \"decayFactor\": 1,\n      \"snippet\": \"2026-12-01/n# 2026-12-01/n/n- Deployed the rustacean gateway; «kospel» boiler … \"\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"vecScore\": 0.48162265113,\n      \"rrfScore\": 0.016393442623,\n      \"decayFactor\": 1,\n      \"snippet\": \"Restart Restart steps for the box.\"\n    },\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"vecScore\": 0.260843598871,\n      \"rrfScore\": 0.0161290322581,\n      \"decayFactor\": 1,\n      \"snippet\": \"rustacean gateway kept\"\n    },\n    {\n      \"path\": \"kb/runbooks/long-notes.md\",\n      \"scope\": \"kb\",\n      \"vecScore\": 0.191343231896,\n      \"rrfScore\": 0.015873015873,\n      \"decayFactor\": 1,\n      \"snippet\": \"Long notes Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx/ud83d\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"vecScore\": 0.190585609673,\n      \"rrfScore\": 0.015625,\n      \"decayFactor\": 1,\n      \"snippet\": \"Rustacean Gateway What the front door is # Gateway The rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md). ## Limits Keep it small.\"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"vecScore\": -0.0477726665568,\n      \"rrfScore\": 0.0149253731343,\n      \"decayFactor\": 1,\n      \"snippet\": \"lessons [aaaa000000000001] Always check the rustacean gateway health before a deploy.\"\n    },\n    {\n      \"path\": \"turns/phantom/phantomchat%3Agroup%3Ax/3\",\n      \"scope\": \"turns\",\n      \"vecScore\": -0.0844935481927,\n      \"rrfScore\": 0.0147058823529,\n      \"decayFactor\": 1,\n      \"snippet\": \"[user <TIME>] heat pump quotes in the group\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"heat pump quotes\",\n  \"results\": [\n    {\n      \"path\": \"turns/phantom/phantomchat%3Agroup%3Ax/3\",\n      \"scope\": \"turns\",\n      \"ftsScore\": 1.5324768713,\n      \"vecScore\": -0.512255107318,\n      \"rrfScore\": 0.032266458496,\n      \"decayFactor\": 1,\n      \"snippet\": \"[user <TIME>]/n«heat» «pump» «quotes» in the group\"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/2\",\n      \"scope\": \"turns\",\n      \"vecScore\": 0.433589005,\n      \"rrfScore\": 0.016393442623,\n      \"decayFactor\": 1,\n      \"source\": \"self\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[assistant <TIME>] The rustacean gateway is up; kospel too.\"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/1\",\n      \"scope\": \"turns\",\n      \"vecScore\": -0.236636025648,\n      \"rrfScore\": 0.0161290322581,\n      \"decayFactor\": 1,\n      \"source\": \"principal\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[user <TIME>] Is the rustacean gateway up?\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"restart\",\n  \"results\": [\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 1.27918393861,\n      \"vecScore\": 0.215563716408,\n      \"rrfScore\": 0.032266458496,\n      \"decayFactor\": 1,\n      \"snippet\": \"«Restart»/n/n«Restart» steps for the box./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.697924720028,\n      \"vecScore\": 0.762836940056,\n      \"rrfScore\": 0.032266458496,\n      \"decayFactor\": 1,\n      \"snippet\": \" … See [[Heat Pump]] and [«restart»](../runbooks/«restart».md)./n/n## Limits/n/nKeep it small./n\"\n    },\n    {\n      \"path\": \"kb/runbooks/long-notes.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 1.18728545612,\n      \"vecScore\": 0.0913929180514,\n      \"rrfScore\": 0.0317540322581,\n      \"decayFactor\": 1,\n      \"snippet\": \"Long notes/n/n«Restart» notes. «Restart» notes. «Restart» notes. «Restart» notes. «Restart» notes … \"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"nothing lexical zzqx\",\n  \"results\": [\n    {\n      \"path\": \"drawers/decisions/aaaa000000000002.md\",\n      \"scope\": \"memory\",\n      \"vecScore\": 0.480081948479,\n      \"rrfScore\": 0.016393442623,\n      \"decayFactor\": 1,\n      \"snippet\": \"decisions [aaaa000000000002] Kospel comfort stays at 65 C max.\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"vecScore\": 0.344282240477,\n      \"rrfScore\": 0.0161290322581,\n      \"decayFactor\": 1,\n      \"snippet\": \"2026-12-01 # 2026-12-01 - Deployed the rustacean gateway; kospel boiler held at 65 C. - café señal ünïcode probe.\"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"vecScore\": 0.225609624187,\n      \"rrfScore\": 0.015873015873,\n      \"decayFactor\": 1,\n      \"snippet\": \"lessons [aaaa000000000001] Always check the rustacean gateway health before a deploy.\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"!!!\",\n  \"results\": [\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"vecScore\": 0.548180767465,\n      \"rrfScore\": 0.016393442623,\n      \"decayFactor\": 1,\n      \"snippet\": \"Restart Restart steps for the box.\"\n    },\n    {\n      \"path\": \"turns/phantom/telegram%3A1/2\",\n      \"scope\": \"turns\",\n      \"vecScore\": 0.497358839885,\n      \"rrfScore\": 0.0161290322581,\n      \"decayFactor\": 1,\n      \"source\": \"self\",\n      \"audience\": \"private\",\n      \"origin\": \"channel\",\n      \"snippet\": \"[assistant <TIME>] The rustacean gateway is up; kospel too.\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"vecScore\": 0.318973482679,\n      \"rrfScore\": 0.015873015873,\n      \"decayFactor\": 1,\n      \"snippet\": \"Rustacean Gateway What the front door is # Gateway The rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md). ## Limits Keep it small.\"\n    },\n    {\n      \"path\": \"kb/runbooks/orphan.md\",\n      \"scope\": \"kb\",\n      \"vecScore\": 0.304872195493,\n      \"rrfScore\": 0.015625,\n      \"decayFactor\": 1,\n      \"snippet\": \"Orphan Nothing links here; gateway word once.\"\n    },\n    {\n      \"path\": \"memory/2026-12-01.md\",\n      \"scope\": \"memory\",\n      \"vecScore\": 0.181318706747,\n      \"rrfScore\": 0.0153846153846,\n      \"decayFactor\": 1,\n      \"snippet\": \"2026-12-01 # 2026-12-01 - Deployed the rustacean gateway; kospel boiler held at 65 C. - café señal ünïcode probe.\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "hybrid mode: a vector of another size is skipped with a warning": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/projects/archive/kept.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.30873723079,\n      \"vecScore\": 0.782415268915,\n      \"rrfScore\": 0.032266458496,\n      \"decayFactor\": 1,\n      \"snippet\": \"«rustacean» «gateway» kept/n\"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.387527783664,\n      \"vecScore\": 0.288559825039,\n      \"rrfScore\": 0.0310993249759,\n      \"decayFactor\": 1,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.370906511148,\n      \"vecScore\": 0.331397222776,\n      \"rrfScore\": 0.0310544053924,\n      \"decayFactor\": 1,\n      \"snippet\": \"«Rustacean» «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe «rustacean» «gateway» sits … \"\n    }\n  ]\n}\n",
+        "stderr": "[log] {\"level\":\"warn\",\"msg\":\"memory index contains incompatible embedding dimensions; run `phantombot memory index --reembed`\",\"queryDims\":8,\"incompatible\":1}\n"
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "an edited note: TypeScript refreshes, then the index is fresh again": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"zeppelin\",\n  \"results\": [\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 2.26104946898,\n      \"snippet\": \"Restart/n/nRestart steps, now with a «zeppelin»./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Rustacean Gateway What the front door is # Gateway The rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md). ## Limits Keep it small.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"zeppelin\",\n  \"results\": [\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 2.26104946898,\n      \"snippet\": \"Restart/n/nRestart steps, now with a «zeppelin»./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Rustacean Gateway What the front door is # Gateway The rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md). ## Limits Keep it small.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "a new note and a deleted one": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"zeppelin\",\n  \"results\": [\n    {\n      \"path\": \"kb/new.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 2.5044167522,\n      \"snippet\": \"a brand new «zeppelin» note/n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"orphan\",\n  \"results\": []\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/new.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "a drawer row filed after the last index": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"zeppelins routine\",\n  \"results\": [\n    {\n      \"path\": \"drawers/norms/aaaa000000000004.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 7.42627898698,\n      \"snippet\": \"norms [aaaa000000000004]/n/n«Zeppelins» are «routine» here./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"zeppelins routine\",\n  \"results\": [\n    {\n      \"path\": \"drawers/norms/aaaa000000000004.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 7.42627898698,\n      \"snippet\": \"norms [aaaa000000000004]/n/n«Zeppelins» are «routine» here./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  drawers/norms/aaaa000000000004.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "an index without the version stamp is stamped by TypeScript": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.38752585251,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» gateway health before a deploy./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.38752585251,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» gateway health before a deploy./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "a persona with no index yet": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"kai\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"kb/kai.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.000001,\n      \"snippet\": \"kai «rustacean» note/n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"kai\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"kb/kai.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.000001,\n      \"snippet\": \"kai «rustacean» note/n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "kai.sqlite user_version=1",
+        "  kb/kai.md",
+        "  resolved links: 0",
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "a failed query embedding is TypeScript's to report": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean gateway\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.387527783664,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» «gateway» health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.370906511148,\n      \"snippet\": \"«Rustacean» «Gateway»/nWhat the front door is/n/n# «Gateway»/n/nThe «rustacean» «gateway» sits … \"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Restart Restart steps for the box.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": "(query embed failed: mock embedder refused; falling back to FTS-only)\n"
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "a config.toml key that loses to the environment is warned about": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.38752585251,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the «rustacean» gateway health before a deploy./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  },
+  "a persona that does not exist": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "persona 'ghost' not found at <HOME>/data/phantombot/personas/ghost\n"
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
+  }
+}

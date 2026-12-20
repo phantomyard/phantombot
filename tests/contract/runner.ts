@@ -86,6 +86,8 @@ export interface Case {
    */
   fallback?: boolean;
   setup?: (ctx: Ctx) => void;
+  /** Runs after the steps and the snapshot, even when a step threw. */
+  teardown?: (ctx: Ctx) => void;
   steps: Step[];
 }
 
@@ -217,6 +219,27 @@ const PASS_ENV = [
   "OS",
 ];
 
+/**
+ * Run the TypeScript engine of this tree in a case's home, with a step's
+ * environment, from a `setup`: state a case starts from that only the engine
+ * itself can produce (a search index it has refreshed). Throws on a non-zero
+ * exit, so a broken setup cannot pass as a recorded answer.
+ */
+export function runTs(ctx: Ctx, args: string[], env: Record<string, string> = {}): string {
+  const impl: Impl = { argv: [process.execPath, join(import.meta.dir, "..", "..", "src", "index.ts")] };
+  const r = spawnSync(impl.argv[0]!, [...impl.argv.slice(1), ...args], {
+    cwd: ctx.home,
+    env: childEnv(ctx, impl, { args: () => args, env }),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 120_000,
+    windowsHide: true,
+  });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw new Error(`setup: ${args.join(" ")} exited ${r.status}: ${r.stderr}`);
+  return r.stdout;
+}
+
 function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
   const env: Record<string, string> = {};
   // By the name the parent really has: Windows env names are case-insensitive,
@@ -338,6 +361,7 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
   };
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "pb-contract-")));
   const ctx = makeCtx(home);
+  let failed = true;
   try {
     mkdirSync(join(home, "ws", "rel"), { recursive: true });
     c.setup?.(ctx);
@@ -361,7 +385,7 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
         stderr: norm(r.stderr, ctx),
       });
     });
-    return {
+    const result = {
       steps,
       files: suite.files
         ? suite.files(ctx)
@@ -370,11 +394,22 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
             turns: snapshot(ctx.turnDir, ctx, LABELS),
           },
     };
+    failed = false;
+    return result;
   } finally {
+    try {
+      c.teardown?.(ctx);
+    } catch {}
     try {
       chmodSync(ctx.lockDir, 0o755);
     } catch {}
-    rmSync(home, { recursive: true, force: true });
+    try {
+      // Windows can hold a just-closed handle for a moment.
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (e) {
+      // Never let cleanup hide the case's own error.
+      if (!failed) throw e;
+    }
   }
 }
 

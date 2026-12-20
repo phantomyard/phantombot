@@ -448,6 +448,18 @@ export const NOTES_SCHEMA_VERSION = 5;
 export const TURN_SCHEMA_VERSION = 3;
 
 /**
+ * One version for the whole index FILE, kept in SQLite's `user_version`
+ * (#852 S3 memory, D; invariant 103). It covers everything a reader relies on:
+ * the tables and indexes in SCHEMA, the notes and turn layouts above
+ * (NOTES_SCHEMA_VERSION / TURN_SCHEMA_VERSION) and the embedding provenance
+ * columns. Only TypeScript writes or migrates this file; the Rust engine reads
+ * it only when the stamp is exactly the number it was built for. Bump it with
+ * any change to SCHEMA or to either version above, and pin the new shape in
+ * tests/memory-index-schema.test.ts.
+ */
+export const MEMORY_INDEX_SCHEMA_VERSION = 1;
+
+/**
  * 0-based ordinal of `content` in the turn_docs column list, for
  * `snippet(turn_docs, <col>, …)`. FTS5 takes a bare integer here and does
  * NOT validate it against the column name — point it at an UNINDEXED
@@ -576,6 +588,7 @@ export class MemoryIndex {
     this.selfHealEmbeddingSchema();
     this.selfHealNotesSchema();
     this.selfHealTurnSchema();
+    this.stampIndexSchemaVersion();
     const tx = db.transaction((fn: () => unknown) => fn());
     this.inWriteTx = ((fn: () => unknown) => tx.immediate(fn)) as <T>(
       fn: () => T,
@@ -713,6 +726,21 @@ export class MemoryIndex {
           "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       )
       .run(String(TURN_SCHEMA_VERSION));
+  }
+
+  /**
+   * Stamp the whole file once every self-heal above has run (invariant 103).
+   * Never lowers it: a rolled-back build leaves a newer stamp alone, and the
+   * Rust reader (app/engine/src/memory/index.rs) then hands every search to
+   * TypeScript until the builds agree again. A stamped file costs one read.
+   */
+  private stampIndexSchemaVersion(): void {
+    const row = this.db.query("PRAGMA user_version").get() as {
+      user_version: number;
+    } | null;
+    if ((row?.user_version ?? 0) < MEMORY_INDEX_SCHEMA_VERSION) {
+      this.db.exec(`PRAGMA user_version = ${MEMORY_INDEX_SCHEMA_VERSION}`);
+    }
   }
 
   static async open(indexPath: string): Promise<MemoryIndex> {

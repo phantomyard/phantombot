@@ -2943,10 +2943,13 @@ dependencies = [
  "libc",
  "rand 0.9.5",
  "regex",
+ "reqwest",
  "rusqlite",
+ "rustls",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "toml",
 ]
 

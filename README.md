@@ -95,11 +95,12 @@ phantomyard-ai serve          # the service, as phantombot run
 phantomyard-ai task list      # any other command, same as phantombot
 ```
 
-`update`, `install` and `uninstall` stay with `phantombot` for now. Ported
-commands (`workspace`, `vault`) run in Rust, gated by `tests/contract/`;
-`PHANTOMYARD_NATIVE=0` uses TypeScript. Rust needs the `memory.sqlite`
-version `src/memory/dbSchema.ts` stamps
-([rule 102](docs/contributing/invariants/memory.md#inv-102)).
+`update`, `install` and `uninstall` stay with `phantombot`. Ported
+commands (`workspace`, `vault`, `memory search`) run in Rust, gated by
+`tests/contract/`; `PHANTOMYARD_NATIVE=0` uses TypeScript. Rust needs
+TypeScript's version stamps
+([rules 102](docs/contributing/invariants/memory.md#inv-102),
+[103](docs/contributing/invariants/memory.md#inv-103)).
 
 ## Five-minute setup
 

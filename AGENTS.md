@@ -193,6 +193,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [73](docs/contributing/invariants/memory.md#inv-73) The nightly renders the just-closed day BEFORE it builds the sweep queue (issue #633).
 - [86](docs/contributing/invariants/memory.md#inv-86) Drawer rows reach every turn and the index, in BULK — and the prompt never promises the whole drawer (issue #758).
 - [102](docs/contributing/invariants/memory.md#inv-102) memory.sqlite has ONE schema, defined in ONE file, with ONE version number — and only TypeScript changes it (#852 S3 memory, D0).
+- [103](docs/contributing/invariants/memory.md#inv-103) The search index has ONE file version, only TypeScript writes it, and Rust searches it only when TypeScript's refresh would do nothing (#852 S3 memory, D).
 
 ### Scheduler and concurrency — [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md)
 

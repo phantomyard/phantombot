@@ -123,7 +123,7 @@ fn toml_string(t: &toml::Table, key: &str) -> Result<Option<String>, ()> {
     }
 }
 
-fn plain_name(name: &str) -> bool {
+pub(crate) fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -133,9 +133,13 @@ fn plain_name(name: &str) -> bool {
 
 /// The resolution after a bootstrap Rust has proven inert.
 pub struct Host {
-    personas_dir: PathBuf,
-    default_persona: String,
-    env_persona: Option<String>,
+    pub(crate) personas_dir: PathBuf,
+    pub(crate) default_persona: String,
+    pub(crate) env_persona: Option<String>,
+    /// The host config.toml, parsed (empty when missing).
+    pub(crate) global: toml::Table,
+    /// The default persona's own config.toml layer, parsed (empty when missing).
+    pub(crate) default_layer: toml::Table,
 }
 
 impl Host {
@@ -217,7 +221,7 @@ pub fn host() -> Option<Host> {
         return None;
     }
     // loadConfig also reads the default persona's own layer.
-    read_toml(&personas_dir.join(&default_persona).join("config.toml"))?;
+    let default_layer = read_toml(&personas_dir.join(&default_persona).join("config.toml"))?;
 
     let user_env = host
         .get("PHANTOMBOT_USER_ENV_FILE")
@@ -252,6 +256,8 @@ pub fn host() -> Option<Host> {
         personas_dir,
         default_persona,
         env_persona,
+        global,
+        default_layer,
     })
 }
 
@@ -263,7 +269,7 @@ fn exists_or_unknown(p: &Path) -> bool {
     }
 }
 
-fn open(persona_dir: &Path) -> Option<store::Vault> {
+pub(crate) fn open(persona_dir: &Path) -> Option<store::Vault> {
     let secret = identity::read_secret(persona_dir)?;
     if !store::vault_path(persona_dir).is_file() {
         return None;
