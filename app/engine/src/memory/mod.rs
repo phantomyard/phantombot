@@ -18,7 +18,7 @@
 //! failed query embedding ([`embed`]). The other `memory` subcommands are not
 //! ported yet.
 
-mod config;
+pub(crate) mod config;
 mod embed;
 pub mod index;
 mod json;

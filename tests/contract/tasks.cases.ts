@@ -1,0 +1,337 @@
+/**
+ * Contract cases for `phantombot task list|show|log`, ported read-only to
+ * Rust (tasks, T1; app/engine/src/tasks/). Expectations: tasks.expected.json,
+ * recorded from the TypeScript engine.
+ *
+ * Every case starts from a memory.sqlite the TypeScript engine created and
+ * stamped (`runTs` in setup, as on a real host), with task and task_run rows
+ * inserted directly, the way `task add` and `tick` would have left them.
+ * Times are fixed instants, so the local times `formatLocal` prints are part
+ * of the recorded answer; each step names its zone in `TZ`.
+ *
+ * What is observable: the text, the exit code, the stderr, and what
+ * memory.sqlite holds afterwards (its version stamp, journal mode and every
+ * task row), which proves Rust never writes it.
+ *
+ * Cases that print a local time are `unixOnly`: on Windows Rust hands every
+ * local time to TypeScript (app/engine/src/localtime.rs), and Bun there does
+ * not take its zone from `TZ`. The date-free cases run everywhere.
+ *
+ * `fallback` cases are the ones Rust hands to TypeScript on purpose: a zone
+ * Rust does not name with certainty, a time not in the engine's ISO form, a
+ * tie in the sort order, a cell that is not plain JSON, a database
+ * TypeScript would stamp or create, a `--persona` with no persona dir.
+ */
+
+import { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+
+import { type Ctx, runTs, type Suite } from "./runner.ts";
+
+const dataDir = (c: Ctx) => join(c.home, "data", "phantombot");
+const memoryDb = (c: Ctx) => join(dataDir(c), "memory.sqlite");
+
+/** 2026-12-20T16:05:00.000Z and friends: fixed, so local times are stable. */
+const T = (iso: string) => iso;
+
+interface Row {
+  persona?: string;
+  description: string;
+  schedule?: string;
+  prompt?: string;
+  created_at?: string;
+  last_run_at?: string | null;
+  next_run_at: string;
+  run_count?: number;
+  next_review_at?: string;
+  review_count?: number;
+  active?: number;
+  one_off?: number;
+  expires_at?: string | null;
+  max_runs?: number | null;
+  created_by?: string;
+  command?: string | null;
+  command_secrets?: string;
+  claim?: string | null;
+}
+
+/** A pid that is certainly not running: a child that has already exited. */
+function deadPid(): number {
+  const r = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" });
+  if (!r.pid) throw new Error("could not spawn a short-lived child");
+  return r.pid;
+}
+
+const CLAIMED_AT = Date.parse("2026-12-20T15:59:30.000Z");
+const claimOf = (host: string, pid: number) => JSON.stringify({ claimed_at: CLAIMED_AT, host, pid });
+
+// db.query(), never db.prepare(): a prepare()d statement keeps the file open
+// after close() in Bun, and Windows then cannot delete the case's home.
+function insert(c: Ctx, rows: Row[]): number[] {
+  const db = new Database(memoryDb(c));
+  const ids: number[] = [];
+  try {
+    const q = db.query(
+      `INSERT INTO tasks (persona, description, schedule, prompt, created_at, last_run_at, next_run_at, run_count,
+         next_review_at, review_count, active, one_off, expires_at, max_runs, silent, created_by, command, command_secrets, claim)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?) RETURNING id`,
+    );
+    for (const r of rows) {
+      const got = q.get(
+        r.persona ?? "phantom",
+        r.description,
+        r.schedule ?? "",
+        r.prompt ?? `prompt for ${r.description}`,
+        r.created_at ?? T("2026-12-01T09:00:00.000Z"),
+        r.last_run_at ?? null,
+        r.next_run_at,
+        r.run_count ?? 0,
+        r.next_review_at ?? T("2026-12-08T09:00:00.000Z"),
+        r.review_count ?? 0,
+        r.active ?? 1,
+        r.one_off ?? 0,
+        r.expires_at ?? null,
+        r.max_runs ?? null,
+        r.created_by ?? "cli",
+        r.command ?? null,
+        r.command_secrets ?? "[]",
+        r.claim ?? null,
+      ) as { id: number };
+      ids.push(got.id);
+    }
+  } finally {
+    db.close();
+  }
+  return ids;
+}
+
+function insertRuns(c: Ctx, taskId: number, runs: Array<[string, string, number, string, number]>): void {
+  const db = new Database(memoryDb(c));
+  try {
+    const q = db.query(
+      "INSERT INTO task_runs (task_id, fired_at, status, exit_code, output_excerpt, delivered) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    for (const [fired, status, exit, excerpt, delivered] of runs) q.run(taskId, fired, status, exit, excerpt, delivered);
+  } finally {
+    db.close();
+  }
+}
+
+/** The database TypeScript would create and stamp on a real host's first task command. */
+function prime(c: Ctx): void {
+  runTs(c, ["task", "list"]);
+}
+
+const LONG = "line one of the output " + "z".repeat(96) + "😀 and the rest past the 120-unit cut";
+
+/** A persona's queue as a real host has it: every shape of row. */
+function seedQueue(c: Ctx): void {
+  prime(c);
+  const [, recur] = insert(c, [
+    { description: "one-off reminder", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 },
+    {
+      description: "hourly mail check",
+      schedule: "0 * * * *",
+      next_run_at: T("2026-12-20T17:00:00.000Z"),
+      last_run_at: T("2026-12-20T16:00:00.000Z"),
+      run_count: 41,
+      review_count: 2,
+      next_review_at: T("2027-01-03T09:00:00.000Z"),
+    },
+    {
+      description: "jira poller",
+      schedule: "*/15 * * * *",
+      next_run_at: T("2026-12-21T07:30:00.000Z"),
+      command: "/usr/local/bin/jira-poll --quiet",
+      command_secrets: JSON.stringify(["JIRA_API_KEY", 7, "JIRA_USER"]),
+      expires_at: T("2027-02-01T00:00:00.000Z"),
+      max_runs: 500,
+      run_count: 12,
+    },
+    { description: "cancelled task", schedule: "0 9 * * 1", next_run_at: T("2026-12-14T08:00:00.000Z"), active: 0 },
+    { description: "summer one-off", next_run_at: T("2027-07-01T00:05:00.000Z"), one_off: 1 },
+    { description: "empty command is a prompt task", next_run_at: T("2026-12-22T12:00:00.000Z"), command: "", command_secrets: '["X"]' },
+    { description: "kai's task", persona: "kai", next_run_at: T("2026-12-23T10:00:00.000Z"), one_off: 1 },
+    { description: "corrupt claim reads as none", next_run_at: T("2026-12-24T10:00:00.000Z"), one_off: 1, claim: '{"claimed_at":"x"}' },
+    { description: "secrets not an array", next_run_at: T("2026-12-25T10:00:00.000Z"), command: "true", command_secrets: '{"A":1}' },
+  ]);
+  insertRuns(c, recur!, [
+    [T("2026-12-20T16:00:00.412Z"), "ok", 0, "checked 3 mailboxes", 0],
+    [T("2026-12-20T15:00:00.100Z"), "error", 1, LONG, 0],
+    [T("2026-12-20T14:00:00.000Z"), "held", 0, "held by the judge", 0],
+    [T("2026-12-20T13:00:00.000Z"), "ok", 0, "old delivered row", 1],
+  ]);
+}
+
+/** Claims: one live on this host, one whose runner died, one from another host. */
+function seedClaims(c: Ctx): void {
+  prime(c);
+  insert(c, [
+    { description: "running now", next_run_at: T("2026-12-20T16:00:00.000Z"), one_off: 1, claim: claimOf(hostname(), process.pid) },
+    { description: "runner died", next_run_at: T("2026-12-20T16:01:00.000Z"), one_off: 1, claim: claimOf(hostname(), deadPid()) },
+    { description: "other host", next_run_at: T("2026-12-20T16:02:00.000Z"), one_off: 1, claim: claimOf("some-other-host", deadPid()) },
+  ]);
+}
+
+function dbSnapshot(c: Ctx): string[] {
+  let db: Database;
+  try {
+    db = new Database(memoryDb(c), { readwrite: true, create: false });
+  } catch {
+    return ["(no memory.sqlite)"];
+  }
+  try {
+    const v = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    const mode = (db.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode;
+    const out = [`user_version=${v} journal_mode=${mode}`];
+    for (const r of db.query("SELECT * FROM tasks ORDER BY id").all() as Array<Record<string, unknown>>) {
+      out.push(JSON.stringify({ ...r, claim: r.claim ? String(r.claim).replace(/"pid":\d+/, '"pid":"<PID>"') : r.claim }));
+    }
+    const runs = (db.query("SELECT count(*) AS n FROM task_runs").get() as { n: number }).n;
+    out.push(`task_runs: ${runs}`);
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+const AMS = { TZ: "Europe/Amsterdam" };
+const step = (args: string[], env: Record<string, string> = AMS) => ({ args: () => ["task", ...args], env });
+
+export const tasksSuite: Suite = {
+  area: "tasks",
+  logPrefix: "task",
+  files: (c) => ({ memory: dbSnapshot(c) }),
+  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)"),
+  cases: [
+    {
+      name: "an empty queue, and ids that are not there",
+      setup: prime,
+      steps: [step(["list"], {}), step(["list", "--all"], {}), step(["show", "99"], {}), step(["log", "7"], {}), step(["show", "007"], {})],
+    },
+    {
+      name: "list: active tasks by next run, then --all with the inactive ones",
+      unixOnly: true,
+      setup: seedQueue,
+      steps: [step(["list"]), step(["list", "--all"]), step(["list"], { TZ: "UTC" }), step(["list"], { TZ: "Asia/Kolkata" })],
+    },
+    {
+      name: "show: every field, local times in three zones",
+      unixOnly: true,
+      setup: seedQueue,
+      steps: [
+        step(["show", "1"]),
+        step(["show", "2"]),
+        step(["show", "3"]),
+        step(["show", "3"], { TZ: "Etc/UTC" }),
+        step(["show", "4"], { TZ: "Australia/Lord_Howe" }),
+        step(["show", "5"]),
+        step(["show", "6"]),
+        step(["show", "8"]),
+        step(["show", "9"]),
+        step(["show", "0002"]),
+      ],
+    },
+    {
+      name: "log: runs newest first, flags, and the 120-unit excerpt cut",
+      unixOnly: true,
+      setup: seedQueue,
+      steps: [step(["log", "2"]), step(["log", "1"]), step(["log", "2"], { TZ: "Europe/London" })],
+    },
+    {
+      name: "--persona and PHANTOMBOT_PERSONA pick the queue",
+      unixOnly: true,
+      setup: (c) => {
+        seedQueue(c);
+        // Launched as kai once, so its dir, identity and vault exist as on a real host.
+        mkdirSync(join(dataDir(c), "personas", "kai"), { recursive: true });
+        runTs(c, ["task", "list"], { PHANTOMBOT_PERSONA: "kai" });
+      },
+      steps: [
+        step(["list", "--persona", "kai"]),
+        { ...step(["list"]), env: { ...AMS, PHANTOMBOT_PERSONA: "kai" } },
+        step(["list", "--persona=kai", "--all"]),
+      ],
+    },
+    {
+      name: "claims: running here, a dead runner, another host's",
+      unixOnly: true,
+      setup: seedClaims,
+      steps: [step(["list"]), step(["show", "1"]), step(["show", "2"]), step(["show", "3"])],
+    },
+    // ---- handed to TypeScript -------------------------------------------
+    {
+      name: "a zone with an abbreviated name (CST)",
+      fallback: true,
+      unixOnly: true,
+      setup: seedQueue,
+      steps: [step(["list"], { TZ: "America/Tegucigalpa" }), step(["show", "2"], { TZ: "America/New_York" })],
+    },
+    {
+      name: "a time not in the engine's ISO form",
+      fallback: true,
+      unixOnly: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [{ description: "short iso", next_run_at: "2026-12-20T16:05:00Z", one_off: 1 }]);
+      },
+      steps: [step(["list"]), step(["show", "1"])],
+    },
+    {
+      name: "two tasks due at the same instant",
+      fallback: true,
+      unixOnly: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [
+          { description: "first", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 },
+          { description: "second", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 },
+        ]);
+      },
+      steps: [step(["list"])],
+    },
+    {
+      name: "a secrets cell that is not JSON, a fractional claim time",
+      fallback: true,
+      unixOnly: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [
+          { description: "bad secrets", next_run_at: T("2026-12-20T16:05:00.000Z"), command: "true", command_secrets: "[oops" },
+          { description: "odd claim", next_run_at: T("2026-12-20T16:06:00.000Z"), claim: '{"claimed_at":1797782370000.5,"host":"x","pid":1}' },
+        ]);
+      },
+      steps: [step(["show", "1"]), step(["show", "2"])],
+    },
+    {
+      name: "an unstamped database is stamped by TypeScript; no database is created",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        const db = new Database(memoryDb(c));
+        db.exec("PRAGMA user_version = 0");
+        db.close();
+      },
+      steps: [step(["list"], {}), step(["list"], {})],
+    },
+    {
+      name: "no memory.sqlite yet",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        for (const s of ["", "-wal", "-shm"]) rmSync(memoryDb(c) + s, { force: true });
+        mkdirSync(dataDir(c), { recursive: true });
+      },
+      steps: [step(["show", "1"], {})],
+    },
+    {
+      name: "a persona that does not exist",
+      fallback: true,
+      setup: prime,
+      steps: [step(["list", "--persona", "ghost"], {})],
+    },
+  ],
+};

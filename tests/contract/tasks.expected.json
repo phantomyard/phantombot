@@ -1,0 +1,385 @@
+{
+  "an empty queue, and ids that are not there": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 99 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 7 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 7 not found\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "list: active tasks by next run, then --all with the inactive ones": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "[1] one-off reminder  type=once  next=Sun, Dec 20, 2026, 05:05 PM GMT+1  runs=0\n[2] hourly mail check  type=recur  next=Sun, Dec 20, 2026, 06:00 PM GMT+1  runs=41  schedule=0 * * * *\n[3] jira poller  type=recur command  next=Mon, Dec 21, 2026, 08:30 AM GMT+1  runs=12  schedule=*/15 * * * *\n[6] empty command is a prompt task  type=recur  next=Tue, Dec 22, 2026, 01:00 PM GMT+1  runs=0\n[8] corrupt claim reads as none  type=once  next=Thu, Dec 24, 2026, 11:00 AM GMT+1  runs=0\n[9] secrets not an array  type=recur command  next=Fri, Dec 25, 2026, 11:00 AM GMT+1  runs=0\n[5] summer one-off  type=once  next=Thu, Jul 1, 2027, 02:05 AM GMT+2  runs=0\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[1] one-off reminder  type=once  next=Sun, Dec 20, 2026, 05:05 PM GMT+1  runs=0\n[2] hourly mail check  type=recur  next=Sun, Dec 20, 2026, 06:00 PM GMT+1  runs=41  schedule=0 * * * *\n[3] jira poller  type=recur command  next=Mon, Dec 21, 2026, 08:30 AM GMT+1  runs=12  schedule=*/15 * * * *\n[6] empty command is a prompt task  type=recur  next=Tue, Dec 22, 2026, 01:00 PM GMT+1  runs=0\n[8] corrupt claim reads as none  type=once  next=Thu, Dec 24, 2026, 11:00 AM GMT+1  runs=0\n[9] secrets not an array  type=recur command  next=Fri, Dec 25, 2026, 11:00 AM GMT+1  runs=0\n[5] summer one-off  type=once  next=Thu, Jul 1, 2027, 02:05 AM GMT+2  runs=0\n[4] cancelled task [inactive]  type=recur  next=Mon, Dec 14, 2026, 09:00 AM GMT+1  runs=0  schedule=0 9 * * 1\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[1] one-off reminder  type=once  next=Sun, Dec 20, 2026, 04:05 PM UTC  runs=0\n[2] hourly mail check  type=recur  next=Sun, Dec 20, 2026, 05:00 PM UTC  runs=41  schedule=0 * * * *\n[3] jira poller  type=recur command  next=Mon, Dec 21, 2026, 07:30 AM UTC  runs=12  schedule=*/15 * * * *\n[6] empty command is a prompt task  type=recur  next=Tue, Dec 22, 2026, 12:00 PM UTC  runs=0\n[8] corrupt claim reads as none  type=once  next=Thu, Dec 24, 2026, 10:00 AM UTC  runs=0\n[9] secrets not an array  type=recur command  next=Fri, Dec 25, 2026, 10:00 AM UTC  runs=0\n[5] summer one-off  type=once  next=Thu, Jul 1, 2027, 12:05 AM UTC  runs=0\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[1] one-off reminder  type=once  next=Sun, Dec 20, 2026, 09:35 PM GMT+5:30  runs=0\n[2] hourly mail check  type=recur  next=Sun, Dec 20, 2026, 10:30 PM GMT+5:30  runs=41  schedule=0 * * * *\n[3] jira poller  type=recur command  next=Mon, Dec 21, 2026, 01:00 PM GMT+5:30  runs=12  schedule=*/15 * * * *\n[6] empty command is a prompt task  type=recur  next=Tue, Dec 22, 2026, 05:30 PM GMT+5:30  runs=0\n[8] corrupt claim reads as none  type=once  next=Thu, Dec 24, 2026, 03:30 PM GMT+5:30  runs=0\n[9] secrets not an array  type=recur command  next=Fri, Dec 25, 2026, 03:30 PM GMT+5:30  runs=0\n[5] summer one-off  type=once  next=Thu, Jul 1, 2027, 05:35 AM GMT+5:30  runs=0\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\"}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "show: every field, local times in three zones": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "id:           1\ndescription:  one-off reminder\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:05 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for one-off reminder\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           2\ndescription:  hourly mail check\npersona:      phantom\ntype:         recurring\nschedule:     0 * * * *\nactive:       true\ncreated:      <TIME>\nlast run:     Sun, Dec 20, 2026, 05:00 PM GMT+1\nnext run:     Sun, Dec 20, 2026, 06:00 PM GMT+1\nruns:         41\nnext review:  Sun, Jan 3, 2027, 10:00 AM GMT+1\nreviews:      2\n--- prompt ---\nprompt for hourly mail check\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           3\ndescription:  jira poller\npersona:      phantom\ntype:         recurring\nschedule:     */15 * * * *\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Mon, Dec 21, 2026, 08:30 AM GMT+1\nruns:         12 / 500 max\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nexpires:      Mon, Feb 1, 2027, 01:00 AM GMT+1\nreviews:      0\n--- command ---\n/usr/local/bin/jira-poll --quiet\nsecrets:      JIRA_API_KEY, JIRA_USER\n--- prompt ---\nprompt for jira poller\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           3\ndescription:  jira poller\npersona:      phantom\ntype:         recurring\nschedule:     */15 * * * *\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Mon, Dec 21, 2026, 07:30 AM UTC\nruns:         12 / 500 max\nnext review:  Tue, Dec 8, 2026, 09:00 AM UTC\nexpires:      Mon, Feb 1, 2027, 12:00 AM UTC\nreviews:      0\n--- command ---\n/usr/local/bin/jira-poll --quiet\nsecrets:      JIRA_API_KEY, JIRA_USER\n--- prompt ---\nprompt for jira poller\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           4\ndescription:  cancelled task\npersona:      phantom\ntype:         recurring\nschedule:     0 9 * * 1\nactive:       false\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Mon, Dec 14, 2026, 07:00 PM GMT+11\nruns:         0\nnext review:  Tue, Dec 8, 2026, 08:00 PM GMT+11\nreviews:      0\n--- prompt ---\nprompt for cancelled task\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           5\ndescription:  summer one-off\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Thu, Jul 1, 2027, 02:05 AM GMT+2\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for summer one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           6\ndescription:  empty command is a prompt task\npersona:      phantom\ntype:         recurring\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Tue, Dec 22, 2026, 01:00 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for empty command is a prompt task\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           8\ndescription:  corrupt claim reads as none\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Thu, Dec 24, 2026, 11:00 AM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for corrupt claim reads as none\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           9\ndescription:  secrets not an array\npersona:      phantom\ntype:         recurring\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Fri, Dec 25, 2026, 11:00 AM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- command ---\ntrue\n--- prompt ---\nprompt for secrets not an array\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           2\ndescription:  hourly mail check\npersona:      phantom\ntype:         recurring\nschedule:     0 * * * *\nactive:       true\ncreated:      <TIME>\nlast run:     Sun, Dec 20, 2026, 05:00 PM GMT+1\nnext run:     Sun, Dec 20, 2026, 06:00 PM GMT+1\nruns:         41\nnext review:  Sun, Jan 3, 2027, 10:00 AM GMT+1\nreviews:      2\n--- prompt ---\nprompt for hourly mail check\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\"}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "log: runs newest first, flags, and the 120-unit excerpt cut": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "id:           2\ndescription:  hourly mail check\npersona:      phantom\ntype:         recurring\nschedule:     0 * * * *\nactive:       true\ncreated:      <TIME>\nlast run:     Sun, Dec 20, 2026, 05:00 PM GMT+1\nnext run:     Sun, Dec 20, 2026, 06:00 PM GMT+1\nruns:         41\nnext review:  Sun, Jan 3, 2027, 10:00 AM GMT+1\nreviews:      2\n--- prompt ---\nprompt for hourly mail check\n\n--- 4 most recent runs ---\n  <TIME>  ok  exit=0\n    checked 3 mailboxes\n  <TIME>  error  exit=1 !ERR\n    line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz�\n  <TIME>  held  exit=0 !HELD\n    held by the judge\n  <TIME>  ok  exit=0 [notified]\n    old delivered row\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           1\ndescription:  one-off reminder\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:05 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for one-off reminder\n\n(no runs yet)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           2\ndescription:  hourly mail check\npersona:      phantom\ntype:         recurring\nschedule:     0 * * * *\nactive:       true\ncreated:      <TIME>\nlast run:     Sun, Dec 20, 2026, 04:00 PM GMT\nnext run:     Sun, Dec 20, 2026, 05:00 PM GMT\nruns:         41\nnext review:  Sun, Jan 3, 2027, 09:00 AM GMT\nreviews:      2\n--- prompt ---\nprompt for hourly mail check\n\n--- 4 most recent runs ---\n  <TIME>  ok  exit=0\n    checked 3 mailboxes\n  <TIME>  error  exit=1 !ERR\n    line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz�\n  <TIME>  held  exit=0 !HELD\n    held by the judge\n  <TIME>  ok  exit=0 [notified]\n    old delivered row\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\"}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "--persona and PHANTOMBOT_PERSONA pick the queue": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "[7] kai's task  type=once  next=Wed, Dec 23, 2026, 11:00 AM GMT+1  runs=0\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[7] kai's task  type=once  next=Wed, Dec 23, 2026, 11:00 AM GMT+1  runs=0\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[7] kai's task  type=once  next=Wed, Dec 23, 2026, 11:00 AM GMT+1  runs=0\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\"}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "claims: running here, a dead runner, another host's": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "[1] running now  type=once  next=Sun, Dec 20, 2026, 05:00 PM GMT+1  runs=0  running=Sun, Dec 20, 2026, 04:59 PM GMT+1\n[2] runner died  type=once  next=Sun, Dec 20, 2026, 05:01 PM GMT+1  runs=0  claim=STALE (runner died; next tick reclaims)\n[3] other host  type=once  next=Sun, Dec 20, 2026, 05:02 PM GMT+1  runs=0  running=Sun, Dec 20, 2026, 04:59 PM GMT+1\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           1\ndescription:  running now\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host hz-phantombot, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:00 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for running now\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           2\ndescription:  runner died\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host hz-phantombot, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:01 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for runner died\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           3\ndescription:  other host\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host some-other-host, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:02 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for other host\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"running now\",\"schedule\":\"\",\"prompt\":\"prompt for running now\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"hz-phantombot\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"runner died\",\"schedule\":\"\",\"prompt\":\"prompt for runner died\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:01:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"hz-phantombot\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"other host\",\"schedule\":\"\",\"prompt\":\"prompt for other host\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:02:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"some-other-host\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "a zone with an abbreviated name (CST)": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "[1] one-off reminder  type=once  next=Sun, Dec 20, 2026, 10:05 AM CST  runs=0\n[2] hourly mail check  type=recur  next=Sun, Dec 20, 2026, 11:00 AM CST  runs=41  schedule=0 * * * *\n[3] jira poller  type=recur command  next=Mon, Dec 21, 2026, 01:30 AM CST  runs=12  schedule=*/15 * * * *\n[6] empty command is a prompt task  type=recur  next=Tue, Dec 22, 2026, 06:00 AM CST  runs=0\n[8] corrupt claim reads as none  type=once  next=Thu, Dec 24, 2026, 04:00 AM CST  runs=0\n[9] secrets not an array  type=recur command  next=Fri, Dec 25, 2026, 04:00 AM CST  runs=0\n[5] summer one-off  type=once  next=Wed, Jun 30, 2027, 06:05 PM CST  runs=0\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           2\ndescription:  hourly mail check\npersona:      phantom\ntype:         recurring\nschedule:     0 * * * *\nactive:       true\ncreated:      <TIME>\nlast run:     Sun, Dec 20, 2026, 11:00 AM EST\nnext run:     Sun, Dec 20, 2026, 12:00 PM EST\nruns:         41\nnext review:  Sun, Jan 3, 2027, 04:00 AM EST\nreviews:      2\n--- prompt ---\nprompt for hourly mail check\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\"}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "a time not in the engine's ISO form": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "[1] short iso  type=once  next=Sun, Dec 20, 2026, 05:05 PM GMT+1  runs=0\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           1\ndescription:  short iso\npersona:      phantom\ntype:         one-off\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:05 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for short iso\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"short iso\",\"schedule\":\"\",\"prompt\":\"prompt for short iso\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "two tasks due at the same instant": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "[1] first  type=once  next=Sun, Dec 20, 2026, 05:05 PM GMT+1  runs=0\n[2] second  type=once  next=Sun, Dec 20, 2026, 05:05 PM GMT+1  runs=0\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"first\",\"schedule\":\"\",\"prompt\":\"prompt for first\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"second\",\"schedule\":\"\",\"prompt\":\"prompt for second\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "a secrets cell that is not JSON, a fractional claim time": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "id:           1\ndescription:  bad secrets\npersona:      phantom\ntype:         recurring\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:05 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- command ---\ntrue\n--- prompt ---\nprompt for bad secrets\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "id:           2\ndescription:  odd claim\npersona:      phantom\ntype:         recurring\nschedule:     (none — one-off)\nactive:       true\ncreated:      <TIME>\nclaim:        since <TIME> (host x, pid <PID>)\nlast run:     (never)\nnext run:     Sun, Dec 20, 2026, 05:06 PM GMT+1\nruns:         0\nnext review:  Tue, Dec 8, 2026, 10:00 AM GMT+1\nreviews:      0\n--- prompt ---\nprompt for odd claim\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"bad secrets\",\"schedule\":\"\",\"prompt\":\"prompt for bad secrets\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"[oops\",\"claim\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"odd claim\",\"schedule\":\"\",\"prompt\":\"prompt for odd claim\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:06:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000.5,\\\"host\\\":\\\"x\\\",\\\"pid\\\":\\\"<PID>\\\"}\"}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "an unstamped database is stamped by TypeScript; no database is created": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "no memory.sqlite yet": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1 not found\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "a persona that does not exist": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "no persona 'ghost' at <HOME>/data/phantombot/personas/ghost\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=1 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  }
+}
