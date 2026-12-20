@@ -8,12 +8,18 @@ license.workspace = true
 repository.workspace = true
 
 # No GUI crates, ever: a Linux server without a display runs every ported
-# command. Only crates already in Cargo.lock.
+# command. S2 used only crates already in Cargo.lock; S3 (vault) adds the
+# two it cannot do without: rusqlite (SQLite bundled, so no system library
+# on any of the 5 builds) and aes-gcm. hkdf and toml were already in the lock.
 [dependencies]
 serde_json = "1"
 sha2 = "0.10"
 rand = "0.9"
 regex = "1"
+hkdf = "0.12"
+aes-gcm = "0.10"
+toml = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

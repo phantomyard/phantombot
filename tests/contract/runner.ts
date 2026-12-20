@@ -64,15 +64,27 @@ export interface Ctx {
 
 export interface Step {
   args: (ctx: Ctx) => string[];
+  /** Extra env; `<HOME>` in a value is replaced by the case's home. */
   env?: Record<string, string>;
   /** Working directory, relative to the home. */
   cwd?: string;
+  /** Piped to the command's stdin (default: no stdin at all, /dev/null). */
+  stdin?: string;
 }
 
 export interface Case {
   name: string;
   /** Needs POSIX permissions (a read-only directory). */
   posixOnly?: boolean;
+  /** Needs a Unix shell and signals (skipped on Windows only). */
+  unixOnly?: boolean;
+  /**
+   * The Rust side deliberately hands this case to TypeScript (a write or a
+   * warning only TypeScript does). Skipped against the bare Rust engine
+   * (`phantomyard-native`, which has no TypeScript to hand it to); still run
+   * against TypeScript and every packaged app, which proves the hand-over.
+   */
+  fallback?: boolean;
   setup?: (ctx: Ctx) => void;
   steps: Step[];
 }
@@ -93,6 +105,10 @@ export interface Suite {
   /** Only log lines whose msg starts with this are part of the contract. */
   logPrefix: string;
   cases: Case[];
+  /** What the area leaves on disk after a case (default: workspace locks and turns). */
+  files?: (ctx: Ctx) => Record<string, string[]>;
+  /** Extra normalisation of stdout/stderr text, after the common one. */
+  normText?: (text: string, ctx: Ctx) => string;
 }
 
 const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
@@ -223,7 +239,8 @@ function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
     TMP: tmp,
     PHANTOMBOT_LOG_LEVEL: "debug",
     ...impl.env,
-    ...step.env,
+    // `<HOME>` in a step's env is this case's home.
+    ...Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, v.replaceAll("<HOME>", ctx.home)])),
   });
   return env;
 }
@@ -315,6 +332,10 @@ function snapshot(dir: string, ctx: Ctx, labels: string[]): string[] {
 const LABELS = ["a", "b", "c", "rel"];
 
 export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResult {
+  const norm = (text: string, ctx: Ctx) => {
+    const t = normText(text, ctx, suite.logPrefix);
+    return suite.normText ? suite.normText(t, ctx) : t;
+  };
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "pb-contract-")));
   const ctx = makeCtx(home);
   try {
@@ -328,23 +349,26 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
         cwd: step.cwd ? join(home, step.cwd) : home,
         env: childEnv(ctx, run, step),
         encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [step.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+        input: step.stdin,
         timeout: 120_000,
         windowsHide: true,
       });
       if (r.error) throw r.error;
       steps.push({
         exit: r.status,
-        stdout: normText(r.stdout, ctx, suite.logPrefix),
-        stderr: normText(r.stderr, ctx, suite.logPrefix),
+        stdout: norm(r.stdout, ctx),
+        stderr: norm(r.stderr, ctx),
       });
     });
     return {
       steps,
-      files: {
-        workspaces: snapshot(ctx.lockDir, ctx, LABELS),
-        turns: snapshot(ctx.turnDir, ctx, LABELS),
-      },
+      files: suite.files
+        ? suite.files(ctx)
+        : {
+            workspaces: snapshot(ctx.lockDir, ctx, LABELS),
+            turns: snapshot(ctx.turnDir, ctx, LABELS),
+          },
     };
   } finally {
     try {
@@ -354,8 +378,21 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
   }
 }
 
-/** Cases that cannot run here (a read-only directory means nothing to root or Windows). */
-export function skipped(c: Case): boolean {
+/** The bare Rust engine (no TypeScript behind it). */
+export function isBareNative(impl: Impl | undefined): boolean {
+  const exe = impl?.argv[0];
+  if (!exe) return false;
+  return /^phantomyard-native(\.exe)?$/i.test(exe.split(/[\\/]/).pop() ?? "");
+}
+
+/**
+ * Cases that cannot run here: a read-only directory means nothing to root or
+ * Windows, a `unixOnly` case needs a Unix shell, and a `fallback` case has no TypeScript to fall back to in the
+ * bare Rust engine.
+ */
+export function skipped(c: Case, impl?: Impl, alt?: Impl): boolean {
+  if (c.fallback && (isBareNative(impl) || isBareNative(alt))) return true;
+  if (c.unixOnly && process.platform === "win32") return true;
   if (!c.posixOnly) return false;
   return process.platform === "win32" || process.getuid?.() === 0;
 }

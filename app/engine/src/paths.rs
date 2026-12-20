@@ -19,6 +19,22 @@ pub fn xdg_state_home() -> PathBuf {
     }
 }
 
+/// `xdgConfigHome()`: a non-empty `XDG_CONFIG_HOME`, else `~/.config`.
+pub fn xdg_config_home() -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => home().join(".config"),
+    }
+}
+
+/// `xdgDataHome()`: a non-empty `XDG_DATA_HOME`, else `~/.local/share`.
+pub fn xdg_data_home() -> PathBuf {
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => home().join(".local").join("share"),
+    }
+}
+
 /// `hostLocationEnv(name) ?? <default>`: set (even to empty) wins.
 pub fn host_location(name: &str, default: impl FnOnce() -> PathBuf) -> PathBuf {
     std::env::var_os(name)

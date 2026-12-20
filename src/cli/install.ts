@@ -56,6 +56,7 @@ import {
 } from "../config.ts";
 import { existsSync } from "node:fs";
 import type { WriteSink } from "../lib/io.ts";
+import { windowsSystemTool } from "../lib/filePermissions.ts";
 
 /** Vault key under which the Windows account password is stored so a later
  * reinstall / boot-schema migration can reuse it without re-prompting — the
@@ -642,7 +643,7 @@ if ($definitive) { Write-Output 'INVALID'; exit 1 } else { Write-Output 'UNKNOWN
 
 /** `COMPUTER\user` (or `DOMAIN\user`) for schtasks /RU. */
 async function defaultWhoami(): Promise<string> {
-  const proc = Bun.spawn(["whoami"], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn([windowsSystemTool("whoami")], { stdout: "pipe", stderr: "pipe" });
   const stdout = await new Response(proc.stdout).text();
   const exitCode = await proc.exited;
   const name = stdout.trim();
