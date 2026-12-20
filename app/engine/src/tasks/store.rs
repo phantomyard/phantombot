@@ -45,7 +45,8 @@ pub struct Task {
     pub max_runs: Option<i64>,
     /// `command ?? undefined`: an empty command is kept, and is falsy.
     pub command: Option<String>,
-    pub command_secrets: Vec<String>,
+    /// Vault entry NAMES the command gets as env vars (never values).
+    pub command_env_names: Vec<String>,
     pub claim: Option<Claim>,
 }
 
@@ -136,7 +137,7 @@ fn claim(raw: Option<String>) -> Option<Option<Claim>> {
 }
 
 /// `parseCommandSecrets`: the strings of a JSON array, else none.
-fn secrets(raw: Option<String>) -> Option<Vec<String>> {
+fn env_names(raw: Option<String>) -> Option<Vec<String>> {
     let Some(raw) = raw.filter(|s| !s.is_empty()) else {
         return Some(vec![]);
     };
@@ -177,7 +178,7 @@ fn task(r: &Row) -> Option<Task> {
             Some(n) => Some(safe(n)?),
         },
         command: o("command")?,
-        command_secrets: secrets(o("command_secrets")?)?,
+        command_env_names: env_names(o("command_secrets")?)?,
         claim: claim(o("claim")?)?,
     })
 }
@@ -333,13 +334,13 @@ mod tests {
     }
 
     #[test]
-    fn secrets_keep_only_strings() {
+    fn env_names_keep_only_strings() {
         assert_eq!(
-            secrets(Some(r#"["A",1,"B"]"#.into())),
+            env_names(Some(r#"["A",1,"B"]"#.into())),
             Some(vec!["A".into(), "B".into()])
         );
-        assert_eq!(secrets(Some("{}".into())), Some(vec![]));
-        assert_eq!(secrets(None), Some(vec![]));
-        assert_eq!(secrets(Some("[".into())), None);
+        assert_eq!(env_names(Some("{}".into())), Some(vec![]));
+        assert_eq!(env_names(None), Some(vec![]));
+        assert_eq!(env_names(Some("[".into())), None);
     }
 }

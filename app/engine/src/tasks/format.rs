@@ -109,8 +109,8 @@ pub fn full(t: &Task) -> Option<String> {
     s += &format!("reviews:      {}\n", t.review_count);
     if let Some(cmd) = truthy(&t.command) {
         s += &format!("--- command ---\n{cmd}\n");
-        if !t.command_secrets.is_empty() {
-            s += &format!("secrets:      {}\n", t.command_secrets.join(", "));
+        if !t.command_env_names.is_empty() {
+            s += &format!("secrets:      {}\n", t.command_env_names.join(", "));
         }
     }
     s += &format!("--- prompt ---\n{}\n", t.prompt);
