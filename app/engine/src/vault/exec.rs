@@ -129,25 +129,41 @@ fn spawn(
     let so = reader(Box::new(child.stdout.take().expect("piped")));
     let se = reader(Box::new(child.stderr.take().expect("piped")));
 
+    // TypeScript awaits both pipes AND the exit with its timer still armed, so
+    // the deadline holds until the output closes too: a background child
+    // (`sleep 3 &`) keeps the pipes open after bash itself has exited, and is
+    // still killed at the deadline (exit 124).
     let deadline = Instant::now() + Duration::from_secs(timeout_s);
     let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) => {}
-            Err(_) => break None,
+    let mut status: Option<std::process::ExitStatus> = None;
+    let mut wait_failed = false;
+    loop {
+        if status.is_none() && !wait_failed {
+            match child.try_wait() {
+                Ok(Some(s)) => status = Some(s),
+                Ok(None) => {}
+                Err(_) => wait_failed = true,
+            }
+        }
+        let exited = status.is_some() || wait_failed;
+        if exited && so.is_finished() && se.is_finished() {
+            break;
         }
         if Instant::now() >= deadline {
             timed_out = true;
-            // SAFETY: plain syscalls on the child's own process group.
+            // SAFETY: plain syscall on the child's own process group, which
+            // outlives the leader while any member still runs.
             unsafe {
                 libc::kill(-pid, libc::SIGKILL);
             }
-            let _ = child.kill();
-            break child.wait().ok();
+            if !exited {
+                let _ = child.kill();
+                status = child.wait().ok();
+            }
+            break;
         }
         std::thread::sleep(Duration::from_millis(10));
-    };
+    }
     let stdout = so.join().unwrap_or_default();
     let stderr = se.join().unwrap_or_default();
     let stdout = text(&stdout);
@@ -168,11 +184,9 @@ fn spawn(
     })
 }
 
-/// `new Response(stream).text()`: UTF-8, invalid bytes to U+FFFD, one
-/// leading BOM dropped.
+/// `new Response(stream).text()`: the same decode as TextDecoder.
 fn text(bytes: &[u8]) -> String {
-    let s = String::from_utf8_lossy(bytes);
-    s.strip_prefix('\u{FEFF}').unwrap_or(&s).to_string()
+    store::text_decode(bytes)
 }
 
 #[cfg(not(unix))]

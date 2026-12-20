@@ -97,8 +97,7 @@ impl Vault {
             .cipher
             .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: &[] })
             .map_err(|_| Undecryptable)?;
-        // TextDecoder: invalid UTF-8 becomes U+FFFD.
-        Ok(String::from_utf8_lossy(&plain).into_owned())
+        Ok(text_decode(&plain))
     }
 
     /// `set`: a fresh random nonce, ciphertext||tag, `updated_at` = now in
@@ -166,5 +165,25 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         assert!(Vault::open_existing(t.path(), &[7u8; 32]).is_err());
         assert!(!vault_path(t.path()).exists());
+    }
+}
+
+/// `new TextDecoder().decode(bytes)`: UTF-8, invalid bytes to U+FFFD, and
+/// one leading BOM dropped (TextDecoder's default `ignoreBOM: false`).
+pub(crate) fn text_decode(bytes: &[u8]) -> String {
+    let s = String::from_utf8_lossy(bytes);
+    s.strip_prefix('\u{FEFF}').unwrap_or(&s).to_string()
+}
+
+#[cfg(test)]
+mod text_decode_tests {
+    use super::text_decode;
+
+    #[test]
+    fn drops_exactly_one_leading_bom_like_text_decoder() {
+        assert_eq!(text_decode(b"\xEF\xBB\xBFtoken"), "token");
+        assert_eq!(text_decode(b"\xEF\xBB\xBF\xEF\xBB\xBFx"), "\u{FEFF}x");
+        assert_eq!(text_decode(b"a\xEF\xBB\xBFb"), "a\u{FEFF}b");
+        assert_eq!(text_decode(b"\xFFok"), "\u{FFFD}ok");
     }
 }

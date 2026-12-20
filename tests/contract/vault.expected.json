@@ -60,12 +60,23 @@
         "exit": 0,
         "stdout": "GITHUB_TOKEN\n",
         "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "saved BOMMED to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "bom-value\n",
+        "stderr": ""
       }
     ],
     "files": {
       "personas": [
         "phantom/identity.json seeded",
         "phantom/vault.sqlite",
+        "  BOMMED = \"﻿bom-value\" (nonce 12, <TIME>)",
         "  GITHUB_TOKEN = \"rotated\" (nonce 12, <TIME>)"
       ],
       "legacy": []
@@ -403,6 +414,11 @@
   },
   "exec kills the whole command tree at the timeout": {
     "steps": [
+      {
+        "exit": 124,
+        "stdout": "started\n",
+        "stderr": "vault exec: killed after 1s\n"
+      },
       {
         "exit": 124,
         "stdout": "started\n",

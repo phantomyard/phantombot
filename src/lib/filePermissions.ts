@@ -24,6 +24,22 @@
  */
 
 /**
+ * Absolute path to a Windows system tool. A bare `whoami` resolves through
+ * PATH, and under Git Bash / MSYS (CI runners, developer shells) that finds
+ * coreutils' `whoami`, which prints a bare name and no SID. On Windows always
+ * run the System32 binary; elsewhere (tests that drive the Windows paths on a
+ * POSIX host) keep the bare name.
+ */
+export function windowsSystemTool(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== "win32") return name;
+  const root = process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows";
+  return `${root.replace(/[\\/]+$/, "")}\\System32\\${name}.exe`;
+}
+
+/**
  * Resolve the current user's SID (e.g. `S-1-5-21-…-1001`) and grant by SID
  * rather than by name. Account NAMES are ambiguous on Windows: on a workgroup
  * (non-domain) machine `%USERDOMAIN%` is the workgroup name `WORKGROUP`, which
@@ -35,7 +51,7 @@ export function currentUserSid(): string {
   // CREATE_NO_WINDOW: without it a phantombot with no console of its own (a
   // scheduled task, a service, a GUI launch) makes Windows allocate a NEW
   // console for the child, flashing a black window at the user.
-  const res = Bun.spawnSync(["whoami", "/user", "/fo", "csv", "/nh"], {
+  const res = Bun.spawnSync([windowsSystemTool("whoami"), "/user", "/fo", "csv", "/nh"], {
     windowsHide: true,
   });
   const out = new TextDecoder().decode(res.stdout).trim();
@@ -55,7 +71,7 @@ export function currentUserSid(): string {
  */
 export function currentUserName(): string {
   // windowsHide — see currentUserSid.
-  const res = Bun.spawnSync(["whoami"], { windowsHide: true });
+  const res = Bun.spawnSync([windowsSystemTool("whoami")], { windowsHide: true });
   const out = new TextDecoder().decode(res.stdout).trim();
   if (res.exitCode !== 0 || !out) {
     throw new Error("could not resolve current user name (whoami: no output)");
@@ -75,7 +91,7 @@ export function restrictFileToCurrentUser(path: string): void {
   const sid = currentUserSid();
   // windowsHide — see currentUserSid.
   const res = Bun.spawnSync(
-    ["icacls", path, "/inheritance:r", "/grant:r", `*${sid}:(F)`],
+    [windowsSystemTool("icacls"), path, "/inheritance:r", "/grant:r", `*${sid}:(F)`],
     { windowsHide: true },
   );
   if (res.exitCode !== 0) {

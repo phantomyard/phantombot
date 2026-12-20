@@ -96,8 +96,8 @@ phantomyard-ai task list      # any other command, same as phantombot
 ```
 
 `update`, `install` and `uninstall` stay with `phantombot` for now. Ported
-commands (so far `workspace`) run natively in Rust, gated by `tests/contract/`;
-`PHANTOMYARD_NATIVE=0` uses TypeScript.
+commands (so far `workspace` and `vault`) run natively in Rust, gated by
+`tests/contract/`; `PHANTOMYARD_NATIVE=0` uses TypeScript.
 
 ## Five-minute setup
 

@@ -151,8 +151,12 @@ export const vaultSuite: Suite = {
   logPrefix: "vault",
   files: (c) => ({ personas: personasSnapshot(c), legacy: legacySnapshot(c) }),
   // A thrown error's stack names source files, which differ per build.
+  // Compiled Bun binaries (the Windows bundles) colour their error banner and
+  // print stack frames as `\x1b[90mat \x1b[39m…`. Strip SGR codes FIRST so the
+  // frame filter sees a plain `at` line; neither is part of the contract.
   normText: (t) =>
     t
+      .replace(/\x1b\[[0-9;]*m/g, "")
       .split("\n")
       .filter((l) => !/^\s+at /.test(l))
       .join("\n")
@@ -174,6 +178,9 @@ export const vaultSuite: Suite = {
         { args: () => ["vault", "get", "API_KEY"] },
         { args: () => ["vault", "get", "GITHUB_TOKEN"] },
         { args: () => ["vault", "list"] },
+        // A stored value with a leading BOM: TextDecoder drops it on read.
+        { args: () => ["vault", "set", "BOMMED"], stdin: "\uFEFFbom-value\n" },
+        { args: () => ["vault", "get", "BOMMED"] },
       ],
     },
     {
@@ -291,6 +298,9 @@ export const vaultSuite: Suite = {
       setup: (c) => seedPersona(c, "phantom"),
       steps: [
         { args: () => ["vault", "exec", "echo started; (sleep 30; echo child) & sleep 30; echo late", "--timeout", "1"] },
+        // bash exits at once; the background sleep holds the pipes open. The
+        // deadline must still fire (TypeScript: 124 at 1s, not 0 at 3s).
+        { args: () => ["vault", "exec", "echo started; sleep 3 &", "--timeout", "1"] },
         { args: () => ["vault", "exec", "echo quick", "--timeout=0"] },
       ],
     },

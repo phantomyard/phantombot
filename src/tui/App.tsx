@@ -81,6 +81,7 @@ import { TerminalSizeContext, renderRows, terminalSize } from "./terminal.ts";
 import { loadConfig, loadConfigForPersona, type Config } from "../config.ts";
 import { runDoctor, type DoctorReport } from "../cli/doctor.ts";
 import type { WizardStep } from "../lib/personaComplete.ts";
+import { windowsSystemTool } from "../lib/filePermissions.ts";
 
 type Screen =
   | "chat"
@@ -940,7 +941,10 @@ export function App(props: AppProps): React.ReactElement {
           let credential: string | null | undefined =
             await boot.readBootCredential(dir, key);
           const who = await new Promise<string>((resolve, reject) => {
-            const child = Bun.spawn(["whoami"], { stdout: "pipe", stderr: "pipe" });
+            const child = Bun.spawn([windowsSystemTool("whoami")], {
+              stdout: "pipe",
+              stderr: "pipe",
+            });
             void new Response(child.stdout).text().then(resolve, reject);
             void child.exited.then((code) => {
               if (code !== 0) reject(new Error("whoami failed"));
