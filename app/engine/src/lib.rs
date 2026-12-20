@@ -5,7 +5,8 @@
 //! built-in phantombot engine as before. A ported area only takes over once
 //! the contract tests in tests/contract/ pass against it on every build.
 //!
-//! Ported so far: `workspace lock|unlock|status` (S2).
+//! Ported so far: `workspace lock|unlock|status` (S2), `vault
+//! list|get|set|unset|exec` (S3).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -15,6 +16,7 @@ pub mod liveness;
 pub mod log;
 pub mod paths;
 pub mod registry;
+pub mod vault;
 pub mod workspace;
 pub mod workspace_lock;
 
@@ -27,6 +29,7 @@ pub fn run_native(args: &[String]) -> Option<i32> {
     let (command, rest) = args.split_first()?;
     match command.as_str() {
         "workspace" => workspace::run(rest),
+        "vault" => vault::run(rest),
         _ => None,
     }
 }
