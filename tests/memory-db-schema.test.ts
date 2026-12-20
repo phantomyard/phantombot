@@ -26,17 +26,18 @@ import { openMemoryStore } from "../src/memory/store.ts";
 
 /** sha256 of {@link shape} per released version. Append; never edit. */
 const SHAPES: Record<number, string> = {
-  1: "3ec6ba1318bbc0599c926c9f2c5f721615370716c04757431d8d1bf18d3e8597",
+  1: "cc98a69aea2170535717d40ff2f305605f17be881f72905c2ddeaab6bcb746c4",
 };
 
 /**
  * The file's shape, independent of column ORDER and of DDL whitespace: an
  * ALTER appends a column to the stored CREATE statement differently from a
- * fresh CREATE, and the two must count as the same schema. It covers every
- * semantic a writer can trip over: columns (incl. hidden/generated), CHECK
- * constraints, column collations, foreign keys, WITHOUT ROWID / STRICT,
- * indexes (columns, order, collation, uniqueness, partial predicate), and
- * any trigger or view.
+ * fresh CREATE, and the two must count as the same schema. It pins the
+ * normalised text of every column and table-constraint definition (so
+ * AUTOINCREMENT, DEFERRABLE, ON CONFLICT, CHECK, COLLATE and generated
+ * expressions all count), plus what the pragmas report: columns, foreign
+ * keys, WITHOUT ROWID / STRICT, indexes (columns, order, collation,
+ * uniqueness, partial predicate), and any trigger or view.
  */
 function shape(db: Database): string {
   const objects = db
@@ -51,13 +52,11 @@ function shape(db: Database): string {
     const meta = db
       .query("SELECT wr, strict FROM pragma_table_list WHERE name = ?")
       .get(name) as { wr: number; strict: number } | null;
-    const defs = tableDefs(sqlOf.get(name) ?? "");
-    const collate = new Map<string, string>();
-    for (const d of defs) {
-      const m = d.match(/^"?(\w+)"?\s.*\bcollate\s+(\w+)/);
-      if (m && !/^(constraint|primary|unique|check|foreign)\b/.test(d))
-        collate.set(m[1] ?? "", m[2] ?? "");
-    }
+    // Every column and table-constraint definition, normalised and sorted
+    // (column ORDER is not schema). This is what carries AUTOINCREMENT,
+    // DEFERRABLE, ON CONFLICT clauses, CHECKs, COLLATE and generated-column
+    // expressions, none of which the pragmas below expose.
+    const defs = tableDefs(sqlOf.get(name) ?? "").sort();
     const cols = (
       db.query(`PRAGMA table_xinfo("${name}")`).all() as Array<{
         name: string;
@@ -68,17 +67,8 @@ function shape(db: Database): string {
         hidden: number;
       }>
     )
-      .map((c) => [
-        c.name,
-        c.type,
-        c.notnull,
-        c.dflt_value,
-        c.pk,
-        c.hidden,
-        collate.get(c.name.toLowerCase()) ?? null,
-      ])
+      .map((c) => [c.name, c.type, c.notnull, c.dflt_value, c.pk, c.hidden])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    const checks = defs.flatMap(checkClauses).sort();
     const fks = Object.values(
       (
         db.query(`PRAGMA foreign_key_list("${name}")`).all() as Array<{
@@ -128,7 +118,7 @@ function shape(db: Database): string {
         return [label, ix.unique, on.join(","), where];
       })
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    return { name, wr: meta?.wr ?? 0, strict: meta?.strict ?? 0, cols, checks, fks, indexes };
+    return { name, wr: meta?.wr ?? 0, strict: meta?.strict ?? 0, cols, defs, fks, indexes };
   });
   const other = objects
     .filter((o) => o.type === "trigger" || o.type === "view")
@@ -187,28 +177,6 @@ function tableDefs(sql: string): string[] {
   return defs;
 }
 
-/** Every CHECK(...) inside one definition, keyed by the column it sits on. */
-function checkClauses(def: string): string[] {
-  const owner = /^(constraint|primary|unique|check|foreign)\b/.test(def)
-    ? "<table>"
-    : (def.match(/^"?(\w+)"?/)?.[1] ?? "?");
-  const found: string[] = [];
-  const re = /\bcheck\(/g;
-  for (let m = re.exec(def); m; m = re.exec(def)) {
-    let depth = 0;
-    let inStr = false;
-    let j = m.index + m[0].length - 1;
-    for (; j < def.length; j++) {
-      if (def[j] === "'") inStr = !inStr;
-      if (inStr) continue;
-      if (def[j] === "(") depth++;
-      if (def[j] === ")" && --depth === 0) break;
-    }
-    found.push(`${owner}:${def.slice(m.index + 5, j + 1)}`);
-  }
-  return found;
-}
-
 /**
  * Differences a migrated file keeps from a fresh one, on purpose. Each is a
  * column DEFAULT no writer relies on: every INSERT names the column. A Rust
@@ -221,15 +189,34 @@ const LEGACY_DEFAULTS: Record<string, string> = {
   "durable_fact_extract_requests.generation": "1",
 };
 
-function freshDefaults(legacyShape: string): string {
-  const parsed = JSON.parse(legacyShape) as Array<{
-    name: string;
-    cols: Array<Array<string | number | null>>;
-  }>;
+type Shape = Array<{
+  name: string;
+  cols: Array<Array<string | number | null>>;
+  defs: string[];
+}>;
+
+/**
+ * Mask the allowed LEGACY_DEFAULTS in a shape. `legacy` true masks only the
+ * exact legacy value (a migrated file); false masks whatever the fresh
+ * default is. Any other difference still shows.
+ */
+function maskDefaults(raw: string, legacy: boolean): string {
+  const parsed = JSON.parse(raw) as Shape;
   for (const t of parsed) {
     for (const c of t.cols) {
-      const key = `${t.name}.${c[0]}`;
-      if (key in LEGACY_DEFAULTS && c[3] === LEGACY_DEFAULTS[key]) c[3] = "*";
+      const want = LEGACY_DEFAULTS[`${t.name}.${c[0]}`];
+      if (want === undefined) continue;
+      if (!legacy || c[3] === want) c[3] = "*";
+      t.defs = t.defs
+        .map((d) =>
+          d.startsWith(`${c[0]} `) || d.startsWith(`"${c[0]}" `)
+            ? d.replace(
+                legacy ? new RegExp(`\\bdefault ${want}\\b`) : /\bdefault \S+/,
+                "default *",
+              )
+            : d,
+        )
+        .sort();
     }
   }
   return JSON.stringify(parsed);
@@ -309,15 +296,7 @@ describe("memory.sqlite schema version", () => {
     ensureMemoryDbSchema(db);
     expect(memoryDbSchemaVersion(db)).toBe(MEMORY_DB_SCHEMA_VERSION);
     const ref = fresh();
-    const legacy = freshDefaults(shape(db));
-    const want = JSON.parse(shape(ref)) as Array<{
-      name: string;
-      cols: Array<Array<string | number | null>>;
-    }>;
-    for (const t of want)
-      for (const c of t.cols)
-        if (`${t.name}.${c[0]}` in LEGACY_DEFAULTS) c[3] = "*";
-    expect(legacy).toBe(JSON.stringify(want));
+    expect(maskDefaults(shape(db), true)).toBe(maskDefaults(shape(ref), false));
     // The rows a writer depends on came through the migrations.
     expect(
       db.query("SELECT origin, source, embeddable FROM turns").get(),
@@ -367,6 +346,10 @@ describe("memory.sqlite schema version", () => {
       ["add a column collation", /conversation TEXT NOT NULL/, "conversation TEXT NOT NULL COLLATE NOCASE"],
       ["make an index partial", /(CREATE INDEX idx_tasks_active_next[^;]*)$/, "$1 WHERE active = 1"],
       ["change an index collation", /(CREATE INDEX idx_turns_persona_time\s+ON turns\s*\(\s*persona)/, "$1 COLLATE NOCASE"],
+      ["drop turns.id AUTOINCREMENT", /(CREATE TABLE turns[\s\S]*?INTEGER PRIMARY KEY) AUTOINCREMENT/, "$1"],
+      ["make the task_runs foreign key DEFERRABLE", "REFERENCES tasks(id)", "REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED"],
+      ["add an ON CONFLICT clause", /(CREATE TABLE capture_log[\s\S]*?NOT NULL)/, "$1 ON CONFLICT IGNORE"],
+      ["add a generated column", /(CREATE TABLE capture_log[\s\S]*)\)\s*$/, "$1, gen_probe INTEGER GENERATED ALWAYS AS (1) VIRTUAL)"],
       ["make a table STRICT", /(CREATE TABLE capture_log[\s\S]*\))\s*$/, "$1 STRICT"],
     ];
     for (const [label, from, to] of mutations) {
