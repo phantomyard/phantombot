@@ -1,4 +1,4 @@
-# phantomyard-ai — plan (revised 2026-12-19)
+# phantomyard-ai — plan (revised 2026-12-20)
 
 Goal: two repos in the end, phantomops and this one, renamed `phantomyard-ai`
 once PhantomChat's Electron app is retired. Work is planned and reported as
@@ -48,14 +48,20 @@ Decided with the principal 2026-12-19.
   this); `-p` = one headless answer; `serve` = the phantom as a service;
   every current `phantombot` command (`notify`, `task`, `memory`, ...) keeps
   its name and flags.
-- **Front door first, engine one area at a time.** The Rust binary owns the
-  command line from its first PR. A command it has not ported yet is handed to
-  today's TypeScript engine, so the fleet never stops working mid-port. Each
-  area switches over only when the same contract tests pass against Rust.
-- **`phantombot-host` stays until the engine runs in-process.** Today the
-  engine is TypeScript and must be a second program; once the port is done it
-  runs inside `phantomyard-ai` and the sidecar is deleted. No interim
-  "pack the sidecar inside the binary" step.
+- **Big-bang switch (decided 2026-12-20, supersedes area-by-area).** The
+  remaining engine is built in Rust alongside TypeScript, one area per PR
+  (R1-R8 below), each proven by its contract suite against the TypeScript
+  engine it replaces. TypeScript stays the live engine on Preview until R9,
+  which switches everything to Rust and deletes all TypeScript and Bun in one
+  PR. No new TypeScript is written from R1 on: fixes and features go into the
+  Rust side. Loading Rust into the TypeScript process was rejected: Bun's
+  SQLite is private, so a Rust library would bring a second SQLite copy into
+  one process on the same files, and on Linux and macOS a `close()` in one copy
+  drops the other's POSIX locks (a documented corruption path). Separate
+  processes sharing the files, as the fleet does today, are safe.
+- **Until R9, ported areas are not routed.** S1-T1 commands stay routed as
+  they are; R1-R8 code is reached only through `phantomyard-native` and the
+  contract suites, so Preview keeps running one engine per area at a time.
 - **Same files, no conversion.** The Rust engine reads today's
   `identity.json`, vault, `memory.sqlite`, tasks and chat keys as they are.
   `identity.json` and the phantoms' chat keys are never rewritten: a changed
@@ -96,10 +102,21 @@ Decided with the principal 2026-12-19.
 | S3 | Vault: `vault list/get/set/unset/exec` plain forms (`app/engine/src/vault/`); help, errors and `vaultMigrate` stay TypeScript; never creates an identity or a vault | S2 |
 | S3 memory D | `memory search` read-only in Rust (`app/engine/src/memory/`): one pipeline for BM25, link-graph and hybrid search, the query embedded over HTTPS; TypeScript stays the only index writer and searches whenever its refresh would change anything (invariant 103) | S3 |
 | S3 tasks T1 | `task list`, `show` and `log` read-only in Rust (`app/engine/src/tasks/`); local times via `app/engine/src/localtime.rs`, handed to TypeScript in any zone Rust cannot name with certainty (the Americas) and on macOS and Windows; TypeScript stays the only writer of the task tables (invariant 104) | S3 |
-| S3+ | Port one area per PR (memory, tasks, judge, harness chain, channels, ...), each gated by its own contract suite | S3 |
-| S-host | Engine in-process; `phantombot-host` removed from the bundle | all S3+ |
-| S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | S-host |
+| R1 | Memory writes: journal, drawers, search index (notes + turns), embeddings, capture log, backup, heartbeat's mechanical steps; nightly's LLM steps wait for R3 | T1 |
+| R2 | Tasks in full: `task add`/`cancel`, schedule parser, `tick` scheduler | R1 |
+| R3 | Harness chain, orchestrator, turn engine (claude / pi / native); nightly, heartbeat and durable-fact LLM steps | R1 |
+| R4 | Threat judge + sandbox | R3 |
+| R5 | Channels: PhantomChat, Telegram, p2p, nostr, voice | R3 |
+| R6 | MCP, browser, connectors, `pbot_*` tools | R3 |
+| R7 | Remaining CLI, install, update, services, Windows scheduler | R2-R6 |
+| R8 | TUI in Rust: same screens, keys and flows as the Ink TUI, checked against frames recorded from it first | R3 |
+| R9 | Switch: Rust is the only engine; delete all TypeScript, Bun and `phantombot-host`; Preview 100% Rust | R1-R8 |
+| R10 | Headless upgrade Stable -> Preview on the rig and the VPS, fixed until clean; then the principal promotes Stable | R9 |
+| S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), last phantombot + Electron updates hand over; Electron API keys handed over and recovery verified before Electron is removed | R9 |
 | S-end | Remove other old names; the `phantombot` alias is never removed | nothing calls them |
+
+At most two R PRs are open at once: R1, then R2 with R3, R4 with R6, R5 with
+R8, then R7, then R9 + R10.
 
 ## Contract tests (S2)
 
