@@ -1,6 +1,7 @@
 //! Group control classification before turn routing.
 use super::crypto::Rumor;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Membership {
@@ -14,6 +15,63 @@ pub struct GroupControl<'a> {
     pub group_id: &'a str,
     pub membership: Option<Membership>,
     pub at_ms: u64,
+}
+
+/// Per-group membership state. A legacy seen list is still used for delivery
+/// until the first authoritative roster or removal materializes a roster.
+#[derive(Debug, Default)]
+pub struct GroupMembership {
+    pub seen: Option<Vec<String>>,
+    pub roster: Option<Vec<String>>,
+    pub roster_at: Option<u64>,
+    pub removed_at: BTreeMap<String, u64>,
+    pub left: bool,
+    deleted_at: Option<u64>,
+}
+
+impl GroupMembership {
+    /// `principal` is resolved by the caller after checking the sender's
+    /// allow-list, relay status and profile. Unresolved senders pass None.
+    pub fn apply(&mut self, control: GroupControl<'_>, principal: Option<&str>, own_key: &str) {
+        let Some(sender) = principal else {
+            return;
+        };
+        let at = control.at_ms;
+        match control.membership {
+            Some(Membership::Roster(mut members))
+                if members.iter().any(|member| member == sender)
+                    && self.roster_at.is_none_or(|stamp| at >= stamp)
+                    && self.deleted_at.is_none_or(|stamp| at > stamp)
+                    && self.removed_at.get(own_key).is_none_or(|stamp| at > *stamp) =>
+            {
+                self.removed_at.retain(|_, stamp| *stamp >= at);
+                members.retain(|member| !self.removed_at.contains_key(member));
+                if members.iter().any(|member| member == own_key) {
+                    self.left = false;
+                }
+                self.roster = Some(members);
+                self.roster_at = Some(at);
+            }
+            Some(Membership::Removed(member))
+                if self.roster_at.is_none_or(|stamp| at >= stamp)
+                    && self.removed_at.get(&member).is_none_or(|stamp| at > *stamp) =>
+            {
+                if member == own_key {
+                    self.left = true;
+                }
+                if let Some(mut roster) = self.roster.take().or_else(|| self.seen.clone()) {
+                    roster.retain(|key| !key.eq_ignore_ascii_case(&member));
+                    self.roster = Some(roster);
+                }
+                self.removed_at.insert(member, at);
+            }
+            Some(Membership::Deleted) if self.deleted_at.is_none_or(|stamp| at >= stamp) => {
+                self.deleted_at = Some(at);
+                self.left = true;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn pubkey(value: &Value) -> Option<String> {
@@ -81,6 +139,44 @@ pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupContr
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn membership_orders_removals_independently_and_fences_old_lists() {
+        let mut state = GroupMembership {
+            seen: Some(["admin", "self", "a", "b"].map(str::to_owned).to_vec()),
+            ..Default::default()
+        };
+        let control = |membership, at_ms| GroupControl {
+            group_id: "room",
+            membership: Some(membership),
+            at_ms,
+        };
+        state.apply(control(Membership::Removed("a".into()), 30), None, "self");
+        assert!(state.roster.is_none());
+        for (member, at) in [("a", 30), ("b", 20)] {
+            state.apply(
+                control(Membership::Removed(member.into()), at),
+                Some("admin"),
+                "self",
+            );
+        }
+        assert_eq!(state.roster.as_deref().unwrap(), ["admin", "self"]);
+        let list = || Membership::Roster(["admin", "self", "a", "b"].map(str::to_owned).to_vec());
+        state.apply(control(list(), 20), Some("admin"), "self");
+        assert_eq!(state.roster.as_deref().unwrap(), ["admin", "self"]);
+        state.apply(
+            control(Membership::Removed("self".into()), 40),
+            Some("admin"),
+            "self",
+        );
+        state.apply(control(list(), 40), Some("admin"), "self");
+        assert!(state.left);
+        state.apply(control(list(), 41), Some("admin"), "self");
+        assert!(!state.left);
+        state.apply(control(Membership::Deleted, 50), Some("admin"), "self");
+        state.apply(control(list(), 49), Some("admin"), "self");
+        assert!(state.left);
+    }
 
     #[test]
     fn only_live_remote_controls_supply_membership() {
