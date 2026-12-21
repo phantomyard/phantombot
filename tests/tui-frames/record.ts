@@ -13,7 +13,8 @@
  *     whole screen), replayed through the same VT the tests use
  *   - ANSI stripped: the golden is the TEXT screen, not chalk codes
  *   - TZ=UTC; PATH pinned to <fixture>/bin:/usr/bin:/bin (no harness binaries)
- *   - fixture root under a temp dir; paths normalised to <ROOT>, version to
+ *   - short fixed-length fixture root (under /tmp on POSIX); paths
+ *     normalised to <ROOT>, version to
  *     <VERSION>
  *   - dates in fixture data are fixed epochs
  *
@@ -80,7 +81,23 @@ const OUT_ARG = process.argv.indexOf("--out");
 const outDir =
   OUT_ARG > 0 ? resolve(process.argv[OUT_ARG + 1]!) : join(repoRoot, "app", "tui-frames");
 
-const root = mkdtempSync(join(tmpdir(), "phantombot-tui-frames-"));
+// A short, fixed-length fixture root: the dashboard prints `personas dir` as
+// a path on a 100-col row, and a long tmpdir (macOS /var/folders/..., or a
+// custom TMPDIR) clips the row before the root ends, leaving a machine-
+// specific path fragment instead of <ROOT>. Prefer /tmp on POSIX, then a
+// relative dir under the repo root, then the platform tmpdir.
+function makeFixtureRoot(): string {
+  const bases = process.platform === "win32" ? [tmpdir()] : ["/tmp", ".", tmpdir()];
+  for (const base of bases) {
+    try {
+      return mkdtempSync(join(base, "pb-tui-"));
+    } catch {
+      // not writable here; try the next base
+    }
+  }
+  throw new Error("no writable temp directory for the fixture root");
+}
+const root = makeFixtureRoot();
 const paths = {
   config: join(root, "config"),
   data: join(root, "data"),
@@ -297,9 +314,13 @@ const frames: Array<{ name: string; text: string; note: string }> = [];
  *   <TIME>    a clock reading (the system screen samples "now")
  */
 function normalise(text: string): string {
-  return text
-    .split(root)
-    .join("<ROOT>")
+  let out = text.split(root).join("<ROOT>");
+  // Safety net for a clipped root (long tmpdir at the 100-col edge): if the
+  // row was cut inside the root, replace the surviving prefix as well.
+  for (let n = Math.min(root.length - 1, COLS); n >= 8; n--) {
+    out = out.split(root.slice(0, n)).join("<ROOT>");
+  }
+  return out
     .replace(/0\.1\.0-dev/g, "<VERSION>")
     .replace(/sampled \d{1,2}:\d{2}(?: [AP]M)?/g, "sampled <TIME>")
     .replace(/\b\d{2}:\d{2}:\d{2}\b/g, "<TIME>");

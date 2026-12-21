@@ -27,7 +27,9 @@ comparator contract for R8.
 
 ## Fixture
 
-* Temp root (paths normalised to `<ROOT>`): two personas - `alice` (default,
+* Short fixed-length temp root (`/tmp/pb-tui-XXXXXX` on POSIX; paths
+  normalised to `<ROOT>`, so the `personas dir` row never clips the root):
+  two personas - `alice` (default,
   brain record `claude`) and `bob` (bare) - plus two fixed turns in alice's
   `cli:tui:alice` conversation.
 * `TZ=UTC`; `PATH` pinned to a stub dir + `/usr/bin:/bin` (no harness
