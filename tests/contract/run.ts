@@ -16,13 +16,16 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { type CaseResult, type Impl, runCase, skipped, type Suite } from "./runner.ts";
+import { acpSuite } from "./acp.cases.ts";
 import { decisionModelSuite } from "./decision-model.cases.ts";
+import { deviceSuite } from "./device.cases.ts";
 import { envSuite } from "./env.cases.ts";
 import { groupSuite } from "./group.cases.ts";
 import { installSuite } from "./install.cases.ts";
 import { judgeSuite } from "./judge.cases.ts";
 import { maintainSuite } from "./maintain.cases.ts";
 import { mcpSuite } from "./mcp.cases.ts";
+import { notifySuite } from "./notify.cases.ts";
 import { memorySuite } from "./memory.cases.ts";
 import { memoryWritesSuite } from "./memory-writes.cases.ts";
 import { p2pSuite } from "./p2p.cases.ts";
@@ -50,6 +53,9 @@ export const SUITES: Suite[] = [
   p2pSuite,
   decisionModelSuite,
   groupSuite,
+  acpSuite,
+  deviceSuite,
+  notifySuite,
 ];
 const ROOT = resolve(import.meta.dir, "..", "..");
 
