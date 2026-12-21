@@ -496,13 +496,14 @@ impl RelayTransport {
         report: impl FnMut(TransportStep),
     ) -> Result<(), Error> {
         let own_public_key = PublicKey::from_hex(own_key).map_err(|_| Error::InvalidRequest)?;
+        let own_key = own_public_key.to_hex();
         let profiles = self.catchup.clone();
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
         let mut live_groups = HashSet::new();
         self.run_channel(
             shutdown,
             persona_dir,
-            own_key,
+            &own_key,
             async |sender| {
                 let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
                 Ok(!siblings.contains(&key) && profiles.profile_bot_flag(key).await != Some(true))
@@ -770,6 +771,15 @@ mod tests {
 
     #[test]
     fn channel_delivers_only_admitted_group_messages_before_deletion() {
+        assert_membership_control_stops_delivery(false);
+    }
+
+    #[test]
+    fn channel_stops_delivery_after_own_removal_with_uppercase_key() {
+        assert_membership_control_stops_delivery(true);
+    }
+
+    fn assert_membership_control_stops_delivery(remove_member: bool) {
         use super::super::crypto::wrap_nip17;
         use futures_util::{SinkExt, StreamExt};
         use serde_json::{json, Value};
@@ -820,7 +830,12 @@ mod tests {
                 let (events, _) = wrap_nip17(
                     &principal,
                     &recipient.public_key(),
-                    r#"{"type":"group_delete","groupId":"room"}"#,
+                    if remove_member {
+                        json!({"type": "group_remove_member", "groupId": "room", "targetPubkey": own_key})
+                    } else {
+                        json!({"type": "group_delete", "groupId": "room"})
+                    }
+                    .to_string(),
                     vec![vec!["group".into(), "room".into()], vec!["control".into()]],
                     20_017,
                 )
@@ -912,10 +927,11 @@ mod tests {
                 let mut failed_wake = false;
                 let mut admission_checks = 0;
                 let configured_names = ["Lena".into()];
+                let configured_key = own_key.to_uppercase();
                 let run = transport.run_configured_channel(
                     async { shutdown.await.unwrap() },
                     dir.path(),
-                    &own_key,
+                    &configured_key,
                     &siblings,
                     "Kai",
                     &configured_names,
@@ -988,7 +1004,11 @@ mod tests {
                 assert_eq!(delivered, 3);
                 let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
                 assert_eq!(state["group:room"]["left"], true);
-                assert_eq!(state["group:room"]["deletedAt"], 20_017);
+                if remove_member {
+                    assert_eq!(state["group:room"]["removedAt"][own_key], 20_017);
+                } else {
+                    assert_eq!(state["group:room"]["deletedAt"], 20_017);
+                }
             });
     }
 
