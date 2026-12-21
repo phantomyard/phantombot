@@ -18,6 +18,7 @@
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod linux_notify;
+pub mod policy;
 pub mod runner;
 
 use std::collections::BTreeMap;

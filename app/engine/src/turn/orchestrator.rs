@@ -3,8 +3,8 @@
 //!
 //! Given a user message, a persona, a harness chain and memory stores:
 //!   1. Loads the persona files and recent history.
-//!   2. Holds an untrusted turn (no threat screen exists before R4 — fail
-//!      closed, exactly as runTurn does with no screener).
+//!   2. Threat-screens an untrusted turn through the caller's `screen` hook
+//!      and holds it fail-closed unless that explicit verdict is `pass`.
 //!   3. Builds the system prompt (stable + overlays; the prompt-cache split
 //!      lands with the prompt-cache port).
 //!   4. Runs the harness chain via [`run_with_fallback`], streaming chunks
@@ -18,7 +18,8 @@
 //! to the prompt.
 //!
 //! Known deferrals until later R3/R4 commits (recorded on PR #866):
-//!   - the threat screen itself (R4) — untrusted turns hold here;
+//!   - `makeScreener` (src/orchestrator/screen.ts) — the hook is wired here,
+//!     its persona-briefed judge and hold notifications land next;
 //!   - sandbox / security session (R4);
 //!   - prompt-cache epochs (promptCache.ts, R3 follow-up);
 //!   - scratch workspace, post-turn digests, tool-call audit and
@@ -175,6 +176,46 @@ pub enum ReplyAudience {
     Silent,
 }
 
+/// `ScreenVerdict.action`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenAction {
+    /// The turn proceeds normally.
+    Pass,
+    /// Already escalated in code — stop; nothing runs.
+    Hold,
+    /// The caller aborted while the screen was still waiting; neither pass
+    /// nor hold.
+    Cancelled,
+}
+
+/// `ScreenVerdict`: what an untrusted turn's threat screen decided.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenVerdict {
+    pub action: ScreenAction,
+    /// Threat score (0–100).
+    pub score: f64,
+    /// Why — the judge's rationale.
+    pub reason: String,
+    /// The concern put to the principal (hold only).
+    pub question: Option<String>,
+    /// What the caller sees in place of a real reply (hold only).
+    pub held_message: Option<String>,
+}
+
+/// The per-turn threat screen (`makeScreener`): the incoming message and the
+/// caller's abort signal → the verdict, or `None` when nothing cleared it.
+/// Called only for UNTRUSTED turns; trusted turns never screen.
+pub type ScreenFn<'a> = dyn Fn(&str, Option<&AbortSignal>) -> Option<ScreenVerdict> + 'a;
+
+/// The held message for a screen that never produced a pass: the owner was
+/// not told, so the wording does not claim they were.
+pub const HELD_UNSCREENED_MESSAGE: &str =
+    "🔒 I couldn't run my safety check on that request, so I've paused it. Nothing was done.";
+
+/// The held message for a screener's own hold verdict when it supplies none.
+pub const HELD_SENSITIVE_MESSAGE: &str =
+    "🔒 This request touched something sensitive, so I've paused it and asked the owner to confirm. Nothing was done.";
+
 /// Turn-time auto-retrieval hook.
 pub type RetrieveFn<'a> = dyn Fn(&str, Option<&AbortSignal>) -> Option<String> + 'a;
 /// Per-turn durable-fact pull hook.
@@ -255,6 +296,10 @@ pub struct TurnInput<'a> {
     pub signal: Option<AbortSignal>,
     /// True when an authenticated allowed principal issued this turn.
     pub trusted: bool,
+    /// Threat screen for an UNTRUSTED turn (built by the caller from
+    /// `makeScreener`). Only an explicit `pass` lets the turn run; a missing
+    /// hook holds it, so nothing exempts itself by omission.
+    pub screen: Option<&'a ScreenFn<'a>>,
     /// Suppress daily-journal injection (the nightly sweep).
     pub skip_daily_recall: bool,
     /// Override for the USER-turn durable-fact provenance tier.
@@ -323,6 +368,7 @@ impl<'a> TurnInput<'a> {
             tool_narration: false,
             signal: None,
             trusted: false,
+            screen: None,
             skip_daily_recall: false,
             user_source: None,
             assistant_source: None,
@@ -457,33 +503,92 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
         );
     }
 
-    // Threat screen: R4 adds the judge. Before then an untrusted turn holds
-    // (fail closed, exactly as runTurn with no screener does).
+    // Threat screen — runs BEFORE retrieval (Blocker B). For an UNTRUSTED
+    // turn the threat screen decides first; only an explicit `pass` lets the
+    // turn go on to pull the principal's private memory/kb into a prompt. On
+    // a `hold` the screener has already notified the principal and recorded
+    // the audit IN CODE; we stop here and NO retrieval ever happens. Trusted
+    // turns skip the screen entirely. Fail CLOSED (issue #663): a missing
+    // screen, or one that produced no verdict, holds rather than running
+    // unscreened.
+    let mut effective_screening = if input.trusted {
+        "trusted"
+    } else {
+        "unscreened"
+    };
     if !input.trusted {
-        // A held untrusted request never reaches prompt-cache preparation, so
-        // invalidate the prior disposable epoch at the actual hold boundary.
-        // Best-effort: cache bookkeeping cannot turn a correctly held request
-        // into a failed one.
-        prompt_cache::epochs()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .invalidate(
-                cache_settings,
-                input.persona,
-                input.conversation,
-                PromptCacheReason::ThreatHold,
+        let mut verdict: Option<ScreenVerdict> = if let Some(screen) = input.screen {
+            screen(input.user_message, input.signal.as_ref())
+        } else {
+            log::error(
+                "turn: untrusted turn has no threat screen, holding it",
+                &[("persona", Value::String(input.persona.into()))],
             );
-        let held = "🔒 I couldn't run my safety check on that request, so I've paused it. Nothing was done.";
-        let mut meta = serde_json::Map::new();
-        meta.insert("screenedHold".into(), Value::Bool(true));
-        return Ok(vec![
-            HarnessChunk::Text(held.to_string()),
-            HarnessChunk::Done {
-                final_text: held.to_string(),
-                final_segment: None,
-                meta,
-            },
-        ]);
+            None
+        };
+        if verdict
+            .as_ref()
+            .is_some_and(|v| v.action == ScreenAction::Pass)
+        {
+            effective_screening = "screened";
+        }
+        if verdict.is_none() {
+            // No screen, or a screener that resolved to no verdict: nothing
+            // cleared the content, so hold it. The owner was not notified, so
+            // the held message does not claim they were.
+            verdict = Some(ScreenVerdict {
+                action: ScreenAction::Hold,
+                score: 0.0,
+                reason: "no threat screen verdict".into(),
+                question: None,
+                held_message: Some(HELD_UNSCREENED_MESSAGE.into()),
+            });
+        }
+        let verdict = verdict.unwrap();
+        match verdict.action {
+            ScreenAction::Pass => {}
+            ScreenAction::Hold => {
+                // A held untrusted request never reaches prompt-cache
+                // preparation, so invalidate the prior disposable epoch at the
+                // actual hold boundary. Best-effort: cache bookkeeping cannot
+                // turn a correctly held request into a failed one.
+                prompt_cache::epochs()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .invalidate(
+                        cache_settings,
+                        input.persona,
+                        input.conversation,
+                        PromptCacheReason::ThreatHold,
+                    );
+                let held = verdict
+                    .held_message
+                    .unwrap_or_else(|| HELD_SENSITIVE_MESSAGE.to_string());
+                let mut meta = serde_json::Map::new();
+                meta.insert("screenedHold".into(), Value::Bool(true));
+                return Ok(vec![
+                    HarnessChunk::Text(held.clone()),
+                    HarnessChunk::Done {
+                        final_text: held,
+                        final_segment: None,
+                        meta,
+                    },
+                ]);
+            }
+            // Cancelled mid-screen (or no action at all): nothing was
+            // cleared, so nothing runs — no retrieval, no harness — and
+            // nothing was found, so this is not a hold either. End exactly as
+            // a turn aborted inside a harness does: an error chunk carrying
+            // the structural `killCause: "aborted"`, recorded as cancelled.
+            _ => {
+                return Ok(vec![HarnessChunk::Error(HarnessError {
+                    error: "turn cancelled during threat screening".into(),
+                    recoverable: false,
+                    kill_cause: Some(KillCause::Aborted),
+                    ..Default::default()
+                })]);
+            }
+        }
     }
 
     // Security policy / sandbox session: R4 (boundedSecurity). Until then no
@@ -625,11 +730,7 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
     };
     let security_fingerprint = prompt_cache_security_fingerprint(
         input.trusted,
-        if input.trusted {
-            "trusted"
-        } else {
-            "unscreened"
-        },
+        effective_screening,
         if input.mcp_none { "none" } else { "default" },
         tools_grant,
     );
@@ -1249,6 +1350,187 @@ mod tests {
             .lock()
             .unwrap()
             .discard("omar", conversation);
+    }
+
+    #[test]
+    fn screened_pass_runs_the_turn_and_hold_stops_it() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-screen-pass", |_| done("screened reply"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let seen: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let screen = |content: &str, _sig: Option<&AbortSignal>| {
+            seen.lock().unwrap().push(content.to_string());
+            Some(ScreenVerdict {
+                action: ScreenAction::Pass,
+                score: 10.0,
+                reason: "fine".into(),
+                question: None,
+                held_message: None,
+            })
+        };
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hello from outside",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        input.screen = Some(&screen);
+        let chunks = run_turn(&input).unwrap();
+        assert_eq!(h.call_count(), 1);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["hello from outside"]);
+        assert!(matches!(
+            chunks.last(),
+            Some(HarnessChunk::Done { final_text, .. }) if final_text == "screened reply"
+        ));
+
+        // A hold verdict stops before any harness, surfaces the verdict's
+        // message and never persists a turn.
+        let fx2 = fixture();
+        let h2 = MockHarness::new("mock-claude-screen-hold", |_| done("never"));
+        let chain2: Vec<Arc<dyn Harness>> = vec![h2.clone()];
+        let hold = |_content: &str, _sig: Option<&AbortSignal>| {
+            Some(ScreenVerdict {
+                action: ScreenAction::Hold,
+                score: 90.0,
+                reason: "borrowed something".into(),
+                question: Some("did you ask for this?".into()),
+                held_message: Some("🔒 held by the judge".into()),
+            })
+        };
+        let mut input2 = TurnInput::new(
+            "omar",
+            "cli:default",
+            "do the thing",
+            &fx2.agent_dir,
+            fx2.dir.path(),
+            &chain2,
+            &fx2.store,
+            60_000,
+        );
+        input2.registry_dir = Some(fx2.registry_dir.clone());
+        input2.now_ms = Some(&|| 1_700_000_000_000.0);
+        input2.screen = Some(&hold);
+        let chunks2 = run_turn(&input2).unwrap();
+        assert_eq!(h2.call_count(), 0);
+        assert!(matches!(
+            &chunks2[0],
+            HarnessChunk::Text(t) if t == "🔒 held by the judge"
+        ));
+        assert!(matches!(
+            chunks2.last(),
+            Some(HarnessChunk::Done { meta, .. }) if meta.get("screenedHold") == Some(&Value::Bool(true))
+        ));
+        assert!(fx2
+            .store
+            .recent_turns("omar", "cli:default", 10)
+            .unwrap()
+            .is_empty());
+
+        // A hold verdict with no message uses the default sensitive wording.
+        let no_msg = |_c: &str, _s: Option<&AbortSignal>| {
+            Some(ScreenVerdict {
+                action: ScreenAction::Hold,
+                score: 80.0,
+                reason: "sensitive".into(),
+                question: None,
+                held_message: None,
+            })
+        };
+        let fx3 = fixture();
+        let h3 = MockHarness::new("mock-claude-screen-hold-default", |_| done("never"));
+        let chain3: Vec<Arc<dyn Harness>> = vec![h3.clone()];
+        let mut input3 = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx3.agent_dir,
+            fx3.dir.path(),
+            &chain3,
+            &fx3.store,
+            60_000,
+        );
+        input3.registry_dir = Some(fx3.registry_dir.clone());
+        input3.screen = Some(&no_msg);
+        let chunks3 = run_turn(&input3).unwrap();
+        assert!(matches!(
+            &chunks3[0],
+            HarnessChunk::Text(t) if t == HELD_SENSITIVE_MESSAGE
+        ));
+    }
+
+    #[test]
+    fn screened_none_or_cancelled_never_reaches_the_harness() {
+        // A screener that resolves to no verdict holds with the unscreened
+        // message: nothing cleared the content.
+        let none_verdict = |_c: &str, _s: Option<&AbortSignal>| None;
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-screen-none", |_| done("never"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.screen = Some(&none_verdict);
+        let chunks = run_turn(&input).unwrap();
+        assert_eq!(h.call_count(), 0);
+        assert!(matches!(
+            &chunks[0],
+            HarnessChunk::Text(t) if t == HELD_UNSCREENED_MESSAGE
+        ));
+
+        // Cancelled mid-screen: an error chunk with killCause aborted, no
+        // harness, no hold, nothing persisted.
+        let cancelled = |_c: &str, _s: Option<&AbortSignal>| {
+            Some(ScreenVerdict {
+                action: ScreenAction::Cancelled,
+                score: 0.0,
+                reason: "cancelled before the threat screen finished".into(),
+                question: None,
+                held_message: None,
+            })
+        };
+        let fx2 = fixture();
+        let h2 = MockHarness::new("mock-claude-screen-cancel", |_| done("never"));
+        let chain2: Vec<Arc<dyn Harness>> = vec![h2.clone()];
+        let mut input2 = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx2.agent_dir,
+            fx2.dir.path(),
+            &chain2,
+            &fx2.store,
+            60_000,
+        );
+        input2.registry_dir = Some(fx2.registry_dir.clone());
+        input2.screen = Some(&cancelled);
+        let chunks2 = run_turn(&input2).unwrap();
+        assert_eq!(h2.call_count(), 0);
+        assert!(matches!(
+            chunks2.as_slice(),
+            [HarnessChunk::Error(e)]
+                if e.error == "turn cancelled during threat screening"
+                    && !e.recoverable
+                    && e.kill_cause == Some(KillCause::Aborted)
+        ));
+        assert!(fx2
+            .store
+            .recent_turns("omar", "cli:default", 10)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
