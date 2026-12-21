@@ -286,7 +286,7 @@ pub fn list_restore_points(db_path: &Path) -> Vec<RestorePoint> {
             bytes,
         });
     }
-    out.sort_by(|a, b| b.taken_at.cmp(&a.taken_at));
+    out.sort_by_key(|a| std::cmp::Reverse(a.taken_at));
     out
 }
 
