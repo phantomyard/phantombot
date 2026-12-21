@@ -240,9 +240,14 @@ fn user_bus_available() -> bool {
             candidates.push(PathBuf::from(dir));
         }
     }
-    // SAFETY: getuid is always safe.
-    let uid = unsafe { libc::getuid() };
-    candidates.push(PathBuf::from(format!("/run/user/{uid}")));
+    // `libc` is a `cfg(unix)` dependency and `cfg!(target_os)` is a runtime
+    // `if`, so the getuid() call is compile-gated here.
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid is always safe.
+        let uid = unsafe { libc::getuid() };
+        candidates.push(PathBuf::from(format!("/run/user/{uid}")));
+    }
     candidates
         .iter()
         .any(|d| d.join("systemd").join("private").exists())
