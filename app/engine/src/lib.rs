@@ -30,6 +30,7 @@ pub mod memory;
 pub mod paths;
 pub mod persona;
 pub mod registry;
+pub mod root_help;
 pub mod schedule;
 pub mod tasks;
 pub mod tz;

@@ -1,0 +1,297 @@
+//! Root help (`phantombot --help`) in Rust (src/cli/help.ts, R7).
+//!
+//! The TypeScript renderer groups the surface by the job the user has, aligns
+//! names in a fixed column and wraps each description to the terminal width
+//! (clamped to 60..100 columns, default 80). The descriptions are the
+//! `meta.description` of every top-level command, one source of truth; the
+//! contract fixtures under `tests/fixtures/root-help/` are recorded from the
+//! TypeScript renderer at 60, 80 and 100 columns so the two engines cannot
+//! disagree, and `root_help_groups_cover_every_command` keeps a command wired
+//! into the table without a group from disappearing silently.
+//!
+//! Rendered by `phantomyard-ai`/`phantombot --help` once the root invocation
+//! is routed (R9); until then the contract suite is the only caller.
+
+/// One section of the root help, in display order.
+pub struct HelpGroup {
+    pub title: &'static str,
+    pub commands: &'static [&'static str],
+}
+
+/// The command surface, grouped by intent (src/cli/help.ts HELP_GROUPS).
+pub const HELP_GROUPS: &[HelpGroup] = &[
+    HelpGroup {
+        title: "GET STARTED",
+        commands: &["persona", "init", "harness", "decision-model", "jev"],
+    },
+    HelpGroup {
+        title: "CHANNELS",
+        commands: &[
+            "telegram",
+            "phantomchat",
+            "device",
+            "group",
+            "p2p",
+            "voice",
+            "notify",
+            "reply-mode",
+        ],
+    },
+    HelpGroup {
+        title: "EDITORS & SCRIPTS",
+        commands: &["acp", "ask"],
+    },
+    HelpGroup {
+        title: "SERVICE",
+        commands: &[
+            "install",
+            "start",
+            "stop",
+            "restart",
+            "run",
+            "logs",
+            "uninstall",
+        ],
+    },
+    HelpGroup {
+        title: "MEMORY",
+        commands: &["memory", "embedding", "heartbeat", "nightly", "doctor"],
+    },
+    HelpGroup {
+        title: "WORK",
+        commands: &["task", "tick", "workspace"],
+    },
+    HelpGroup {
+        title: "SECRETS & TOOLS",
+        commands: &["vault", "env", "mcp", "browser", "judge"],
+    },
+    HelpGroup {
+        title: "MAINTAIN",
+        commands: &["update", "fix-signing", "backfill-identity"],
+    },
+];
+
+/// Every top-level command's `meta.description`, keyed by its subcommand name.
+pub const DESCRIPTIONS: &[(&str, &str)] = &[
+    ("persona", "Create, import, list or switch personas. With no arguments it opens the persona TUI."),
+    ("init", "Launch the unified setup wizard for a fresh install."),
+    ("harness", "Set the harness chain — primary then fallbacks — from binaries detected on PATH."),
+    ("decision-model", "Configure the decision model (TypeSafe Jev) that scores the threat judge."),
+    ("jev", "Deprecated alias for `phantombot decision-model`."),
+    ("telegram", "Configure the Telegram channel: bot token and owner allowlist. Validates before saving."),
+    ("phantomchat", "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory."),
+    ("device", "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there)."),
+    ("group", "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session."),
+    ("p2p", "Run the relay-free P2P transport node used by PhantomChat."),
+    ("voice", "Configure speech-to-text and text-to-speech providers. Validates the key before saving."),
+    ("notify", "Send a message to every authorised owner on every configured channel."),
+    ("reply-mode", "Set or clear this turn's text/voice reply override."),
+    ("acp", "Run as an ACP agent over stdio, or register with VS Code, Zed, JetBrains or OpenCode."),
+    ("ask", "Run one prompt through the persona and harness chain and print the reply."),
+    ("install", "Install and start the host service unit — systemd, launchd or Task Scheduler."),
+    ("start", "Start the installed background service."),
+    ("stop", "Stop the background service; it stays down until `phantombot start`."),
+    ("restart", "Restart the installed background service."),
+    ("run", "Run in the foreground: channels and harness loop. Ctrl-C to stop."),
+    ("logs", "Tail service logs. Follows by default; `--no-follow` prints and exits."),
+    ("uninstall", "Stop, disable and remove the phantombot service units on this host."),
+    ("memory", "Search, read, capture, list, index or back up this persona's memory."),
+    ("embedding", "Configure semantic-memory embeddings: Gemini, an OpenAI-compatible endpoint, or none."),
+    ("heartbeat", "Mechanical 30-minute upkeep: promote captures, refresh the index, embed notes. No model call."),
+    ("nightly", "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base."),
+    ("doctor", "Report memory, channel, timer and harness health. Repairs nothing; the nightly sweep does."),
+    ("task", "Add, list, inspect or cancel scheduled tasks that survive restarts."),
+    ("tick", "Fire the scheduled tasks that are due. Runs every minute; safe to run by hand."),
+    ("workspace", "Advisory locks on shared checkouts so two concurrent turns never trample each other."),
+    ("vault", "Manage the encrypted secrets vault. Pipe values in to keep them out of argv."),
+    ("env", "Deprecated alias for `phantombot vault`; secrets no longer live in plaintext ~/.env."),
+    ("mcp", "Connect this persona to MCP servers; the agent manages them, not a config file."),
+    ("browser", "Browse rendered pages with Chrome: text, screenshots, clicks and typing via Bun.WebView."),
+    ("judge", "The principal's rulings on requests the threat judge held."),
+    ("update", "Fetch the latest release, verify its SHA256, swap the binary, optionally restart."),
+    ("fix-signing", "macOS: install a stable signing identity so permissions stop re-prompting after updates."),
+    ("backfill-identity", "Fill gaps in every persona's SOUL.md and IDENTITY.md. Never overwrites; idempotent."),
+
+];
+
+/// The clients the perimeter treats as trusted, shown in the footer.
+pub const TRUSTED_CLIENTS: &str =
+    "Telegram, PhantomChat, terminal, VS Code, Zed, JetBrains, OpenCode";
+
+const USAGE: &[(&str, &str)] = &[
+    ("phantombot", "open the terminal app"),
+    ("phantombot <command>", "run one command"),
+    ("phantombot <command> --help", "flags and subcommands"),
+];
+
+const INDENT: &str = "  ";
+
+const NAME: &str = "phantombot";
+
+const TAGLINE: &str =
+    "Giving the harness a Soul. The harness can do its own tools — let it. Personality-first chat agent CLI.";
+
+const FOOTER: &str = "`phantombot <command> --help` lists every flag; a command with subcommands also answers `phantombot <command> <sub> --help`.";
+
+/// A string's length as JavaScript counts it (UTF-16 code units), which is
+/// what `padEnd` and the wrap budget compare against.
+fn js_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// Greedy word wrap as `wrapText` in src/cli/help.ts: the column budget is at
+/// least 20, words split on whitespace, continuation prefixes are the
+/// caller's business.
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let budget = width.max(20);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if line.is_empty() {
+            line.push_str(word);
+        } else if js_len(&line) + 1 + js_len(word) <= budget {
+            line.push(' ');
+            line.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut line));
+            line.push_str(word);
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+fn pad_end(text: &str, width: usize) -> String {
+    let len = js_len(text);
+    if len >= width {
+        return text.to_string();
+    }
+    format!("{text}{}", " ".repeat(width - len))
+}
+
+fn description(key: &str) -> &'static str {
+    DESCRIPTIONS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, d)| *d)
+        .unwrap_or("")
+}
+
+/// Render the root help at `columns` (clamped to 60..100, default 80).
+pub fn render(columns: Option<usize>, version: &str) -> String {
+    let width = columns.unwrap_or(80).clamp(60, 100);
+    let mut lines: Vec<String> = Vec::new();
+
+    lines.push(format!("{NAME} v{version}"));
+    for line in wrap_text(TAGLINE, width - INDENT.len()) {
+        lines.push(format!("{INDENT}{line}"));
+    }
+
+    let usage_column = USAGE
+        .iter()
+        .map(|(form, _)| js_len(form))
+        .max()
+        .unwrap_or(0)
+        + 2;
+    lines.push(String::new());
+    lines.push("USAGE".to_string());
+    for (form, note) in USAGE {
+        lines.push(format!("{INDENT}{}{note}", pad_end(form, usage_column)));
+    }
+
+    let name_column = HELP_GROUPS
+        .iter()
+        .flat_map(|g| g.commands.iter())
+        .map(|c| js_len(c))
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let description_width = width - INDENT.len() - name_column;
+
+    for group in HELP_GROUPS {
+        let rows: Vec<&str> = group
+            .commands
+            .iter()
+            .copied()
+            .filter(|key| !description(key).trim().is_empty())
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        lines.push(String::new());
+        lines.push(group.title.to_string());
+        for key in rows {
+            let mut wrapped = wrap_text(description(key).trim(), description_width).into_iter();
+            let first = wrapped.next().unwrap_or_default();
+            lines.push(format!("{INDENT}{}{first}", pad_end(key, name_column)));
+            for line in wrapped {
+                lines.push(format!("{INDENT}{}{line}", " ".repeat(name_column)));
+            }
+        }
+    }
+
+    let footer = [
+        FOOTER.to_string(),
+        format!("Trusted clients: {TRUSTED_CLIENTS}."),
+    ];
+    for paragraph in footer {
+        lines.push(String::new());
+        for line in wrap_text(&paragraph, width - INDENT.len()) {
+            lines.push(format!("{INDENT}{line}"));
+        }
+    }
+
+    format!("{}\n", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::VERSION;
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/root-help")
+                .join(name),
+        )
+        .expect("root-help fixture")
+    }
+
+    #[test]
+    fn matches_the_recorded_typescript_help_at_every_width() {
+        assert_eq!(render(Some(80), VERSION), fixture("80.txt"));
+        assert_eq!(render(Some(60), VERSION), fixture("60.txt"));
+        assert_eq!(render(Some(100), VERSION), fixture("100.txt"));
+        // Widths outside the window clamp, and no width means 80.
+        assert_eq!(render(Some(40), VERSION), fixture("60.txt"));
+        assert_eq!(render(Some(200), VERSION), fixture("100.txt"));
+        assert_eq!(render(None, VERSION), fixture("80.txt"));
+    }
+
+    #[test]
+    fn wrap_text_greedy_and_minimum_budget() {
+        assert_eq!(wrap_text("a b c", 20), vec!["a b c"]);
+        assert_eq!(
+            wrap_text("one two three four five six", 10),
+            vec!["one two three four", "five six"]
+        );
+        // The budget never drops below 20 columns: 18 characters fit even
+        // when the caller asks for 3.
+        assert_eq!(
+            wrap_text("one two three four", 3),
+            vec!["one two three four"]
+        );
+    }
+
+    #[test]
+    fn every_listed_command_has_a_description() {
+        for group in HELP_GROUPS {
+            for key in group.commands {
+                assert!(!description(key).is_empty(), "{key} has no description");
+            }
+        }
+    }
+}
