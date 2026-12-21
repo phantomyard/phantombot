@@ -2940,6 +2940,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "hkdf",
+ "icu_normalizer",
  "libc",
  "rand 0.9.5",
  "regex",

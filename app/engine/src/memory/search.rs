@@ -14,7 +14,7 @@ use rusqlite::{params_from_iter, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 
 /// `NOTE_FIELD_WEIGHTS.join(", ")` and `NOTES_BODY_COL`.
-const BM25_NOTES: &str = "bm25(notes, 0, 0, 4, 8, 6, 6, 3, 1)";
+pub(crate) const BM25_NOTES: &str = "bm25(notes, 0, 0, 4, 8, 6, 6, 3, 1)";
 const SNIPPET_NOTES: &str = "snippet(notes, 7, '«', '»', ' … ', 12)";
 /// `TURN_DOCS_CONTENT_COL`.
 const SNIPPET_TURNS: &str = "snippet(turn_docs, 8, '«', '»', ' … ', 16)";

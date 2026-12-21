@@ -18,6 +18,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 rand = "0.9"
 regex = "1"
+# NFKC for drawer relevance terms (`normalize("NFKC")`); already in the lock via url/idna.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 hkdf = "0.12"
 aes-gcm = "0.10"
 toml = "1"
