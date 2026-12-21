@@ -227,6 +227,8 @@ function indexSnapshot(c: Ctx): string[] {
 
 const S = (q: string, ...rest: string[]) => ({ args: () => ["memory", "search", q, ...rest] });
 
+const PLAIN = { NO_COLOR: "1" };
+
 export const memorySuite: Suite = {
   area: "memory",
   logPrefix: "memory index",
@@ -400,6 +402,49 @@ export const memorySuite: Suite = {
       fallback: true,
       setup: (c) => seed(c),
       steps: [S("rustacean", "--persona", "ghost")],
+    },
+    {
+      name: "help: the command tree, every subcommand, and the usage errors",
+      steps: [
+        { env: PLAIN, args: () => ["memory", "--help"] },
+        { env: PLAIN, args: () => ["memory", "-h"] },
+        { env: PLAIN, args: () => ["memory", "search", "--help"] },
+        { env: PLAIN, args: () => ["memory", "get", "--help"] },
+        { env: PLAIN, args: () => ["memory", "list", "-h"] },
+        { env: PLAIN, args: () => ["memory", "today", "--help"] },
+        { env: PLAIN, args: () => ["memory", "journal", "--help"] },
+        { env: PLAIN, args: () => ["memory", "index", "--help"] },
+        { env: PLAIN, args: () => ["memory", "capture", "--help"] },
+        { env: PLAIN, args: () => ["memory", "drawers", "--help"] },
+        { env: PLAIN, args: () => ["memory", "backup", "--help"] },
+        { env: PLAIN, args: () => ["memory", "restore", "--help"] },
+        { env: PLAIN, args: () => ["memory"] },
+        { env: PLAIN, args: () => ["memory", "bogus"] },
+        { env: PLAIN, args: () => ["memory", "get"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["memory", "get", "--help"] },
+      ],
+    },
+    {
+      name: "get, list and today read the persona directory and refuse escapes",
+      setup: (c) => seed(c),
+      steps: [
+        { args: () => ["memory", "get", "memory/2026-12-01.md"] },
+        { args: () => ["memory", "get", "kb/concepts/heat-pump.md"] },
+        { args: () => ["memory", "get", "missing.md"] },
+        { args: () => ["memory", "get", "./kb/../memory/2026-12-01.md"] },
+        { args: () => ["memory", "get", "/etc/hosts"] },
+        { args: () => ["memory", "get", "../../escape.md"] },
+        { args: () => ["memory", "get", "memory/2026-12-01.md", "--persona", "kai"] },
+        { args: () => ["memory", "get", "drawers/lessons/aaaa000000000001.md"] },
+        { args: () => ["memory", "get", "drawers/commitments/aaaa000000000003.md"] },
+        { args: () => ["memory", "get", "drawers/lessons/aaaa000000000002.md"] },
+        { args: () => ["memory", "get", "drawers/lessons/aaaa000000009999.md"] },
+        { args: () => ["memory", "list", "memory/archive"] },
+        { args: () => ["memory", "list", "kb/projects"] },
+        { args: () => ["memory", "list", "nope"] },
+        { args: () => ["memory", "list", "../../../etc"] },
+        { args: () => ["memory", "today", "--persona", "ghost"] },
+      ],
     },
   ],
 };

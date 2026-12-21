@@ -266,102 +266,119 @@ const ADD_ARGS: &[ArgDef] = &[
         kind: ArgKind::Positional,
         required: true,
         description: "Prompt to fire at the scheduled time.",
+        default: None,
     },
     ArgDef {
         name: "description",
         kind: ArgKind::Positional,
         required: true,
         description: "Human-readable label shown by `task list`.",
+        default: None,
     },
     ArgDef {
         name: "schedule",
         kind: ArgKind::String,
         required: false,
         description: "5-field cron expression (legacy recurring). Prefer --every.",
+        default: None,
     },
     ArgDef {
         name: "in",
         kind: ArgKind::String,
         required: false,
         description: "Fire once after this duration (e.g. 10m, 5h, 2d).",
+        default: None,
     },
     ArgDef {
         name: "at",
         kind: ArgKind::String,
         required: false,
         description: "Fire once at this absolute time (ISO 8601).",
+        default: None,
     },
     ArgDef {
         name: "every",
         kind: ArgKind::String,
         required: false,
         description: "Recurring interval (e.g. 1h, 30m, 2d, 1w).",
+        default: None,
     },
     ArgDef {
         name: "until",
         kind: ArgKind::String,
         required: false,
         description: "Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.",
+        default: None,
     },
     ArgDef {
         name: "count",
         kind: ArgKind::String,
         required: false,
         description: "Optional max number of runs for recurring tasks.",
+        default: None,
     },
     ArgDef {
         name: "for",
         kind: ArgKind::String,
         required: false,
         description: "Optional expiry duration for recurring tasks (e.g. 30d).",
+        default: None,
     },
     ArgDef {
         name: "silent",
         kind: ArgKind::Boolean,
         required: false,
         description: "DEPRECATED — no-op. Scheduled task fires are silent by default; use `phantombot notify` inside the task prompt to surface anything to the user.",
+        default: None,
     },
     ArgDef {
         name: "command",
         kind: ArgKind::String,
         required: false,
         description: "Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call `phantombot ask` to wake the agent or `phantombot notify` only when something is new.",
+        default: None,
     },
     ArgDef {
         name: "secret",
         kind: ArgKind::String,
         required: false,
         description: "Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.",
+        default: None,
     },
     ArgDef {
         name: "trusted",
         kind: ArgKind::Boolean,
         required: false,
         description: "Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.",
+        default: None,
     },
     ArgDef {
         name: "group",
         kind: ArgKind::String,
         required: false,
         description: "Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.",
+        default: None,
     },
     ArgDef {
         name: "replace",
         kind: ArgKind::Boolean,
         required: false,
         description: "With --group: cancel an active task already bound to the same group.",
+        default: None,
     },
     ArgDef {
         name: "force-long-running",
         kind: ArgKind::Boolean,
         required: false,
         description: "Allow recurring durations beyond the 90-day default cap.",
+        default: None,
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
         required: false,
         description: "Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
+        default: None,
     },
 ];
 
@@ -371,12 +388,14 @@ const LIST_ARGS: &[ArgDef] = &[
         kind: ArgKind::Boolean,
         required: false,
         description: "Include inactive (cancelled / stopped) tasks too.",
+        default: None,
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
         required: false,
         description: "Persona whose tasks to list. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
+        default: None,
     },
 ];
 
@@ -385,6 +404,7 @@ const ID_ARGS: &[ArgDef] = &[ArgDef {
     kind: ArgKind::Positional,
     required: true,
     description: "Task id.",
+    default: None,
 }];
 
 const SELFTEST_ARGS: &[ArgDef] = &[ArgDef {
@@ -392,7 +412,8 @@ const SELFTEST_ARGS: &[ArgDef] = &[ArgDef {
     kind: ArgKind::String,
     required: false,
     description: "Persona to run the selftest under. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
-}];
+        default: None,
+    }];
 
 const ADD: CommandDef = CommandDef {
     name: "add",
