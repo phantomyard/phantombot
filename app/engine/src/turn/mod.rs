@@ -6,3 +6,4 @@ pub mod chain;
 pub mod harness;
 pub mod killer;
 pub mod payload;
+pub mod replay;

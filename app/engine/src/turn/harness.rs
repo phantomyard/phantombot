@@ -156,6 +156,25 @@ pub enum HarnessChunk {
     Error(HarnessError),
 }
 
+/// What a harness parser hands back when a stream event carries reasoning
+/// (`ReasoningCapture`, reasoningReplay.ts). `reasoning` is always model-written
+/// text; `chunk` is processed downstream as if the parser had returned it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReasoningCapture {
+    pub reasoning: Option<String>,
+    /// The stream carried a `redacted_thinking` block (claude).
+    pub redacted: bool,
+    pub chunk: Option<HarnessChunk>,
+}
+
+/// `ParseEventResult`: a normal chunk, a reasoning capture, or nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParseEventResult {
+    Chunk(HarnessChunk),
+    Capture(ReasoningCapture),
+    None,
+}
+
 /// `HarnessModelInfo`: presentational only (/status, /model).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HarnessModelInfo {
