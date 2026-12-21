@@ -2,7 +2,10 @@
 //! caller's id/rumor deduplicating ingestion sink. No store or turn dispatch here.
 use super::relay_session::{Error, Incoming, RelaySession};
 use nostr::{Event, EventId, Filter, Keys, Kind, PublicKey, RelayUrl};
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use tokio::{sync::mpsc, task::JoinSet, time::Instant};
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -19,6 +22,12 @@ impl PullReport {
     pub fn complete(&self) -> bool {
         !self.relays.is_empty() && self.relays.iter().all(|(_, result)| result.is_ok())
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RelayProfile {
+    pub bot: bool,
+    pub name: Option<String>,
 }
 
 /// One owner prevents overlapping polls. Cancellation drops all socket workers;
@@ -71,18 +80,54 @@ impl RelayCatchUp {
         })
     }
 
-    /// Resolve the latest parseable kind-0 bot flag across the read relays.
-    /// Keep observations received before the deadline, even if a relay stalls.
     pub async fn profile_bot_flag(&self, author: PublicKey) -> Option<bool> {
-        if self.closed {
-            return None;
+        self.profiles([author])
+            .await
+            .remove(&author)
+            .map(|profile| profile.bot)
+    }
+
+    /// Resolve the latest parseable kind-0 profile per requested author within
+    /// one relay deadline. Keep observations even if a relay stalls.
+    pub async fn profiles(
+        &self,
+        authors: impl IntoIterator<Item = PublicKey>,
+    ) -> BTreeMap<PublicKey, RelayProfile> {
+        let authors: BTreeSet<_> = authors.into_iter().collect();
+        if self.closed || authors.is_empty() {
+            return BTreeMap::new();
         }
-        let mut latest = None;
-        let filter = Filter::new().kind(Kind::Metadata).author(author);
+        let mut latest = BTreeMap::new();
+        let filter = Filter::new()
+            .kind(Kind::Metadata)
+            .authors(authors.iter().copied());
         let mut observe = async |event: Event| {
+            if event.kind != Kind::Metadata || !authors.contains(&event.pubkey) {
+                return Ok(());
+            }
             if let Ok(profile) = serde_json::from_str::<serde_json::Value>(&event.content) {
-                if profile.is_object() && latest.is_none_or(|(at, _)| event.created_at > at) {
-                    latest = Some((event.created_at, profile["bot"].as_bool() == Some(true)));
+                // Nostr replaceable events prefer the lowest id at equal timestamps.
+                let rank = (event.created_at, std::cmp::Reverse(event.id));
+                if profile.is_object()
+                    && latest
+                        .get(&event.pubkey)
+                        .is_none_or(|(previous, _)| rank > *previous)
+                {
+                    let name = ["name", "display_name"]
+                        .iter()
+                        .filter_map(|field| profile[*field].as_str())
+                        .find(|name| !name.is_empty())
+                        .map(str::to_owned);
+                    latest.insert(
+                        event.pubkey,
+                        (
+                            rank,
+                            RelayProfile {
+                                bot: profile["bot"].as_bool() == Some(true),
+                                name,
+                            },
+                        ),
+                    );
                 }
             }
             Ok(())
@@ -92,7 +137,10 @@ impl RelayCatchUp {
             pull(&self.relays, &self.keys, filter, &mut observe, MAX_EVENTS),
         )
         .await;
-        latest.map(|(_, bot)| bot)
+        latest
+            .into_iter()
+            .map(|(author, (_, profile))| (author, profile))
+            .collect()
     }
 
     pub fn last_success(&self) -> Option<u64> {

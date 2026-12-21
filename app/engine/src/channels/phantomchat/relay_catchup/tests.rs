@@ -508,6 +508,12 @@ fn profile_lookup_uses_latest_parseable_metadata() {
     let (url, listener) = listener();
     let author = keys();
     let pubkey = author.public_key();
+    let sibling = Keys::generate();
+    let sibling_key = sibling.public_key();
+    let sibling_event =
+        EventBuilder::new(Kind::Metadata, r#"{"bot":true,"display_name":"Sibling"}"#)
+            .sign_with_keys(&sibling)
+            .unwrap();
     let events =
         [(1, r#"{"bot":true}"#), (3, "{"), (2, r#"{"bot":false}"#)].map(|(at, content)| {
             EventBuilder::new(Kind::Metadata, content)
@@ -519,16 +525,18 @@ fn profile_lookup_uses_latest_parseable_metadata() {
         let mut socket = peer(&listener);
         let req = read(&mut socket);
         assert_eq!(req[2]["kinds"], json!([0]));
-        assert_eq!(req[2]["authors"], json!([pubkey.to_hex()]));
+        assert_eq!(req[2]["authors"].as_array().unwrap().len(), 2);
+        send(&mut socket, json!(["EVENT", req[1], sibling_event]));
         for event in events {
             send(&mut socket, json!(["EVENT", req[1], event]));
         }
         send(&mut socket, json!(["EOSE", req[1]]));
     });
     let pull = catchup(vec![url], 1000);
-    assert_eq!(
-        runtime().block_on(pull.profile_bot_flag(pubkey)),
-        Some(false)
-    );
+    let profiles = runtime().block_on(pull.profiles([pubkey, sibling_key]));
+    assert_eq!(profiles.len(), 2);
+    assert!(!profiles[&pubkey].bot);
+    assert!(profiles[&sibling_key].bot);
+    assert_eq!(profiles[&sibling_key].name.as_deref(), Some("Sibling"));
     server.join().unwrap();
 }
