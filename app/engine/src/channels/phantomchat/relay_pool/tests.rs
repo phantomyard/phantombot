@@ -20,6 +20,7 @@ fn keys() -> Keys {
 }
 fn event() -> Event {
     EventBuilder::text_note("outbound pool synthetic fixture")
+        .custom_created_at(nostr::Timestamp::from(1_700_000_000))
         .sign_with_keys(&keys())
         .unwrap()
 }

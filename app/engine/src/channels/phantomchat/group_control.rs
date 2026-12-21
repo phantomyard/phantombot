@@ -86,6 +86,18 @@ pub struct GroupMembership {
 }
 
 impl GroupMembership {
+    /// Members eligible for live addressing. An explicit empty roster still
+    /// supersedes legacy observations.
+    pub fn live_members(&self) -> &[String] {
+        if self.left {
+            return &[];
+        }
+        self.roster
+            .as_deref()
+            .or(self.seen.as_deref())
+            .unwrap_or_default()
+    }
+
     /// `principal` is resolved by the caller after checking the sender's
     /// allow-list, relay status and profile. Unresolved senders pass None.
     pub fn apply(&mut self, control: GroupControl<'_>, principal: Option<&str>, own_key: &str) {
@@ -339,5 +351,26 @@ mod tests {
         );
         rumor.tags.remove(1);
         assert!(classify(&rumor, true, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod live_members_tests {
+    use super::GroupMembership;
+
+    #[test]
+    fn authoritative_roster_and_left_override_legacy_observations() {
+        let mut group = GroupMembership {
+            seen: Some(vec!["observed".into()]),
+            ..GroupMembership::default()
+        };
+        assert_eq!(group.live_members(), ["observed"]);
+        group.roster = Some(vec!["current".into()]);
+        assert_eq!(group.live_members(), ["current"]);
+        group.left = true;
+        assert!(group.live_members().is_empty());
+        group.left = false;
+        group.roster = Some(vec![]);
+        assert!(group.live_members().is_empty());
     }
 }
