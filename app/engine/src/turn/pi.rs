@@ -109,6 +109,8 @@ pub struct PiHarnessConfig {
     pub routing: Option<PiRouting>,
     pub api_key_env: Option<String>,
     pub max_old_space_mb: Option<u64>,
+    /// The Jev brain-swap router (issue #597); consumed by the native engine.
+    pub decision_model_router: Option<crate::turn::chain::DecisionModelRouter>,
     /// Narration-decay replay overrides. None = defaults (`DEFAULT_REASONING_REPLAY`).
     pub reasoning_replay: Option<ReasoningReplayOverrides>,
 }
