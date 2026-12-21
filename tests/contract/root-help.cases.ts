@@ -16,6 +16,12 @@
  *
  * The root invocation as a whole (no arguments, unknown command without
  * `--help`, `--version`) is routed at R9, not here.
+ *
+ * A bare `--help`/`-h` reaches the engine directly only from `ts` and the bare
+ * Rust engine: the packaged app's front door prints its own `phantomyard-ai`
+ * header first (app/src-tauri/src/front.rs, asserted by the S1 front-door
+ * step in ci.yml), so the bare-help cases are `engineOnly` and the runner
+ * skips them when an impl is `phantomyard-ai`.
  */
 
 import type { Suite } from "./runner.ts";
@@ -30,6 +36,7 @@ export const rootHelpSuite: Suite = {
   cases: [
     {
       name: "root --help and -h print the grouped command surface",
+      engineOnly: true,
       steps: [
         { env: PLAIN, args: () => ["--help"], color: false },
         { env: PLAIN, args: () => ["-h"], color: false },
@@ -37,6 +44,7 @@ export const rootHelpSuite: Suite = {
     },
     {
       name: "root help stays plain under colour environments",
+      engineOnly: true,
       steps: [
         // The renderer writes its string directly, so neither FORCE_COLOR nor
         // CI colourises it (the subcommand usage path does).

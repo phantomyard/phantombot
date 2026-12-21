@@ -11,6 +11,7 @@ import { describe, expect, test } from "bun:test";
 
 import { check, implOf } from "./contract/run.ts";
 import { rootHelpSuite } from "./contract/root-help.cases.ts";
+import { skipped } from "./contract/runner.ts";
 
 describe("contract: root-help (TypeScript engine)", () => {
   test(
@@ -21,4 +22,20 @@ describe("contract: root-help (TypeScript engine)", () => {
     },
     600_000,
   );
+});
+
+test("bare-help cases skip the packaged app front door, not the engines", () => {
+  const ran = (impl: { argv: string[] }) =>
+    rootHelpSuite.cases.filter((c) => !skipped(c, impl)).map((c) => c.name);
+  const bare = [
+    "root --help and -h print the grouped command surface",
+    "root help stays plain under colour environments",
+  ];
+  const unknown = "an unknown positional with --help still shows the root surface";
+  // The app front door answers a bare --help itself, but passes an unknown
+  // positional through to the engine (front.rs route).
+  expect(ran(implOf("ph/phantomyard-ai"))).toEqual([unknown]);
+  expect(ran({ argv: ["C:\\Program Files\\Phantomyard\\phantomyard-ai.exe"] })).toEqual([unknown]);
+  expect(ran(implOf("ts"))).toEqual([...bare, unknown]);
+  expect(ran({ argv: ["app/target/debug/phantomyard-native"] })).toEqual([...bare, unknown]);
 });
