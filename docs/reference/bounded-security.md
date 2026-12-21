@@ -37,6 +37,12 @@ turn: screened and sandboxed. This is the supported way to give scheduled work
 host access (files under `$HOME`, ssh) without turning the sandbox off. See
 [Schedule work](../how-to/scheduled-tasks.md#what-a-task-wake-can-and-cannot-do).
 
+A `--trusted` agent task (`phantombot task add --trusted`) is **not** screened
+or sandboxed either: each fire runs as a trusted turn on the host. The flag can
+only be set from a trusted turn or your own shell (refused in a sandboxed turn,
+an untrusted turn and any `--command` task). Use it for long autonomous work on
+your own repos, not for a prompt that carries a stranger's text.
+
 Threat model, stated on purpose:
 
 - **Primary control: the judge.** Every untrusted turn is screened before it

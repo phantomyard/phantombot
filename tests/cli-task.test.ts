@@ -265,6 +265,58 @@ describe("runTaskAdd", () => {
   });
 });
 
+describe("runTaskAdd --trusted", () => {
+  const add = (env: NodeJS.ProcessEnv, extra: { command?: string } = {}) => {
+    const out = new CaptureStream();
+    const err = new CaptureStream();
+    return runTaskAdd({
+      config, store, relIn: "10m", prompt: "work overnight", description: "overnight",
+      trusted: true, env, out, err, ...extra,
+    }).then((code) => ({ code, out: out.text, err: err.text }));
+  };
+
+  test("the owner's shell (no turn context) may create one", async () => {
+    const r = await add({});
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("trust:       trusted");
+    expect(store.get(1)!.trusted).toBe(true);
+  });
+
+  test("a trusted turn may create one", async () => {
+    const r = await add({ PHANTOMBOT_CONVERSATION: "phantomchat:dm:x", PHANTOMBOT_TRUSTED: "1" });
+    expect(r.code).toBe(0);
+    expect(store.get(1)!.trusted).toBe(true);
+  });
+
+  test.each([
+    ["an untrusted turn", { PHANTOMBOT_TURN_ID: "t1" }],
+    ["an untrusted turn claiming a non-1 tier", { PHANTOMBOT_CONVERSATION: "c", PHANTOMBOT_TRUSTED: "true" }],
+    ["a sandboxed turn", { PHANTOMBOT_SECURITY_SESSION: "s", PHANTOMBOT_TRUSTED: "1" }],
+    ["a command task (poller)", { PHANTOMBOT_COMMAND_TASK: "1" }],
+  ] as const)("%s is refused and files nothing", async (_label, env) => {
+    const r = await add({ ...env });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("--trusted");
+    expect(store.list("phantom")).toHaveLength(0);
+  });
+
+  test("a command task cannot carry the flag", async () => {
+    const r = await add({}, { command: "/bin/true" });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("agent tasks only");
+  });
+
+  test("list and show mark a trusted task", async () => {
+    await add({});
+    const out = new CaptureStream();
+    await runTaskList({ config, store, out, err: new CaptureStream() });
+    expect(out.text).toContain("type=once trusted");
+    const show = new CaptureStream();
+    await runTaskShow({ id: 1, store, out: show, err: new CaptureStream() });
+    expect(show.text).toContain("trust:        trusted (no judge, no sandbox)");
+  });
+});
+
 describe("runTaskList", () => {
   test("lists tasks for the configured persona", async () => {
     await runTaskAdd({

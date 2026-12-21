@@ -31,6 +31,12 @@ judge holds a wake, that fire does nothing, you get the usual held-request
 notification, and `phantombot task log` shows the run as `held`. See
 [Security and trust](../concepts/security-and-trust.md).
 
+An agent task you create with `--trusted` is the exception: its every fire runs
+as a trusted turn — no threat judge, no sandbox, full host access — for
+overnight autonomous work whose prompt is yours. Only a trusted turn or your own
+shell can set the flag; a sandboxed turn, an untrusted turn and any `--command`
+task are refused, so a poller can never turn an email into a trusted wake.
+
 ## What a task wake can and cannot do
 
 An agent wake (a task without `--command`) is an untrusted turn, so once the
@@ -43,6 +49,10 @@ tool logins under `~/.config`, `~/.gitconfig`, `~/.git-credentials`). It never
 sees SSH private keys, the persona folder or the rest of `$HOME`, and it cannot
 write anywhere under `$HOME`. Notify and memory capture/search still work through the
 broker. See [Bounded security](../reference/bounded-security.md).
+
+A `--trusted` wake has no sandbox: it writes `$HOME`, uses ssh and runs host
+scripts like your own turn does. The judge is its only remaining guard, so put
+`--trusted` on the prompt you wrote, never on anything a stranger can steer.
 
 A sandboxed wake can cancel only its own originating task through the broker
 (`phantombot task cancel <id>` or broker `task-cancel`). Command pollers pass a

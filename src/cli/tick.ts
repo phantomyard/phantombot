@@ -1,3 +1,4 @@
+import { COMMAND_TASK_ENV_VAR } from "./task.ts";
 import { createTaskCapability, ENV_TASK_CAPABILITY, taskCancellation } from "../security/taskCancellation.ts";
 /**
  * `phantombot tick` — fired every minute by the platform scheduler.
@@ -714,6 +715,12 @@ export async function runTaskWake(
     // minute), so it is judged like every other untrusted turn. The single
     // exemption is a task the runtime authored itself.
     const systemTask = isSystemTask(task);
+    // Owner-trusted task (`task add --trusted`): the owner authorised this
+    // prompt when they created it, so the wake runs exactly like their own
+    // turn — no judge, no sandbox. Only a trusted turn or the owner's shell
+    // can set the flag (cli/task.ts#trustedAddRefusal); a command task never
+    // carries it (tick runs those directly, not through here).
+    const ownerTrusted = task.trusted && !task.command;
     const startedAt = Date.now();
     try {
       // Resolve harness binaries against the live filesystem the same way
@@ -825,6 +832,10 @@ export async function runTaskWake(
         // NOT `trusted`: a task has no principal command authority either.
         userSource: "other",
         assistantSource: "other",
+        // A trusted task runs with the principal's authority: no screen and
+        // no sandbox (runTurn applies neither to a trusted turn). Provenance
+        // above stays `other` — trust grants authority, not first-hand facts.
+        ...(ownerTrusted ? { trusted: true } : {}),
         // ORIGIN, not trust: `other` above says "do not trust this like
         // the principal", which a stranger in a group chat also gets.
         // This says "a scheduled task produced it" — the distinction
@@ -846,7 +857,9 @@ export async function runTaskWake(
         // The one exemption is a SYSTEM task (see isSystemTask): a row whose
         // prompt this binary wrote. Do not add a per-task or per-config
         // opt-out here — an exemption a task row can claim for itself is a
-        // perimeter bypass.
+        // perimeter bypass. (`trusted` above is not that: the row cannot
+        // claim it, only an owner-authorised creator can set it, and a
+        // trusted turn never consults this screen.)
         // runTurn fails closed on a missing screen, so the exemption is an
         // explicit pass, never an omitted screener.
         screen: systemTask
@@ -896,7 +909,11 @@ export async function runTaskWake(
       isReview,
       durationMs: Date.now() - startedAt,
       outputChars: finalText.length,
-      screening: systemTask ? "exempt-system-task" : "judged",
+      screening: systemTask
+        ? "exempt-system-task"
+        : ownerTrusted
+          ? "trusted-task"
+          : "judged",
     };
     if (runError) {
       log.error("tick: background wake failed", {
@@ -1411,6 +1428,9 @@ async function buildCommandEnv(
   // Set AFTER the allowlist copy so the owning persona always wins over an
   // ambient PHANTOMBOT_PERSONA inherited by the tick process itself.
   env.PHANTOMBOT_PERSONA = persona;
+  // Marks the env as a poller's: `task add --trusted` refuses it, so content a
+  // checker read (an email, a webhook) can never become a trusted wake.
+  env[COMMAND_TASK_ENV_VAR] = "1";
   if (env.PATH === undefined && process.platform !== "win32") {
     env.PATH = "/usr/local/bin:/usr/bin:/bin";
   }
