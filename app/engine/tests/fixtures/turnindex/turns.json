@@ -1,0 +1,1944 @@
+{
+  "space": "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+  "reject": [
+    {
+      "error": "HTTP 400: maximum context length exceeded",
+      "rejected": true
+    },
+    {
+      "error": "http 413 payload too large",
+      "rejected": true
+    },
+    {
+      "error": "Http 422: invalid input",
+      "rejected": true
+    },
+    {
+      "error": "HTTP 400: bad request",
+      "rejected": false
+    },
+    {
+      "error": "HTTP 429: too many requests",
+      "rejected": false
+    },
+    {
+      "error": "HTTP 500: exceeds capacity",
+      "rejected": false
+    },
+    {
+      "error": "xhttp 400: too large",
+      "rejected": false
+    },
+    {
+      "error": "HTTP 4001: too large",
+      "rejected": false
+    },
+    {
+      "error": "http 4000: invalid input",
+      "rejected": false
+    },
+    {
+      "error": "network error: too long",
+      "rejected": false
+    },
+    {
+      "error": "maximum context length exceeded",
+      "rejected": false
+    },
+    {
+      "error": "",
+      "rejected": false
+    },
+    {
+      "error": "HTTP 400: INPUT IS INVALID",
+      "rejected": true
+    },
+    {
+      "error": "http 400: invalid 'input' provided",
+      "rejected": true
+    },
+    {
+      "error": "http 422: input too large",
+      "rejected": true
+    },
+    {
+      "error": "http 400: exceeds the model limit",
+      "rejected": true
+    },
+    {
+      "error": "HTTP 400: input too long",
+      "rejected": true
+    },
+    {
+      "error": "HTTP 422: too large",
+      "rejected": true
+    },
+    {
+      "error": "http 413: maximum context length",
+      "rejected": true
+    },
+    {
+      "error": "HTTP 400: invalid 'input'",
+      "rejected": true
+    },
+    {
+      "error": "http 400: input is invalid",
+      "rejected": true
+    },
+    {
+      "error": "HTTP 400: exceeds",
+      "rejected": true
+    }
+  ],
+  "maxChars": [
+    {
+      "chunkChars": null,
+      "value": 12000
+    },
+    {
+      "chunkChars": 0,
+      "value": 12000
+    },
+    {
+      "chunkChars": 18000,
+      "value": 18000
+    },
+    {
+      "chunkChars": 5000,
+      "value": 5000
+    },
+    {
+      "chunkChars": 777,
+      "value": 777
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "below interval, fresh tail",
+      "settings": {
+        "enabled": true,
+        "interval": 5,
+        "batchSize": 200,
+        "flushAfterHours": 2,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u2"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        {
+          "triggered": false,
+          "indexed": 0,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 2,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 0
+        },
+        {
+          "turn_docs": [],
+          "turn_embeddings": [],
+          "turn_index_state": []
+        }
+      ]
+    },
+    {
+      "name": "interval trigger, embed ok, then reuse via sha",
+      "settings": {
+        "enabled": true,
+        "interval": 2,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1 about Vesuvius"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u2"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a2"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "snapshot"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "setState",
+          "conversation": "c1",
+          "last": 0,
+          "users": 0
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 4,
+          "embedded": 4,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 2,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 4
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1 about Vesuvius"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ],
+            [
+              "turns/p/c1/3",
+              "p",
+              "c1",
+              "user",
+              3,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu2"
+            ],
+            [
+              "turns/p/c1/4",
+              "p",
+              "c1",
+              "assistant",
+              4,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na2"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "000044420000803F000020C0",
+              "a4c55d5a7c1a68bb6ac164088f852774bb2eb4d83c0eb4bb956d1b57dd532c77",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/3",
+              "000008420000803F000020C0",
+              "d5804659cae9b564c7847181736949cb34f37cb02565b57a2a3cb701868610d8",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/4",
+              "00001C420000803F000020C0",
+              "551f6d10f9090004999a285c2799cc84ff65bcb65d890da83c69a1d9d887bc7b",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              4,
+              2,
+              "<now>"
+            ]
+          ]
+        },
+        {
+          "triggered": false,
+          "indexed": 0,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 2,
+          "previousUserTurnsIndexed": 2,
+          "lastTurnId": 4
+        },
+        null,
+        {
+          "triggered": true,
+          "indexed": 4,
+          "embedded": 0,
+          "reused": 4,
+          "embeddingFailures": 0,
+          "userTurns": 2,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 4
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1 about Vesuvius"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ],
+            [
+              "turns/p/c1/3",
+              "p",
+              "c1",
+              "user",
+              3,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu2"
+            ],
+            [
+              "turns/p/c1/4",
+              "p",
+              "c1",
+              "assistant",
+              4,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na2"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "000044420000803F000020C0",
+              "a4c55d5a7c1a68bb6ac164088f852774bb2eb4d83c0eb4bb956d1b57dd532c77",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/3",
+              "000008420000803F000020C0",
+              "d5804659cae9b564c7847181736949cb34f37cb02565b57a2a3cb701868610d8",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/4",
+              "00001C420000803F000020C0",
+              "551f6d10f9090004999a285c2799cc84ff65bcb65d890da83c69a1d9d887bc7b",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              4,
+              2,
+              "<now>"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "force flushes sub-threshold tail",
+      "settings": {
+        "enabled": true,
+        "interval": 10,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "force": true,
+          "embedder": "ok"
+        },
+        {
+          "op": "snapshot"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "force": true,
+          "embedder": "ok"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        {
+          "triggered": false,
+          "indexed": 0,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 0
+        },
+        {
+          "triggered": true,
+          "indexed": 2,
+          "embedded": 2,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 2
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "000008420000803F000020C0",
+              "b0677dc2f13f6fc7c39b56618ea9038cabb5f721c0918138925661782b8649aa",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              2,
+              1,
+              "<now>"
+            ]
+          ]
+        },
+        {
+          "triggered": false,
+          "indexed": 0,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 1,
+          "lastTurnId": 2
+        }
+      ]
+    },
+    {
+      "name": "age flush",
+      "settings": {
+        "enabled": true,
+        "interval": 10,
+        "batchSize": 200,
+        "flushAfterHours": 2,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "setCreatedAgo",
+          "conversation": "c1",
+          "hoursAgo": 5
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 2,
+          "embedded": 2,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 2
+        }
+      ]
+    },
+    {
+      "name": "age flush disabled",
+      "settings": {
+        "enabled": true,
+        "interval": 10,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "setCreatedAgo",
+          "conversation": "c1",
+          "hoursAgo": 5
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        {
+          "triggered": false,
+          "indexed": 0,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 0
+        }
+      ]
+    },
+    {
+      "name": "fresh tail below age threshold",
+      "settings": {
+        "enabled": true,
+        "interval": 10,
+        "batchSize": 200,
+        "flushAfterHours": 2,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        {
+          "triggered": false,
+          "indexed": 0,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 0
+        }
+      ]
+    },
+    {
+      "name": "quarantined turn is skipped but the cursor advances",
+      "settings": {
+        "enabled": true,
+        "interval": 1,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "held payload",
+          "embeddable": false
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "answer"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "normal"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 3,
+          "embedded": 2,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 2,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 3
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\nanswer"
+            ],
+            [
+              "turns/p/c1/3",
+              "p",
+              "c1",
+              "user",
+              3,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nnormal"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/2",
+              "00002C420000803F000020C0",
+              "0453418786bff4e8b6b24902adb8d75d97644b4dc52fd02fe7a85ff5aff7c315",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/3",
+              "000018420000803F000020C0",
+              "99a04e17dd7648754ff17ac244f9a0c3eb302cbb125bee73144a772e95487114",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              3,
+              2,
+              "<now>"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "embed failure at index time, then repair",
+      "settings": {
+        "enabled": true,
+        "interval": 1,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "fail"
+        },
+        {
+          "op": "snapshot"
+        },
+        {
+          "op": "repair",
+          "embedder": "ok"
+        },
+        {
+          "op": "snapshot"
+        },
+        {
+          "op": "repair",
+          "embedder": "ok"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 2,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 2,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 2
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ]
+          ],
+          "turn_embeddings": [],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              2,
+              1,
+              "<now>"
+            ]
+          ]
+        },
+        {
+          "repaired": 2,
+          "failures": 0,
+          "quarantined": 0
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "000008420000803F000020C0",
+              "b0677dc2f13f6fc7c39b56618ea9038cabb5f721c0918138925661782b8649aa",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              2,
+              1,
+              "<now>"
+            ]
+          ]
+        },
+        {
+          "repaired": 0,
+          "failures": 0,
+          "quarantined": 0
+        }
+      ]
+    },
+    {
+      "name": "content rejection quarantines, then drops out of the scan",
+      "settings": {
+        "enabled": true,
+        "interval": 1,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 10
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "REJECTME huge"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "text"
+        },
+        {
+          "op": "snapshot"
+        },
+        {
+          "op": "repair",
+          "embedder": "text"
+        },
+        {
+          "op": "snapshot"
+        },
+        {
+          "op": "repair",
+          "embedder": "text"
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 2,
+          "embedded": 1,
+          "reused": 0,
+          "embeddingFailures": 1,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 2
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nREJECTME huge"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              2,
+              1,
+              "<now>"
+            ]
+          ]
+        },
+        {
+          "repaired": 0,
+          "failures": 1,
+          "quarantined": 1
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nREJECTME huge"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "",
+              "quarantined:content-rejected",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              2,
+              1,
+              "<now>"
+            ]
+          ]
+        },
+        {
+          "repaired": 0,
+          "failures": 0,
+          "quarantined": 0
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nREJECTME huge"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "",
+              "quarantined:content-rejected",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              2,
+              1,
+              "<now>"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "repair gives up after three consecutive failures",
+      "settings": {
+        "enabled": true,
+        "interval": 1,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 10
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u2"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a2"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u3"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "fail"
+        },
+        {
+          "op": "repair",
+          "embedder": "fail"
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 5,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 5,
+          "userTurns": 3,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 5
+        },
+        {
+          "repaired": 0,
+          "failures": 3,
+          "quarantined": 0
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ],
+            [
+              "turns/p/c1/3",
+              "p",
+              "c1",
+              "user",
+              3,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu2"
+            ],
+            [
+              "turns/p/c1/4",
+              "p",
+              "c1",
+              "assistant",
+              4,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na2"
+            ],
+            [
+              "turns/p/c1/5",
+              "p",
+              "c1",
+              "user",
+              5,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu3"
+            ]
+          ],
+          "turn_embeddings": [],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              5,
+              3,
+              "<now>"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "no embedder: FTS only, repair is a no-op",
+      "settings": {
+        "enabled": true,
+        "interval": 1,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1"
+        },
+        {
+          "op": "snapshot"
+        },
+        {
+          "op": "repair"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 2,
+          "embedded": 0,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 2
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ]
+          ],
+          "turn_embeddings": [],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              2,
+              1,
+              "<now>"
+            ]
+          ]
+        },
+        {
+          "repaired": 0,
+          "failures": 0,
+          "quarantined": 0
+        }
+      ]
+    },
+    {
+      "name": "embedder without a space",
+      "settings": {
+        "enabled": true,
+        "interval": 1,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok-nospace",
+          "space": false
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 1,
+          "embedded": 1,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 1,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 1
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "000008420000803F000020C0",
+              "b0677dc2f13f6fc7c39b56618ea9038cabb5f721c0918138925661782b8649aa",
+              null,
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              1,
+              1,
+              "<now>"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "batch pagination",
+      "settings": {
+        "enabled": true,
+        "interval": 1,
+        "batchSize": 2,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u2"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a2"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u3"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        {
+          "triggered": true,
+          "indexed": 5,
+          "embedded": 5,
+          "reused": 0,
+          "embeddingFailures": 0,
+          "userTurns": 3,
+          "previousUserTurnsIndexed": 0,
+          "lastTurnId": 5
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/c1/1",
+              "p",
+              "c1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ],
+            [
+              "turns/p/c1/2",
+              "p",
+              "c1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ],
+            [
+              "turns/p/c1/3",
+              "p",
+              "c1",
+              "user",
+              3,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu2"
+            ],
+            [
+              "turns/p/c1/4",
+              "p",
+              "c1",
+              "assistant",
+              4,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na2"
+            ],
+            [
+              "turns/p/c1/5",
+              "p",
+              "c1",
+              "user",
+              5,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu3"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/c1/1",
+              "000008420000803F000020C0",
+              "b0677dc2f13f6fc7c39b56618ea9038cabb5f721c0918138925661782b8649aa",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/3",
+              "000008420000803F000020C0",
+              "d5804659cae9b564c7847181736949cb34f37cb02565b57a2a3cb701868610d8",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/4",
+              "00001C420000803F000020C0",
+              "551f6d10f9090004999a285c2799cc84ff65bcb65d890da83c69a1d9d887bc7b",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/c1/5",
+              "000008420000803F000020C0",
+              "e68815be378f86298f4d2e297b483f9646f55335d73cf898182cc4fde14124b7",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "c1",
+              5,
+              3,
+              "<now>"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "flush sweep across conversations, then repair",
+      "settings": {
+        "enabled": true,
+        "interval": 2,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "telegram:1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "telegram:1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "turn",
+          "conversation": "telegram:1",
+          "role": "user",
+          "text": "u2"
+        },
+        {
+          "op": "turn",
+          "conversation": "phantomchat:group:g",
+          "role": "user",
+          "text": "g1"
+        },
+        {
+          "op": "turn",
+          "conversation": "phantomchat:group:g",
+          "role": "assistant",
+          "text": "g2"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "telegram:1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "phantomchat:group:g",
+          "iso": "2001-01-01T00:00:02.000Z"
+        },
+        {
+          "op": "listConversations"
+        },
+        {
+          "op": "flush",
+          "embedder": "text"
+        },
+        {
+          "op": "snapshot"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        [
+          "phantomchat:group:g",
+          "telegram:1"
+        ],
+        {
+          "conversations": 2,
+          "triggered": 1,
+          "indexed": 3,
+          "embedded": 3,
+          "embeddingFailures": 0,
+          "repaired": 0,
+          "repairFailures": 0,
+          "quarantined": 0
+        },
+        {
+          "turn_docs": [
+            [
+              "turns/p/telegram%3A1/1",
+              "p",
+              "telegram:1",
+              "user",
+              1,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu1"
+            ],
+            [
+              "turns/p/telegram%3A1/2",
+              "p",
+              "telegram:1",
+              "assistant",
+              2,
+              "unverified",
+              "private",
+              "channel",
+              "[assistant 2001-01-01T00:00:01.000Z]\na1"
+            ],
+            [
+              "turns/p/telegram%3A1/3",
+              "p",
+              "telegram:1",
+              "user",
+              3,
+              "principal",
+              "private",
+              "channel",
+              "[user 2001-01-01T00:00:01.000Z]\nu2"
+            ]
+          ],
+          "turn_embeddings": [
+            [
+              "turns/p/telegram%3A1/1",
+              "000008420000803F000020C0",
+              "b0677dc2f13f6fc7c39b56618ea9038cabb5f721c0918138925661782b8649aa",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/telegram%3A1/2",
+              "00001C420000803F000020C0",
+              "a82c3f7881e9f62dc8604723962fce085c54f01321d5c984273fa73dd7e793a5",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ],
+            [
+              "turns/p/telegram%3A1/3",
+              "000008420000803F000020C0",
+              "d5804659cae9b564c7847181736949cb34f37cb02565b57a2a3cb701868610d8",
+              "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+              "<now>"
+            ]
+          ],
+          "turn_index_state": [
+            [
+              "p",
+              "telegram:1",
+              3,
+              2,
+              "<now>"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "disabled settings do nothing",
+      "settings": {
+        "enabled": false,
+        "interval": 1,
+        "batchSize": 200,
+        "flushAfterHours": 0,
+        "repairBatchSize": 32
+      },
+      "ops": [
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "user",
+          "text": "u1"
+        },
+        {
+          "op": "turn",
+          "conversation": "c1",
+          "role": "assistant",
+          "text": "a1"
+        },
+        {
+          "op": "setCreated",
+          "conversation": "c1",
+          "iso": "2001-01-01T00:00:01.000Z"
+        },
+        {
+          "op": "index",
+          "conversation": "c1",
+          "embedder": "ok"
+        },
+        {
+          "op": "flush",
+          "embedder": "ok"
+        },
+        {
+          "op": "repair",
+          "embedder": "ok"
+        }
+      ],
+      "results": [
+        null,
+        null,
+        null,
+        null,
+        {
+          "conversations": 0,
+          "triggered": 0,
+          "indexed": 0,
+          "embedded": 0,
+          "embeddingFailures": 0,
+          "repaired": 0,
+          "repairFailures": 0,
+          "quarantined": 0
+        },
+        {
+          "repaired": 0,
+          "failures": 0,
+          "quarantined": 0
+        }
+      ]
+    }
+  ]
+}
