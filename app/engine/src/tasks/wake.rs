@@ -27,11 +27,13 @@ use super::tick::{
 };
 use crate::config::Config;
 use crate::log;
-use crate::memory::api::{FactSource, TurnOrigin, TurnStore};
+use crate::memory::api::{Drawers, FactSource, Journal, TurnOrigin, TurnStore};
 use crate::schedule::next_fire;
+use crate::tasks::dispatch::is_system_task;
 use crate::turn::harness::{AbortSignal, Harness, HarnessChunk};
 use crate::turn::orchestrator::{
-    run_turn, ScreenAction, ScreenFn, ScreenVerdict, TurnError, TurnInput, HELD_UNSCREENED_MESSAGE,
+    run_turn, PullFactsFn, ScreenAction, ScreenFn, ScreenVerdict, TurnError, TurnInput,
+    HELD_UNSCREENED_MESSAGE,
 };
 use serde_json::Value;
 
@@ -72,6 +74,17 @@ impl GroupDelivery {
 
 pub type PostGroup<'a> = &'a dyn Fn(&Config, &str, &str, &str) -> GroupDelivery;
 
+/// The memory seams a wake reads: the turn store plus the daily-journal and
+/// drawing stores the orchestrator's "Daily journal" and "Standing memory"
+/// blocks come from. TypeScript builds both inside `runTurn` from
+/// `memory.dbPath`; in Rust they are `TurnInput` seams, so the caller hands
+/// over the persona's own store for all three.
+pub struct WakeMemory<'a> {
+    pub turns: &'a dyn TurnStore,
+    pub journal: &'a dyn Journal,
+    pub drawers: &'a dyn Drawers,
+}
+
 pub struct WakeInput<'a> {
     pub store: &'a Store,
     /// The task persona's effective config (layered over host globals).
@@ -83,7 +96,7 @@ pub struct WakeInput<'a> {
     /// Persona dir for the task's persona (`personaDir(config, persona)`).
     pub agent_dir: &'a Path,
     pub harnesses: &'a [Arc<dyn Harness>],
-    pub memory: &'a dyn TurnStore,
+    pub memory: WakeMemory<'a>,
     /// cwd for the harness: the owner's home (home stays the cwd).
     pub working_dir: &'a Path,
     /// `startedAt` clock seam (tests); defaults to the wall clock.
@@ -102,8 +115,123 @@ pub struct WakeInput<'a> {
     pub out: &'a mut dyn Write,
 }
 
-fn is_system_task(t: &Task) -> bool {
-    t.persona == "system" && t.id == 0
+/// TS `.length`: UTF-16 code units, not Unicode scalars.
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// `taskCancellation` (src/security/taskCancellation.ts): the authority a
+/// wake hands the sandbox session so the turn may cancel ITS OWN task row —
+/// host-owned: the id and persona come from the claimed row, never from the
+/// prompt. Opens its own write handle (the closure must be Send+Sync and
+/// outlive the turn).
+pub fn task_cancellation(
+    store_path: &Path,
+    id: i64,
+    persona: &str,
+) -> crate::sandbox::session::TaskCancellation {
+    let path = store_path.to_path_buf();
+    let persona = persona.to_string();
+    crate::sandbox::session::TaskCancellation {
+        id,
+        persona: persona.clone(),
+        cancel: Box::new(move || {
+            let store = crate::tasks::store::open_write(&path)
+                .ok_or_else(|| "task store unavailable".to_string())?;
+            let Some(Some(task)) = store.get(id) else {
+                return Err("originating task unavailable".to_string());
+            };
+            if task.persona != persona {
+                return Err("originating task unavailable".to_string());
+            }
+            if !store.cancel(id).unwrap_or(false) {
+                return Err("task cancellation failed".to_string());
+            }
+            Ok(Value::String(format!("task {id} cancelled")))
+        }),
+    }
+}
+
+/// `WAKE_STREAM_PREVIEW_CHARS` (src/cli/tick.ts).
+const WAKE_STREAM_PREVIEW_CHARS: usize = 2000;
+
+/// `previewForLog`: redacted, capped at `WAKE_STREAM_PREVIEW_CHARS` UTF-16
+/// units, and whether it was cut.
+fn preview_for_log(text: &str) -> (String, bool) {
+    let redacted = crate::log::redact(text);
+    let units: Vec<u16> = redacted.encode_utf16().collect();
+    let truncated = units.len() > WAKE_STREAM_PREVIEW_CHARS;
+    let cut = if truncated {
+        String::from_utf16_lossy(&units[..WAKE_STREAM_PREVIEW_CHARS])
+    } else {
+        redacted
+    };
+    (cut, truncated)
+}
+
+/// `logBackgroundWakeChunk`: one log line per stream chunk of a wake.
+fn log_background_wake_chunk(task: &Task, conversation: &str, chunk: &HarnessChunk) {
+    let base = [
+        ("taskId", Value::from(task.id)),
+        ("description", Value::from(task.description.clone())),
+        ("persona", Value::from(task.persona.clone())),
+        ("conversation", Value::from(conversation.to_string())),
+    ];
+    let with_type = |ty: &str| {
+        let mut f = base.to_vec();
+        f.push(("chunkType", Value::from(ty)));
+        f
+    };
+    match chunk {
+        HarnessChunk::Text(t) => {
+            let mut f = with_type("text");
+            f.push(("chars", Value::from(utf16_len(t))));
+            let (preview, truncated) = preview_for_log(t);
+            f.push(("preview", Value::from(preview)));
+            f.push(("truncated", Value::from(truncated)));
+            log::info("tick: background wake stream", &f);
+        }
+        HarnessChunk::Replay(note) => {
+            let mut f = with_type("replay");
+            f.push(("chars", Value::from(utf16_len(note))));
+            // Narration-decay replay (#551): model reasoning — redacted.
+            f.push(("preview", Value::from("(reasoning replay — redacted)")));
+            f.push(("truncated", Value::from(false)));
+            log::info("tick: background wake stream", &f);
+        }
+        HarnessChunk::Progress { note, .. } => {
+            let mut f = with_type("progress");
+            f.push(("chars", Value::from(utf16_len(note))));
+            let (preview, truncated) = preview_for_log(note);
+            f.push(("preview", Value::from(preview)));
+            f.push(("truncated", Value::from(truncated)));
+            log::info("tick: background wake stream", &f);
+        }
+        HarnessChunk::Done {
+            final_text, meta, ..
+        } => {
+            let mut f = with_type("done");
+            f.push(("chars", Value::from(utf16_len(final_text))));
+            let (preview, truncated) = preview_for_log(final_text);
+            f.push(("preview", Value::from(preview)));
+            f.push(("truncated", Value::from(truncated)));
+            f.push(("meta", Value::Object(meta.clone())));
+            log::info("tick: background wake stream", &f);
+        }
+        HarnessChunk::Error(err) => {
+            let mut f = with_type("error");
+            f.push(("recoverable", Value::from(err.recoverable)));
+            f.push(("httpStatus", Value::Null));
+            f.push(("chars", Value::from(utf16_len(&err.error))));
+            let (preview, truncated) = preview_for_log(&err.error);
+            f.push(("preview", Value::from(preview)));
+            f.push(("truncated", Value::from(truncated)));
+            log::warn("tick: background wake stream", &f);
+        }
+        HarnessChunk::Heartbeat => {
+            log::debug("tick: background wake stream", &with_type("heartbeat"));
+        }
+    }
 }
 
 fn turn_error_message(e: &TurnError) -> String {
@@ -246,9 +374,32 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         input.agent_dir,
         input.working_dir,
         input.harnesses,
-        input.memory,
+        input.memory.turns,
         input.config.harness_idle_timeout_ms,
     );
+    // Daily journal + standing memory (#410/#758): the wake gets the same
+    // memory instincts a conversation turn does.
+    ti.journal = Some(input.memory.journal);
+    ti.drawers = Some(input.memory.drawers);
+    // Durable facts on the READ side (#324/#626). `extract_facts` stays off:
+    // tick is a short-lived oneshot and hands the pass to the daemon's drain
+    // loop via the awaited enqueue after the turn.
+    let fact_puller = crate::turn::durable_facts::make_durable_fact_puller(
+        input.config,
+        &task.persona,
+        &conversation,
+        input.memory.turns,
+    );
+    let pull_facts: Option<Box<PullFactsFn<'_>>> =
+        fact_puller.map(|f| Box::new(move |_s: Option<&AbortSignal>| f()) as Box<PullFactsFn<'_>>);
+    ti.pull_facts = pull_facts.as_deref();
+    ti.extract_facts = None;
+    // Retrieval (`makeRetriever`) and the turn indexer (`makeTurnIndexer`)
+    // are not ported yet — they land with the memory recall/turn-index area,
+    // not with the tick slice. Until then a wake runs without semantic
+    // recall; durable facts + journal + standings above still apply.
+    ti.retrieve = None;
+    ti.index_turns = None;
     ti.hard_timeout_ms = Some(budget_ms);
     ti.chain_deadline_ms = Some(chain_deadline_ms);
     ti.tool_timeout_ms = Some(tool_timeout_ms);
@@ -265,37 +416,79 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     ti.system_prompt_suffix = group_suffix;
     ti.now_ms = input.now_ms;
     ti.registry_dir = input.registry_dir.map(Path::to_path_buf);
+    ti.task_cancellation = Some(task_cancellation(
+        input.store.path(),
+        task.id,
+        &task.persona,
+    ));
 
-    match run_turn(&ti) {
-        Ok(chunks) => {
-            for chunk in chunks {
-                match chunk {
-                    HarnessChunk::Text(t) => final_text.push_str(&t),
-                    HarnessChunk::Done {
-                        final_text: ft,
-                        meta,
-                        ..
-                    } => {
-                        final_text = ft;
-                        if meta.get("screenedHold") == Some(&Value::Bool(true)) {
-                            held = true;
+    if input.harnesses.is_empty() {
+        // TS throws before runTurn; the extraction enqueue below is skipped
+        // with it (nothing ran, nothing to extract).
+        let msg = "no harnesses configured".to_string();
+        log::error(
+            "tick: task threw",
+            &[
+                ("id", Value::from(task.id)),
+                ("error", Value::from(msg.clone())),
+            ],
+        );
+        run_error = Some(msg);
+        exit_code = 1;
+    } else {
+        match run_turn(&ti) {
+            Ok(chunks) => {
+                for chunk in chunks {
+                    log_background_wake_chunk(&task, &conversation, &chunk);
+                    match chunk {
+                        HarnessChunk::Text(t) => final_text.push_str(&t),
+                        HarnessChunk::Done {
+                            final_text: ft,
+                            meta,
+                            ..
+                        } => {
+                            final_text = ft;
+                            if meta.get("screenedHold") == Some(&Value::Bool(true)) {
+                                held = true;
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
+                }
+                // #626 — hand eviction-cliff extraction to the daemon drain.
+                // AWAITED (a plain INSERT) so the request is durable BEFORE
+                // this child closes the DB; a failed insert is a visible
+                // failure, not silent loss.
+                if let Err(e) = crate::turn::durable_facts::request_fact_extraction_if_enabled(
+                    input.config,
+                    &task.persona,
+                    &conversation,
+                    input.memory.turns,
+                ) {
+                    let msg = e.0.clone();
+                    log::error(
+                        "tick: task threw",
+                        &[
+                            ("id", Value::from(task.id)),
+                            ("error", Value::from(msg.clone())),
+                        ],
+                    );
+                    run_error = Some(msg);
+                    exit_code = 1;
                 }
             }
-        }
-        Err(e) => {
-            let msg = turn_error_message(&e);
-            log::error(
-                "tick: task threw",
-                &[
-                    ("id", Value::from(task.id)),
-                    ("error", Value::from(msg.clone())),
-                ],
-            );
-            run_error = Some(msg);
-            exit_code = 1;
+            Err(e) => {
+                let msg = turn_error_message(&e);
+                log::error(
+                    "tick: task threw",
+                    &[
+                        ("id", Value::from(task.id)),
+                        ("error", Value::from(msg.clone())),
+                    ],
+                );
+                run_error = Some(msg);
+                exit_code = 1;
+            }
         }
     }
 
@@ -318,7 +511,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         ("runCount", Value::from(task.run_count)),
         ("isReview", Value::from(is_review)),
         ("durationMs", Value::from(duration_ms)),
-        ("outputChars", Value::from(final_text.chars().count())),
+        ("outputChars", Value::from(utf16_len(&final_text))),
         ("screening", Value::from(screening)),
     ];
     if let Some(err) = &run_error {
@@ -383,7 +576,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
                     "decision",
                     Value::from(if decision { "stop" } else { "keep" }),
                 ),
-                ("replyChars", Value::from(final_text.chars().count())),
+                ("replyChars", Value::from(utf16_len(&final_text))),
             ],
         );
         input.store.record_review(task.id, decision, now);
@@ -409,7 +602,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
                             ("taskId", Value::from(task.id)),
                             ("delivery", Value::from(delivery.conversation.clone())),
                             ("members", Value::from(delivery.members)),
-                            ("chars", Value::from(final_text.chars().count())),
+                            ("chars", Value::from(utf16_len(&final_text))),
                         ],
                     );
                 } else {
@@ -448,7 +641,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         input.out,
         "tick: task {} done ({} chars, {})",
         task.id,
-        final_text.chars().count(),
+        utf16_len(&final_text),
         status
     );
     if run_error.is_some() {
@@ -630,7 +823,11 @@ mod tests {
             pid: std::process::id() as i32,
             agent_dir: &f.agent_dir,
             harnesses: &harnesses,
-            memory: &memory,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
@@ -802,7 +999,11 @@ mod tests {
             pid: std::process::id() as i32,
             agent_dir: &f.agent_dir,
             harnesses: &harnesses,
-            memory: &memory,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
@@ -849,7 +1050,11 @@ mod tests {
             pid: 1,
             agent_dir: &f.agent_dir,
             harnesses: &harnesses,
-            memory: &memory,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
@@ -873,6 +1078,201 @@ mod tests {
         if let Some(reason) = reason {
             assert!(reason.contains("group task stopped:"));
         }
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn task_cancellation_authority_cancels_only_its_own_task() {
+        let f = fixture(&insert_task("", ""));
+        let auth = task_cancellation(f.db.as_path(), 1, "omar");
+        // Wrong persona: refused, the row stays active.
+        let wrong = task_cancellation(f.db.as_path(), 1, "robbie");
+        assert!((wrong.cancel)().is_err());
+        assert!(task_row(&f).0);
+        // Right persona and id: the task is cancelled and reported by name.
+        let v = (auth.cancel)().expect("cancel");
+        assert_eq!(v, Value::String("task 1 cancelled".into()));
+        assert!(!task_row(&f).0);
+        // TS semantics: the row still exists (inactive), so the UPDATE
+        // matches and the call reports success; only a missing row fails.
+        let again = task_cancellation(f.db.as_path(), 1, "omar");
+        assert_eq!(
+            (again.cancel)().unwrap(),
+            Value::String("task 1 cancelled".into())
+        );
+        // A missing task id is refused.
+        let missing = task_cancellation(f.db.as_path(), 99, "omar");
+        assert!((missing.cancel)().is_err());
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn system_task_exemption_requires_the_selftest_stamp_and_prompt() {
+        // A row that borrows created_by='selftest' but carries another prompt
+        // is NOT a system task: it goes through the judge like any wake.
+        let now_iso = crate::js::iso(T0 as f64);
+        let next_review = crate::js::iso((T0 + 86_400_000) as f64);
+        let claim = format!(r#"{{"claimed_at":{T0},"pid":123,"host":"h"}}"#);
+        let prompt = crate::tasks::dispatch::SELFTEST_PROMPT.replace('\'', "''");
+        // (1) stamp + the runtime prompt, (2) stamp + someone else's prompt.
+        let selftest_row = format!(
+            "INSERT INTO tasks (persona, description, schedule, prompt, created_at, next_run_at, next_review_at, claim, created_by) VALUES ('omar', 'desc', '*/10 * * * *', '{prompt}', '{now_iso}', '{now_iso}', '{next_review}', '{claim}', 'selftest');"
+        );
+        let borrowed_row = insert_task(", created_by", ", 'selftest'");
+        let f = fixture(&borrowed_row);
+        let h = script_harness(|| reply("ok"));
+        // A screener that HOLDS: if the exemption were wrongly granted the
+        // harness would run unscreened and this would return Ok.
+        let screen = |_: &str, _: Option<&AbortSignal>| {
+            Some(ScreenVerdict {
+                action: ScreenAction::Hold,
+                score: 90.0,
+                reason: "risky".into(),
+                question: None,
+                held_message: None,
+            })
+        };
+        let (code, _) = run_wake(&f, h.clone(), Some(&screen));
+        assert_eq!(code, 0);
+        assert_eq!(runs(&f)[0].0, "held");
+        assert!(h.requests.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&f.dir);
+
+        // Exact match on all three keys -> exempt, the screener never runs.
+        let f = fixture(&selftest_row);
+        let h = script_harness(|| reply("SELFTEST OK"));
+        let screen = |_: &str, _: Option<&AbortSignal>| None; // would hold
+        let (code, _) = run_wake(&f, h.clone(), Some(&screen));
+        assert_eq!(code, 0);
+        assert_eq!(h.requests.lock().unwrap().len(), 1);
+        assert_eq!(runs(&f)[0].0, "ok");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn wake_prompt_carries_daily_journal_and_standing_memory() {
+        let f = fixture(&insert_task("", ""));
+        let memory = open_memory(&f.db).expect("memory");
+        let date = crate::js::iso(T0 as f64)[..10].to_string();
+        memory
+            .append(&crate::memory::api::AppendJournal {
+                persona: "omar".into(),
+                date,
+                content: "journal line for the wake".into(),
+                tags: vec![],
+                source: crate::memory::api::JournalSource::SelfWritten,
+                conversation: None,
+                created_at: None,
+            })
+            .unwrap();
+        memory
+            .file(
+                "omar",
+                crate::memory::api::DrawerKind::Lessons,
+                "always check the wake journal block",
+            )
+            .unwrap();
+        let h = script_harness(|| reply("done"));
+        let (code, _) = run_wake(&f, h.clone(), Some(&pass_screen));
+        assert_eq!(code, 0);
+        let req = h.requests.lock().unwrap()[0].clone();
+        // Cache-friendly configs carry the blocks in the turn context instead
+        // of the stable system prompt; either way both blocks are present.
+        let prompt = format!(
+            "{}\n{}",
+            req.system_prompt,
+            req.turn_context.clone().unwrap_or_default()
+        );
+        assert!(prompt.contains("Daily journal"), "prompt: {}", prompt);
+        assert!(
+            prompt.contains("journal line for the wake"),
+            "prompt: {prompt}"
+        );
+        assert!(prompt.contains("Standing memory"), "prompt: {prompt}");
+        assert!(
+            prompt.contains("always check the wake journal block"),
+            "prompt: {prompt}"
+        );
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn wake_enqueues_fact_extraction_and_fails_on_an_empty_chain() {
+        // Durable facts enabled: the wake lands one extraction request.
+        let f = fixture(&insert_task("", ""));
+        let h = script_harness(|| reply("done"));
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let mut cfg = config(&f);
+        cfg.durable_facts = Some(crate::config::DEFAULT_DURABLE_FACTS);
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: 1,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            budget_ms: Some(600_000),
+            screen: Some(&pass_screen),
+            group_gone: None,
+            group_suffix: None,
+            post_group: None,
+            out: &mut out,
+        };
+        assert_eq!(run_task_wake(&mut input), 0);
+        let reqs = memory.list_fact_extraction_requests().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].persona, "omar");
+        assert_eq!(reqs[0].conversation, "tick:1");
+        let _ = std::fs::remove_dir_all(&f.dir);
+
+        // Empty harness chain: an error, no enqueue.
+        let f = fixture(&insert_task("", ""));
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(&f);
+        let empty: Vec<Arc<dyn Harness>> = vec![];
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: 1,
+            agent_dir: &f.agent_dir,
+            harnesses: &empty,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            budget_ms: Some(600_000),
+            screen: Some(&pass_screen),
+            group_gone: None,
+            group_suffix: None,
+            post_group: None,
+            out: &mut out,
+        };
+        assert_eq!(run_task_wake(&mut input), 1);
+        let r = runs(&f);
+        assert_eq!(r[0].0, "error");
+        assert_eq!(r[0].1, 1);
+        assert!(r[0].2.starts_with("ERROR: no harnesses configured"));
+        assert!(memory.list_fact_extraction_requests().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
@@ -908,7 +1308,11 @@ mod tests {
             pid: 1,
             agent_dir: &f.agent_dir,
             harnesses: &harnesses,
-            memory: &memory,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),

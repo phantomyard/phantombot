@@ -14,6 +14,7 @@ const SAFE: i64 = 9_007_199_254_740_992;
 
 pub struct Store {
     db: Connection,
+    path: std::path::PathBuf,
 }
 
 /// A time cell as the engine wrote it (`toISOString()`), in ms.
@@ -55,6 +56,8 @@ pub struct Task {
     pub trusted: bool,
     /// `deliver_to ?? undefined`: a group-bound task's PhantomChat group.
     pub deliver_to: Option<String>,
+    /// `created_by`: who wrote the row (`selftest` = the runtime's own, `cli` = a caller).
+    pub created_by: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,7 +93,10 @@ pub fn open(path: &Path) -> Option<Store> {
     if !crate::memdb::native_ok(&db) {
         return None;
     }
-    Some(Store { db })
+    Some(Store {
+        db,
+        path: path.to_path_buf(),
+    })
 }
 
 /// Open memory.sqlite for a write (R2): the file exists and already carries
@@ -117,7 +123,10 @@ pub fn open_write(path: &Path) -> Option<Store> {
     db.execute_batch("BEGIN").ok()?;
     let ok = crate::memdb::native_ok(&db);
     let _ = db.execute_batch("ROLLBACK");
-    ok.then_some(Store { db })
+    ok.then_some(Store {
+        db,
+        path: path.to_path_buf(),
+    })
 }
 
 /// A canonical `toISOString()` string, as ms; anything else is `None`.
@@ -235,10 +244,17 @@ fn task(r: &Row) -> Option<Task> {
         claim: claim(o("claim")?)?,
         trusted: r.get::<_, Option<i64>>("trusted").ok()?.unwrap_or(0) == 1,
         deliver_to: o("deliver_to")?,
+        created_by: s("created_by")?,
     })
 }
 
 impl Store {
+    /// The SQLite file backing this store (the task-cancellation authority
+    /// opens its own handle from it).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn tasks(&self, sql: &str, p: impl rusqlite::Params) -> Option<Vec<Task>> {
         let mut st = self.db.prepare(sql).ok()?;
         let mut rows = st.query(p).ok()?;
@@ -730,7 +746,10 @@ mod tests {
     fn db() -> Store {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(crate::memory::store::SCHEMA_V1).unwrap();
-        Store { db: c }
+        Store {
+            db: c,
+            path: std::path::PathBuf::from(":memory:"),
+        }
     }
 
     /// One active recurring task, due at `next_run` (an ISO instant).

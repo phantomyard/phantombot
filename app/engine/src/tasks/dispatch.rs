@@ -186,9 +186,25 @@ pub fn scoped_wake_argv(self_cmd: &str, task_id: i64, now_ms: i64) -> Vec<String
     argv
 }
 
-/// `isSystemTask`: the scheduler selftest task id is exempt from the screen.
+/// `SELFTEST_CREATED_BY`: `created_by` stamp of the scheduler selftest row.
+pub const SELFTEST_CREATED_BY: &str = "selftest";
+
+/// `SELFTEST_PROMPT`: the selftest's prompt — a constant authored by the
+/// runtime, never by a caller.
+pub const SELFTEST_PROMPT: &str = "This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.";
+
+/// `isSystemTask`: a row the runtime authored itself — the ONLY exemption
+/// from the threat judge on the tick path. Deliberately a closed, exact
+/// match, not a flag: the row must carry the runtime's own `created_by`
+/// stamp AND the runtime's own byte-identical prompt (and no command). A
+/// task row can never claim the exemption with values it chose.
 pub fn is_system_task(t: &super::store::Task) -> bool {
-    t.persona == "system" && t.id == 0
+    t.created_by == SELFTEST_CREATED_BY
+        && t.prompt == SELFTEST_PROMPT
+        && t.command
+            .as_deref()
+            .map(|c| c.trim().is_empty())
+            .unwrap_or(true)
 }
 
 /// Process-group signal (`signalProcessGroup`): POSIX signals `-pid`; ESRCH
@@ -1023,6 +1039,7 @@ mod tests {
             claim: None,
             trusted: false,
             deliver_to: None,
+            created_by: String::new(),
         }
     }
 
@@ -1221,5 +1238,50 @@ mod tests {
         h.now.store(10_100, std::sync::atomic::Ordering::SeqCst);
         h.spawner.fire_exit(0, Some(1));
         assert_eq!(h.claims.ops(), vec!["adopt 7 900".to_string()]);
+    }
+    #[test]
+    fn system_task_is_an_exact_match_on_stamp_prompt_and_command() {
+        use super::super::store::Task;
+        let mut t = Task {
+            id: 9,
+            persona: "omar".into(),
+            description: "selftest".into(),
+            schedule: "".into(),
+            prompt: SELFTEST_PROMPT.into(),
+            created_at: 0,
+            last_run_at: None,
+            next_run_at: 0,
+            run_count: 0,
+            next_review_at: 0,
+            review_count: 0,
+            active: true,
+            one_off: true,
+            expires_at: None,
+            max_runs: None,
+            command: None,
+            command_env_names: Vec::new(),
+            claim: None,
+            trusted: false,
+            deliver_to: None,
+            created_by: SELFTEST_CREATED_BY.into(),
+        };
+        assert!(is_system_task(&t));
+        // Blank command is still a system task; a real command is not.
+        t.command = Some("  ".into());
+        assert!(is_system_task(&t));
+        t.command = Some("echo hi".into());
+        assert!(!is_system_task(&t));
+        t.command = None;
+        // A row cannot borrow the stamp with its own prompt...
+        t.prompt = "do my bidding".into();
+        assert!(!is_system_task(&t));
+        // ...nor the prompt with the CLI stamp.
+        t.prompt = SELFTEST_PROMPT.into();
+        t.created_by = "cli".into();
+        assert!(!is_system_task(&t));
+        // The old persona/id heuristic grants nothing.
+        t.persona = "system".into();
+        t.id = 0;
+        assert!(!is_system_task(&t));
     }
 }

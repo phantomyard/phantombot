@@ -300,6 +300,10 @@ pub struct TurnInput<'a> {
     /// `makeScreener`). Only an explicit `pass` lets the turn run; a missing
     /// hook holds it, so nothing exempts itself by omission.
     pub screen: Option<&'a ScreenFn<'a>>,
+    /// The task this turn may cancel through the sandbox session
+    /// (`security/taskCancellation.ts`), if any. Consumed when the security
+    /// session is created (R4 wiring); a plain interactive turn carries none.
+    pub task_cancellation: Option<crate::sandbox::session::TaskCancellation>,
     /// Suppress daily-journal injection (the nightly sweep).
     pub skip_daily_recall: bool,
     /// Override for the USER-turn durable-fact provenance tier.
@@ -369,6 +373,7 @@ impl<'a> TurnInput<'a> {
             signal: None,
             trusted: false,
             screen: None,
+            task_cancellation: None,
             skip_daily_recall: false,
             user_source: None,
             assistant_source: None,

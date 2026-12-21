@@ -393,6 +393,7 @@ mod tests {
             claim: None,
             trusted: false,
             deliver_to: None,
+            created_by: String::new(),
         }
     }
 
