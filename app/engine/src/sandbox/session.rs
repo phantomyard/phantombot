@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 
 use super::broker::{
-    AuditFn, BrokerDeps, BrokerResult, CapabilityBroker, FetchRequest, FetchResponse, PolicyError,
-    SandboxArchive, SecurityAudit, SecurityOutcome,
+    AuditFn, BrokerDeps, BrokerResult, CapabilityBroker, FetchFn, PolicyError, SandboxArchive,
+    SecurityAudit, SecurityOutcome,
 };
 use super::policy::{public_grant, validate_policy, SecurityPolicy};
 use super::runner::{run_sandbox, SandboxOptions, SandboxResult};
@@ -144,8 +144,11 @@ pub trait SessionHost: Send + Sync {
     fn mcp_call(&self, _server: &str, _tool: &str, _args: &Value) -> Result<Value, String> {
         Err("mcp unavailable".to_string())
     }
-    fn fetch(&self, _req: &FetchRequest) -> Result<FetchResponse, String> {
-        Err("fetch unavailable".to_string())
+    /// TypeScript's session injects no fetch into the broker (`deps.fetch ??
+    /// fetch`): the broker's own live HTTPS request runs. Only a test seam
+    /// returns one.
+    fn fetch_fn(&self) -> Option<FetchFn> {
+        None
     }
     /// Called once when the session closes (hub close, vault close, ...).
     fn close(&self) {}
@@ -580,12 +583,11 @@ pub fn create_security_session(options: SecuritySessionOptions) -> Result<Securi
 
     let secret_host = Arc::clone(&options.host);
     let mcp_host = Arc::clone(&options.host);
-    let fetch_host = Arc::clone(&options.host);
     let mut deps = BrokerDeps::new(move |name: &str| secret_host.secret(name));
     deps.mcp = Some(Box::new(move |server: &str, tool: &str, args: &Value| {
         mcp_host.mcp_call(server, tool, args)
     }));
-    deps.fetch = Some(Box::new(move |req: &FetchRequest| fetch_host.fetch(req)));
+    deps.fetch = options.host.fetch_fn();
     deps.audit = audit_for_broker;
 
     let broker = CapabilityBroker::new(&policy, deps)?;

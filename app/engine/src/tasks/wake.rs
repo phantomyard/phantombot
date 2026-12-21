@@ -424,6 +424,14 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         task.id,
         &task.persona,
     ));
+    // GHSA-w7w8: the production host behind this turn's bounded session —
+    // the persona's own phantombot and vault (MCP hub and browser broker
+    // report unavailable until their areas are ported). The turn's untrusted
+    // scratch workspace is not ported yet; the session then uses a private
+    // runtime dir under <persona>/sandbox.
+    ti.session_host = Some(Arc::new(crate::sandbox::host::PersonaHost::new(
+        input.agent_dir,
+    )));
 
     if input.harnesses.is_empty() {
         // TS throws before runTurn; the extraction enqueue below is skipped
@@ -674,6 +682,7 @@ mod tests {
         id: String,
         requests: Mutex<Vec<HarnessRequest>>,
         script: Box<dyn Fn() -> Vec<HarnessChunk> + Send + Sync>,
+        bounded: bool,
     }
 
     impl Harness for ScriptHarness {
@@ -682,6 +691,9 @@ mod tests {
         }
         fn available(&self) -> bool {
             true
+        }
+        fn supports_security_session(&self) -> bool {
+            self.bounded
         }
         fn invoke(&self, req: HarnessRequest) -> ChunkStream {
             self.requests.lock().unwrap().push(req);
@@ -696,6 +708,18 @@ mod tests {
             id: "fake".into(),
             requests: Mutex::new(Vec::new()),
             script: Box::new(chunks),
+            bounded: false,
+        })
+    }
+
+    fn script_harness_bounded(
+        chunks: impl Fn() -> Vec<HarnessChunk> + Send + Sync + 'static,
+    ) -> Arc<ScriptHarness> {
+        Arc::new(ScriptHarness {
+            id: "fake".into(),
+            requests: Mutex::new(Vec::new()),
+            script: Box::new(chunks),
+            bounded: true,
         })
     }
 
@@ -962,6 +986,27 @@ mod tests {
         let r = runs(&f);
         assert_eq!(r[0].0, "held");
         assert!(r[0].2.starts_with("HELD by threat judge — nothing ran."));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn untrusted_wake_runs_with_the_production_session_host() {
+        let f = fixture(&insert_task("", ""));
+        // Restore the real GHSA-w7w8 default-on policy for this persona.
+        std::fs::write(
+            f.agent_dir.join("security-policy.json"),
+            r#"{"version":1,"enabled":true,"grants":[]}"#,
+        )
+        .unwrap();
+        let h = script_harness_bounded(|| reply("sandboxed reply"));
+        let (code, _) = run_wake(&f, h.clone(), Some(&pass_screen));
+        assert_eq!(code, 0);
+        assert_eq!(h.requests.lock().unwrap().len(), 1);
+        assert_eq!(runs(&f)[0].0, "ok");
+        assert!(
+            f.agent_dir.join("sandbox").is_dir(),
+            "the session provisioned its workspace under persona/sandbox"
+        );
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

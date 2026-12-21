@@ -15,6 +15,7 @@
 //! launcher (Landlock + seccomp) and the process runner follow.
 
 pub mod broker;
+pub mod host;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
