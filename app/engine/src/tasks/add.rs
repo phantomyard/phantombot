@@ -77,7 +77,9 @@ fn in_untrusted_turn() -> bool {
             .unwrap_or(false)
     };
     let in_turn = non_empty("PHANTOMBOT_TURN_ID") || non_empty("PHANTOMBOT_CONVERSATION");
-    let trusted = std::env::var("PHANTOMBOT_TRUSTED").map(|v| v == "1").unwrap_or(false);
+    let trusted = std::env::var("PHANTOMBOT_TRUSTED")
+        .map(|v| v == "1")
+        .unwrap_or(false);
     in_turn && !trusted
 }
 
@@ -88,16 +90,7 @@ pub fn run(rest: &[String]) -> Option<i32> {
         rest,
         3,
         &[
-            "schedule",
-            "in",
-            "at",
-            "every",
-            "until",
-            "count",
-            "for",
-            "command",
-            "secret",
-            "group",
+            "schedule", "in", "at", "every", "until", "count", "for", "command", "secret", "group",
             "persona",
         ],
         &["count"],
@@ -153,7 +146,10 @@ pub fn run(rest: &[String]) -> Option<i32> {
     if a.has("silent") {
         buf.push_str(SILENT_WARNING);
     }
-    if command.map(|c| crate::js::trim(c).is_empty()).unwrap_or(false) {
+    if command
+        .map(|c| crate::js::trim(c).is_empty())
+        .unwrap_or(false)
+    {
         buf.push_str("--command cannot be empty.\n");
         err(&buf);
         return Some(2);
