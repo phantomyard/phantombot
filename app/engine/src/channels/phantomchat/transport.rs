@@ -25,6 +25,22 @@ const INBOX_SUBSCRIPTION: &str = "inbox";
 const LIVE_FALLBACK: Duration = Duration::from_secs(8);
 const LIVE_REPLAY_SECONDS: u64 = 120;
 
+/// Delivery obligation for an admitted live group message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LiveGroupDelivery {
+    Wake,
+    Quiet { pause_notice: Option<String> },
+}
+
+impl From<HandoffDecision> for LiveGroupDelivery {
+    fn from(decision: HandoffDecision) -> Self {
+        match decision {
+            HandoffDecision { wake: true, .. } => Self::Wake,
+            HandoffDecision { pause_notice, .. } => Self::Quiet { pause_notice },
+        }
+    }
+}
+
 fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
     rumor.tags.iter().find_map(|tag| match tag.as_slice() {
         [kind, id, ..] if kind == "group" && !id.is_empty() => Some(id.as_str()),
@@ -432,7 +448,7 @@ impl RelayTransport {
         self_name: &str,
         configured_names: &[String],
         mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
-        mut sink: impl AsyncFnMut(Inbound, Option<HandoffDecision>) -> Result<(), Error>,
+        mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl FnMut(TransportStep),
     ) -> Result<(), Error> {
         let own_public_key = PublicKey::from_hex(own_key).map_err(|_| Error::InvalidRequest)?;
@@ -471,7 +487,7 @@ impl RelayTransport {
                         }
                     }
                 }
-                sink(inbound, decision).await
+                sink(inbound, decision.map(LiveGroupDelivery::from)).await
             },
             report,
         )
@@ -745,7 +761,7 @@ mod tests {
                             panic!("expected a live group message");
                         };
                         assert_eq!(rumor.content, "message before deletion");
-                        assert!(decision.unwrap().wake);
+                        assert_eq!(decision, Some(LiveGroupDelivery::Wake));
                         delivered += 1;
                         Ok(())
                     },
