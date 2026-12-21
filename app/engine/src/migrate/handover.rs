@@ -1466,6 +1466,18 @@ mod tests {
             let m = fs::symlink_metadata(p).unwrap().permissions().mode();
             m & 0o777
         };
+        let rels = [
+            "",
+            "data",
+            "data/phantombot",
+            "data/phantombot/personas",
+            "data/phantombot/personas/robbie",
+        ];
+        // The move removes the source, so read its modes first.
+        let mut before = Vec::new();
+        for rel in rels {
+            before.push(mode(&store.join(rel)));
+        }
 
         let moved = relocate_desktop_store(&profile_dir, &dest).unwrap();
         assert!(moved.is_some(), "the store moved");
@@ -1476,16 +1488,10 @@ mod tests {
             0o700,
             "the store's data dir is not widened to 0755"
         );
-        for rel in [
-            "",
-            "data",
-            "data/phantombot",
-            "data/phantombot/personas",
-            "data/phantombot/personas/robbie",
-        ] {
+        for (rel, was) in rels.iter().zip(before) {
             assert_eq!(
                 mode(&dest.join(rel)),
-                mode(&store.join(rel)),
+                was,
                 "directory mode of {rel:?} is mirrored"
             );
         }
