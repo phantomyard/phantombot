@@ -24,8 +24,25 @@ fn exec_basename(exec_path: &str) -> &str {
     exec_path.rsplit(['\\', '/']).next().unwrap_or("")
 }
 
-/// `isPhantombotBinary(execPath)`: exact, case-insensitive basename match.
+/// A cargo build artefact lives under `target/debug` or `target/release`.
+/// The workspace's desktop binary is ALREADY named `phantomyard-ai`, so a dev
+/// run (`cargo run -- tick`, `tauri dev`) would otherwise match by name and
+/// invert this gate's promise ("a dev run never rewrites a host's units").
+fn is_dev_build_artifact(exec_path: &str) -> bool {
+    let segs: Vec<&str> = exec_path
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    segs.windows(2)
+        .any(|w| w[0] == "target" && matches!(w[1], "debug" | "release"))
+}
+
+/// `isPhantombotBinary(execPath)`: exact, case-insensitive basename match, and
+/// never a cargo dev artefact (`target/{debug,release}`).
 pub fn is_phantombot_binary(exec_path: &str) -> bool {
+    if is_dev_build_artifact(exec_path) {
+        return false;
+    }
     let base = exec_basename(exec_path).to_lowercase();
     PHANTOMBOT_EXEC_NAMES.contains(&base.as_str())
 }
@@ -40,7 +57,10 @@ pub fn is_current_phantombot_binary() -> bool {
             .ok()
             .and_then(|p| p.to_str().map(str::to_owned))
             .as_deref(),
-        std::env::args().next().as_deref(),
+        std::env::args_os()
+            .next()
+            .and_then(|a| a.into_string().ok())
+            .as_deref(),
     )
 }
 
@@ -88,6 +108,26 @@ mod tests {
             "C:\\Program Files\\Phantomyard\\phantomyard-ai.exe"
         ));
         assert!(!is_phantombot_binary("/usr/local/bin/phantomyard-ai-old"));
+    }
+
+    #[test]
+    fn dev_build_artefacts_never_count() {
+        assert!(!is_phantombot_binary(
+            "/home/x/Projects/phantombot/app/target/debug/phantomyard-ai"
+        ));
+        assert!(!is_phantombot_binary(
+            "/home/x/Projects/phantombot/app/target/release/phantomyard-ai"
+        ));
+        assert!(!is_phantombot_binary(
+            "C:\\src\\phantombot\\app\\target\\debug\\phantomyard-ai.exe"
+        ));
+        // argv[0] cannot rescue a dev artefact either
+        assert!(!current_binary_is_phantombot(
+            Some("/repo/app/target/debug/phantomyard-ai"),
+            Some("./target/debug/phantombot")
+        ));
+        // a directory merely named target beside another level still counts
+        assert!(is_phantombot_binary("/opt/phantomyard/phantomyard-ai"));
     }
 
     #[test]
