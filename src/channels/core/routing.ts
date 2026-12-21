@@ -68,12 +68,14 @@ export function matchAtMentions(text: string, names: string[]): string[] {
  * Phantom handoff budget for a PhantomChat team group: how many phantom
  * handoffs (a phantom's group message that @mentions another phantom) may run
  * back to back before the phantoms pause and wait for a human. Any human
- * message in the group refills it. Sized from real review loops: the heaviest
- * recent one (6 pushes, 3 reviewers) was ~35 handoffs, so 60 leaves headroom
- * for a hard job overnight while still capping a runaway loop. Deliberately a
- * constant, not a setting.
+ * message in the group refills it. It is a RUNAWAY guard only, not a pacing
+ * limit: the owner runs multi-day autonomous jobs (author -> review -> fix ->
+ * merge, many PRs) without writing in between, so it must not bite real work.
+ * The thanks/ack ping-pong it was first sized against was fixed at the source
+ * (#814: a phantom finishes silently), and no group hit the old 60 since. A
+ * genuine loop still stops at this cap instead of running forever.
  */
-export const PHANTOM_HANDOFF_BUDGET = 60;
+export const PHANTOM_HANDOFF_BUDGET = 10_000;
 
 /** Largest handoff sent as one message (PhantomChat server). The text is
  *  JSON-escaped twice and encrypted twice on its way out, and NIP-44 pads and

@@ -307,7 +307,7 @@ export const pbotTask: PbotTool = {
   name: "pbot_task",
   description:
     "phantombot's scheduler on this host (survives restarts, logged per fire, visible in `phantombot task list`). Never use a harness-native scheduler. " +
-    "add: prompt + description + exactly one of in/at/every (every may take until/count/for); command makes a command-backed task (no LLM) and secrets lists the env vars it may see. " +
+    "add: prompt + description + exactly one of in/at/every (every may take until/count/for); command makes a command-backed task (no LLM) and secrets lists the env vars it may see; trusted makes an agent task run unjudged and unsandboxed. " +
     "list/show/cancel/log manage existing tasks by id.",
   inputSchema: {
     type: "object",
@@ -323,6 +323,7 @@ export const pbotTask: PbotTool = {
       for: { type: "string", description: "add: recurring expiry, relative (e.g. 2h)." },
       command: { type: "string", description: "add: run this command instead of waking the agent." },
       secrets: { type: "array", items: { type: "string" }, description: "add: env var names a command task may see." },
+      trusted: { type: "boolean", description: "add: run each fire as a trusted turn (no judge, no sandbox). Agent tasks only; refused outside a trusted turn." },
       id: { type: "number", description: "show/cancel/log: task id." },
       include_inactive: { type: "boolean", description: "list: include finished/cancelled tasks." },
     },
@@ -350,6 +351,8 @@ export const pbotTask: PbotTool = {
             relFor: str(args, "for"),
             command: str(args, "command"),
             commandSecrets: strList(args, "secrets"),
+            trusted: args.trusted === true,
+            env: ctx.env,
             persona,
             out,
             err,

@@ -59,6 +59,7 @@ interface Row {
   command?: string | null;
   command_secrets?: string;
   claim?: string | null;
+  trusted?: number;
 }
 
 /** A pid that is certainly not running: a child that has already exited. */
@@ -79,8 +80,8 @@ function insert(c: Ctx, rows: Row[]): number[] {
   try {
     const q = db.query(
       `INSERT INTO tasks (persona, description, schedule, prompt, created_at, last_run_at, next_run_at, run_count,
-         next_review_at, review_count, active, one_off, expires_at, max_runs, silent, created_by, command, command_secrets, claim)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?) RETURNING id`,
+         next_review_at, review_count, active, one_off, expires_at, max_runs, silent, created_by, command, command_secrets, claim, trusted)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?) RETURNING id`,
     );
     for (const r of rows) {
       const got = q.get(
@@ -102,6 +103,7 @@ function insert(c: Ctx, rows: Row[]): number[] {
         r.command ?? null,
         r.command_secrets ?? "[]",
         r.claim ?? null,
+        r.trusted ?? 0,
       ) as { id: number };
       ids.push(got.id);
     }
@@ -160,6 +162,7 @@ function seedQueue(c: Ctx): void {
     { description: "kai's task", persona: "kai", next_run_at: T("2026-12-23T10:00:00.000Z"), one_off: 1 },
     { description: "corrupt claim reads as none", next_run_at: T("2026-12-24T10:00:00.000Z"), one_off: 1, claim: '{"claimed_at":"x"}' },
     { description: "secrets not an array", next_run_at: T("2026-12-25T10:00:00.000Z"), command: "true", command_secrets: '{"A":1}' },
+    { description: "owner-trusted overnight job", next_run_at: T("2026-12-26T10:00:00.000Z"), one_off: 1, trusted: 1 },
   ]);
   insertRuns(c, recur!, [
     [T("2026-12-20T16:00:00.412Z"), "ok", 0, "checked 3 mailboxes", 0],
