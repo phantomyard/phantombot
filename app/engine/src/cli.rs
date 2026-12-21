@@ -646,15 +646,30 @@ fn basic_reporter() -> bool {
 /// colour-on-CI needs BOTH `CI` and one of the three classic provider vars.
 fn color_supported() -> bool {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let present = |name: &str| std::env::var_os(name).is_some();
+    color_decision(
+        |name| std::env::var_os(name).is_some(),
+        std::env::var("TERM").ok().as_deref(),
+        cfg!(windows),
+        std::io::stdout().is_terminal(),
+        &argv,
+    )
+}
+
+/// The consola/utils `colors` decision, with the environment, platform and
+/// TTY state passed in so the probe itself is unit-testable (the contract
+/// runner normalises ANSI away, so the bytes it cannot see are pinned here).
+fn color_decision(
+    present: impl Fn(&str) -> bool,
+    term: Option<&str>,
+    windows: bool,
+    stdout_is_tty: bool,
+    argv: &[String],
+) -> bool {
     let disabled = present("NO_COLOR") || argv.iter().any(|a| a == "--no-color");
     let forced = present("FORCE_COLOR") || argv.iter().any(|a| a == "--color");
-    let windows = cfg!(windows);
-    let dumb = std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
-    let term_set = std::env::var("TERM")
-        .map(|t| !t.is_empty())
-        .unwrap_or(false);
-    let compatible = std::io::stdout().is_terminal() && term_set && !dumb;
+    let dumb = term == Some("dumb");
+    let term_set = term.is_some_and(|t| !t.is_empty());
+    let compatible = stdout_is_tty && term_set && !dumb;
     let ci =
         present("CI") && (present("GITHUB_ACTIONS") || present("GITLAB_CI") || present("CIRCLECI"));
     !disabled && (forced || (windows && !dumb) || compatible || ci)
@@ -907,5 +922,56 @@ mod tests {
         for (n, want) in cases {
             assert_eq!(js_number_string(*n), *want, "String({n:?})");
         }
+    }
+
+    /// consola/utils `colors`: key presence for NO_COLOR/FORCE_COLOR, Windows
+    /// colour unless TERM is dumb, TTY needs a non-empty TERM, CI needs a
+    /// classic provider var. The contract runner strips ANSI, so this is
+    /// where the probe's answer is pinned.
+    #[test]
+    fn color_decision_matches_consola_utils() {
+        let none = |_: &str| false;
+        let some = |name: &str| matches!(name, "FORCE_COLOR" | "CI" | "GITHUB_ACTIONS");
+        let no_color = |name: &str| matches!(name, "NO_COLOR" | "FORCE_COLOR");
+        let no_args: Vec<String> = vec![];
+
+        // Plain Unix terminal with no env: no colour.
+        assert!(!color_decision(none, Some("xterm"), false, false, &no_args));
+        // TTY needs TERM set and not dumb.
+        assert!(color_decision(none, Some("xterm"), false, true, &no_args));
+        assert!(!color_decision(none, None, false, true, &no_args));
+        assert!(!color_decision(none, Some(""), false, true, &no_args));
+        assert!(!color_decision(none, Some("dumb"), false, true, &no_args));
+        // Windows colours unless the terminal is dumb.
+        assert!(color_decision(none, None, true, false, &no_args));
+        assert!(color_decision(none, Some("xterm"), true, false, &no_args));
+        assert!(!color_decision(none, Some("dumb"), true, false, &no_args));
+        // CI only colours together with a classic provider var.
+        assert!(color_decision(some, None, false, false, &no_args));
+        assert!(!color_decision(
+            |name| name == "CI",
+            None,
+            false,
+            false,
+            &no_args
+        ));
+        // FORCE_COLOR (even empty) beats a dumb terminal; NO_COLOR beats both.
+        assert!(color_decision(some, Some("dumb"), false, false, &no_args));
+        assert!(!color_decision(
+            no_color,
+            Some("xterm"),
+            false,
+            true,
+            &no_args
+        ));
+        // Argument flags.
+        assert!(color_decision(none, None, false, false, &a(&["--color"])));
+        assert!(!color_decision(
+            some,
+            Some("xterm"),
+            false,
+            true,
+            &a(&["--no-color"])
+        ));
     }
 }

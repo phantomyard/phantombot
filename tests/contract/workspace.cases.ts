@@ -270,7 +270,7 @@ export const workspaceSuite: Suite = {
         { env: PLAIN, args: () => ["workspace", "unlock", "--help"] },
         { env: PLAIN, args: () => ["workspace", "status", "--help"] },
         { env: PLAIN, args: () => ["workspace", "-h", "lock"] },
-        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "status", "--help"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "status", "--help"], color: true },
       ],
     },
     {
@@ -280,7 +280,7 @@ export const workspaceSuite: Suite = {
         { env: PLAIN, args: () => ["workspace", "unlock"] },
         { env: PLAIN, args: () => ["workspace", "bogus"] },
         { env: PLAIN, args: () => ["workspace"] },
-        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "lock"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "lock"], color: true },
       ],
     },
     {
@@ -289,16 +289,19 @@ export const workspaceSuite: Suite = {
         // The provider probe is JS string truthiness: "false" still names GitHub Actions.
         // TERM=dumb keeps the plain expectation platform-neutral: on Windows consola/utils
         // colours whenever isWindows && !isDumbTerminal, and neither step is CI-coloured.
-        { env: { GITHUB_ACTIONS: "false", TERM: "dumb" }, args: () => ["workspace"] },
+        // Goldens are compared after the runner strips ANSI (platform colour differs),
+        // so each step's `color` assertion pins the raw colour decision on both engines;
+        // cli.rs's color_decision test additionally covers the TTY branches.
+        { env: { GITHUB_ACTIONS: "false", TERM: "dumb" }, args: () => ["workspace"], color: false },
         // CI alone switches to the Basic reporter but does not colour the output.
-        { env: { CI: "1", TERM: "dumb" }, args: () => ["workspace"] },
+        { env: { CI: "1", TERM: "dumb" }, args: () => ["workspace"], color: false },
         // consola/utils colours on CI only for CI plus a classic provider var.
-        { env: { CI: "1", GITHUB_ACTIONS: "1" }, args: () => ["workspace"] },
+        { env: { CI: "1", GITHUB_ACTIONS: "1" }, args: () => ["workspace"], color: true },
         // NO_COLOR/FORCE_COLOR are key-presence probes, so an empty value counts.
-        { env: { FORCE_COLOR: "" }, args: () => ["workspace"] },
-        { env: { CI: "1", GITHUB_ACTIONS: "1", NO_COLOR: "" }, args: () => ["workspace"] },
+        { env: { FORCE_COLOR: "" }, args: () => ["workspace"], color: true },
+        { env: { CI: "1", GITHUB_ACTIONS: "1", NO_COLOR: "" }, args: () => ["workspace"], color: false },
         // FORCE_COLOR wins over a dumb terminal.
-        { env: { FORCE_COLOR: "1", TERM: "dumb" }, args: () => ["workspace"] },
+        { env: { FORCE_COLOR: "1", TERM: "dumb" }, args: () => ["workspace"], color: true },
       ],
     },
     {

@@ -570,7 +570,7 @@
       },
       {
         "exit": 0,
-        "stdout": "\u001b[90mShow live workspace claims. With a path, show just that one. (workspace status)\u001b[39m\n\n\u001b[4m\u001b[1mUSAGE\u001b[22m\u001b[24m \u001b[36mworkspace status [OPTIONS] [PATH]\u001b[39m\n\n\u001b[4m\u001b[1mARGUMENTS\u001b[22m\u001b[24m\n\n  \u001b[36mPATH\u001b[39m    Optional working copy to query    \n\n\n",
+        "stdout": "Show live workspace claims. With a path, show just that one. (workspace status)\n\nUSAGE workspace status [OPTIONS] [PATH]\n\nARGUMENTS\n\n  PATH    Optional working copy to query    \n\n\n",
         "stderr": ""
       }
     ],
@@ -603,8 +603,8 @@
       },
       {
         "exit": 1,
-        "stdout": "\u001b[90mClaim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking. (workspace lock)\u001b[39m\n\n\u001b[4m\u001b[1mUSAGE\u001b[22m\u001b[24m \u001b[36mworkspace lock [OPTIONS] <PATH>\u001b[39m\n\n\u001b[4m\u001b[1mARGUMENTS\u001b[22m\u001b[24m\n\n  \u001b[36mPATH\u001b[39m    Working copy to claim (e.g. /tmp/phantombot-inspect)    \n\n\u001b[4m\u001b[1mOPTIONS\u001b[22m\u001b[24m\n\n  \u001b[36m--purpose\u001b[39m    What you're doing in there, shown to the other turn.\n  \u001b[36m--persona\u001b[39m    Persona making the claim.                           \n\n\n",
-        "stderr": "\n\u001b[41m\u001b[30m ERROR \u001b[39m\u001b[49m Missing required positional argument: PATH\n\n"
+        "stdout": "Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking. (workspace lock)\n\nUSAGE workspace lock [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Working copy to claim (e.g. /tmp/phantombot-inspect)    \n\nOPTIONS\n\n  --purpose    What you're doing in there, shown to the other turn.\n  --persona    Persona making the claim.                           \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: PATH\n\n"
       }
     ],
     "files": {
@@ -626,13 +626,13 @@
       },
       {
         "exit": 1,
-        "stdout": "[log] \u001b[90mAdvisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\u001b[39m\n\n\u001b[4m\u001b[1mUSAGE\u001b[22m\u001b[24m `phantombot workspace lock|unlock|status`\n\n\u001b[4m\u001b[1mCOMMANDS\u001b[22m\u001b[24m\n\n    `lock`    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  `unlock`    Release a working copy this turn claimed.                                                                                                    \n  `status`    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse `phantombot workspace <command> --help` for more information about a command.\n\n",
+        "stdout": "[log] Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE `phantombot workspace lock|unlock|status`\n\nCOMMANDS\n\n    `lock`    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  `unlock`    Release a working copy this turn claimed.                                                                                                    \n  `status`    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse `phantombot workspace <command> --help` for more information about a command.\n\n",
         "stderr": "[error] No command specified.\n"
       },
       {
         "exit": 1,
-        "stdout": "\u001b[90mAdvisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\u001b[39m\n\n\u001b[4m\u001b[1mUSAGE\u001b[22m\u001b[24m \u001b[36mphantombot workspace lock|unlock|status\u001b[39m\n\n\u001b[4m\u001b[1mCOMMANDS\u001b[22m\u001b[24m\n\n    \u001b[36mlock\u001b[39m    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  \u001b[36munlock\u001b[39m    Release a working copy this turn claimed.                                                                                                    \n  \u001b[36mstatus\u001b[39m    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse \u001b[36mphantombot workspace <command> --help\u001b[39m for more information about a command.\n\n",
-        "stderr": "\n\u001b[41m\u001b[30m ERROR \u001b[39m\u001b[49m No command specified.\n\n"
+        "stdout": "Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE phantombot workspace lock|unlock|status\n\nCOMMANDS\n\n    lock    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  unlock    Release a working copy this turn claimed.                                                                                                    \n  status    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse phantombot workspace <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
       },
       {
         "exit": 1,
@@ -641,8 +641,8 @@
       },
       {
         "exit": 1,
-        "stdout": "\u001b[90mAdvisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\u001b[39m\n\n\u001b[4m\u001b[1mUSAGE\u001b[22m\u001b[24m \u001b[36mphantombot workspace lock|unlock|status\u001b[39m\n\n\u001b[4m\u001b[1mCOMMANDS\u001b[22m\u001b[24m\n\n    \u001b[36mlock\u001b[39m    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  \u001b[36munlock\u001b[39m    Release a working copy this turn claimed.                                                                                                    \n  \u001b[36mstatus\u001b[39m    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse \u001b[36mphantombot workspace <command> --help\u001b[39m for more information about a command.\n\n",
-        "stderr": "\n\u001b[41m\u001b[30m ERROR \u001b[39m\u001b[49m No command specified.\n\n"
+        "stdout": "Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE phantombot workspace lock|unlock|status\n\nCOMMANDS\n\n    lock    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  unlock    Release a working copy this turn claimed.                                                                                                    \n  status    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse phantombot workspace <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
       }
     ],
     "files": {
