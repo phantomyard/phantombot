@@ -19,8 +19,13 @@
 //! ([`crate::localtime`]).
 
 mod add;
-mod format;
+pub(crate) mod dispatch;
+pub(crate) mod format;
+pub(crate) mod run_tick;
 mod store;
+pub(crate) mod tick;
+pub(crate) mod tick_entry;
+pub(crate) mod wake;
 
 use crate::memory::config;
 use crate::vault::{err, out, parse, resolve};

@@ -8,7 +8,8 @@
 //! Ported so far: `workspace lock|unlock|status` (S2, with help/usage/parser
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
 //! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
-//! contract-route gate `memory capture` (R1).
+//! contract-route gate `memory capture` (R1), root `--help` and the root
+//! invocation (`--version`, unknown command, no command) (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -19,6 +20,8 @@
 //! its area on every build in the PR that ports it and everything else stays
 //! on the TypeScript engine.
 
+pub mod binary_identity;
+pub mod call_name;
 pub mod channels;
 pub mod cli;
 pub mod config;
@@ -26,13 +29,20 @@ pub mod js;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
+pub mod maintenance_heal;
 pub mod memdb;
 pub mod memory;
+pub mod migrate;
 pub mod paths;
 pub mod persona;
 pub mod registry;
+pub mod root_help;
+pub mod run_lock;
+pub mod sandbox;
 pub mod schedule;
 pub mod tasks;
+pub mod timer_health;
+pub mod turn;
 pub mod tz;
 pub mod vault;
 pub mod version;
@@ -45,12 +55,25 @@ pub fn run_native(args: &[String]) -> Option<i32> {
     if !native_enabled() {
         return None;
     }
+    if root_help::requested(args) {
+        return contract_route("root-help").then(root_help::show);
+    }
+    if contract_route("root-help") {
+        if let Some(code) = root_help::invocation(args) {
+            return Some(code);
+        }
+    }
     let (command, rest) = args.split_first()?;
     match command.as_str() {
+        sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
+        "__sandbox_run" => Some(sandbox::runner::sandbox_run_main(rest)),
         "workspace" => workspace::run(rest),
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
+        // S-last b (app/PLAN.md): the migration entry is unrouted until R9.
+        "migrate" if contract_route("migrate") => migrate::cli::run(rest),
+        "tick" if contract_route("tick") => tasks::tick_entry::run(rest),
         _ => None,
     }
 }

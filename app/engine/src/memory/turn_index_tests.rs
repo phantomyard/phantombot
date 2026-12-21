@@ -340,3 +340,153 @@ fn turn_indexer_replays_typescript_scenarios() {
         }
     }
 }
+
+#[test]
+fn turn_indexing_from_retrieval_matches_make_turn_indexer_gates() {
+    let none: fn(&str) -> Option<String> = |_| None;
+    let no_env = |v: Option<&Value>| turn_indexing_from_retrieval_with(v, none);
+
+    // DEFAULT_RETRIEVAL.enabled and DEFAULT_TURN_INDEXING.enabled are both
+    // true in TypeScript, and loadConfig always resolves them — so an absent
+    // [retrieval] table (or one without the keys) is indexing ON.
+    assert_eq!(no_env(None), Some(TurnIndexingSettings::default()));
+    assert_eq!(
+        no_env(Some(&json!({ "enabled": true }))),
+        Some(TurnIndexingSettings::default())
+    );
+
+    // Resolved camelCase shape with only `enabled`: DEFAULT_TURN_INDEXING.
+    let s = no_env(Some(&json!({
+        "enabled": true,
+        "turnIndexing": { "enabled": true }
+    })))
+    .unwrap();
+    assert_eq!(s, TurnIndexingSettings::default());
+
+    // Explicit off on either level → undefined (makeTurnIndexer: `!retrieval?.enabled
+    // || !turnIndexing?.enabled`).
+    assert!(no_env(Some(&json!({
+        "enabled": false,
+        "turnIndexing": { "enabled": true }
+    })))
+    .is_none());
+    assert!(no_env(Some(&json!({
+        "enabled": true,
+        "turnIndexing": { "enabled": false }
+    })))
+    .is_none());
+    assert!(no_env(Some(&json!({ "enabled": "off" }))).is_none());
+
+    // asBool("yes") is true (src/config.ts).
+    assert_eq!(
+        no_env(Some(&json!({ "enabled": "yes" }))),
+        Some(TurnIndexingSettings::default())
+    );
+
+    // Raw TOML spelling + snake_case keys.
+    let s = no_env(Some(&json!({
+        "enabled": true,
+        "turn_indexing": {
+            "enabled": true,
+            "interval": 7,
+            "batch_size": 50,
+            "flush_after_hours": 2.5,
+            "repair_batch_size": 4
+        }
+    })))
+    .unwrap();
+    assert_eq!(
+        s,
+        TurnIndexingSettings {
+            enabled: true,
+            interval: 7,
+            batch_size: 50,
+            flush_after_hours: 2.5,
+            repair_batch_size: 4,
+        }
+    );
+
+    // Clamps mirror buildTurnIndexingConfig (1..10_000 / 1..5_000 / 0..8_760 / 0..1_000).
+    let s = no_env(Some(&json!({
+        "enabled": true,
+        "turnIndexing": {
+            "enabled": true,
+            "interval": 0,
+            "batchSize": 99_999,
+            "flushAfterHours": -1,
+            "repairBatchSize": 5_000
+        }
+    })))
+    .unwrap();
+    assert_eq!(
+        s,
+        TurnIndexingSettings {
+            enabled: true,
+            interval: 1,
+            batch_size: 5_000,
+            flush_after_hours: 0.0,
+            repair_batch_size: 1_000,
+        }
+    );
+
+    // String numbers are read the way asInt/asNumber read env strings.
+    let s = no_env(Some(&json!({
+        "enabled": true,
+        "turnIndexing": {
+            "enabled": "true",
+            "interval": "12",
+            "flushAfterHours": "1.5"
+        }
+    })))
+    .unwrap();
+    assert_eq!(s.interval, 12);
+    assert_eq!(s.flush_after_hours, 1.5);
+    assert_eq!(s.batch_size, 200);
+}
+
+#[test]
+fn turn_indexing_env_overrides_win_over_the_table() {
+    // buildRetrievalConfig / buildTurnIndexingConfig: env ?? toml ?? default.
+    let env = |k: &str| match k {
+        "PHANTOMBOT_RETRIEVAL_ENABLED" => Some("0".to_string()),
+        _ => None,
+    };
+    assert!(turn_indexing_from_retrieval_with(None, env).is_none());
+    let env = |k: &str| match k {
+        "PHANTOMBOT_RETRIEVAL_TURN_INDEXING_ENABLED" => Some("off".to_string()),
+        _ => None,
+    };
+    assert!(turn_indexing_from_retrieval_with(
+        Some(&json!({ "enabled": true, "turnIndexing": { "enabled": true } })),
+        env
+    )
+    .is_none());
+
+    let env = |k: &str| match k {
+        "PHANTOMBOT_RETRIEVAL_ENABLED" => Some("true".to_string()),
+        "PHANTOMBOT_RETRIEVAL_TURN_INDEXING_ENABLED" => Some("on".to_string()),
+        "PHANTOMBOT_RETRIEVAL_TURN_INDEXING_INTERVAL" => Some("9".to_string()),
+        "PHANTOMBOT_RETRIEVAL_TURN_INDEXING_BATCH_SIZE" => Some("40".to_string()),
+        "PHANTOMBOT_RETRIEVAL_TURN_INDEXING_FLUSH_AFTER_HOURS" => Some("3.5".to_string()),
+        "PHANTOMBOT_RETRIEVAL_TURN_INDEXING_REPAIR_BATCH_SIZE" => Some("8".to_string()),
+        _ => None,
+    };
+    let s = turn_indexing_from_retrieval_with(
+        Some(&json!({
+            "enabled": false,
+            "turnIndexing": { "enabled": false, "interval": 2 }
+        })),
+        env,
+    )
+    .unwrap();
+    assert_eq!(
+        s,
+        TurnIndexingSettings {
+            enabled: true,
+            interval: 9,
+            batch_size: 40,
+            flush_after_hours: 3.5,
+            repair_batch_size: 8,
+        }
+    );
+}

@@ -1,0 +1,99 @@
+phantombot v0.1.0-dev
+  Giving the harness a Soul. The harness can do its own tools — let it.
+  Personality-first chat agent CLI.
+
+USAGE
+  phantombot                   open the terminal app
+  phantombot <command>         run one command
+  phantombot <command> --help  flags and subcommands
+
+GET STARTED
+  persona            Create, import, list or switch personas. With no arguments
+                     it opens the persona TUI.
+  init               Launch the unified setup wizard for a fresh install.
+  harness            Set the harness chain — primary then fallbacks — from
+                     binaries detected on PATH.
+  decision-model     Configure the decision model (TypeSafe Jev) that scores the
+                     threat judge.
+  jev                Deprecated alias for `phantombot decision-model`.
+
+CHANNELS
+  telegram           Configure the Telegram channel: bot token and owner
+                     allowlist. Validates before saving.
+  phantomchat        Configure PhantomChat: Nostr keypair, relays and allowed
+                     npubs in the persona directory.
+  device             Run tools on your principal's PC via the PhantomChat
+                     desktop app (needs Local tools ON for this persona there).
+  group              Post into a PhantomChat group, or ask your principal's app
+                     to add or remove a phantom or rename this session.
+  p2p                Run the relay-free P2P transport node used by PhantomChat.
+  voice              Configure speech-to-text and text-to-speech providers.
+                     Validates the key before saving.
+  notify             Send a message to every authorised owner on every
+                     configured channel.
+  reply-mode         Set or clear this turn's text/voice reply override.
+
+EDITORS & SCRIPTS
+  acp                Run as an ACP agent over stdio, or register with VS Code,
+                     Zed, JetBrains or OpenCode.
+  ask                Run one prompt through the persona and harness chain and
+                     print the reply.
+
+SERVICE
+  install            Install and start the host service unit — systemd, launchd
+                     or Task Scheduler.
+  start              Start the installed background service.
+  stop               Stop the background service; it stays down until
+                     `phantombot start`.
+  restart            Restart the installed background service.
+  run                Run in the foreground: channels and harness loop. Ctrl-C to
+                     stop.
+  logs               Tail service logs. Follows by default; `--no-follow` prints
+                     and exits.
+  uninstall          Stop, disable and remove the phantombot service units on
+                     this host.
+
+MEMORY
+  memory             Search, read, capture, list, index or back up this
+                     persona's memory.
+  embedding          Configure semantic-memory embeddings: Gemini, an
+                     OpenAI-compatible endpoint, or none.
+  heartbeat          Mechanical 30-minute upkeep: promote captures, refresh the
+                     index, embed notes. No model call.
+  nightly            Distil changed daily notes into the drawers, MEMORY.md and
+                     the knowledge base.
+  doctor             Report memory, channel, timer and harness health. Repairs
+                     nothing; the nightly sweep does.
+
+WORK
+  task               Add, list, inspect or cancel scheduled tasks that survive
+                     restarts.
+  tick               Fire the scheduled tasks that are due. Runs every minute;
+                     safe to run by hand.
+  workspace          Advisory locks on shared checkouts so two concurrent turns
+                     never trample each other.
+
+SECRETS & TOOLS
+  vault              Manage the encrypted secrets vault. Pipe values in to keep
+                     them out of argv.
+  env                Deprecated alias for `phantombot vault`; secrets no longer
+                     live in plaintext ~/.env.
+  mcp                Connect this persona to MCP servers; the agent manages
+                     them, not a config file.
+  browser            Browse rendered pages with Chrome: text, screenshots,
+                     clicks and typing via Bun.WebView.
+  judge              The principal's rulings on requests the threat judge held.
+
+MAINTAIN
+  update             Fetch the latest release, verify its SHA256, swap the
+                     binary, optionally restart.
+  fix-signing        macOS: install a stable signing identity so permissions
+                     stop re-prompting after updates.
+  backfill-identity  Fill gaps in every persona's SOUL.md and IDENTITY.md. Never
+                     overwrites; idempotent.
+
+  `phantombot <command> --help` lists every flag; a command with subcommands
+  also answers `phantombot <command> <sub> --help`.
+
+  Trusted clients: Telegram, PhantomChat, terminal, VS Code, Zed, JetBrains,
+  OpenCode.

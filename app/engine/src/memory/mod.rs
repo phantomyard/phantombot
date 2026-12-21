@@ -38,6 +38,7 @@ pub mod journal_render;
 mod json;
 pub mod nightly_maintenance;
 pub mod okf;
+pub mod retrieval;
 mod search;
 pub mod store;
 pub mod turn_index;

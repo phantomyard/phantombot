@@ -43,6 +43,147 @@ impl Default for TurnIndexingSettings {
     }
 }
 
+/// `config.retrieval` (raw TOML/JSON as the engine holds it) + environment →
+/// the `TurnIndexingSettings` `makeTurnIndexer` reads
+/// (src/orchestrator/turnIndexer.ts).
+///
+/// TypeScript always calls the factory with a *resolved* `config.retrieval`
+/// (`buildRetrievalConfig`: env ?? TOML ?? `DEFAULT_RETRIEVAL`), where
+/// `DEFAULT_RETRIEVAL.enabled` and `DEFAULT_TURN_INDEXING.enabled` are both
+/// `true` — an absent `[retrieval]` table therefore means turn indexing is ON,
+/// not off. This helper resolves the same way (env > table > default) and
+/// returns `None` only when retrieval or turn indexing resolves to disabled.
+///
+/// Values are clamped exactly as `buildRetrievalConfig` /
+/// `buildTurnIndexingConfig` clamp them, so an un-clamped raw table cannot
+/// slip past the resolved-config expectations. The TOML `turn_indexing`
+/// spelling and snake_case keys are accepted alongside the resolved
+/// camelCase ones.
+pub fn turn_indexing_from_retrieval(
+    retrieval: Option<&serde_json::Value>,
+) -> Option<TurnIndexingSettings> {
+    turn_indexing_from_retrieval_with(retrieval, |k| std::env::var(k).ok())
+}
+
+/// The pure half of `turn_indexing_from_retrieval` (env reader injected for
+/// tests).
+pub fn turn_indexing_from_retrieval_with(
+    retrieval: Option<&serde_json::Value>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<TurnIndexingSettings> {
+    let d = TurnIndexingSettings::default();
+    // buildRetrievalConfig: PHANTOMBOT_RETRIEVAL_ENABLED ?? toml.enabled ?? true.
+    let retrieval_enabled = env("PHANTOMBOT_RETRIEVAL_ENABLED")
+        .as_deref()
+        .and_then(parse_bool_str)
+        .or_else(|| retrieval.and_then(|r| json_bool(r.get("enabled"))))
+        .unwrap_or(true);
+    if !retrieval_enabled {
+        return None;
+    }
+    let ti = retrieval
+        .and_then(|r| r.get("turnIndexing"))
+        .or_else(|| retrieval.and_then(|r| r.get("turn_indexing")));
+    // buildTurnIndexingConfig: PHANTOMBOT_RETRIEVAL_TURN_INDEXING_ENABLED ??
+    // toml.enabled ?? true.
+    let ti_enabled = env("PHANTOMBOT_RETRIEVAL_TURN_INDEXING_ENABLED")
+        .as_deref()
+        .and_then(parse_bool_str)
+        .or_else(|| ti.and_then(|t| json_bool(t.get("enabled"))))
+        .unwrap_or(d.enabled);
+    if !ti_enabled {
+        return None;
+    }
+    let env_int = |k: &str| env(k).as_deref().and_then(int_from_str);
+    let env_num = |k: &str| env(k).as_deref().and_then(num_from_str);
+    let interval = env_int("PHANTOMBOT_RETRIEVAL_TURN_INDEXING_INTERVAL")
+        .or_else(|| ti.and_then(|t| json_int(t.get("interval"))))
+        .unwrap_or(d.interval)
+        .clamp(1, 10_000);
+    let batch_size = env_int("PHANTOMBOT_RETRIEVAL_TURN_INDEXING_BATCH_SIZE")
+        .or_else(|| ti.and_then(|t| json_int(t.get("batchSize").or_else(|| t.get("batch_size")))))
+        .unwrap_or(d.batch_size as i64)
+        .clamp(1, 5_000) as usize;
+    let flush_after_hours = env_num("PHANTOMBOT_RETRIEVAL_TURN_INDEXING_FLUSH_AFTER_HOURS")
+        .or_else(|| {
+            ti.and_then(|t| {
+                json_number(
+                    t.get("flushAfterHours")
+                        .or_else(|| t.get("flush_after_hours")),
+                )
+            })
+        })
+        .unwrap_or(d.flush_after_hours)
+        .clamp(0.0, 8_760.0);
+    let repair_batch_size = env_int("PHANTOMBOT_RETRIEVAL_TURN_INDEXING_REPAIR_BATCH_SIZE")
+        .or_else(|| {
+            ti.and_then(|t| {
+                json_int(
+                    t.get("repairBatchSize")
+                        .or_else(|| t.get("repair_batch_size")),
+                )
+            })
+        })
+        .unwrap_or(d.repair_batch_size)
+        .clamp(0, 1_000);
+    Some(TurnIndexingSettings {
+        enabled: true,
+        interval,
+        batch_size,
+        flush_after_hours,
+        repair_batch_size,
+    })
+}
+
+/// `asBool` (src/config.ts) on a string.
+fn parse_bool_str(s: &str) -> Option<bool> {
+    match crate::js::trim(s).to_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// `asBool` (src/config.ts) on a JSON value.
+pub(crate) fn json_bool(v: Option<&serde_json::Value>) -> Option<bool> {
+    match v? {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::String(s) => parse_bool_str(s),
+        _ => None,
+    }
+}
+
+/// JS `Number(s)` for a string, kept only when finite (`asNumber`/`asInt`).
+fn num_from_str(s: &str) -> Option<f64> {
+    let t = crate::js::trim(s);
+    if t.is_empty() {
+        return Some(0.0);
+    }
+    t.parse::<f64>().ok().filter(|f| f.is_finite())
+}
+
+/// `asInt` on a string: `Math.floor(Number(s))`.
+fn int_from_str(s: &str) -> Option<i64> {
+    let n = num_from_str(s)?.floor();
+    (n.abs() < 9.0e15).then_some(n as i64)
+}
+
+/// JS `Number(v)` for a JSON string/number, kept only when finite
+/// (`asNumber`/`asInt` in src/config.ts).
+pub(crate) fn json_number(v: Option<&serde_json::Value>) -> Option<f64> {
+    match v? {
+        serde_json::Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        serde_json::Value::String(s) => num_from_str(s),
+        _ => None,
+    }
+}
+
+/// `asInt`: `Math.floor(Number(v))`, `None` when not finite.
+pub(crate) fn json_int(v: Option<&serde_json::Value>) -> Option<i64> {
+    let n = json_number(v)?.floor();
+    (n.abs() < 9.0e15).then_some(n as i64)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexConversationTurnsResult {
     pub triggered: bool,
