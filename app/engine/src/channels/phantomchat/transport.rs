@@ -3,23 +3,23 @@ use super::{
     group_control::{classify, load_membership, persist_control},
     inbox_filter,
     ingress::{Inbound, Ingress},
-    relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
+    relay_catchup::{POLL_INTERVAL, PullReport, RelayCatchUp, RelayProfile},
     relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
 use crate::channels::routing::{GroupAddressing, HandoffDecision};
-use nostr::{nips::nip19::FromBech32, Keys, PublicKey, Timestamp};
+use nostr::{Keys, PublicKey, Timestamp, nips::nip19::FromBech32};
 use std::{
     collections::{BTreeMap, HashSet},
-    future::{poll_fn, Future},
+    future::{Future, poll_fn},
     path::Path,
     pin::pin,
     task::Poll,
     time::Duration,
 };
 
-use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 
 const INBOX_SUBSCRIPTION: &str = "inbox";
 const LIVE_FALLBACK: Duration = Duration::from_secs(8);
@@ -340,10 +340,10 @@ impl RelayTransport {
         result
     }
 
-    /// Resolve the addressing roster for a group the caller has admitted.
+    /// Evaluate live group addressing after the caller has admitted the sender.
     /// A persisted leave fences the roster before any relay lookup.
     #[allow(clippy::too_many_arguments)]
-    pub async fn group_roster(
+    pub async fn address_admitted_group(
         &self,
         persona_dir: &Path,
         group_id: &str,
@@ -351,8 +351,19 @@ impl RelayTransport {
         self_name: &str,
         configured_names: &[String],
         siblings: &HashSet<PublicKey>,
-        observed_members: &[PublicKey],
-    ) -> Result<Option<GroupRoster>, Error> {
+        rumor: &super::crypto::Rumor,
+        state: &mut GroupAddressing,
+    ) -> Result<Option<HandoffDecision>, Error> {
+        let sender = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
+        let observed_members = rumor
+            .tags
+            .iter()
+            .filter_map(|tag| match tag.as_slice() {
+                [kind, key, ..] if kind == "p" => PublicKey::from_hex(key).ok(),
+                _ => None,
+            })
+            .chain(std::iter::once(sender))
+            .collect::<Vec<_>>();
         let load_members = || {
             let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
             Ok(match membership {
@@ -364,7 +375,7 @@ impl RelayTransport {
                         .filter_map(|key| PublicKey::from_hex(key).ok())
                         .collect::<Vec<_>>(),
                 ),
-                _ => Some(observed_members.to_vec()),
+                _ => Some(observed_members.clone()),
             })
         };
         let Some(members) = load_members()? else {
@@ -372,19 +383,34 @@ impl RelayTransport {
         };
         let profiles = self
             .catchup
-            .profiles(members.iter().copied().filter(|key| *key != own_key))
+            .profiles(
+                members
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(sender))
+                    .filter(|key| *key != own_key),
+            )
             .await;
         // A concurrent membership update can invalidate the profile lookup.
         if load_members()?.as_ref() != Some(&members) {
             return Ok(None);
         }
-        Ok(Some(GroupRoster::from_profiles(
+        let roster = GroupRoster::from_profiles(
             self_name,
             configured_names,
             &members,
             own_key,
             siblings,
             &profiles,
+        );
+        let profile = profiles.get(&sender);
+        let phantom_name = (siblings.contains(&sender) || profile.is_some_and(|p| p.bot))
+            .then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
+        Ok(Some(roster.address_live_message(
+            state,
+            &rumor.content,
+            self_name,
+            phantom_name,
         )))
     }
 
@@ -558,7 +584,7 @@ mod tests {
     fn channel_persists_live_deletion_and_suppresses_later_group_messages() {
         use super::super::crypto::wrap_nip17;
         use futures_util::{SinkExt, StreamExt};
-        use serde_json::{json, Value};
+        use serde_json::{Value, json};
 
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
