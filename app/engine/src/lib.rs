@@ -28,6 +28,7 @@ pub mod localtime;
 pub mod log;
 pub mod memdb;
 pub mod memory;
+pub mod migrate;
 pub mod paths;
 pub mod persona;
 pub mod registry;
