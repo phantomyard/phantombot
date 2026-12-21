@@ -20,19 +20,60 @@
  * Run:  bun tests/tui-frames/record.ts [--out app/tui-frames]
  */
 
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-  readdirSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const repoRoot = resolve(join(import.meta.dir, "..", ".."));
+
+// Git helpers run before the environment is scrubbed (git needs HOME/TMPDIR).
+function git(args: string[]): string {
+  try {
+    return execFileSync("git", args, {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The source ref these frames were recorded from, derived from git at record
+ * time: the closest ancestor of HEAD that is the tip of a remote branch (e.g.
+ * the integration branch this checkout forked from), or HEAD itself when no
+ * such ancestor exists.
+ */
+function sourceRef(): string {
+  const headSha = git(["rev-parse", "HEAD"]);
+  if (!headSha) return "unknown";
+  const currentBranch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  const ancestors = new Map(
+    git(["rev-list", "-n", "200", "HEAD"])
+      .split("\n")
+      .filter(Boolean)
+      .map((sha, i) => [sha, i] as const),
+  );
+  let pick: { sha: string; ref: string; dist: number } | undefined;
+  for (const line of git(["for-each-ref", "--format=%(objectname) %(refname:short)", "refs/remotes/origin"]).split("\n")) {
+    const [sha, ref] = line.split(" ");
+    if (!sha || !ref || ref.endsWith("/HEAD")) continue;
+    if (ref === `origin/${currentBranch}`) continue;
+    const dist = ancestors.get(sha);
+    if (dist === undefined || dist === 0) continue;
+    if (!pick || dist < pick.dist) pick = { sha, ref: ref.replace(/^origin\//, ""), dist };
+  }
+  const branch = pick ? pick.ref : currentBranch;
+  const sha = pick ? pick.sha.slice(0, 7) : headSha.slice(0, 7);
+  const dirty = git(["status", "--porcelain", "--", "src"]).length > 0 ? "+dirty" : "";
+  return `${branch} @ ${sha}${dirty}`;
+}
+
+const SOURCE_REF = sourceRef();
 
 // ── fixture root + env (must be set before any phantobot module loads) ──────
 const OUT_ARG = process.argv.indexOf("--out");
@@ -184,10 +225,7 @@ function fakeStdout() {
 function screenOf(one: string): string {
   const vt = new VT(COLS, ROWS);
   vt.write(one);
-  return vt.rows
-    .map((r) => r.join("").replace(/\s+$/, ""))
-    .join("\n")
-    .replace(/\n+$/, "");
+  return vt.rows.map((r) => r.join("").replace(/\s+$/, "")).join("\n");
 }
 
 async function mount(props: Record<string, unknown> = {}) {
@@ -199,7 +237,7 @@ async function mount(props: Record<string, unknown> = {}) {
       host,
       startPersona: undefined,
       onCreatePersona: async () => undefined,
-      onWizardBrain: async () => ({ landing: "configure", notice: "" }),
+      onWizardBrain: async () => ({ landing: "configure" as const, notice: "" }),
       ...props,
     }) as never,
     {
@@ -275,9 +313,7 @@ function record(name: string, text: string, note: string) {
 }
 
 const DOWN = "\x1b[B";
-const UP = "\x1b[A";
 const ENTER = "\r";
-const ESC = "\x1b";
 const CTRL_S = "\x13";
 const CTRL_K = "\x0b";
 
@@ -301,7 +337,7 @@ const CTRL_K = "\x0b";
   record("chat-empty", c.frame(), "Chat screen for a persona with no history (empty-state hint, prompt box, footer).");
   await c.pressUntil("/", "/stop");
   await sleep(150);
-  record("chat-slash", c.frame(), "Chat screen with the slash-command menu open (typed "/").");
+  record("chat-slash", c.frame(), `Chat screen with the slash-command menu open (typed "/").`);
   await c.press("\x15"); // Ctrl-U: clear the box
   await c.press(CTRL_K);
   await sleep(200);
@@ -398,7 +434,7 @@ writeFileSync(
   join(outDir, "manifest.json"),
   JSON.stringify(
     {
-      recordedFrom: "main @ 02b8c54 (Ink TUI, before any TypeScript is deleted)",
+      recordedFrom: `${SOURCE_REF} (Ink TUI, before any TypeScript is deleted)`,
       size: { cols: COLS, rows: ROWS },
       placeholders: ["<ROOT>", "<VERSION>", "<TIME>"],
       fixture: "two persona dirs (alice default+brain record, bob bare), no channels, TZ=UTC, PATH without harness binaries, systemctl stub reports inactive",

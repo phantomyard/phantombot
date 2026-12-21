@@ -37,3 +37,4 @@
 
 
  ➤ ↵ Send ➤ Alt+↵ Line ▶ / Cmds ↕ ↑↓ Scroll ⚙ ctrl+s Settings ✖ ctrl+q Quit
+

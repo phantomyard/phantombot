@@ -15,9 +15,15 @@ with the rest of the TypeScript at R9; R8's Rust tests replay these frames.
 
 ## What is recorded
 
-`manifest.json` lists every frame with what it shows. One screen per file,
-`app/tui-frames/<name>.txt`. Frames are 100×40, plain text (ANSI stripped,
-trailing spaces trimmed), one line per terminal row.
+`manifest.json` lists every frame with what it shows and the source ref it
+was recorded from (derived from git at record time: the branch tip commit the
+recording checkout forked from, plus `+dirty` if `src/` had local changes).
+One screen per file, `app/tui-frames/<name>.txt`.
+
+Frames are 100×40, plain text (ANSI stripped): each file has **exactly 40
+lines, one per terminal row, in order**. Trailing spaces are trimmed, blank
+rows are kept — the last line of a frame is normally empty. That is the
+comparator contract for R8.
 
 ## Fixture
 

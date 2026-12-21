@@ -1,5 +1,5 @@
 {
-  "recordedFrom": "main @ 02b8c54 (Ink TUI, before any TypeScript is deleted)",
+  "recordedFrom": "rust @ 02b8c54 (Ink TUI, before any TypeScript is deleted)",
   "size": {
     "cols": 100,
     "rows": 40
@@ -34,7 +34,7 @@
     {
       "name": "chat-slash",
       "file": "chat-slash.txt",
-      "note": null
+      "note": "Chat screen with the slash-command menu open (typed \"/\")."
     },
     {
       "name": "chat-key-inspector",
