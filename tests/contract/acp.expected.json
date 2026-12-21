@@ -1,0 +1,87 @@
+{
+  "acp help prints the tree and every install subcommand's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run as an ACP agent over stdio, or register with VS Code, Zed, JetBrains or OpenCode. (phantombot acp v0.1.0-dev)\n\nUSAGE phantombot acp [OPTIONS] install\n\nOPTIONS\n\n  --persona    Persona name to bind this agent to (default: the configured default persona).\n\nCOMMANDS\n\n  install    Register phantombot in a detected editor (zed/jetbrains: ACP settings merge; vscode: first-party extension; opencode: model provider).\n\nUse phantombot acp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run as an ACP agent over stdio, or register with VS Code, Zed, JetBrains or OpenCode. (phantombot acp v0.1.0-dev)\n\nUSAGE phantombot acp [OPTIONS] install\n\nOPTIONS\n\n  --persona    Persona name to bind this agent to (default: the configured default persona).\n\nCOMMANDS\n\n  install    Register phantombot in a detected editor (zed/jetbrains: ACP settings merge; vscode: first-party extension; opencode: model provider).\n\nUse phantombot acp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Register phantombot in a detected editor (zed/jetbrains: ACP settings merge; vscode: first-party extension; opencode: model provider). (acp install)\n\nUSAGE acp install zed|jetbrains|vscode|opencode\n\nCOMMANDS\n\n        zed    Register phantombot as an ACP agent in Zed's settings.json (JSONC-safe merge, backs up the original).                                                                                                                                                                           \n  jetbrains    Register phantombot as an ACP agent for JetBrains IDEs (Rider, IntelliJ, WebStorm, …) in ~/.jetbrains/acp.json (JSON-safe merge, backs up the original).                                                                                                                        \n     vscode    Install phantombot's first-party VS Code extension (bundled .vsix) via the code CLI — idempotent + version-aware. Forces a reinstall by default so an orphaned/ghosted install self-heals; pass --no-force to keep the version gate. Skips cleanly if VS Code isn't installed.\n   opencode    Register phantombot as a model in OpenCode (CLI + Desktop) by writing providers.phantombot into opencode.json — one model per local persona. JSONC-safe merge, backs up the original. Works while the phantombot service is down.                                               \n\nUse acp install <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Register phantombot as an ACP agent in Zed's settings.json (JSONC-safe merge, backs up the original). (install zed)\n\nUSAGE install zed \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Register phantombot as an ACP agent for JetBrains IDEs (Rider, IntelliJ, WebStorm, …) in ~/.jetbrains/acp.json (JSON-safe merge, backs up the original). (install jetbrains)\n\nUSAGE install jetbrains \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Install phantombot's first-party VS Code extension (bundled .vsix) via the code CLI — idempotent + version-aware. Forces a reinstall by default so an orphaned/ghosted install self-heals; pass --no-force to keep the version gate. Skips cleanly if VS Code isn't installed. (install vscode)\n\nUSAGE install vscode [OPTIONS] \n\nOPTIONS\n\n  --no-force    Re-lay the bundled extension even when the reported version is already current. This heals an orphaned install where VS Code's registry still lists the extension but its on-disk folder was pruned (the version gate alone reads the registry and would no-op forever). Default: true; pass --no-force to only install when missing or older.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Register phantombot as a model in OpenCode (CLI + Desktop) by writing providers.phantombot into opencode.json — one model per local persona. JSONC-safe merge, backs up the original. Works while the phantombot service is down. (install opencode)\n\nUSAGE install opencode [OPTIONS] \n\nOPTIONS\n\n  --persona    Expose only this persona as a model (default: every persona in the personas dir).\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in an acp command's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run as an ACP agent over stdio, or register with VS Code, Zed, JetBrains or OpenCode. (phantombot acp v0.1.0-dev)\n\nUSAGE phantombot acp [OPTIONS] install\n\nOPTIONS\n\n  --persona    Persona name to bind this agent to (default: the configured default persona).\n\nCOMMANDS\n\n  install    Register phantombot in a detected editor (zed/jetbrains: ACP settings merge; vscode: first-party extension; opencode: model provider).\n\nUse phantombot acp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Install phantombot's first-party VS Code extension (bundled .vsix) via the code CLI — idempotent + version-aware. Forces a reinstall by default so an orphaned/ghosted install self-heals; pass --no-force to keep the version gate. Skips cleanly if VS Code isn't installed. (install vscode)\n\nUSAGE install vscode [OPTIONS] \n\nOPTIONS\n\n  --no-force    Re-lay the bundled extension even when the reported version is already current. This heals an orphaned install where VS Code's registry still lists the extension but its on-disk folder was pruned (the version gate alone reads the registry and would no-op forever). Default: true; pass --no-force to only install when missing or older.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "a bare acp install prints the install tree and the no-command error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Register phantombot in a detected editor (zed/jetbrains: ACP settings merge; vscode: first-party extension; opencode: model provider). (acp install)\n\nUSAGE acp install zed|jetbrains|vscode|opencode\n\nCOMMANDS\n\n        zed    Register phantombot as an ACP agent in Zed's settings.json (JSONC-safe merge, backs up the original).                                                                                                                                                                           \n  jetbrains    Register phantombot as an ACP agent for JetBrains IDEs (Rider, IntelliJ, WebStorm, …) in ~/.jetbrains/acp.json (JSON-safe merge, backs up the original).                                                                                                                        \n     vscode    Install phantombot's first-party VS Code extension (bundled .vsix) via the code CLI — idempotent + version-aware. Forces a reinstall by default so an orphaned/ghosted install self-heals; pass --no-force to keep the version gate. Skips cleanly if VS Code isn't installed.\n   opencode    Register phantombot as a model in OpenCode (CLI + Desktop) by writing providers.phantombot into opencode.json — one model per local persona. JSONC-safe merge, backs up the original. Works while the phantombot service is down.                                               \n\nUse acp install <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Register phantombot in a detected editor (zed/jetbrains: ACP settings merge; vscode: first-party extension; opencode: model provider). (acp install)\n\nUSAGE acp install zed|jetbrains|vscode|opencode\n\nCOMMANDS\n\n        zed    Register phantombot as an ACP agent in Zed's settings.json (JSONC-safe merge, backs up the original).                                                                                                                                                                           \n  jetbrains    Register phantombot as an ACP agent for JetBrains IDEs (Rider, IntelliJ, WebStorm, …) in ~/.jetbrains/acp.json (JSON-safe merge, backs up the original).                                                                                                                        \n     vscode    Install phantombot's first-party VS Code extension (bundled .vsix) via the code CLI — idempotent + version-aware. Forces a reinstall by default so an orphaned/ghosted install self-heals; pass --no-force to keep the version gate. Skips cleanly if VS Code isn't installed.\n   opencode    Register phantombot as a model in OpenCode (CLI + Desktop) by writing providers.phantombot into opencode.json — one model per local persona. JSONC-safe merge, backs up the original. Works while the phantombot service is down.                                               \n\nUse acp install <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      }
+    ],
+    "files": {}
+  },
+  "acp usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run as an ACP agent over stdio, or register with VS Code, Zed, JetBrains or OpenCode. (phantombot acp v0.1.0-dev)\n\nUSAGE phantombot acp [OPTIONS] install\n\nOPTIONS\n\n  --persona    Persona name to bind this agent to (default: the configured default persona).\n\nCOMMANDS\n\n  install    Register phantombot in a detected editor (zed/jetbrains: ACP settings merge; vscode: first-party extension; opencode: model provider).\n\nUse phantombot acp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Install phantombot's first-party VS Code extension (bundled .vsix) via the code CLI — idempotent + version-aware. Forces a reinstall by default so an orphaned/ghosted install self-heals; pass --no-force to keep the version gate. Skips cleanly if VS Code isn't installed. (install vscode)\n\nUSAGE install vscode [OPTIONS] \n\nOPTIONS\n\n  --no-force    Re-lay the bundled extension even when the reported version is already current. This heals an orphaned install where VS Code's registry still lists the extension but its on-disk folder was pruned (the version gate alone reads the registry and would no-op forever). Default: true; pass --no-force to only install when missing or older.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}
