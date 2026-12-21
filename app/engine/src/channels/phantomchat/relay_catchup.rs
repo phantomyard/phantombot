@@ -24,6 +24,7 @@ impl PullReport {
 /// One owner prevents overlapping polls. Cancellation drops all socket workers;
 /// success is recorded only after every EOSE and every ingestion acknowledgement.
 /// The application drives `poll` on its existing cadence and gates it on live.
+#[derive(Clone)]
 pub struct RelayCatchUp {
     relays: Vec<String>,
     keys: Keys,

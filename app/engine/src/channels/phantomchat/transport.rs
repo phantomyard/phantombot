@@ -209,6 +209,31 @@ impl RelayTransport {
         result
     }
 
+    /// Run the configured channel with relay-backed principal classification.
+    pub async fn run_configured_channel(
+        self,
+        shutdown: impl Future<Output = ()>,
+        persona_dir: &Path,
+        own_key: &str,
+        siblings: &HashSet<PublicKey>,
+        sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+        report: impl FnMut(TransportStep),
+    ) -> Result<(), Error> {
+        let profiles = self.catchup.clone();
+        self.run_channel(
+            shutdown,
+            persona_dir,
+            own_key,
+            async |sender| {
+                let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
+                Ok(!siblings.contains(&key) && profiles.profile_bot_flag(key).await != Some(true))
+            },
+            sink,
+            report,
+        )
+        .await
+    }
+
     /// Route push and catch-up through the same control handler before turn delivery.
     /// The owner resolves whether the configured principal is human.
     pub async fn run_channel(
@@ -363,6 +388,7 @@ mod tests {
                 .unwrap();
                 let transport =
                     RelayTransport::start(recipient, vec![relay.clone()], vec![relay], 0).unwrap();
+                let profile_author = principal_key.clone();
                 let peer = tokio::spawn(async move {
                     let (socket, _) = listener.accept().await.unwrap();
                     let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
@@ -373,6 +399,26 @@ mod tests {
                     ] {
                         socket.send(frame.to_string().into()).await.unwrap();
                     }
+                    let (profile_socket, _) = listener.accept().await.unwrap();
+                    let mut profile_socket = tokio_tungstenite::accept_async(profile_socket)
+                        .await
+                        .unwrap();
+                    let request: Value = serde_json::from_str(
+                        profile_socket
+                            .next()
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .to_text()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(request[2]["authors"], json!([profile_author]));
+                    assert_eq!(request[2]["kinds"], json!([0]));
+                    profile_socket
+                        .send(json!(["EOSE", request[1]]).to_string().into())
+                        .await
+                        .unwrap();
                     while let Some(Ok(message)) = socket.next().await {
                         if message.is_close() {
                             break;
@@ -405,11 +451,12 @@ mod tests {
                 let path = dir.path().join("phantomchat-groups.json");
                 let (stop, shutdown) = tokio::sync::oneshot::channel();
                 let mut stop = Some(stop);
-                let run = transport.run_channel(
+                let siblings = HashSet::new();
+                let run = transport.run_configured_channel(
                     async { shutdown.await.unwrap() },
                     dir.path(),
                     &own_key,
-                    async |sender| Ok(sender == principal_key),
+                    &siblings,
                     async |_| panic!("group deletion reached the turn sink"),
                     |step| {
                         if let TransportStep::Read { result, .. } = step {
