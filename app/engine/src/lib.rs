@@ -19,6 +19,7 @@
 //! its area on every build in the PR that ports it and everything else stays
 //! on the TypeScript engine.
 
+pub mod binary_identity;
 pub mod call_name;
 pub mod cli;
 pub mod config;
@@ -26,6 +27,7 @@ pub mod js;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
+pub mod maintenance_heal;
 pub mod memdb;
 pub mod memory;
 pub mod migrate;
@@ -33,8 +35,11 @@ pub mod paths;
 pub mod persona;
 pub mod registry;
 pub mod root_help;
+pub mod run_lock;
+pub mod sandbox;
 pub mod schedule;
 pub mod tasks;
+pub mod timer_health;
 pub mod turn;
 pub mod tz;
 pub mod vault;
@@ -53,12 +58,15 @@ pub fn run_native(args: &[String]) -> Option<i32> {
     }
     let (command, rest) = args.split_first()?;
     match command.as_str() {
+        sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
+        "__sandbox_run" => Some(sandbox::runner::sandbox_run_main(rest)),
         "workspace" => workspace::run(rest),
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
         // S-last b (app/PLAN.md): the migration entry is unrouted until R9.
         "migrate" if contract_route("migrate") => migrate::cli::run(rest),
+        "tick" if contract_route("tick") => tasks::tick_entry::run(rest),
         _ => None,
     }
 }

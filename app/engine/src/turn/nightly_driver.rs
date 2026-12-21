@@ -114,6 +114,7 @@ fn turn_error_message(e: &TurnError) -> String {
         TurnError::Persona(crate::persona::LoadError::NotFound) => "persona not found".into(),
         TurnError::Persona(crate::persona::LoadError::Io(io)) => io.to_string(),
         TurnError::Memory(m) => m.0.clone(),
+        TurnError::Security(msg) => msg.clone(),
     }
 }
 
