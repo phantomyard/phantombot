@@ -27,6 +27,11 @@ interface GroupState {
    *  A group-bound task's outbound post encrypts to this list, so a member
    *  added or removed between turns gets (or stops getting) the loop cards. */
   roster?: string[];
+  /** Source-event time of `roster` in unix MILLISECONDS (the listener's
+   *  `rumorInstant`), when it came stamped: an older membership control never
+   *  overrides a newer roster, across a listener restart too (the in-memory
+   *  ordering is gone by then). */
+  rosterAt?: number;
   /** The conversation's class, from the principal's `group_create`. */
   kind?: GroupKind;
   /** Turns this phantom has taken here (counted from this feature on). */
@@ -76,6 +81,9 @@ export class GroupStateStore {
           ...(Array.isArray(r.roster)
             ? { roster: r.roster.filter((h): h is string => typeof h === "string") }
             : {}),
+          ...(typeof r.rosterAt === "number" && Number.isFinite(r.rosterAt)
+            ? { rosterAt: r.rosterAt }
+            : {}),
           ...(r.kind === "session" || r.kind === "group" ? { kind: r.kind } : {}),
           ...(Number.isInteger(r.turns) && (r.turns as number) > 0 ? { turns: r.turns as number } : {}),
           ...(typeof r.nudgedName === "string" ? { nudgedName: r.nudgedName } : {}),
@@ -104,12 +112,21 @@ export class GroupStateStore {
     return this.groups.get(groupStateKey(conversationId))?.roster;
   }
 
-  /** Record the current member list, independent of what a turn was shown. */
-  setRoster(conversationId: string, members: string[]): void {
+  /** The source-event time `roster` was recorded at, when it was stamped. */
+  rosterAt(conversationId: string): number | undefined {
+    return this.groups.get(groupStateKey(conversationId))?.rosterAt;
+  }
+
+  /** Record the current member list, independent of what a turn was shown.
+   *  `at` is the source-event time of the list (a control's own time, or a
+   *  principal message's); an unstamped list clears the stamp. Ordering is
+   *  the caller's call — see the server's persistRoster. */
+  setRoster(conversationId: string, members: string[], at?: number): void {
     const key = groupStateKey(conversationId);
     const prev = this.groups.get(key);
-    if (prev?.roster && sameSet(prev.roster, members)) return;
-    this.put(key, { ...prev, roster: [...members] });
+    if (prev?.roster && sameSet(prev.roster, members) && prev.rosterAt === at) return;
+    const { rosterAt: _drop, ...rest } = prev ?? {};
+    this.put(key, { ...rest, roster: [...members], ...(at !== undefined ? { rosterAt: at } : {}) });
   }
 
   kind(conversationId: string): GroupKind | undefined {

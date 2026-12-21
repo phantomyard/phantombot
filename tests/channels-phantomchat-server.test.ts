@@ -3561,6 +3561,46 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await srv.stop();
   });
 
+  // Kai's #877 finding: after a listener restart the in-memory team is empty,
+  // so a removal for somebody else changed nothing and the persisted roster —
+  // the recipient list a group-bound loop post encrypts to — kept the removed
+  // member. The removal must apply to the stored roster too.
+  test("membership: a removal on a cold listener drops the member from the persisted roster", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    new GroupStateStore(agentDir).setRoster("group:PR", seeded, Date.now() - 60_000);
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // No turn in this run: the in-memory team stays empty (a restart).
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }));
+    await groupSleep(120);
+    await srv.stop();
+    const stored = new GroupStateStore(agentDir).roster("group:PR");
+    expect(stored).not.toContain(t.omarHex.toLowerCase());
+    expect(stored).toContain(t.kaiHex.toLowerCase());
+  });
+
+  test("membership: a stale removal read after a restart cannot drop a member of the newer roster", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    new GroupStateStore(agentDir).setRoster("group:PR", seeded, Date.now());
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // A removal from BEFORE the roster we hold (a delayed control): it loses.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }, 60_000));
+    await groupSleep(120);
+    await srv.stop();
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toContain(t.omarHex.toLowerCase());
+  });
+
   // Lena's #877 finding: an admin delete broadcasts a `group_delete` control,
   // which the listener dropped, so a group-bound loop kept firing into a
   // deleted group. Deleting must end the team AND mark the group left, and a

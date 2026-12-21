@@ -426,6 +426,16 @@ export async function runPhantomchatServer(
     }
     return o;
   };
+  /** Write the persisted recipient roster, newest source-event time winning.
+   *  The in-memory ordering above is gone after a restart; the stored stamp
+   *  keeps a delayed control from undoing a newer roster. */
+  const persistRoster = (
+    conversationId: string, members: string[], at: number | undefined,
+  ): void => {
+    const stamp = groupState.rosterAt(conversationId);
+    if (at !== undefined && stamp !== undefined && at < stamp) return;
+    groupState.setRoster(conversationId, members, at);
+  };
   /** Replace a team's roster with a member list stamped `at`, unless a newer
    *  list is already held. Members removed at or after `at` stay out. */
   const applyRosterList = (
@@ -450,7 +460,7 @@ export async function runPhantomchatServer(
     // Persist the CURRENT roster, not just the last-shown snapshot: a
     // group-bound task's outbound post encrypts to this list, so an add or
     // remove between turns must take effect for the next fire.
-    groupState.setRoster(conversationId, [...members]);
+    persistRoster(conversationId, [...members], at);
     if (members.has(ourHex)) groupState.clearLeft(conversationId);
   };
 
@@ -521,8 +531,24 @@ export async function runPhantomchatServer(
         return;
       }
       const roster = teamRosters.get(msg.conversationId);
-      roster?.delete(removed);
-      if (roster) groupState.setRoster(msg.conversationId, [...roster]);
+      if (roster) {
+        roster.delete(removed);
+        persistRoster(msg.conversationId, [...roster], change.at);
+        return;
+      }
+      // A COLD listener (a restart, or the group never messaged us in this
+      // run) holds no in-memory team yet, but the persisted roster is still
+      // the recipient list a bound loop post encrypts to: a removal for
+      // somebody else must drop them from it, or the removed member keeps
+      // receiving the loop's cards until a full list arrives.
+      const stored = groupState.roster(msg.conversationId);
+      if (!stored) return;
+      const stamp = groupState.rosterAt(msg.conversationId);
+      if (stamp !== undefined && change.at < stamp) return;
+      const next = stored.filter((h) => h.toLowerCase() !== removed);
+      if (next.length !== stored.length) {
+        groupState.setRoster(msg.conversationId, next, change.at);
+      }
     }
   };
 
