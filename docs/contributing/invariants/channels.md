@@ -45,9 +45,20 @@ idle timeouts preserve the socket, unanswered AUTH reconnects. Failures are
 explicit notices, never synthetic EOSE. Downstream must ingest/deduplicate replayed
 events and mark catch-up success only after processing the corresponding EOSE.
 Close/drop aborts connect, retry sleeps and blocked sends; replacement callers
-must close the old reader. The full transport still needs periodic catch-up and
-recovery probes, outbound connection reuse, fresh-wrap retries and P2P receipt
-integration before orchestration can use it. Full channel orchestration and
+must close the old reader. Native `relay_catchup.rs` supplies bounded one-shot
+pulls over every normalized read relay, gated on live state and a monotonic
+15-second cadence. Filters retain kinds 1059/7/5, our recipient tag and a rolling
+90-second overlap window. A 32-slot queue and 4,096 unique-event cap bound each
+pull; overload is a failure, never a successful truncated history. Its hard
+four-second deadline includes ingestion, and its sink must be the same
+id/rumor-deduplicating path used by live pushes. Per-poll id deduplication does
+not replace that shared sink. Partial relay failures remain explicit; the last
+successful poll advances only after all EOSE responses and awaited ingestion
+acknowledgements. Cancelling a poll drops its owned sockets and retains retry
+cadence. This coordinator opens separate pull sockets and does not start a timer
+or wire the channel server. The full transport still needs recovery probes,
+outbound connection reuse, fresh-wrap retries and P2P receipt integration before
+orchestration can use it. Full channel orchestration and
 five-platform acceptance remain R5
 delivery gates; protocol unit tests alone do not satisfy them. Status and
 ownership live in [tracker #861](https://github.com/phantomyard/phantombot/issues/861).
