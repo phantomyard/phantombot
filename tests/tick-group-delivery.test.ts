@@ -98,6 +98,14 @@ afterEach(async () => {
   await rm(workdir, { recursive: true, force: true });
 });
 
+async function configurePhantomChat(): Promise<void> {
+  await writeFile(join(agentDir, "identity.json"), JSON.stringify({ nsec: generateIdentity().nsec }));
+  await writeFile(
+    join(agentDir, "phantomchat.json"),
+    JSON.stringify({ relays: ["wss://relay.example"], allowed_npubs: [generateIdentity().npub] }),
+  );
+}
+
 const postSeam = async (input: PostGroupMessageInput): Promise<PostGroupMessageResult> => {
   posts.push(input);
   return { ok: true, conversation: input.conversation, members: 2 };
@@ -236,12 +244,7 @@ describe("runTaskWake — group delivery", () => {
   test("a membership change while the wake runs is honoured at delivery", async () => {
     const now = new Date("2026-12-21T10:00:00Z");
     const task = boundTask(now);
-    // The post path needs the persona's PhantomChat channel.
-    await writeFile(join(agentDir, "identity.json"), JSON.stringify({ nsec: generateIdentity().nsec }));
-    await writeFile(
-      join(agentDir, "phantomchat.json"),
-      JSON.stringify({ relays: ["wss://relay.example"], allowed_npubs: [generateIdentity().npub] }),
-    );
+    await configurePhantomChat();
     const sent: Array<{ members: string[]; text: string }> = [];
     const harness = new ScriptedHarness("h", [{ type: "done", finalText: "card" }], async () => {
       // The admin removes bb while the harness is still working: the roster
@@ -266,6 +269,32 @@ describe("runTaskWake — group delivery", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.members).toEqual(["aa".repeat(32)]);
     expect(sent[0]!.text).toBe("card");
+  });
+
+  test.each([
+    { roster: ["aa".repeat(32)], removedAt: { ["bb".repeat(32)]: 20_017 } },
+    { roster: ["aa".repeat(32), "bb".repeat(32)], deletedAt: 20_017 },
+  ])("native left state stops a wake that was already running (%j)", async (membership) => {
+    await configurePhantomChat();
+    const task = boundTask(new Date("2026-12-21T10:00:00Z"));
+    const harness = new ScriptedHarness("h", [{ type: "done", finalText: "card" }], async () => {
+      await writeFile(
+        join(agentDir, "phantomchat-groups.json"),
+        JSON.stringify({ "group:abc123": { ...membership, left: true } }),
+      );
+    });
+    let sent = 0;
+    const realPost = (input: PostGroupMessageInput) =>
+      postGroupMessage({
+        ...input,
+        makePool: () => ({ close() {} }) as unknown as LocalToolsPool,
+        send: async () => { sent++; },
+      });
+
+    expect(await runTaskWake(task.id, wakeInput(harness, realPost) as never)).toBe(0);
+    expect(harness.invocations).toBe(1);
+    expect(sent).toBe(0);
+    expect(store.get(task.id)?.active).toBe(false);
   });
 
   test("a transient send failure does NOT stop the loop", async () => {
