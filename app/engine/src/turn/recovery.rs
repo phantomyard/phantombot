@@ -393,4 +393,22 @@ mod tests {
         })
         .is_none());
     }
+
+    /// Pre-R9 drift gate: the recovery prompt equals TypeScript's
+    /// `recoverySystemPrompt` byte for byte, with and without a persona name
+    /// (goldens recorded by tests/contract/record-prompt-goldens.ts).
+    #[test]
+    fn prompt_matches_typescript_goldens() {
+        for (name, persona) in [
+            ("recovery.named.txt", Some("Robbie")),
+            ("recovery.unnamed.txt", None),
+        ] {
+            let p = format!(
+                "{}/tests/fixtures/prompt/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let want = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            assert_eq!(recovery_system_prompt(persona), want, "{name}");
+        }
+    }
 }
