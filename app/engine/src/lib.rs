@@ -33,6 +33,7 @@ pub mod paths;
 pub mod persona;
 pub mod registry;
 pub mod root_help;
+pub mod sandbox;
 pub mod schedule;
 pub mod tasks;
 pub mod turn;
