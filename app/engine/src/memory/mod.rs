@@ -20,17 +20,30 @@
 
 pub mod api;
 pub(crate) mod config;
+pub mod drawer_export;
+pub mod drawer_index;
+pub mod drawer_ingest;
+pub mod drawer_retire;
+pub mod drawer_sync;
 pub mod drawers;
 mod embed;
 pub mod embed_job;
+pub mod heartbeat;
 pub mod index;
 pub mod index_write;
 pub mod journal;
+pub mod journal_ingest;
+pub mod journal_render;
 mod json;
+pub mod nightly_maintenance;
 pub mod okf;
 mod search;
 pub mod store;
 pub mod turn_index;
+
+#[cfg(test)]
+#[path = "heartbeat_tests.rs"]
+mod heartbeat_tests;
 
 use crate::vault::{out, parse, resolve};
 
