@@ -153,6 +153,36 @@ impl RelayTransport {
         }
     }
 
+    /// Drive the channel until its owner signals shutdown or the reader stops.
+    /// Shutdown cancels pending delivery or catch-up before joining relay workers.
+    pub async fn run(
+        mut self,
+        shutdown: impl Future<Output = ()>,
+        mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+        mut report: impl FnMut(TransportStep),
+    ) -> Result<(), Error> {
+        let mut shutdown = pin!(shutdown);
+        let result = loop {
+            let step = {
+                let mut service = pin!(self.service_next(&mut sink));
+                poll_fn(|cx| {
+                    if shutdown.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(None);
+                    }
+                    service.as_mut().poll(cx).map(Some)
+                })
+                .await
+            };
+            match step {
+                None => break Ok(()),
+                Some(Ok(step)) => report(step),
+                Some(Err(error)) => break Err(error),
+            }
+        };
+        self.close().await;
+        result
+    }
+
     fn live_at(&self, at: Instant) -> bool {
         self.backlog_drained_at.is_some_and(|drained| at >= drained)
             || at.saturating_duration_since(self.started) >= LIVE_FALLBACK
@@ -207,6 +237,45 @@ impl RelayTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_stops_and_disconnects_an_idle_reader() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let transport =
+                    RelayTransport::start(Keys::generate(), vec![relay.clone()], vec![relay], 0)
+                        .unwrap();
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let peer = tokio::spawn(async move {
+                    use futures_util::StreamExt;
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(socket.next().await.unwrap().unwrap().is_text());
+                    stop.send(()).unwrap();
+                    while let Some(Ok(message)) = socket.next().await {
+                        if message.is_close() {
+                            break;
+                        }
+                    }
+                });
+                let run = transport.run(
+                    async { shutdown.await.unwrap() },
+                    async |_| panic!("idle relay delivered an event"),
+                    |_| {},
+                );
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    run.await.unwrap();
+                    peer.await.unwrap();
+                })
+                .await
+                .unwrap();
+            });
+    }
 
     #[test]
     fn fallback_uses_receipt_time_even_when_processing_is_delayed() {
