@@ -5,9 +5,18 @@
 //! `phantombot.exe` on Windows) — a dev `bun src/index.ts` run, a release
 //! artifact name and the `phantombot.exe.old` self-update leftover all answer
 //! false, so they never rewrite a host's units or editor config.
+//!
+//! After S-last the one shipped binary is `phantomyard-ai` and `phantombot` is
+//! its permanent alias, so both basenames count: the alias resolves to the new
+//! name, which would otherwise answer false and silently disable the gate.
 
 /// Executable basenames that mean "this process IS the shipped phantombot".
-const PHANTOMBOT_EXEC_NAMES: [&str; 2] = ["phantombot", "phantombot.exe"];
+const PHANTOMBOT_EXEC_NAMES: [&str; 4] = [
+    "phantombot",
+    "phantombot.exe",
+    "phantomyard-ai",
+    "phantomyard-ai.exe",
+];
 
 /// Last path segment, splitting on BOTH separators regardless of host platform
 /// (the Windows gate must behave the same when tested from Linux/macOS).
@@ -21,12 +30,24 @@ pub fn is_phantombot_binary(exec_path: &str) -> bool {
     PHANTOMBOT_EXEC_NAMES.contains(&base.as_str())
 }
 
-/// `isPhantombotBinary()` for the running process (`process.execPath`).
+/// `isPhantombotBinary()` for the running process (`process.execPath`),
+/// falling back to the name called by (`argv[0]`) when the resolved executable
+/// does not carry a shipped basename — a symlink or wrapper on PATH resolves
+/// elsewhere, but the process was still invoked as `phantombot`.
 pub fn is_current_phantombot_binary() -> bool {
-    match std::env::current_exe() {
-        Ok(path) => path.to_str().is_some_and(is_phantombot_binary),
-        Err(_) => false,
-    }
+    current_binary_is_phantombot(
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .as_deref(),
+        std::env::args().next().as_deref(),
+    )
+}
+
+/// Testable core of [`is_current_phantombot_binary`].
+pub fn current_binary_is_phantombot(exec_path: Option<&str>, argv0: Option<&str>) -> bool {
+    exec_path.is_some_and(is_phantombot_binary)
+        || argv0.is_some_and(|a| !a.is_empty() && is_phantombot_binary(a))
 }
 
 #[cfg(test)]
@@ -58,5 +79,35 @@ mod tests {
         assert!(is_phantombot_binary("C:\\pb\\bin\\phantombot.exe"));
         assert!(is_phantombot_binary("C:/pb/bin/phantombot.exe"));
         assert!(is_phantombot_binary("dir\\phantombot"));
+    }
+
+    #[test]
+    fn the_renamed_shipped_binary_counts_too() {
+        assert!(is_phantombot_binary("/usr/local/bin/phantomyard-ai"));
+        assert!(is_phantombot_binary(
+            "C:\\Program Files\\Phantomyard\\phantomyard-ai.exe"
+        ));
+        assert!(!is_phantombot_binary("/usr/local/bin/phantomyard-ai-old"));
+    }
+
+    #[test]
+    fn the_call_name_rescues_an_unresolved_exec_path() {
+        // alias resolves to the shipped name
+        assert!(current_binary_is_phantombot(
+            Some("/opt/phantomyard/phantomyard-ai"),
+            Some("/usr/local/bin/phantombot")
+        ));
+        // wrapper/symlink resolved away from a shipped name: argv[0] decides
+        assert!(current_binary_is_phantombot(
+            Some("/tmp/interp/bun"),
+            Some("/usr/local/bin/phantombot")
+        ));
+        // dev run: neither the interpreter nor the script counts
+        assert!(!current_binary_is_phantombot(
+            Some("/usr/local/bin/bun"),
+            Some("src/index.ts")
+        ));
+        assert!(!current_binary_is_phantombot(None, Some("")));
+        assert!(!current_binary_is_phantombot(None, None));
     }
 }
