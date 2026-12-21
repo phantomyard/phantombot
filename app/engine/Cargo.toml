@@ -29,7 +29,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # crates enter the lockfile. A current-thread runtime, one request.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-tokio = { version = "1", features = ["rt", "time", "net"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
 nostr = { version = "0.44", default-features = false, features = ["std", "nip44"] }
 serde = { version = "1.0.230", features = ["derive"] }
 base64 = "0.22"

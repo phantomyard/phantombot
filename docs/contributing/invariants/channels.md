@@ -27,9 +27,17 @@ has one owner, bounded connection/operation deadlines, frame/subscription/queue
 limits, verified filter-matched inbound events, and explicit reconnect replay.
 Authentication acknowledgement replays subscriptions and permits one rejected
 publish retry; unanswered/rejected authentication is an error, never a detached
-rejection. `OK:true` is not proof of storage. The pool must separately implement
-relay-specific readback, concurrent publish fan-out, health/recovery timers, and
-catch-up before channel orchestration can use these sessions. Full channel orchestration and
+rejection. `OK:true` is not proof of storage. Native `relay_pool.rs` provides a bounded
+outbound primitive: up to 32 targets and 32 owned publish jobs, parallel ACKs,
+first-accept return, then background relay-specific exact-id readback after all
+ACKs settle. It uses separate outbound sessions, leaving inbound warm sessions
+alone. Storage results feed per-relay health and known recovery ids; two verified
+copies satisfy the quorum, and ephemeral events skip storage checks. Callers must
+drain completed reports or `flush()` regularly; a full queue refuses more work.
+Close/drop cancels owned jobs and never scores cancellation as a relay drop.
+The full transport still needs recovery/catch-up timers, persistent session
+management, fresh-wrap retries and P2P receipt integration before orchestration
+can use it. Full channel orchestration and
 five-platform acceptance remain R5
 delivery gates; protocol unit tests alone do not satisfy them. Status and
 ownership live in [tracker #861](https://github.com/phantomyard/phantombot/issues/861).
