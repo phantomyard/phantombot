@@ -384,6 +384,7 @@ impl RelayTransport {
         configured_names: &[String],
         siblings: &HashSet<PublicKey>,
         rumor: &super::crypto::Rumor,
+        live: bool,
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
         let sender = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
@@ -400,7 +401,7 @@ impl RelayTransport {
             let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
             Ok(match membership {
                 Some(state) if state.left => None,
-                Some(state) if state.roster.is_some() || state.seen.is_some() => Some(
+                Some(state) if live && (state.roster.is_some() || state.seen.is_some()) => Some(
                     state
                         .live_members()
                         .iter()
@@ -437,6 +438,17 @@ impl RelayTransport {
         let profile = profiles.get(&sender);
         let phantom_name = (siblings.contains(&sender) || profile.is_some_and(|p| p.bot))
             .then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
+        if !live {
+            if phantom_name.is_none() {
+                state.replay_human_message(
+                    &rumor.content,
+                    &roster.names,
+                    self_name,
+                    roster.other_bot,
+                );
+            }
+            return Ok(None);
+        }
         Ok(Some(roster.address_live_message(
             state,
             &rumor.content,
@@ -445,7 +457,7 @@ impl RelayTransport {
         )))
     }
 
-    /// Deliver live group addressing alongside inbound messages. The sink
+    /// Admit group messages for routing state, including history replay. The sink
     /// handles wake, quiet context, and pause notices using that decision.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_configured_channel(
@@ -463,6 +475,7 @@ impl RelayTransport {
         let own_public_key = PublicKey::from_hex(own_key).map_err(|_| Error::InvalidRequest)?;
         let profiles = self.catchup.clone();
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
+        let mut live_groups = HashSet::new();
         self.run_channel(
             shutdown,
             persona_dir,
@@ -472,10 +485,18 @@ impl RelayTransport {
                 Ok(!siblings.contains(&key) && profiles.profile_bot_flag(key).await != Some(true))
             },
             async |inbound| {
-                if let Inbound::Message { rumor, live: true } = &inbound {
+                if let Inbound::Message { rumor, live } = &inbound {
+                    let live = *live;
                     if let Some(group_id) = group_id(rumor) {
+                        if !live && (rumor.pubkey == own_key || live_groups.contains(group_id)) {
+                            return sink(inbound, None).await;
+                        }
                         if !admit_group(group_id, rumor).await? {
-                            return Ok(());
+                            return if live {
+                                Ok(())
+                            } else {
+                                sink(inbound, None).await
+                            };
                         }
                         let group_id = group_id.to_owned();
                         // Ingress can replay after a sink failure. Only consume
@@ -490,11 +511,15 @@ impl RelayTransport {
                             configured_names,
                             siblings,
                             rumor,
+                            live,
                             &mut state,
                         )
                         .await?;
-                        if let Some(decision) = decision {
-                            sink(inbound, Some(decision.into())).await?;
+                        if !live || decision.is_some() {
+                            sink(inbound, decision.map(Into::into)).await?;
+                            if live {
+                                live_groups.insert(group_id.clone());
+                            }
                             group_states.insert(group_id, state);
                         }
                         return Ok(());

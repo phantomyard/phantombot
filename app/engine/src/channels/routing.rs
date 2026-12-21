@@ -226,6 +226,24 @@ impl GroupAddressing {
         self.last_addressed = vec![self_name.to_owned()];
     }
 
+    /// Rebuild the human thread from history without changing the live budget.
+    pub fn replay_human_message(
+        &mut self,
+        text: &str,
+        roster: &[String],
+        self_name: &str,
+        other_bot: bool,
+    ) {
+        if !other_bot {
+            self.last_addressed = vec![self_name.to_owned()];
+            return;
+        }
+        let matched = match_persona_names(text, roster);
+        if !matched.is_empty() {
+            self.last_addressed = matched;
+        }
+    }
+
     pub fn human_message(&mut self, text: &str, roster: &[String], self_name: &str) -> bool {
         self.handoffs.human_message();
         let matched = match_persona_names(text, roster);
@@ -264,6 +282,28 @@ pub fn handoff_prompt(team_guide: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn history_rebuilds_human_thread_without_refilling_handoff_budget() {
+        let roster = ["Kai".to_owned(), "Lena".to_owned()];
+        let mut group = GroupAddressing {
+            handoffs: HandoffBudget::new(1),
+            ..GroupAddressing::default()
+        };
+        assert!(
+            group
+                .phantom_message("@Kai check this", "Lena", &roster, "Kai")
+                .wake
+        );
+        group.replay_human_message("first message", &roster[..1], "Kai", false);
+        group.replay_human_message("another message", &roster, "Kai", true);
+        let exhausted = group.phantom_message("@Kai again", "Lena", &roster, "Kai");
+        assert!(!exhausted.wake);
+        assert!(exhausted.pause_notice.is_some());
+        assert!(group.human_message("and this", &roster, "Kai"));
+        group.replay_human_message("Lena, check this", &roster, "Kai", true);
+        assert!(!group.human_message("and this", &roster, "Kai"));
+    }
 
     #[test]
     fn human_follow_up_cannot_reuse_addressing_after_roster_removal() {
