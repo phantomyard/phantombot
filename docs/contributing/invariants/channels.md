@@ -63,7 +63,11 @@ AUTH and readback share a hard deadline; a miss adds no strikes, and only a
 verified match can release quarantine. Probe completion/error reports are bounded
 and must be drained separately from publish reports. Close/drop cancels probes;
 an aborted or panicked job clears its single-flight latch. The caller still must
-wire the fixed-rate poll and drain both queues. The full transport still needs
+dispatch maintenance on fixed-rate poll wakes and drain both queues.
+Native `transport.rs` opens the live inbox and shares ingestion between push
+and catch-up. The startup gate opens after each distinct read relay sends inbox
+EOSE or after eight seconds. Push notices retain their receipt time so queued
+history stays history across the fallback. The full transport still needs
 outbound connection reuse, fresh-wrap retries and P2P receipt integration before
 orchestration can use it. Full channel orchestration and
 five-platform acceptance remain R5

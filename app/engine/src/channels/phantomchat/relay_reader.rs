@@ -20,6 +20,7 @@ pub struct Subscription {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadNotice {
     pub relay: String,
+    pub received_at: Instant,
     /// A failure never substitutes for an EOSE. No received payload is logged.
     pub result: Result<Incoming, Error>,
 }
@@ -102,6 +103,10 @@ impl RelayReader {
         })
     }
 
+    pub(super) fn relay_count(&self) -> usize {
+        self.workers.len()
+    }
+
     /// A worker panic is surfaced even if other relays keep delivering.
     pub async fn next(&mut self, wait: Duration) -> Result<ReadNotice, Error> {
         if self.closed {
@@ -179,6 +184,7 @@ async fn read_worker(
                                 if tx
                                     .send(ReadNotice {
                                         relay: relay.clone(),
+                                        received_at: Instant::now(),
                                         result: Ok(incoming),
                                     })
                                     .await
@@ -207,6 +213,7 @@ async fn read_worker(
         if tx
             .send(ReadNotice {
                 relay: relay.clone(),
+                received_at: Instant::now(),
                 result: Err(failure),
             })
             .await

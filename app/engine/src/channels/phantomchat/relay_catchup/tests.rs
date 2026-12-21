@@ -435,6 +435,11 @@ fn transport_deduplicates_between_reader_and_catchup() {
         let mut kinds = filter["kinds"].as_array().unwrap().clone();
         kinds.sort_by_key(|kind| kind.as_u64().unwrap());
         assert_eq!(kinds, vec![json!(5), json!(7), json!(1059)]);
+        send(
+            &mut reader,
+            json!(["EVENT", subscription, event(Kind::Reaction, "-")]),
+        );
+        send(&mut reader, json!(["EOSE", subscription]));
         send(&mut reader, json!(["EVENT", subscription, reaction]));
         let mut pull = peer_with_timeout(&listener, POLL_INTERVAL + Duration::from_secs(3));
         let subscription = read(&mut pull)[1].clone();
@@ -445,7 +450,7 @@ fn transport_deduplicates_between_reader_and_catchup() {
     runtime().block_on(async {
         let mut transport =
             RelayTransport::start(keys(), vec![url.clone()], vec![url], now).unwrap();
-        let TransportWake::Read(notice) =
+        let TransportWake::Read { notice, live } =
             tokio::time::timeout(Duration::from_secs(2), transport.next())
                 .await
                 .unwrap()
@@ -453,9 +458,25 @@ fn transport_deduplicates_between_reader_and_catchup() {
         else {
             panic!("expected inbound relay event before first poll");
         };
+        assert!(!live);
+        transport
+            .ingest(notice.result.unwrap(), live, async |inbound| {
+                assert!(matches!(inbound, Inbound::Reaction { live: false, .. }));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let TransportWake::Read { notice, live } = transport.next().await.unwrap() else {
+            panic!("expected EOSE after history");
+        };
+        assert!(live);
+        assert!(matches!(notice.result, Ok(super::Incoming::Eose(_))));
+        let TransportWake::Read { notice, live } = transport.next().await.unwrap() else {
+            panic!("expected inbound relay event after EOSE");
+        };
         let mut delivered = 0;
         transport
-            .ingest(notice.result.unwrap(), true, async |inbound| {
+            .ingest(notice.result.unwrap(), live, async |inbound| {
                 assert!(matches!(inbound, Inbound::Reaction { live: true, .. }));
                 delivered += 1;
                 Ok(())
@@ -468,7 +489,7 @@ fn transport_deduplicates_between_reader_and_catchup() {
         assert!(elapsed_ms >= POLL_INTERVAL.as_millis() as u64);
         assert!(transport.poll_recovery(elapsed_ms).unwrap().is_empty());
         let report = transport
-            .poll_catchup(Timestamp::now().as_secs(), true, async |_| {
+            .poll_catchup(Timestamp::now().as_secs(), async |_| {
                 delivered += 1;
                 Ok(())
             })

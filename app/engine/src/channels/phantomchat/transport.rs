@@ -9,19 +9,22 @@ use super::{
 };
 use nostr::Keys;
 use std::{
+    collections::HashSet,
     future::{poll_fn, Future},
     pin::pin,
     task::Poll,
+    time::Duration,
 };
 
 use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 
 const INBOX_SUBSCRIPTION: &str = "inbox";
+const LIVE_FALLBACK: Duration = Duration::from_secs(8);
 const LIVE_REPLAY_SECONDS: u64 = 120;
 
 #[derive(Debug)]
 pub enum TransportWake {
-    Read(ReadNotice),
+    Read { notice: ReadNotice, live: bool },
     Poll { elapsed_ms: u64 },
 }
 
@@ -29,6 +32,9 @@ pub struct RelayTransport {
     closed: bool,
     started: Instant,
     cadence: Interval,
+    initial_eose: HashSet<String>,
+    read_relay_count: usize,
+    backlog_drained_at: Option<Instant>,
     ingress: Ingress,
     reader: RelayReader,
     catchup: RelayCatchUp,
@@ -61,10 +67,14 @@ impl RelayTransport {
         let started = Instant::now();
         let mut cadence = interval_at(started + POLL_INTERVAL, POLL_INTERVAL);
         cadence.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let read_relay_count = reader.relay_count();
         Ok(Self {
             closed: false,
             started,
             cadence,
+            initial_eose: HashSet::new(),
+            read_relay_count,
+            backlog_drained_at: None,
             ingress: Ingress::new(keys),
             reader,
             catchup,
@@ -78,21 +88,39 @@ impl RelayTransport {
         if self.closed {
             return Err(Error::Closed);
         }
-        let mut read = pin!(self.reader.next(POLL_INTERVAL.saturating_mul(2)));
-        poll_fn(|cx| {
-            if self.cadence.poll_tick(cx).is_ready() {
-                return Poll::Ready(Ok(TransportWake::Poll {
-                    elapsed_ms: self.started.elapsed().as_millis() as u64,
-                }));
+        let notice = {
+            let mut read = pin!(self.reader.next(POLL_INTERVAL.saturating_mul(2)));
+            poll_fn(|cx| {
+                if self.cadence.poll_tick(cx).is_ready() {
+                    return Poll::Ready(Ok(None));
+                }
+                read.as_mut().poll(cx).map(|result| result.map(Some))
+            })
+            .await?
+        };
+        let Some(notice) = notice else {
+            return Ok(TransportWake::Poll {
+                elapsed_ms: self.started.elapsed().as_millis() as u64,
+            });
+        };
+        if self.backlog_drained_at.is_none()
+            && matches!(&notice.result, Ok(Incoming::Eose(id)) if id == INBOX_SUBSCRIPTION)
+        {
+            self.initial_eose.insert(notice.relay.clone());
+            if self.initial_eose.len() == self.read_relay_count {
+                self.backlog_drained_at = Some(notice.received_at);
             }
-            read.as_mut()
-                .poll(cx)
-                .map(|result| result.map(TransportWake::Read))
-        })
-        .await
+        }
+        let live = self.live_at(notice.received_at);
+        Ok(TransportWake::Read { notice, live })
     }
 
-    /// The caller determines live/history mode from the subscription and its EOSE.
+    fn live_at(&self, at: Instant) -> bool {
+        self.backlog_drained_at.is_some_and(|drained| at >= drained)
+            || at.saturating_duration_since(self.started) >= LIVE_FALLBACK
+    }
+
+    /// The caller forwards the live snapshot carried by the read wake.
     pub async fn ingest(
         &mut self,
         incoming: Incoming,
@@ -108,9 +136,9 @@ impl RelayTransport {
     pub async fn poll_catchup(
         &mut self,
         now_seconds: u64,
-        live: bool,
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
     ) -> Option<Result<PullReport, Error>> {
+        let live = self.live_at(Instant::now());
         let ingress = &mut self.ingress;
         self.catchup
             .poll(now_seconds, live, async |event| {
@@ -135,5 +163,29 @@ impl RelayTransport {
         self.catchup.close();
         self.reader.close().await;
         self.outbound.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_uses_receipt_time_even_when_processing_is_delayed() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let mut transport =
+                    RelayTransport::start(Keys::generate(), vec![relay.clone()], vec![relay], 0)
+                        .unwrap();
+                let fallback_at = transport.started + LIVE_FALLBACK;
+                assert!(transport.live_at(fallback_at));
+                assert!(!transport.live_at(fallback_at - Duration::from_millis(1)));
+                transport.close().await;
+            });
     }
 }
