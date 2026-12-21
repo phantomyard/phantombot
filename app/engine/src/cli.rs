@@ -34,6 +34,9 @@ pub struct ArgDef {
     /// Positionals: required unless false. Flags: only required when true.
     pub required: bool,
     pub description: &'static str,
+    /// citty's `default`: a string default renders as `--name="value"` and
+    /// makes the option optional however `required` reads.
+    pub default: Option<&'static str>,
 }
 
 pub struct CommandDef {
@@ -577,9 +580,10 @@ pub fn render_usage(cmd: &CommandDef, parent: Option<Parent>, color: bool) -> St
         match arg.kind {
             ArgKind::Positional => {
                 let name = arg.name.to_uppercase();
-                let required = arg.required;
+                let required = arg.required && arg.default.is_none();
+                let default_hint = arg.default.map(|d| format!("=\"{d}\"")).unwrap_or_default();
                 pos_lines.push(vec![
-                    format!("`{name}`"),
+                    format!("`{name}{default_hint}`"),
                     arg.description.to_string(),
                     String::new(),
                 ]);
@@ -590,8 +594,14 @@ pub fn render_usage(cmd: &CommandDef, parent: Option<Parent>, color: bool) -> St
                 });
             }
             _ => {
-                let arg_str = format!("--{}", arg.name);
-                let required = arg.required;
+                // citty: a string option with a default renders `--name="default"`.
+                let mut arg_str = format!("--{}", arg.name);
+                if arg.kind == ArgKind::String {
+                    if let Some(d) = arg.default {
+                        arg_str.push_str(&format!("=\"{d}\""));
+                    }
+                }
+                let required = arg.required && arg.default.is_none();
                 arg_lines.push(vec![
                     format!("`{}{}`", arg_str, if required { " (required)" } else { "" }),
                     arg.description.to_string(),
@@ -944,24 +954,28 @@ mod tests {
             kind: ArgKind::Positional,
             required: false,
             description: "Path",
+            default: None,
         },
         ArgDef {
             name: "force",
             kind: ArgKind::Boolean,
             required: false,
             description: "Force",
+            default: None,
         },
         ArgDef {
             name: "purpose",
             kind: ArgKind::String,
             required: false,
             description: "Purpose",
+            default: None,
         },
         ArgDef {
             name: "a",
             kind: ArgKind::Boolean,
             required: false,
             description: "Short boolean",
+            default: None,
         },
     ];
 

@@ -588,5 +588,191 @@
         "  resolved links: 3"
       ]
     }
+  },
+  "help: the command tree, every subcommand, and the usage errors": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Search, read, capture, list, index or back up this persona's memory. (phantombot memory v0.1.0-dev)\n\nUSAGE phantombot memory search|get|list|today|journal|index|capture|drawers|backup|restore\n\nCOMMANDS\n\n   search    Search memory/ and kb/: hybrid BM25+vector when an embedding provider is set, else OKF field-weighted BM25 with link-graph expansion.                   \n      get    Cat a persona-relative file.                                                                                                                            \n     list    List files in a persona-relative subdir.                                                                                                                \n    today    Print today's daily-file path (creates memory/ if absent).                                                                                              \n  journal    The daily journal table: print a day, --export it as markdown, --absorb a hand-edited daily file, or --render closed days now.                          \n    index    Refresh FTS5 + embeddings (incremental by default; --rebuild for from-scratch; --reembed for a full derived-vector rebuild; --no-embed to skip vectors).\n  capture    Append a tagged line to today's daily file and record the capture (decision | lesson | person | commitment | norm).                                     \n  drawers    Show the ranked drawer rows every turn is shown; file, close (--discharge/--expire), export or import entries.                                          \n   backup    Take a verified snapshot of the memory database, or --list the restore points that exist.                                                               \n  restore    Restore the memory database from a snapshot (stop phantombot first).                                                                                    \n\nUse phantombot memory <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Search, read, capture, list, index or back up this persona's memory. (phantombot memory v0.1.0-dev)\n\nUSAGE phantombot memory search|get|list|today|journal|index|capture|drawers|backup|restore\n\nCOMMANDS\n\n   search    Search memory/ and kb/: hybrid BM25+vector when an embedding provider is set, else OKF field-weighted BM25 with link-graph expansion.                   \n      get    Cat a persona-relative file.                                                                                                                            \n     list    List files in a persona-relative subdir.                                                                                                                \n    today    Print today's daily-file path (creates memory/ if absent).                                                                                              \n  journal    The daily journal table: print a day, --export it as markdown, --absorb a hand-edited daily file, or --render closed days now.                          \n    index    Refresh FTS5 + embeddings (incremental by default; --rebuild for from-scratch; --reembed for a full derived-vector rebuild; --no-embed to skip vectors).\n  capture    Append a tagged line to today's daily file and record the capture (decision | lesson | person | commitment | norm).                                     \n  drawers    Show the ranked drawer rows every turn is shown; file, close (--discharge/--expire), export or import entries.                                          \n   backup    Take a verified snapshot of the memory database, or --list the restore points that exist.                                                               \n  restore    Restore the memory database from a snapshot (stop phantombot first).                                                                                    \n\nUse phantombot memory <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Search memory/ and kb/: hybrid BM25+vector when an embedding provider is set, else OKF field-weighted BM25 with link-graph expansion. (memory search)\n\nUSAGE memory search [OPTIONS] <QUERY>\n\nARGUMENTS\n\n  QUERY    What to search for.    \n\nOPTIONS\n\n      --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).\n  --scope=\"all\"    memory | kb | all (default: all)                                                    \n    --limit=\"5\"    max results (default 5)                                                             \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Cat a persona-relative file. (memory get)\n\nUSAGE memory get [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Persona-relative path.    \n\nOPTIONS\n\n  --persona    Persona name.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "List files in a persona-relative subdir. (memory list)\n\nUSAGE memory list [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Persona-relative subdir.    \n\nOPTIONS\n\n  --persona    Persona name.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Print today's daily-file path (creates memory/ if absent). (memory today)\n\nUSAGE memory today [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona name.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "The daily journal table: print a day, --export it as markdown, --absorb a hand-edited daily file, or --render closed days now. (memory journal)\n\nUSAGE memory journal [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona name.                                                     \n     --date    Day to print (YYYY-MM-DD). Default today.                         \n   --export    Write every day back out as markdown into this directory.         \n   --absorb    Absorb memory/<date>.md into rows now (default today).            \n   --render    Render + prune closed days now instead of waiting for the nightly.\n     --json    JSON output.                                                      \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Refresh FTS5 + embeddings (incremental by default; --rebuild for from-scratch; --reembed for a full derived-vector rebuild; --no-embed to skip vectors). (memory index)\n\nUSAGE memory index [OPTIONS] \n\nOPTIONS\n\n   --persona    Persona name.                                                                                   \n   --rebuild    Drop and re-index from scratch.                                                                 \n  --no-embed    Skip embedding pass (FTS only).                                                                 \n     --turns    Force-flush unindexed conversation turn tails (all conversations) instead of the notes/KB index.\n   --reembed    Clear and rebuild only note/turn embeddings; preserve source files, raw turns, and FTS.         \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Append a tagged line to today's daily file and record the capture (decision | lesson | person | commitment | norm). (memory capture)\n\nUSAGE memory capture [OPTIONS] <TEXT> --tag\n\nARGUMENTS\n\n  TEXT    The thing worth keeping.    \n\nOPTIONS\n\n  --tag (required)    Tag (decision | lesson | person | commitment | norm). Repeatable for multi-tag. norm records what is ROUTINE in the owner's world — it briefs the threat judge so it doesn't cry wolf on normal operations.\n         --persona    Persona name.                                                                                                                                                                                                \n    --conversation    Conversation key this capture belongs to (default cli:default).                                                                                                                                              \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show the ranked drawer rows every turn is shown; file, close (--discharge/--expire), export or import entries. (memory drawers)\n\nUSAGE memory drawers [OPTIONS] \n\nOPTIONS\n\n    --persona    Persona name.                                                                                                                                                                                                 \n       --kind    One drawer (people | decisions | lessons | commitments | norms). Default: all five.                                                                                                                           \n      --limit    Max entries per drawer.                                                                                                                                                                                       \n     --offset    Skip this many ranked entries per drawer (page with --limit).                                                                                                                                                 \n       --sync    Project the markdown drawers into rows before listing.                                                                                                                                                        \n      --force    Re-ingest even when a drawer's content hash is unchanged.                                                                                                                                                     \n       --file    File one entry into the drawer named by --kind. Idempotent: re-filing the same text reaffirms it.                                                                                                             \n  --discharge    Close the commitment with this id as MET. It stays queryable but stops being injected.                                                                                                                        \n     --expire    Close the commitment with this id as MISSED (its window passed unmet).                                                                                                                                        \n     --export    Render the drawer(s) back to markdown into this directory, or '-' for stdout.                                                                                                                                 \n    --with-id    With --export: append a <!-- id: kind:hexid --> marker to every entry, so the file can be hand-edited and re-filed with --import.                                                                             \n     --import    Read drawer markdown back in from this directory (as produced by --export --with-id), or '-' for stdin. Unmarked or unchanged lines file/reaffirm as usual; a changed marked line supersedes the row it names.\n     --retire    Archive and remove the markdown drawer file(s) whose content is proven filed and re-renderable.                                                                                                               \n       --json    JSON output.                                                                                                                                                                                                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Take a verified snapshot of the memory database, or --list the restore points that exist. (memory backup)\n\nUSAGE memory backup [OPTIONS] \n\nOPTIONS\n\n  --list    List restore points with each one's integrity verdict.\n  --keep    How many restore points to keep.                      \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Restore the memory database from a snapshot (stop phantombot first). (memory restore)\n\nUSAGE memory restore [OPTIONS] \n\nOPTIONS\n\n  --from    Restore point to restore from.                   \n  --list    List restore points instead of restoring.        \n   --yes    Confirm the swap. Without it, nothing is written.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "Search, read, capture, list, index or back up this persona's memory. (phantombot memory v0.1.0-dev)\n\nUSAGE phantombot memory search|get|list|today|journal|index|capture|drawers|backup|restore\n\nCOMMANDS\n\n   search    Search memory/ and kb/: hybrid BM25+vector when an embedding provider is set, else OKF field-weighted BM25 with link-graph expansion.                   \n      get    Cat a persona-relative file.                                                                                                                            \n     list    List files in a persona-relative subdir.                                                                                                                \n    today    Print today's daily-file path (creates memory/ if absent).                                                                                              \n  journal    The daily journal table: print a day, --export it as markdown, --absorb a hand-edited daily file, or --render closed days now.                          \n    index    Refresh FTS5 + embeddings (incremental by default; --rebuild for from-scratch; --reembed for a full derived-vector rebuild; --no-embed to skip vectors).\n  capture    Append a tagged line to today's daily file and record the capture (decision | lesson | person | commitment | norm).                                     \n  drawers    Show the ranked drawer rows every turn is shown; file, close (--discharge/--expire), export or import entries.                                          \n   backup    Take a verified snapshot of the memory database, or --list the restore points that exist.                                                               \n  restore    Restore the memory database from a snapshot (stop phantombot first).                                                                                    \n\nUse phantombot memory <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Search, read, capture, list, index or back up this persona's memory. (phantombot memory v0.1.0-dev)\n\nUSAGE phantombot memory search|get|list|today|journal|index|capture|drawers|backup|restore\n\nCOMMANDS\n\n   search    Search memory/ and kb/: hybrid BM25+vector when an embedding provider is set, else OKF field-weighted BM25 with link-graph expansion.                   \n      get    Cat a persona-relative file.                                                                                                                            \n     list    List files in a persona-relative subdir.                                                                                                                \n    today    Print today's daily-file path (creates memory/ if absent).                                                                                              \n  journal    The daily journal table: print a day, --export it as markdown, --absorb a hand-edited daily file, or --render closed days now.                          \n    index    Refresh FTS5 + embeddings (incremental by default; --rebuild for from-scratch; --reembed for a full derived-vector rebuild; --no-embed to skip vectors).\n  capture    Append a tagged line to today's daily file and record the capture (decision | lesson | person | commitment | norm).                                     \n  drawers    Show the ranked drawer rows every turn is shown; file, close (--discharge/--expire), export or import entries.                                          \n   backup    Take a verified snapshot of the memory database, or --list the restore points that exist.                                                               \n  restore    Restore the memory database from a snapshot (stop phantombot first).                                                                                    \n\nUse phantombot memory <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Cat a persona-relative file. (memory get)\n\nUSAGE memory get [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Persona-relative path.    \n\nOPTIONS\n\n  --persona    Persona name.\n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: PATH\n\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "Cat a persona-relative file. (memory get)\n\nUSAGE memory get [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Persona-relative path.    \n\nOPTIONS\n\n  --persona    Persona name.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": []
+    }
+  },
+  "get, list and today read the persona directory and refuse escapes": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not found: missing.md\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n",
+        "stderr": ""
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "refusing path outside persona dir: /etc/hosts\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "refusing path outside persona dir: ../../escape.md\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not found: memory/2026-12-01.md\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "lessons [aaaa000000000001]\n\nAlways check the rustacean gateway health before a deploy.\n\nstatus: active\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "commitments [aaaa000000000003]\n\nClosed: rustacean gateway audit done.\n\nstatus: discharged\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not found: drawers/lessons/aaaa000000000002.md\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not found: drawers/lessons/aaaa000000009999.md\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "f  old.md\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "d  archive\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not found: nope\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "refusing path outside persona dir: ../../../etc\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "persona 'ghost' not found at <HOME>/data/phantombot/personas/ghost\n"
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ]
+    }
   }
 }

@@ -138,18 +138,21 @@ const SET_ARGS: &[ArgDef] = &[
         kind: ArgKind::Positional,
         required: true,
         description: "Secret name (e.g. GITHUB_TOKEN)",
+        default: None,
     },
     ArgDef {
         name: "value",
         kind: ArgKind::Positional,
         required: false,
         description: "Value to store; omit to read from stdin",
+        default: None,
     },
     ArgDef {
         name: "allowEmpty",
         kind: ArgKind::Boolean,
         required: false,
         description: "Allow omitted-value stdin to store an empty value",
+        default: None,
     },
     ArgDef {
         name: "persona",
@@ -157,6 +160,7 @@ const SET_ARGS: &[ArgDef] = &[
         required: false,
         description:
             "Persona whose vault to use. Defaults to PHANTOMBOT_PERSONA / default persona.",
+        default: None,
     },
 ];
 
@@ -166,12 +170,14 @@ const GET_ARGS: &[ArgDef] = &[
         kind: ArgKind::Positional,
         required: true,
         description: "Secret name to read",
+        default: None,
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
         required: false,
         description: "Persona whose vault to use.",
+        default: None,
     },
 ];
 
@@ -180,6 +186,7 @@ const LIST_ARGS: &[ArgDef] = &[ArgDef {
     kind: ArgKind::String,
     required: false,
     description: "Persona whose vault to use.",
+    default: None,
 }];
 
 const EXEC_ARGS: &[ArgDef] = &[
@@ -188,24 +195,28 @@ const EXEC_ARGS: &[ArgDef] = &[
         kind: ArgKind::Positional,
         required: true,
         description: "Shell command (quoted), run with bash -c",
+        default: None,
     },
     ArgDef {
         name: "secrets",
         kind: ArgKind::String,
         required: false,
         description: "Comma-separated secret names to expose, e.g. GITHUB_CLASSIC_TOKEN",
+        default: None,
     },
     ArgDef {
         name: "timeout",
         kind: ArgKind::String,
         required: false,
         description: "Seconds before the command is killed (default 120, max 600)",
+        default: None,
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
         required: false,
         description: "Persona whose vault to use.",
+        default: None,
     },
 ];
 
@@ -215,12 +226,14 @@ const UNSET_ARGS: &[ArgDef] = &[
         kind: ArgKind::Positional,
         required: true,
         description: "Secret name to remove",
+        default: None,
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
         required: false,
         description: "Persona whose vault to use.",
+        default: None,
     },
 ];
 
