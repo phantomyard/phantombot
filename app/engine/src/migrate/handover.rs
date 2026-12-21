@@ -679,9 +679,16 @@ fn copy_store_tree(from: &Path, to: &Path) -> Result<(usize, u64), HandoverError
     collect_store(from, Path::new(""), &mut files, &mut dirs)?;
     files.sort();
     dirs.sort();
+    // Mirror the source directory modes: the Electron engine creates the
+    // store's directories 0700 (`createEngine` in src/engine/engine.ts), and
+    // `fs::copy` keeps only file modes — left at the 0755 `create_dir*`
+    // default the vaults and `memory.sqlite` in `to` would be readable by
+    // other local users. The root is set first, then every subdirectory.
+    copy_dir_mode(from, to)?;
     for rel in &dirs {
         let dest = to.join(rel);
         fs::create_dir_all(&dest).map_err(|e| io_err(&dest, e))?;
+        copy_dir_mode(&from.join(rel), &dest)?;
     }
     let mut manifest: Vec<(String, String)> = Vec::new();
     let mut total_bytes = 0u64;
@@ -707,6 +714,23 @@ fn copy_store_tree(from: &Path, to: &Path) -> Result<(usize, u64), HandoverError
         }
     }
     Ok((manifest.len(), total_bytes))
+}
+
+/// Give `dest` a directory's mode on unix, so the store stays owner-only.
+#[cfg(unix)]
+fn copy_dir_mode(source: &Path, dest: &Path) -> Result<(), HandoverError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::symlink_metadata(source)
+        .map_err(|e| io_err(source, e))?
+        .permissions()
+        .mode();
+    fs::set_permissions(dest, fs::Permissions::from_mode(mode))
+        .map_err(|e| io_err(dest, e))
+}
+
+#[cfg(not(unix))]
+fn copy_dir_mode(_source: &Path, _dest: &Path) -> Result<(), HandoverError> {
+    Ok(())
 }
 
 /// Move the Electron desktop persona store (`<userData>/phantombot`) to the
@@ -1423,6 +1447,49 @@ mod tests {
             !roots.desktop_engine_root().exists(),
             "the half-made destination is removed"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_relocated_store_keeps_the_owner_only_directory_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        let store = desktop_store_dir(&profile_dir);
+        let data_dir = store.join("data");
+        for dir in [store.clone(), data_dir.clone()] {
+            let owner_only = fs::Permissions::from_mode(0o700);
+            fs::set_permissions(dir, owner_only).unwrap();
+        }
+        fs::write(data_dir.join("memory.sqlite"), b"db").unwrap();
+        let dest = roots.desktop_engine_root();
+        let mode = |p: &Path| {
+            let m = fs::symlink_metadata(p).unwrap().permissions().mode();
+            m & 0o777
+        };
+
+        let moved = relocate_desktop_store(&profile_dir, &dest).unwrap();
+        assert!(moved.is_some(), "the store moved");
+
+        assert_eq!(mode(&dest), 0o700, "the engine root keeps its 0700 mode");
+        assert_eq!(
+            mode(&dest.join("data")),
+            0o700,
+            "the store's data dir is not widened to 0755"
+        );
+        for rel in [
+            "",
+            "data",
+            "data/phantombot",
+            "data/phantombot/personas",
+            "data/phantombot/personas/robbie",
+        ] {
+            assert_eq!(
+                mode(&dest.join(rel)),
+                mode(&store.join(rel)),
+                "directory mode of {rel:?} is mirrored"
+            );
+        }
     }
 
     #[test]
