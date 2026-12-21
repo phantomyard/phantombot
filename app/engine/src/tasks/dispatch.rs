@@ -9,13 +9,15 @@
 //! vault-injected secrets.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::tick::append_command_output;
+use crate::log;
 use crate::turn::env::NON_INTERACTIVE_ENV;
+use serde_json::Value;
 
 /// Marks a command task's env: `task add --trusted` refuses it, so content a
 /// checker read can never mint a trusted wake (`COMMAND_TASK_ENV_VAR`).
@@ -397,6 +399,282 @@ fn signal_name(sig: i32) -> String {
     .to_string()
 }
 
+/// `spawnWakeChild`'s policy/claim surface. `Send + Sync` so the scope-exit
+/// watcher (which runs on a monitor thread after the tick returned) can use
+/// it; every touch is guarded by [`WakeClaims::store_open`] because the
+/// parent closes the store as soon as the tick finishes (#671).
+pub trait WakeClaims: Send + Sync {
+    fn store_open(&self) -> bool;
+    /// `adoptClaimPid`: re-point the claim at the child's pid.
+    fn adopt(&self, task_id: i64, pid: i32);
+    /// `releaseClaim`: the dispatch failed, so the task stays due.
+    fn release(&self, task_id: i64);
+}
+
+/// The stderr sink for the refusal lines (`opts.err` in TypeScript).
+pub trait WakeErrSink: Send + Sync {
+    fn line(&self, text: &str);
+}
+
+/// Real stderr — the tick unit's journal / launchd StandardErrorPath.
+pub struct StderrWakeSink;
+
+impl WakeErrSink for StderrWakeSink {
+    fn line(&self, text: &str) {
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(text.as_bytes());
+    }
+}
+
+/// `spawnWakeChild`'s spawn seam: the real `spawn` satisfies it, and tests
+/// substitute a fake without dragging in the full ChildProcess surface.
+pub trait WakeSpawner {
+    /// Start the child. `on_exit` runs when it exits (a monitor thread in the
+    /// real spawner; tests fire it themselves). `Err` is Node's `error` event
+    /// (the spawn itself failed), carrying the message.
+    fn spawn(
+        &mut self,
+        cmd: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        on_exit: Box<dyn FnOnce(Option<i32>) + Send>,
+    ) -> Result<Option<u32>, String>;
+}
+
+/// The real detached spawn: stdin null, stdout/stderr inherited (so the
+/// wake's structured logs land in the tick unit's journal), its own process
+/// group, no waiting in the parent.
+pub struct ProcessWakeSpawner;
+
+impl WakeSpawner for ProcessWakeSpawner {
+    fn spawn(
+        &mut self,
+        cmd: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        on_exit: Box<dyn FnOnce(Option<i32>) + Send>,
+    ) -> Result<Option<u32>, String> {
+        let mut c = std::process::Command::new(cmd);
+        c.args(args)
+            .env_clear()
+            .envs(env)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        let mut child = c.spawn().map_err(|e| e.to_string())?;
+        let pid = child.id();
+        std::thread::spawn(move || {
+            let code = child.wait().ok().and_then(|s| s.code());
+            on_exit(code);
+        });
+        Ok(Some(pid))
+    }
+}
+
+/// Everything one [`spawn_wake_child`] dispatch needs.
+pub struct WakeChildOpts<'a> {
+    pub task: &'a super::store::Task,
+    pub err: &'a Arc<dyn WakeErrSink>,
+    pub claims: &'a Arc<dyn WakeClaims>,
+    pub spawner: &'a mut dyn WakeSpawner,
+    pub env: BTreeMap<String, String>,
+    /// `tickSelfCommand`: the binary and its leading args (`["tick"]`).
+    pub self_cmd: (String, Vec<String>),
+    pub user_bus: bool,
+    pub systemd_booted: bool,
+    pub in_unit: bool,
+    /// `runTick`'s per-tick refusal dedupe flag (#672 review).
+    pub refusal_dedupe: Option<&'a mut bool>,
+    pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+/// `spawnWakeChild` (issue #631): dispatch one agent wake as a detached child
+/// and re-point its claim at the runner.
+///
+/// On Linux inside a systemd unit the child launches through
+/// `systemd-run --user --scope --collect` so it outlives the tick oneshot's
+/// control group; everywhere else a plain detached spawn survives its parent.
+/// Inside the unit with no user bus the dispatch is REFUSED (#672) and the
+/// claim released so the task stays due.
+pub fn spawn_wake_child(o: &mut WakeChildOpts) {
+    let mut args = o.self_cmd.1.clone();
+    args.push("--run-task".to_string());
+    args.push(o.task.id.to_string());
+    let task_id = o.task.id;
+    let persona = o.task.persona.clone();
+    let plan = wake_plan(o.systemd_booted, o.in_unit, o.user_bus);
+    let retried_plain = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    match plan {
+        WakePlan::Plain => {
+            spawn_plain(o, task_id, &persona, &args, &retried_plain);
+        }
+        WakePlan::RefuseNoBus => {
+            let first = o.refusal_dedupe.as_deref().map(|l| !*l).unwrap_or(true);
+            if let Some(flag) = o.refusal_dedupe.as_deref_mut() {
+                *flag = true;
+            }
+            if first {
+                log::error(
+                    "tick: no systemd user bus — agent wake NOT dispatched",
+                    &[
+                        ("taskId", Value::from(task_id)),
+                        ("persona", Value::from(persona.clone())),
+                        (
+                            "hint",
+                            Value::from(
+                                "run `loginctl enable-linger <user>` so `systemd-run --user` has a bus",
+                            ),
+                        ),
+                    ],
+                );
+                o.err.line(&format!(
+                    "tick: task {task_id} ({persona}) NOT dispatched — no systemd user bus for this account; run `loginctl enable-linger <user>` (doctor surfaces this too)\n"
+                ));
+            } else {
+                o.err.line(&format!(
+                    "tick: task {task_id} ({persona}) NOT dispatched — no systemd user bus (same cause as above)\n"
+                ));
+            }
+            if o.claims.store_open() {
+                o.claims.release(task_id);
+            }
+        }
+        WakePlan::Scoped => {
+            let spawned_at = (o.now)();
+            let argv = scoped_wake_argv(&o.self_cmd.0, task_id, (o.now)());
+            let err = o.err.clone();
+            let claims = o.claims.clone();
+            let retried = retried_plain.clone();
+            let now = o.now.clone();
+            let exit_persona = persona.clone();
+            let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |code| {
+                let persona = exit_persona;
+                if retried.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let Some(code) = code else { return };
+                if code == 0 {
+                    return;
+                }
+                // A scope that DID materialise can exit non-zero later — the
+                // wake failing while the tick dispatches a later task. Past
+                // the ~2 s window the exit is the wake's own outcome.
+                if (now)() - spawned_at > 2000 {
+                    log::warn(
+                        "tick: systemd-run scope exited non-zero after the dispatch window — treating it as the wake's own exit",
+                        &[
+                            ("taskId", Value::from(task_id)),
+                            ("persona", Value::from(persona.clone())),
+                            ("exitCode", Value::from(code)),
+                        ],
+                    );
+                    return;
+                }
+                log::error(
+                    "tick: systemd-run scope exited early — agent wake NOT dispatched",
+                    &[
+                        ("taskId", Value::from(task_id)),
+                        ("persona", Value::from(persona.clone())),
+                        ("exitCode", Value::from(code)),
+                        (
+                            "hint",
+                            Value::from(
+                                "run `loginctl enable-linger <user>` so `systemd-run --user` has a bus",
+                            ),
+                        ),
+                    ],
+                );
+                err.line(&format!(
+                    "tick: task {task_id} ({persona}) NOT dispatched — systemd-run scope exited early (code {code}); run `loginctl enable-linger <user>`\n"
+                ));
+                if claims.store_open() {
+                    claims.release(task_id);
+                }
+            });
+            match o.spawner.spawn("systemd-run", &argv, &o.env, on_exit) {
+                Ok(pid) => {
+                    adopt_pid(o.claims, task_id, pid);
+                    log::info(
+                        "tick: wake child dispatched",
+                        &[
+                            ("taskId", Value::from(task_id)),
+                            ("persona", Value::from(persona)),
+                            ("scoped", Value::from(true)),
+                        ],
+                    );
+                }
+                Err(msg) => {
+                    // systemd-run itself failed to start (missing binary).
+                    if retried_plain.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    log::warn(
+                        "tick: scoped wake spawn failed — retrying as plain child",
+                        &[
+                            ("taskId", Value::from(task_id)),
+                            ("persona", Value::from(persona.clone())),
+                            ("error", Value::from(msg)),
+                        ],
+                    );
+                    spawn_plain(o, task_id, &persona, &args, &retried_plain);
+                }
+            }
+        }
+    }
+}
+
+fn adopt_pid(claims: &Arc<dyn WakeClaims>, task_id: i64, pid: Option<u32>) {
+    if let Some(pid) = pid {
+        if pid > 0 {
+            claims.adopt(task_id, pid as i32);
+        }
+    }
+}
+
+fn spawn_plain(
+    o: &mut WakeChildOpts,
+    task_id: i64,
+    persona: &str,
+    args: &[String],
+    retried_plain: &Arc<std::sync::atomic::AtomicBool>,
+) {
+    retried_plain.store(true, std::sync::atomic::Ordering::SeqCst);
+    match o
+        .spawner
+        .spawn(&o.self_cmd.0, args, &o.env, Box::new(|_| {}))
+    {
+        Ok(pid) => {
+            adopt_pid(o.claims, task_id, pid);
+            log::info(
+                "tick: wake child dispatched",
+                &[
+                    ("taskId", Value::from(task_id)),
+                    ("persona", Value::from(persona.to_string())),
+                    ("scoped", Value::from(false)),
+                ],
+            );
+        }
+        Err(msg) => {
+            // The claim stays held by THIS (now exiting) process's pid — the
+            // next tick's stale-claim sweep releases it and re-dispatches.
+            log::error(
+                "tick: wake child spawn failed — will retry next tick",
+                &[
+                    ("taskId", Value::from(task_id)),
+                    ("persona", Value::from(persona.to_string())),
+                    ("error", Value::from(msg)),
+                ],
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,5 +917,309 @@ mod tests {
             "SIGTERM-trapping grandchild {pid} survived escalation"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- spawnWakeChild (issue #631 / #672) ----
+
+    struct FakeErr(std::sync::Mutex<String>);
+    impl WakeErrSink for FakeErr {
+        fn line(&self, text: &str) {
+            self.0.lock().unwrap().push_str(text);
+        }
+    }
+    impl FakeErr {
+        fn text(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    struct FakeClaims {
+        open: std::sync::atomic::AtomicBool,
+        ops: std::sync::Mutex<Vec<String>>,
+    }
+    impl FakeClaims {
+        fn new(open: bool) -> Self {
+            Self {
+                open: std::sync::atomic::AtomicBool::new(open),
+                ops: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+        fn ops(&self) -> Vec<String> {
+            self.ops.lock().unwrap().clone()
+        }
+    }
+    impl WakeClaims for FakeClaims {
+        fn store_open(&self) -> bool {
+            self.open.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn adopt(&self, task_id: i64, pid: i32) {
+            self.ops
+                .lock()
+                .unwrap()
+                .push(format!("adopt {task_id} {pid}"));
+        }
+        fn release(&self, task_id: i64) {
+            self.ops.lock().unwrap().push(format!("release {task_id}"));
+        }
+    }
+
+    type ExitCb = Box<dyn FnOnce(Option<i32>) + Send>;
+
+    struct FakeSpawner {
+        outcomes: std::collections::VecDeque<Result<Option<u32>, String>>,
+        calls: Vec<(String, Vec<String>, Option<String>)>,
+        exits: Vec<ExitCb>,
+    }
+    impl FakeSpawner {
+        fn new(outcomes: Vec<Result<Option<u32>, String>>) -> Self {
+            Self {
+                outcomes: outcomes.into(),
+                calls: Vec::new(),
+                exits: Vec::new(),
+            }
+        }
+        fn fire_exit(&mut self, index: usize, code: Option<i32>) {
+            let cb = std::mem::replace(&mut self.exits[index], Box::new(|_| {}) as ExitCb);
+            cb(code);
+        }
+    }
+    impl WakeSpawner for FakeSpawner {
+        fn spawn(
+            &mut self,
+            cmd: &str,
+            args: &[String],
+            env: &BTreeMap<String, String>,
+            on_exit: ExitCb,
+        ) -> Result<Option<u32>, String> {
+            self.calls.push((
+                cmd.to_string(),
+                args.to_vec(),
+                env.get("PHANTOMBOT_PERSONA").cloned(),
+            ));
+            self.exits.push(on_exit);
+            self.outcomes.pop_front().unwrap_or(Ok(Some(1000)))
+        }
+    }
+
+    fn wake_task(id: i64, persona: &str) -> super::super::store::Task {
+        super::super::store::Task {
+            id,
+            persona: persona.to_string(),
+            description: "d".into(),
+            schedule: "*/10 * * * *".into(),
+            prompt: "p".into(),
+            created_at: 0,
+            last_run_at: None,
+            next_run_at: 0,
+            run_count: 0,
+            next_review_at: 0,
+            review_count: 0,
+            active: true,
+            one_off: false,
+            expires_at: None,
+            max_runs: None,
+            command: None,
+            command_env_names: Vec::new(),
+            claim: None,
+            trusted: false,
+            deliver_to: None,
+        }
+    }
+
+    struct Harness {
+        err: Arc<FakeErr>,
+        claims: Arc<FakeClaims>,
+        spawner: FakeSpawner,
+        env: BTreeMap<String, String>,
+        now: Arc<std::sync::atomic::AtomicI64>,
+        task: super::super::store::Task,
+    }
+    impl Harness {
+        fn new(outcomes: Vec<Result<Option<u32>, String>>) -> Self {
+            Self {
+                err: Arc::new(FakeErr(std::sync::Mutex::new(String::new()))),
+                claims: Arc::new(FakeClaims::new(true)),
+                spawner: FakeSpawner::new(outcomes),
+                env: map(&[("PHANTOMBOT_PERSONA", "kai"), ("HOME", "/home/x")]),
+                now: Arc::new(std::sync::atomic::AtomicI64::new(10_000)),
+                task: wake_task(7, "kai"),
+            }
+        }
+        fn run(&mut self, booted: bool, in_unit: bool, bus: bool, dedupe: Option<&mut bool>) {
+            let err_sink: Arc<dyn WakeErrSink> = self.err.clone();
+            let claims: Arc<dyn WakeClaims> = self.claims.clone();
+            let now_cell = self.now.clone();
+            let now: Arc<dyn Fn() -> i64 + Send + Sync> =
+                Arc::new(move || now_cell.load(std::sync::atomic::Ordering::SeqCst));
+            let mut opts = WakeChildOpts {
+                task: &self.task,
+                err: &err_sink,
+                claims: &claims,
+                spawner: &mut self.spawner,
+                env: self.env.clone(),
+                self_cmd: ("/opt/phantombot".into(), vec!["tick".into()]),
+                user_bus: bus,
+                systemd_booted: booted,
+                in_unit,
+                refusal_dedupe: dedupe,
+                now,
+            };
+            spawn_wake_child(&mut opts);
+        }
+    }
+
+    #[test]
+    fn spawn_wake_plain_plan_dispatches_detached_and_adopts_pid() {
+        let mut h = Harness::new(vec![Ok(Some(4242))]);
+        h.run(false, true, false, None);
+        assert_eq!(h.spawner.calls.len(), 1);
+        let (cmd, args, persona) = &h.spawner.calls[0];
+        assert_eq!(cmd, "/opt/phantombot");
+        assert_eq!(
+            args,
+            &vec![
+                "tick".to_string(),
+                "--run-task".to_string(),
+                "7".to_string()
+            ]
+        );
+        assert_eq!(persona.as_deref(), Some("kai"));
+        assert_eq!(h.claims.ops(), vec!["adopt 7 4242".to_string()]);
+        assert_eq!(h.err.text(), "");
+    }
+
+    #[test]
+    fn spawn_wake_outside_unit_stays_plain_even_with_systemd_and_no_bus() {
+        let mut h = Harness::new(vec![Ok(Some(55))]);
+        h.run(true, false, false, None);
+        assert_eq!(h.spawner.calls.len(), 1);
+        assert_eq!(h.spawner.calls[0].0, "/opt/phantombot");
+        assert_eq!(h.claims.ops(), vec!["adopt 7 55".to_string()]);
+        assert_eq!(h.err.text(), "");
+    }
+
+    #[test]
+    fn spawn_wake_plain_spawn_error_leaves_the_claim_for_the_next_tick() {
+        let mut h = Harness::new(vec![Err("ENOENT".into())]);
+        h.run(false, true, false, None);
+        assert!(h.claims.ops().is_empty());
+        assert_eq!(h.err.text(), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_wake_refuses_without_bus_inside_unit_and_dedupes_the_hint() {
+        let mut h = Harness::new(vec![Ok(Some(1))]);
+        let mut dedupe = false;
+        h.run(true, true, false, Some(&mut dedupe));
+        assert!(dedupe);
+        assert!(h.spawner.calls.is_empty());
+        assert_eq!(
+            h.err.text(),
+            "tick: task 7 (kai) NOT dispatched — no systemd user bus for this account; run `loginctl enable-linger <user>` (doctor surfaces this too)\n"
+        );
+        h.err.0.lock().unwrap().clear();
+        h.run(true, true, false, Some(&mut dedupe));
+        assert_eq!(
+            h.err.text(),
+            "tick: task 7 (kai) NOT dispatched — no systemd user bus (same cause as above)\n"
+        );
+        assert!(h.spawner.calls.is_empty());
+        assert_eq!(
+            h.claims.ops(),
+            vec!["release 7".to_string(), "release 7".to_string()]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_wake_scoped_plan_uses_systemd_run_scope_with_unit_name() {
+        let mut h = Harness::new(vec![Ok(Some(900))]);
+        h.now.store(20_000, std::sync::atomic::Ordering::SeqCst);
+        h.run(true, true, true, None);
+        assert_eq!(h.spawner.calls.len(), 1);
+        let (cmd, args, persona) = &h.spawner.calls[0];
+        assert_eq!(cmd, "systemd-run");
+        assert_eq!(
+            args,
+            &vec![
+                "--user".to_string(),
+                "--scope".to_string(),
+                "--collect".to_string(),
+                "--unit=phantombot-wake-7-20000".to_string(),
+                "/opt/phantombot".to_string(),
+                "tick".to_string(),
+                "--run-task".to_string(),
+                "7".to_string(),
+            ]
+        );
+        assert_eq!(persona.as_deref(), Some("kai"));
+        assert_eq!(h.claims.ops(), vec!["adopt 7 900".to_string()]);
+        assert_eq!(h.err.text(), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_wake_scoped_spawn_error_retries_plain_once() {
+        let mut h = Harness::new(vec![Err("no systemd-run".into()), Ok(Some(99))]);
+        h.run(true, true, true, None);
+        assert_eq!(h.spawner.calls.len(), 2);
+        assert_eq!(h.spawner.calls[0].0, "systemd-run");
+        assert_eq!(h.spawner.calls[1].0, "/opt/phantombot");
+        assert_eq!(h.claims.ops(), vec!["adopt 7 99".to_string()]);
+        assert_eq!(h.err.text(), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_wake_scoped_early_nonzero_exit_refuses_and_releases() {
+        let mut h = Harness::new(vec![Ok(Some(900))]);
+        h.run(true, true, true, None);
+        h.now.store(10_500, std::sync::atomic::Ordering::SeqCst);
+        h.spawner.fire_exit(0, Some(1));
+        assert_eq!(
+            h.err.text(),
+            "tick: task 7 (kai) NOT dispatched — systemd-run scope exited early (code 1); run `loginctl enable-linger <user>`\n"
+        );
+        assert_eq!(
+            h.claims.ops(),
+            vec!["adopt 7 900".to_string(), "release 7".to_string()]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_wake_scoped_late_nonzero_exit_is_the_wakes_own_outcome() {
+        let mut h = Harness::new(vec![Ok(Some(900))]);
+        h.run(true, true, true, None);
+        h.now.store(25_000, std::sync::atomic::Ordering::SeqCst);
+        h.spawner.fire_exit(0, Some(2));
+        assert_eq!(h.err.text(), "");
+        assert_eq!(h.claims.ops(), vec!["adopt 7 900".to_string()]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_wake_scoped_zero_or_signalled_exit_is_ignored() {
+        let mut h = Harness::new(vec![Ok(Some(900)), Ok(Some(901))]);
+        h.run(true, true, true, None);
+        h.run(true, true, true, None);
+        h.spawner.fire_exit(0, Some(0));
+        h.spawner.fire_exit(1, None);
+        assert_eq!(h.err.text(), "");
+        assert_eq!(h.claims.ops().len(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_wake_early_exit_after_the_store_closed_skips_the_release() {
+        let mut h = Harness::new(vec![Ok(Some(900))]);
+        h.run(true, true, true, None);
+        h.claims
+            .open
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        h.now.store(10_100, std::sync::atomic::Ordering::SeqCst);
+        h.spawner.fire_exit(0, Some(1));
+        assert_eq!(h.claims.ops(), vec!["adopt 7 900".to_string()]);
     }
 }

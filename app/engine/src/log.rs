@@ -90,6 +90,10 @@ pub fn warn(msg: &str, fields: &[(&str, Value)]) {
     emit(Level::Warn, msg, fields);
 }
 
+pub fn error(msg: &str, fields: &[(&str, Value)]) {
+    emit(Level::Error, msg, fields);
+}
+
 /// `redactForLog`, rule for rule. JavaScript's `\b` is ASCII-only, hence
 /// `(?-u:\b)`.
 pub fn redact(text: &str) -> String {
