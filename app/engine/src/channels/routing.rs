@@ -239,19 +239,24 @@ impl GroupAddressing {
             return;
         }
         let matched = match_persona_names(text, roster);
+        self.retain_current_addressees(roster);
         if !matched.is_empty() {
             self.last_addressed = matched;
         }
     }
 
-    pub fn human_message(&mut self, text: &str, roster: &[String], self_name: &str) -> bool {
-        self.handoffs.human_message();
-        let matched = match_persona_names(text, roster);
+    fn retain_current_addressees(&mut self, roster: &[String]) {
         self.last_addressed.retain(|name| {
             roster
                 .iter()
                 .any(|member| member.to_lowercase() == name.to_lowercase())
         });
+    }
+
+    pub fn human_message(&mut self, text: &str, roster: &[String], self_name: &str) -> bool {
+        self.handoffs.human_message();
+        let matched = match_persona_names(text, roster);
+        self.retain_current_addressees(roster);
         let (wake, addressed) = decide_group_reply(self_name, &matched, &self.last_addressed);
         self.last_addressed = addressed;
         wake
@@ -303,6 +308,15 @@ mod tests {
         assert!(group.human_message("and this", &roster, "Kai"));
         group.replay_human_message("Lena, check this", &roster, "Kai", true);
         assert!(!group.human_message("and this", &roster, "Kai"));
+    }
+
+    #[test]
+    fn history_drops_an_addressee_removed_during_replay() {
+        let mut group = GroupAddressing::default();
+        let roster = ["Kai".to_owned(), "Lena".to_owned(), "Robbie".to_owned()];
+        group.replay_human_message("Kai, check this", &roster, "Kai", true);
+        group.replay_human_message("and this", &roster[1..], "Kai", true);
+        assert!(!group.human_message("one more", &roster, "Kai"));
     }
 
     #[test]
