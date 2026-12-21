@@ -33,6 +33,13 @@ pub const SELF_OUTPUT_CAP: usize = 64 * 1024;
 fn read_all_values(vault: &Vault) -> SandboxSecrets {
     let mut out = SandboxSecrets::new();
     for name in vault.list().unwrap_or_default() {
+        // The two read-time guards TS `readAllVaultValues` applies before any
+        // process env can see a row (#452 config-owned mirror, #576 routing).
+        if crate::vault::resolve::is_config_owned_mirror(&name)
+            || crate::vault::resolve::is_routing_name(&name)
+        {
+            continue;
+        }
         if let Ok(Some(Ok(value))) = vault.get(&name) {
             out.insert(name, value);
         }
@@ -285,6 +292,24 @@ mod tests {
         assert_eq!(host.secret("missing"), None);
         host.close();
         assert_eq!(host.secret("A"), None);
+    }
+
+    #[test]
+    fn read_time_guards_withhold_mirror_and_routing_rows() {
+        let dir = persona_with_vault(
+            [7u8; 32],
+            &[
+                ("A", "one"),
+                ("PHANTOMBOT_PERSONA", "kai"),
+                ("PHANTOMBOT_PRIMARY_MODEL", "some/model"),
+            ],
+        );
+        let host = PersonaHost::new(dir.path());
+        let secrets = host.sandbox_secrets();
+        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets.get("A").map(String::as_str), Some("one"));
+        assert_eq!(secrets.get("PHANTOMBOT_PERSONA"), None);
+        assert_eq!(secrets.get("PHANTOMBOT_PRIMARY_MODEL"), None);
     }
 
     #[test]
