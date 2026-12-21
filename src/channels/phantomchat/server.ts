@@ -2110,6 +2110,9 @@ export async function runPhantomchatServer(
         toolNarration: !willReplyWithVoice && !activityOn,
       })) {
         if (chunk.type === "text") {
+          // The model is writing its reply: any tool it called has finished,
+          // so a quick one is not revealed later by the 3s activity gate.
+          activity?.toolDone();
           streamedReply += chunk.text;
           // Voice-out: don't stream text bubbles — the whole reply is
           // synthesized once at the end. Just keep accumulating streamedReply.
@@ -2173,6 +2176,9 @@ export async function runPhantomchatServer(
           }
         }
         if (chunk.type === "replay") {
+          // Model-written reasoning after a quiet window: the tool phase is
+          // over, so close the in-flight tool for the activity gate.
+          activity?.toolDone();
           // Narration-decay liveness (issue #551): model-written reasoning
           // surfaced after a quiet window. A dedicated kind — it is NOT a
           // tool boundary, so no narration flush, no final-candidate reset;

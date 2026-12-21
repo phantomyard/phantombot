@@ -7384,11 +7384,11 @@ describe("phantomchat activity bubble", () => {
     expect(last.done).toBe(true);
     expect(last.steps).toBe(2);
     expect(last.decisions).toBe(1);
+    // Both tool calls finished instantly (and one had no useful description),
+    // so neither is a line: steps still counts them.
     expect(last.lines).toEqual([
       { k: "note", t: "Checking the pipeline" },
-      { k: "tool", t: "Running a command" },
       { k: "decision", t: "hold prod, dev is red." },
-      { k: "tool", t: "Reading app.ts" },
     ]);
     // The tool's arguments never leave the box, encrypted or not.
     const wire = JSON.stringify(events);
@@ -7398,6 +7398,48 @@ describe("phantomchat activity bubble", () => {
     for (const e of srv.pool.published.filter((e) => e.kind === NOSTR_KIND_ACTIVITY)) {
       expect(e.content).not.toContain("Running");
     }
+  });
+
+  test("only a long-running useful step reaches the bubble, and only once it has run ~3s", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness: Harness = {
+      id: "slow",
+      async available() {
+        return true;
+      },
+      async *invoke() {
+        yield { type: "text", text: "Checking" };
+        // A generic label (no useful description): dropped however long it runs.
+        yield { type: "progress", note: "tool: Bash", tool: { title: "tool: Bash", name: "Bash", kind: "execute", locations: [] } };
+        // A named step that takes over 3s: shown once it crosses the threshold.
+        yield {
+          type: "progress",
+          note: "Bash: gh pr checks 7",
+          tool: { title: "Bash: gh pr checks 7", name: "Bash", kind: "execute", locations: [], phrase: "Checking PR CI", program: "gh" },
+        };
+        await new Promise((r) => setTimeout(r, 4600));
+        yield { type: "text", text: "All green." };
+        yield { type: "done", finalText: "CheckingAll green." };
+      },
+    };
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "check it", BOTH);
+    // The live bubble shows the step after ~3s, while it is still running.
+    await waitFor(() => srv.activityFor(userSk).some((p) => !p.done && p.lines.length > 1), 6000);
+    const live = srv.activityFor(userSk).find((p) => !p.done && p.lines.length > 1)!;
+    expect(live.lines).toEqual([
+      { k: "note", t: "Checking" },
+      { k: "tool", t: "Checking PR CI" },
+    ]);
+    await waitFor(() => srv.activityFor(userSk).some((p) => p.done), 6000);
+    await srv.stop();
+    const last = srv.activityFor(userSk).at(-1)!;
+    expect(last.steps).toBe(2);
+    expect(last.lines).toEqual([
+      { k: "note", t: "Checking" },
+      { k: "tool", t: "Checking PR CI" },
+    ]);
   });
 
   test("a cards-only app keeps narration bubbles and gets no activity events", async () => {
