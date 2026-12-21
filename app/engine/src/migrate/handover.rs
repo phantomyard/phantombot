@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::backup::migrate_backups_root;
-use super::detect::Roots;
+use super::detect::{Roots, APP_DIR};
 use crate::vault::identity;
 use crate::vault::store::Vault;
 
@@ -104,6 +104,16 @@ pub enum Proof {
     },
 }
 
+/// A verified move of the Electron desktop persona store
+/// (`<userData>/phantombot`) into the new desktop app's engine root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relocated {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    pub files: usize,
+    pub bytes: u64,
+}
+
 /// What the full hand-over step did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandoverOutcome {
@@ -114,7 +124,13 @@ pub enum HandoverOutcome {
         reasons: Vec<String>,
         keys_to_reenter: Vec<String>,
     },
-    /// The profile was backed up (verified) and removed. The Electron program
+    /// The proof holds, but the Electron desktop persona store
+    /// (`<userData>/phantombot`) could not be relocated because the new
+    /// desktop engine root already exists there. Nothing was backed up, moved
+    /// or removed — refusing is safer than merging over a live root.
+    StoreConflict { from: PathBuf, to: PathBuf },
+    /// The profile was backed up (verified), the desktop persona store was
+    /// relocated (when present) and the profile removed. The Electron program
     /// itself is removed with it when its install dir is known: `app_removed`
     /// lists what was deleted, `app_left` what could not be (path + reason) —
     /// a failed program removal never undoes the proven hand-over.
@@ -123,6 +139,7 @@ pub enum HandoverOutcome {
         files: usize,
         bytes: u64,
         keys: Vec<HandedKey>,
+        relocated: Option<Relocated>,
         app_removed: Vec<PathBuf>,
         app_left: Vec<(PathBuf, String)>,
     },
@@ -152,7 +169,7 @@ impl std::fmt::Display for HandoverError {
             HandoverError::BackupMismatch { path, detail } => {
                 write!(
                     f,
-                    "profile backup failed verification at {}: {detail}",
+                    "copy failed verification at {}: {detail}",
                     path.display()
                 )
             }
@@ -598,6 +615,152 @@ pub fn phantomchat_installs(roots: &Roots) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The Electron desktop persona store inside the PhantomChat profile:
+/// `<userData>/phantombot` is the Electron engine root (`config/`, `data/`,
+/// `state/`: personas, `identity.json`, vaults, `memory.sqlite`, tasks, chat
+/// keys) — not the three API-key files the receipt covers, and not something
+/// the hand-over proof can rebuild.
+pub fn desktop_store_dir(profile_dir: &Path) -> PathBuf {
+    profile_dir.join(APP_DIR)
+}
+
+fn collect_store(
+    dir: &Path,
+    rel: &Path,
+    files: &mut Vec<(String, PathBuf)>,
+    dirs: &mut Vec<String>,
+) -> Result<(), HandoverError> {
+    let entries = fs::read_dir(dir).map_err(|e| io_err(dir, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_err(dir, e))?;
+        let path = entry.path();
+        let rel_path = rel.join(entry.file_name());
+        let meta = fs::symlink_metadata(&path).map_err(|e| io_err(&path, e))?;
+        let ft = meta.file_type();
+        if ft.is_dir() {
+            dirs.push(rel_path.to_string_lossy().to_string());
+            collect_store(&path, &rel_path, files, dirs)?;
+        } else if ft.is_file() {
+            files.push((rel_path.to_string_lossy().to_string(), path));
+        } else {
+            // A symlink (or anything else) in the store: removing the profile
+            // afterwards would destroy whatever it points at. Refuse.
+            return Err(io_err(
+                &path,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "not a regular file or directory — refusing to move the desktop persona store",
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn copy_store_tree(from: &Path, to: &Path) -> Result<(usize, u64), HandoverError> {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    collect_store(from, Path::new(""), &mut files, &mut dirs)?;
+    files.sort();
+    dirs.sort();
+    for rel in &dirs {
+        let dest = to.join(rel);
+        fs::create_dir_all(&dest).map_err(|e| io_err(&dest, e))?;
+    }
+    let mut manifest: Vec<(String, String)> = Vec::new();
+    let mut total_bytes = 0u64;
+    for (rel, source) in &files {
+        let dest = to.join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+        }
+        let bytes = fs::copy(source, &dest).map_err(|e| io_err(source, e))?;
+        let expected = read_sha256_file(source).map_err(|e| io_err(source, e))?;
+        manifest.push((rel.clone(), expected));
+        total_bytes += bytes;
+    }
+    // Rehash every copy from disk before the original may be removed.
+    for (rel, expected) in &manifest {
+        let copy = to.join(rel);
+        let found = read_sha256_file(&copy).map_err(|e| io_err(&copy, e))?;
+        if &found != expected {
+            return Err(HandoverError::BackupMismatch {
+                path: copy.clone(),
+                detail: format!("expected sha256 {expected}, got {found}"),
+            });
+        }
+    }
+    Ok((manifest.len(), total_bytes))
+}
+
+/// Move the Electron desktop persona store (`<userData>/phantombot`) to the
+/// new desktop app's engine root, proving every byte on the way:
+///
+///   1. copy every regular file and directory (empty ones included);
+///   2. rehash every copy from disk against the source SHA-256;
+///   3. only then remove the original subtree.
+///
+/// `Ok(None)` when the profile holds no store. A non-regular entry in the
+/// store is refused (removing the profile would delete what it points at). A
+/// failure while copying removes the half-written destination and leaves the
+/// source in place, so the host is exactly as it was and a re-run can retry.
+pub fn relocate_desktop_store(
+    profile_dir: &Path,
+    desktop_root: &Path,
+) -> Result<Option<Relocated>, HandoverError> {
+    let from = desktop_store_dir(profile_dir);
+    let meta = match fs::symlink_metadata(&from) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err(&from, e)),
+    };
+    if !meta.is_dir() {
+        return Err(io_err(
+            &from,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the desktop persona store is not a directory",
+            ),
+        ));
+    }
+    if let Some(parent) = desktop_root.parent() {
+        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    }
+    match fs::create_dir(desktop_root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(io_err(
+                desktop_root,
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "the new desktop engine root already exists",
+                ),
+            ))
+        }
+        Err(e) => return Err(io_err(desktop_root, e)),
+    }
+    match copy_store_tree(&from, desktop_root) {
+        Ok((files, bytes)) => match fs::remove_dir_all(&from) {
+            Ok(()) => Ok(Some(Relocated {
+                from,
+                to: desktop_root.to_path_buf(),
+                files,
+                bytes,
+            })),
+            Err(e) => {
+                // The copy is verified but the original is still there: drop
+                // the copy so a re-run starts from a clean state.
+                let _ = fs::remove_dir_all(desktop_root);
+                Err(io_err(&from, e))
+            }
+        },
+        Err(e) => {
+            let _ = fs::remove_dir_all(desktop_root);
+            Err(e)
+        }
+    }
+}
+
 /// The full S-last c step: verify the hand-over proof, and only when it holds
 /// back the profile up, remove it, and remove the Electron program itself. A
 /// failed proof touches nothing.
@@ -617,8 +780,21 @@ pub fn run_handover(
             keys_to_reenter,
         }),
         Proof::Proven { keys } => {
+            // The profile holds the Electron desktop persona store
+            // (`<userData>/phantombot`). It has to land in the new desktop
+            // app's engine root before the profile goes; if that root already
+            // exists there is nowhere safe to put it, so nothing is touched.
+            let desktop_root = roots.desktop_engine_root();
+            let store = desktop_store_dir(&profile_dir);
+            if fs::symlink_metadata(&store).is_ok() && fs::symlink_metadata(&desktop_root).is_ok() {
+                return Ok(HandoverOutcome::StoreConflict {
+                    from: store,
+                    to: desktop_root,
+                });
+            }
             let backup =
                 backup_profile(&profile_dir, &migrate_backups_root(roots), stamp, created)?;
+            let relocated = relocate_desktop_store(&profile_dir, &desktop_root)?;
             fs::remove_dir_all(&profile_dir).map_err(|e| HandoverError::RemoveFailed {
                 path: profile_dir.clone(),
                 detail: e.to_string(),
@@ -639,6 +815,7 @@ pub fn run_handover(
                 files: backup.files,
                 bytes: backup.bytes,
                 keys,
+                relocated,
                 app_removed,
                 app_left,
             })
@@ -681,8 +858,9 @@ mod tests {
         dir
     }
 
-    fn profile(home: &Path) -> PathBuf {
-        let dir = home.join(".config").join("phantomchat");
+    /// The PhantomChat Electron profile directory for `roots`, created.
+    fn profile(roots: &Roots) -> PathBuf {
+        let dir = roots.phantomchat_user_data_dir();
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -719,7 +897,7 @@ mod tests {
     fn no_receipt_keeps_the_profile() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         fs::write(profile_dir.join("Preferences"), "{}").unwrap();
         match verify_handover(&roots) {
             Proof::NotProven { reasons, .. } => {
@@ -738,7 +916,7 @@ mod tests {
     fn incomplete_receipt_keeps_the_profile() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         persona_vault(t.path(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
@@ -773,7 +951,7 @@ mod tests {
     fn a_proven_handover_backs_up_and_removes_the_profile() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         persona_vault(
             t.path(),
             "robbie",
@@ -812,10 +990,12 @@ mod tests {
                 files,
                 bytes,
                 keys,
+                relocated,
                 app_removed,
                 app_left,
             } => {
                 assert_eq!(keys.len(), 3);
+                assert!(relocated.is_none(), "no desktop store in this fixture");
                 assert!(app_removed.is_empty(), "no Electron app in a temp home");
                 assert!(app_left.is_empty());
                 assert!(!profile_dir.exists());
@@ -838,7 +1018,7 @@ mod tests {
 
     fn proven_setup(home: &Path) -> (Roots, PathBuf) {
         let roots = Roots::under(home);
-        let profile_dir = profile(home);
+        let profile_dir = profile(&roots);
         persona_vault(home, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
@@ -891,7 +1071,7 @@ mod tests {
     fn an_unproven_handover_leaves_the_electron_program_installed() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         fs::write(profile_dir.join("Preferences"), "{}").unwrap();
         let install = fake_electron_install(&roots);
 
@@ -934,7 +1114,7 @@ mod tests {
     fn a_wrong_plaintext_digest_keeps_the_profile_and_names_the_key() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         persona_vault(
             t.path(),
             "robbie",
@@ -970,7 +1150,7 @@ mod tests {
     fn a_missing_vault_row_keeps_the_profile() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         persona_vault(t.path(), "robbie", &[("UNRELATED", "x")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
@@ -1004,7 +1184,7 @@ mod tests {
     fn an_uncovered_encrypted_original_keeps_the_profile() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         persona_vault(t.path(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
@@ -1036,7 +1216,7 @@ mod tests {
     fn malformed_receipt_versions_and_entries_are_rejected() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
-        let profile_dir = profile(t.path());
+        let profile_dir = profile(&roots);
         persona_vault(t.path(), "robbie", &[]);
         fs::write(profile_dir.join(HANDOVER_FILE), "{not json").unwrap();
         assert!(matches!(verify_handover(&roots), Proof::NotProven { .. }));
@@ -1069,7 +1249,8 @@ mod tests {
     #[test]
     fn the_backup_refuses_to_reuse_a_folder_and_keeps_symlinks_out() {
         let t = tempfile::tempdir().unwrap();
-        let profile_dir = profile(t.path());
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(&roots);
         fs::write(profile_dir.join("Preferences"), "{}").unwrap();
         #[cfg(unix)]
         {
@@ -1084,6 +1265,140 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(first.skipped, vec!["link".to_string()]);
         assert!(!first.dir.join("profile").join("link").exists());
+    }
+
+    // --- the Electron desktop persona store moves with the profile --------
+
+    /// `<userData>/phantombot`: the Electron engine root the profile holds.
+    fn write_desktop_store(profile_dir: &Path) {
+        let store = desktop_store_dir(profile_dir);
+        for (rel, bytes) in [
+            (
+                "config/config.toml",
+                b"default_persona = \"robbie\"\n".as_slice(),
+            ),
+            ("data/memory.sqlite", b"SQLite format 3\0".as_slice()),
+            (
+                "data/personas/robbie/identity.json",
+                b"{\"nsec\":\"x\"}".as_slice(),
+            ),
+            ("state/phantombot/engine.lock", b"12345".as_slice()),
+        ] {
+            let path = store.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+        }
+        // An empty directory must survive the move too.
+        fs::create_dir_all(store.join("data/personas/lena")).unwrap();
+    }
+
+    #[test]
+    fn a_proven_handover_relocates_the_desktop_persona_store() {
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        write_desktop_store(&profile_dir);
+        let store = desktop_store_dir(&profile_dir);
+        let dest = roots.desktop_engine_root();
+        assert!(store.is_dir());
+        assert!(!dest.exists());
+
+        match run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap() {
+            HandoverOutcome::Removed { relocated, .. } => {
+                let r = relocated.expect("the store was relocated");
+                assert_eq!(r.from, store);
+                assert_eq!(r.to, dest);
+                assert_eq!(r.files, 4);
+                assert!(r.bytes > 0);
+            }
+            other => panic!("expected Removed, got {other:?}"),
+        }
+        assert!(!store.exists(), "the store left the profile");
+        assert!(!profile_dir.exists());
+        assert_eq!(
+            fs::read(dest.join("config/config.toml")).unwrap(),
+            b"default_persona = \"robbie\"\n"
+        );
+        assert_eq!(
+            fs::read(dest.join("data/personas/robbie/identity.json")).unwrap(),
+            b"{\"nsec\":\"x\"}"
+        );
+        assert_eq!(
+            fs::read(dest.join("data/memory.sqlite")).unwrap(),
+            b"SQLite format 3\0"
+        );
+        assert!(
+            dest.join("data/personas/lena").is_dir(),
+            "empty directories are preserved"
+        );
+    }
+
+    #[test]
+    fn an_existing_desktop_engine_root_refuses_and_removes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        write_desktop_store(&profile_dir);
+        let store = desktop_store_dir(&profile_dir);
+        let dest = roots.desktop_engine_root();
+        fs::create_dir_all(dest.join("config")).unwrap();
+        fs::write(dest.join("config/config.toml"), b"existing root").unwrap();
+        let install = fake_electron_install(&roots);
+
+        match run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap() {
+            HandoverOutcome::StoreConflict { from, to } => {
+                assert_eq!(from, store);
+                assert_eq!(to, dest);
+            }
+            other => panic!("expected StoreConflict, got {other:?}"),
+        }
+        assert!(profile_dir.is_dir(), "the profile is kept");
+        assert!(
+            store.join("data/memory.sqlite").is_file(),
+            "the store is intact"
+        );
+        assert_eq!(
+            fs::read(dest.join("config/config.toml")).unwrap(),
+            b"existing root",
+            "the existing root is never merged over"
+        );
+        assert!(
+            install.join(phantomchat_executable_rel()).is_file(),
+            "the Electron program stays installed"
+        );
+        // and nothing was backed up either
+        assert!(
+            !super::super::backup::migrate_backups_root(&roots).exists(),
+            "no backup was taken"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_desktop_store_refuses_the_move() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        write_desktop_store(&profile_dir);
+        let store = desktop_store_dir(&profile_dir);
+        symlink("/etc/hostname", store.join("data/link")).unwrap();
+
+        let err = run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap_err();
+        assert!(err.to_string().contains("refusing to move"), "{err}");
+        assert!(profile_dir.is_dir(), "the profile is kept");
+        assert!(store.is_dir(), "the store is untouched");
+        assert!(
+            !roots.desktop_engine_root().exists(),
+            "the half-made destination is removed"
+        );
+    }
+
+    #[test]
+    fn no_desktop_store_means_nothing_to_relocate() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(&roots);
+        let dest = roots.desktop_engine_root();
+        assert_eq!(relocate_desktop_store(&profile_dir, &dest).unwrap(), None);
+        assert!(!dest.exists(), "no destination is created for nothing");
     }
 
     fn personas_dir(home: &Path) -> PathBuf {

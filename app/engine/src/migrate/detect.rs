@@ -29,6 +29,13 @@ pub const APP_DIR: &str = "phantombot";
 /// PhantomChat Electron's `app.getPath("userData")` directory name.
 pub const PHANTOMCHAT_DIR: &str = "phantomchat";
 
+/// The new desktop app's Tauri bundle identifier (`app/src-tauri/tauri.conf.json`).
+/// Tauri's `app.path().app_data_dir()` is the platform app-data dir plus this
+/// identifier, and the desktop engine root is `<app_data_dir>/phantombot`
+/// (`app/src-tauri/src/lib.rs`) with the Electron layout — `config/`, `data/`,
+/// `state/`: personas, `identity.json`, vaults, `memory.sqlite`, tasks.
+pub const DESKTOP_APP_IDENTIFIER: &str = "ai.phantomyard.desktop";
+
 /// The old program's file name in the install dir.
 pub const OLD_BINARY_NAME: &str = if cfg!(windows) {
     "phantombot.exe"
@@ -69,6 +76,13 @@ pub struct Roots {
     /// app's executable (see `handover::phantomchat_installs`). An AppImage
     /// file the user put anywhere is not found here and is left alone.
     pub phantomchat_app_dirs: Vec<PathBuf>,
+    /// The new desktop app's own data dir — Tauri's `app.path().app_data_dir()`:
+    /// `$XDG_DATA_HOME/ai.phantomyard.desktop` on Linux,
+    /// `~/Library/Application Support/ai.phantomyard.desktop` on macOS and
+    /// `%APPDATA%\ai.phantomyard.desktop` on Windows. Its engine root is
+    /// `<dir>/phantombot` ([`Roots::desktop_engine_root`]), where the Electron
+    /// desktop persona store is relocated during the hand-over.
+    pub desktop_app_data_dir: PathBuf,
 }
 
 impl Roots {
@@ -85,9 +99,12 @@ impl Roots {
         let phantomchat_app_dirs = env_dir("PHANTOMCHAT_INSTALL_DIR")
             .map(|d| vec![d])
             .unwrap_or_else(|| default_phantomchat_app_dirs(&home));
+        let config_home = paths::xdg_config_home();
+        let data_home = paths::xdg_data_home();
         Self {
-            config_home: paths::xdg_config_home(),
-            data_home: paths::xdg_data_home(),
+            desktop_app_data_dir: desktop_app_data_for(&home, &data_home, os_name()),
+            config_home,
+            data_home,
             state_home: paths::xdg_state_home(),
             home,
             old_install_dir,
@@ -100,10 +117,12 @@ impl Roots {
     /// unix both binaries live in `~/.local/bin`.
     pub fn under(home: &Path) -> Self {
         let bin = home.join(".local").join("bin");
+        let data_home = home.join(".local").join("share");
         Self {
             home: home.to_path_buf(),
             config_home: home.join(".config"),
-            data_home: home.join(".local").join("share"),
+            desktop_app_data_dir: data_home.join(DESKTOP_APP_IDENTIFIER),
+            data_home,
             state_home: home.join(".local").join("state"),
             old_install_dir: bin.clone(),
             app_install_dir: bin,
@@ -133,8 +152,60 @@ impl Roots {
         paths::join(&self.state_home, APP_DIR)
     }
 
+    /// The Electron app's `app.getPath("userData")` — per platform, because
+    /// Electron's userData is NOT `~/.config` everywhere: on Windows it is
+    /// `%APPDATA%\phantomchat` and on macOS `~/Library/Application Support/phantomchat`.
     pub fn phantomchat_user_data_dir(&self) -> PathBuf {
-        paths::join(&self.config_home, PHANTOMCHAT_DIR)
+        phantomchat_user_data_for(&self.home, &self.config_home, os_name())
+    }
+
+    /// The new desktop app's engine root — `<app_data_dir>/phantombot`
+    /// (`app/src-tauri/src/lib.rs`), the same `config/`, `data/`, `state/`
+    /// layout the Electron app kept in `<userData>/phantombot`.
+    pub fn desktop_engine_root(&self) -> PathBuf {
+        paths::join(&self.desktop_app_data_dir, APP_DIR)
+    }
+}
+
+/// The operating-system family this build targets, as a value so the
+/// per-platform path rules below can be tested for every platform on one host.
+fn os_name() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+/// Windows `%APPDATA%` (roaming), the base both Electron userData and the
+/// Tauri app data dir use there.
+fn roaming_app_data(home: &Path) -> PathBuf {
+    env_dir("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"))
+}
+
+/// Electron `app.getPath("userData")` for PhantomChat on `os`.
+fn phantomchat_user_data_for(home: &Path, config_home: &Path, os: &str) -> PathBuf {
+    match os {
+        "windows" => roaming_app_data(home).join(PHANTOMCHAT_DIR),
+        "macos" => home
+            .join("Library")
+            .join("Application Support")
+            .join(PHANTOMCHAT_DIR),
+        _ => paths::join(config_home, PHANTOMCHAT_DIR),
+    }
+}
+
+/// Tauri `app.path().app_data_dir()` for `ai.phantomyard.desktop` on `os`.
+fn desktop_app_data_for(home: &Path, data_home: &Path, os: &str) -> PathBuf {
+    match os {
+        "windows" => roaming_app_data(home).join(DESKTOP_APP_IDENTIFIER),
+        "macos" => home
+            .join("Library")
+            .join("Application Support")
+            .join(DESKTOP_APP_IDENTIFIER),
+        _ => paths::join(data_home, DESKTOP_APP_IDENTIFIER),
     }
 }
 
@@ -479,6 +550,65 @@ mod tests {
         assert!(inv.phantomchat.present());
         assert!(inv.needs_migration());
         assert_eq!(inv.phantomchat.user_data, roots.phantomchat_user_data_dir());
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn phantomchat_user_data_dir_is_the_platform_user_data() {
+        let home = Path::new("/home/u");
+        let config = Path::new("/home/u/.config");
+        assert_eq!(
+            phantomchat_user_data_for(home, config, "linux"),
+            PathBuf::from("/home/u/.config/phantomchat")
+        );
+        assert_eq!(
+            phantomchat_user_data_for(home, config, "macos"),
+            PathBuf::from("/home/u/Library/Application Support/phantomchat")
+        );
+        let win = phantomchat_user_data_for(home, config, "windows");
+        assert_eq!(win.file_name().unwrap(), "phantomchat");
+        if std::env::var_os("APPDATA").is_none() {
+            assert_eq!(
+                win,
+                PathBuf::from("/home/u/AppData/Roaming/phantomchat"),
+                "Windows userData is %APPDATA%\\phantomchat, not ~/.config"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_app_data_dir_is_the_platform_app_data() {
+        let home = Path::new("/home/u");
+        let data = Path::new("/home/u/.local/share");
+        assert_eq!(
+            desktop_app_data_for(home, data, "linux"),
+            PathBuf::from("/home/u/.local/share/ai.phantomyard.desktop")
+        );
+        assert_eq!(
+            desktop_app_data_for(home, data, "macos"),
+            PathBuf::from("/home/u/Library/Application Support/ai.phantomyard.desktop")
+        );
+        let win = desktop_app_data_for(home, data, "windows");
+        assert_eq!(win.file_name().unwrap(), DESKTOP_APP_IDENTIFIER);
+        if std::env::var_os("APPDATA").is_none() {
+            assert_eq!(
+                win,
+                PathBuf::from("/home/u/AppData/Roaming/ai.phantomyard.desktop")
+            );
+        }
+    }
+
+    #[test]
+    fn the_desktop_engine_root_is_app_data_plus_phantombot() {
+        let home = temp_root("desktop-root");
+        let roots = Roots::under(&home);
+        assert_eq!(
+            roots.desktop_engine_root(),
+            home.join(".local")
+                .join("share")
+                .join(DESKTOP_APP_IDENTIFIER)
+                .join("phantombot")
+        );
         fs::remove_dir_all(&home).ok();
     }
 

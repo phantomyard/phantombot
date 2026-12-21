@@ -389,11 +389,17 @@ fn outcome_json(outcome: &HandoverOutcome) -> Value {
             "reasons": reasons,
             "keysToReenter": keys_to_reenter,
         }),
+        HandoverOutcome::StoreConflict { from, to } => json!({
+            "state": "storeConflict",
+            "from": from.display().to_string(),
+            "to": to.display().to_string(),
+        }),
         HandoverOutcome::Removed {
             backup_dir,
             files,
             bytes,
             keys,
+            relocated,
             app_removed,
             app_left,
         } => json!({
@@ -402,6 +408,12 @@ fn outcome_json(outcome: &HandoverOutcome) -> Value {
             "files": files,
             "bytes": bytes,
             "keys": keys.iter().map(handled_key_json).collect::<Vec<Value>>(),
+            "relocated": relocated.as_ref().map(|r| json!({
+                "from": r.from.display().to_string(),
+                "to": r.to.display().to_string(),
+                "files": r.files,
+                "bytes": r.bytes,
+            })),
             "appRemoved": app_removed
                 .iter()
                 .map(|p| p.display().to_string())
@@ -455,11 +467,17 @@ fn render_handover(outcome: &HandoverOutcome) -> Option<String> {
             reasons.join("; "),
             reenter_suffix(keys_to_reenter)
         )),
+        HandoverOutcome::StoreConflict { from, to } => Some(format!(
+            "PhantomChat profile kept: the desktop persona store at {} was not moved because the new desktop engine root {} already exists — move or clear it and re-run migrate; nothing was removed",
+            from.display(),
+            to.display()
+        )),
         HandoverOutcome::Removed {
             backup_dir,
             files,
             bytes,
             keys,
+            relocated,
             app_removed,
             app_left,
         } => {
@@ -468,6 +486,15 @@ fn render_handover(outcome: &HandoverOutcome) -> Option<String> {
                 backup_dir.display(),
                 keys.len()
             );
+            if let Some(r) = relocated {
+                line.push_str(&format!(
+                    "\nmoved the desktop persona store from {} to {} ({} file(s), {} bytes, every copy verified)",
+                    r.from.display(),
+                    r.to.display(),
+                    r.files,
+                    r.bytes
+                ));
+            }
             for dir in app_removed {
                 line.push_str(&format!(
                     "\nremoved the PhantomChat Electron app at {}",
@@ -866,6 +893,84 @@ mod tests {
         assert_eq!(v["handover"]["state"], "removed");
         assert_eq!(v["handover"]["keys"][0]["name"], "PHANTOMBOT_JEV_API_KEY");
         assert!(Path::new(v["handover"]["backupDir"].as_str().unwrap()).is_dir());
+    }
+
+    #[test]
+    fn a_proven_handover_moves_the_desktop_store_in_the_run() {
+        let home = temp_home("handover-store");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&home, &roots);
+        let profile = roots.phantomchat_user_data_dir();
+        let store = profile.join("phantombot");
+        fs::create_dir_all(store.join("data/personas/robbie")).unwrap();
+        fs::write(store.join("data/memory.sqlite"), b"db").unwrap();
+
+        let out = execute(&roots, &s(&[]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stdout.contains("moved the desktop persona store from"),
+            "{}",
+            out.stdout
+        );
+        let dest = roots.desktop_engine_root();
+        assert_eq!(fs::read(dest.join("data/memory.sqlite")).unwrap(), b"db");
+        assert!(!store.exists(), "the store left the profile");
+        assert!(!profile.exists());
+
+        // A second host: prove the JSON carries the relocation.
+        let home = temp_home("handover-store-json");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&home, &roots);
+        let profile = roots.phantomchat_user_data_dir();
+        fs::create_dir_all(profile.join("phantombot").join("data")).unwrap();
+        fs::write(profile.join("phantombot").join("data").join("x"), b"x").unwrap();
+        let out = execute(&roots, &s(&["--json"]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let v: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(v["handover"]["state"], "removed");
+        assert_eq!(
+            v["handover"]["relocated"]["to"],
+            roots.desktop_engine_root().display().to_string()
+        );
+        assert_eq!(v["handover"]["relocated"]["files"], 1);
+    }
+
+    #[test]
+    fn a_store_conflict_keeps_the_profile_and_removes_nothing() {
+        let home = temp_home("handover-conflict");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&home, &roots);
+        let profile = roots.phantomchat_user_data_dir();
+        let store = profile.join("phantombot");
+        fs::create_dir_all(store.join("data")).unwrap();
+        fs::write(store.join("data/memory.sqlite"), b"db").unwrap();
+        let dest = roots.desktop_engine_root();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("marker"), b"existing").unwrap();
+
+        let out = execute(&roots, &s(&[]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stdout.contains("PhantomChat profile kept")
+                && out.stdout.contains("already exists"),
+            "{}",
+            out.stdout
+        );
+        assert!(profile.is_dir(), "the profile stays");
+        assert!(
+            store.join("data/memory.sqlite").is_file(),
+            "the store stays"
+        );
+        assert_eq!(fs::read(dest.join("marker")).unwrap(), b"existing");
+
+        let out = execute(&roots, &s(&["--json"]), now());
+        let v: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(v["handover"]["state"], "storeConflict");
+        assert_eq!(v["handover"]["from"], store.display().to_string());
+        assert_eq!(v["handover"]["to"], dest.display().to_string());
     }
 
     #[test]
