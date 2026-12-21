@@ -14,6 +14,7 @@ pub mod env;
 pub mod fallback;
 pub mod harness;
 pub mod killer;
+pub mod orchestrator;
 pub mod payload;
 pub mod pi;
 pub mod proc;
