@@ -33,6 +33,7 @@ pub mod prompt_cache;
 pub mod replay;
 pub mod resume;
 pub mod runner;
+pub mod screen;
 pub mod soft_deadline;
 pub mod threat_judge;
 pub mod tool_note;

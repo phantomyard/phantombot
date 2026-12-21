@@ -54,7 +54,7 @@ fn notices_path(persona_dir: &str) -> std::path::PathBuf {
 }
 
 /// `s.slice(0, HOLD_NOTICE_TEXT_CAP)`: JS slices UTF-16 code units.
-fn slice_utf16(s: &str, cap: usize) -> String {
+pub(crate) fn slice_utf16(s: &str, cap: usize) -> String {
     let mut units = 0usize;
     let mut end = s.len();
     for (idx, c) in s.char_indices() {
@@ -85,7 +85,7 @@ fn is_js_space(c: char) -> bool {
 }
 
 /// `s.replace(/\s+/g, " ")` then JS `trim()`.
-fn collapse_ws(s: &str) -> String {
+pub(crate) fn collapse_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_ws = false;
     for c in s.chars() {

@@ -106,6 +106,95 @@ fn phantomchat_principal(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+const BECH32_CHARSET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+fn bech32_polymod(values: &[u8]) -> u32 {
+    const GEN: [u32; 5] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+    let mut chk: u32 = 1;
+    for &v in values {
+        let top = chk >> 25;
+        chk = ((chk & 0x1ff_ffff) << 5) ^ u32::from(v);
+        for (i, g) in GEN.iter().enumerate() {
+            if (top >> i) & 1 == 1 {
+                chk ^= g;
+            }
+        }
+    }
+    chk
+}
+
+/// `decodeNpubToHex`: an `npub1…` NIP-19 key (lowercase bech32, not bech32m)
+/// or 64 hex digits → lowercase hex. Anything nostr-tools would refuse is None.
+pub fn decode_npub_to_hex(input: &str) -> Option<String> {
+    let trimmed = crate::js::trim(input);
+    if let Some(rest) = trimmed.strip_prefix("npub1") {
+        if trimmed.len() > 5000
+            || !trimmed
+                .bytes()
+                .all(|b| (33..=126).contains(&b) && !b.is_ascii_uppercase())
+            || rest.len() < 6
+        {
+            return None;
+        }
+        let mut values = Vec::with_capacity(rest.len());
+        for c in rest.bytes() {
+            values.push(BECH32_CHARSET.iter().position(|&x| x == c)? as u8);
+        }
+        let mut check = vec![3u8, 3, 3, 3, 0, 14, 16, 21, 2]; // hrp "npub" expanded
+        check.extend_from_slice(&values);
+        if bech32_polymod(&check) != 1 {
+            return None;
+        }
+        let words = &values[..values.len() - 6];
+        let mut acc: u32 = 0;
+        let mut bits = 0;
+        let mut out = Vec::with_capacity(32);
+        for &w in words {
+            acc = (acc << 5) | u32::from(w);
+            bits += 5;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+            }
+        }
+        if bits >= 5 || (acc & ((1 << bits) - 1)) != 0 || out.len() != 32 {
+            return None;
+        }
+        return Some(out.iter().map(|b| format!("{b:02x}")).collect());
+    }
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    None
+}
+
+/// `decodeAllowedNpubs`: decode each entry, skipping anything that doesn't parse.
+pub fn decode_allowed_npubs(npubs: &[String]) -> Vec<String> {
+    npubs.iter().filter_map(|n| decode_npub_to_hex(n)).collect()
+}
+
+/// `loadPhantomchatPersonaConfig(...).allowedHex` as far as the screener needs
+/// it: `phantomchat.json`'s `allowed_npubs`, decoded to lowercase hex.
+pub fn phantomchat_allowed_hex(dir: &Path) -> Vec<String> {
+    let Some(raw) = std::fs::read_to_string(dir.join("phantomchat.json")).ok() else {
+        return Vec::new();
+    };
+    let Some(v) = serde_json::from_str::<serde_json::Value>(&raw).ok() else {
+        return Vec::new();
+    };
+    let npubs: Vec<String> = v
+        .get("allowed_npubs")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    decode_allowed_npubs(&npubs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +247,34 @@ mod tests {
         assert_eq!(p.identity_source, "BOOT.md");
         assert_eq!(p.mcp_servers, None);
         assert!(!p.phantomchat_principal);
+    }
+
+    #[test]
+    fn npub_decodes_to_hex_and_bad_entries_are_skipped() {
+        // Recorded from TypeScript `npubEncode("0102…20")`.
+        let npub = "npub1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5z5tpwxqergd3c8g7rusqdknev3";
+        let hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        assert_eq!(decode_npub_to_hex(npub).as_deref(), Some(hex));
+        assert_eq!(
+            decode_npub_to_hex(&hex.to_uppercase()).as_deref(),
+            Some(hex)
+        );
+        let mut bad = npub.to_string();
+        bad.pop();
+        bad.push('q');
+        assert_eq!(decode_npub_to_hex(&bad), None, "bad checksum");
+        assert_eq!(decode_npub_to_hex("npub1x"), None);
+        assert_eq!(decode_npub_to_hex("nsec1notakey"), None);
+        let d = tmp("npub");
+        std::fs::write(
+            d.join("phantomchat.json"),
+            format!("{{\"allowed_npubs\":[\"npub1x\",\"{npub}\",\"{hex}\"]}}"),
+        )
+        .unwrap();
+        assert_eq!(
+            phantomchat_allowed_hex(&d),
+            vec![hex.to_string(), hex.to_string()]
+        );
+        assert!(phantomchat_allowed_hex(&tmp("npub-missing")).is_empty());
     }
 }
