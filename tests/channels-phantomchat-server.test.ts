@@ -3426,8 +3426,11 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     }));
     await groupSleep(80);
     srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, status?", "PR");
-    await groupSleep(150);
-    await srv.stop();
+    try {
+      await waitUntil(() => harness.invocations === 1, "the addressed group turn");
+    } finally {
+      await srv.stop();
+    }
     expect(groupBlock(harness.lastRequest!)).toContain("(name not known yet)");
     expect(harness.lastRequest!.systemPrompt).not.toContain("Forged");
   });
