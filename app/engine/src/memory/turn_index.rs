@@ -418,15 +418,17 @@ pub fn is_content_rejection(error: Option<&str>) -> bool {
 fn has_http_status(lower: &str) -> bool {
     let bytes = lower.as_bytes();
     let mut from = 0usize;
-    while let Some(rel) = lower[from..].find("http ") {
+    while let Some(rel) = bytes[from..].windows(5).position(|w| w == b"http ") {
         let at = from + rel;
         let before_ok = at == 0 || !is_word_byte(bytes[at - 1]);
         let after = at + 5;
         if before_ok {
             for code in ["400", "413", "422"] {
                 let end = after + code.len();
-                if lower.len() >= end
-                    && &lower[after..end] == code
+                // Compare BYTES: `after`/`end` can land mid-character on a
+                // non-ASCII error string, where `&lower[..]` would panic.
+                if bytes.len() >= end
+                    && &bytes[after..end] == code.as_bytes()
                     && (end == bytes.len() || !is_word_byte(bytes[end]))
                 {
                     return true;

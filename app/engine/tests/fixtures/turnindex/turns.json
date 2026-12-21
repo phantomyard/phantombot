@@ -88,6 +88,26 @@
     {
       "error": "HTTP 400: exceeds",
       "rejected": true
+    },
+    {
+      "error": "http éé too large",
+      "rejected": false
+    },
+    {
+      "error": "HTTP 400: é too large",
+      "rejected": true
+    },
+    {
+      "error": "http 4é0 too large",
+      "rejected": false
+    },
+    {
+      "error": "íhttp 400: too large",
+      "rejected": true
+    },
+    {
+      "error": "http 400\u0000: too large",
+      "rejected": true
     }
   ],
   "maxChars": [

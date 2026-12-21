@@ -81,6 +81,11 @@ const rejectErrors = [
   "HTTP 400: invalid 'input'",
   "http 400: input is invalid",
   "HTTP 400: exceeds",
+  "http éé too large",
+  "HTTP 400: é too large",
+  "http 4é0 too large",
+  "íhttp 400: too large",
+  "http 400\u0000: too large",
 ];
 const reject = rejectErrors.map((error) => ({ error, rejected: isContentRejection(error) }));
 
