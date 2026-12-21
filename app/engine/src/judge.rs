@@ -26,24 +26,28 @@ const RULE_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "ruling",
         kind: ArgKind::Positional,
+        default: None,
         required: true,
         description: "allow, deny or clear",
     },
     ArgDef {
         name: "about",
         kind: ArgKind::Positional,
+        default: None,
         required: true,
         description: "Who or what it covers, e.g. billing@vendor.com",
     },
     ArgDef {
         name: "note",
         kind: ArgKind::String,
+        default: None,
         required: false,
         description: "The ruling's weight, in the principal's words.",
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
+        default: None,
         required: false,
         description: "Persona (default: PHANTOMBOT_PERSONA).",
     },

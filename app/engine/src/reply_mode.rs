@@ -25,18 +25,21 @@ const ARGS: &[ArgDef] = &[
     ArgDef {
         name: "mode",
         kind: ArgKind::Positional,
+        default: None,
         required: true,
         description: "text, voice, or default",
     },
     ArgDef {
         name: "conversation",
         kind: ArgKind::String,
+        default: None,
         required: false,
         description: "Conversation key. Defaults to PHANTOMBOT_CONVERSATION when run by a harness.",
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
+        default: None,
         required: false,
         description: "Persona key. Defaults to PHANTOMBOT_PERSONA when run by a harness.",
     },
