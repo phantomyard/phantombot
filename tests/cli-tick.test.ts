@@ -515,7 +515,7 @@ describe("runTick — normal task fire", () => {
         description: "command poll",
         schedule: "0 * * * *",
         prompt: "audit context only",
-        command: `printf "[%s]" "$PHANTOMBOT_PERSONA" > ${markerPath}`,
+        command: `printf "[%s|%s]" "$PHANTOMBOT_PERSONA" "$PHANTOMBOT_COMMAND_TASK" > ${markerPath}`,
         reviewIntervalMs: 1,
         now: new Date("2026-05-02T09:30:00Z"),
       });
@@ -531,7 +531,9 @@ describe("runTick — normal task fire", () => {
         now: new Date("2026-05-02T10:00:00Z"),
       });
       expect(code).toBe(0);
-      expect(await readFile(markerPath, "utf8")).toBe("[kai]");
+      // PHANTOMBOT_COMMAND_TASK marks a poller's env: `task add --trusted`
+      // refuses it, so a checker can never mint a trusted wake.
+      expect(await readFile(markerPath, "utf8")).toBe("[kai|1]");
     } finally {
       if (oldEnv === undefined) delete process.env.PHANTOMBOT_PERSONA;
       else process.env.PHANTOMBOT_PERSONA = oldEnv;
@@ -1869,6 +1871,7 @@ class JudgeAwareHarness implements Harness {
   turnCalls = 0;
   judgedContent?: string;
   turnMessage?: string;
+  turnTrusted?: boolean;
   readonly id = "judge-aware";
   constructor(
     private readonly judgeReply: string,
@@ -1886,6 +1889,7 @@ class JudgeAwareHarness implements Harness {
     }
     this.turnCalls++;
     this.turnMessage = req.userMessage;
+    this.turnTrusted = req.trusted;
     yield { type: "done", finalText: this.turnReply };
   }
 }
@@ -1900,8 +1904,10 @@ describe("runTaskWake — threat judge on scheduled wakes", () => {
     prompt: string;
     oneOff?: boolean;
     schedule?: string;
+    trusted?: boolean;
   }) {
     const created = store.add({
+      ...(over.trusted ? { trusted: true } : {}),
       persona: "phantom",
       description: "poller wake",
       schedule: over.schedule ?? "",
@@ -2092,6 +2098,50 @@ describe("runTaskWake — threat judge on scheduled wakes", () => {
     expect(harness.judgeCalls).toBe(1);
     expect(harness.turnCalls).toBe(0);
     expect(store.taskRuns(id)[0]!.status).toBe("held");
+  });
+
+  // ── Owner-trusted tasks (`task add --trusted`). ──
+
+  test("an owner-TRUSTED task runs as a trusted turn: no judge, no screen", async () => {
+    const created = addTask({ prompt: "keep working the Rust port overnight", trusted: true });
+    claim(created.id);
+    const harness = new JudgeAwareHarness(verdictJson(99));
+    let screenCalls = 0;
+    const code = await runTaskWake(created.id, {
+      config,
+      taskStore: store,
+      memory,
+      now: NOW,
+      harnesses: [harness],
+      screen: async (): Promise<ScreenVerdict> => {
+        screenCalls++;
+        return { action: "hold", score: 99, reason: "should not be asked" };
+      },
+      out: { write() {} },
+    });
+    expect(code).toBe(0);
+    expect(harness.judgeCalls).toBe(0);
+    expect(screenCalls).toBe(0);
+    expect(harness.turnCalls).toBe(1);
+    expect(harness.turnTrusted).toBe(true);
+    expect(store.taskRuns(created.id)[0]!.status).toBe("ok");
+  });
+
+  test("a task WITHOUT the flag is still judged and runs untrusted", async () => {
+    const created = addTask({ prompt: "keep working the Rust port overnight" });
+    claim(created.id);
+    const harness = new JudgeAwareHarness(verdictJson(2));
+    await runTaskWake(created.id, {
+      config,
+      taskStore: store,
+      memory,
+      now: NOW,
+      harnesses: [harness],
+      out: { write() {} },
+    });
+    expect(harness.judgeCalls).toBe(1);
+    expect(harness.turnCalls).toBe(1);
+    expect(harness.turnTrusted).not.toBe(true);
   });
 
   test("isSystemTask is an exact, closed match", () => {

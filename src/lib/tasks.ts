@@ -81,6 +81,12 @@ export interface Task {
   commandSecrets: string[];
   /** Live dispatch claim, if any (see claimForRun / releaseClaim). */
   claim?: TaskClaim;
+  /**
+   * Owner-trusted agent task: its wake runs as a TRUSTED turn — no threat
+   * judge, no sandbox, full host access. Set only from a trusted turn or the
+   * owner's CLI (cli/task.ts#trustedAddRefusal), never by a poller.
+   */
+  trusted: boolean;
 }
 
 /** `created_by` stamp of the scheduler selftest row (`TaskStore.selftest`). */
@@ -170,6 +176,8 @@ export interface TaskAddInput {
   command?: string;
   /** Env var names to expose to a command-backed task. */
   commandSecrets?: string[];
+  /** Owner-trusted agent task (see Task.trusted). */
+  trusted?: boolean;
 }
 
 /**
@@ -227,6 +235,7 @@ interface RawTaskRow {
   command?: string | null;
   command_secrets?: string | null;
   claim?: string | null;
+  trusted?: number | null;
 }
 
 /**
@@ -304,6 +313,7 @@ function rowToTask(r: RawTaskRow): Task {
     command: r.command ?? undefined,
     commandSecrets: parseCommandSecrets(r.command_secrets),
     claim: r.claim ? parseTaskClaim(r.claim) : undefined,
+    trusted: r.trusted === 1,
   };
 }
 
@@ -368,8 +378,9 @@ export class TaskStore {
       `INSERT INTO tasks (
          persona, description, schedule, prompt,
          created_at, next_run_at, next_review_at, active,
-         one_off, expires_at, max_runs, silent, created_by, command, command_secrets
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+         one_off, expires_at, max_runs, silent, created_by, command, command_secrets,
+         trusted
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const result = stmt.run(
       input.persona,
@@ -386,6 +397,7 @@ export class TaskStore {
       createdBy,
       input.command ?? null,
       JSON.stringify(input.commandSecrets ?? []),
+      input.trusted === true ? 1 : 0,
     );
     const id = Number(result.lastInsertRowid);
     const task = this.get(id);

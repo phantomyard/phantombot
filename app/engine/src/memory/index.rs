@@ -348,16 +348,18 @@ mod tests {
             .unwrap();
     }
 
-    /// While `f` runs, every version check commits `user_version = 2` (and
-    /// `extra`) to `path` from a second connection, as a TypeScript upgrade
-    /// racing the reader would.
+    /// While `f` runs, every version check commits `user_version = next`
+    /// (and `extra`) to `path` from a second connection, as a TypeScript
+    /// upgrade racing the reader would. `next` is past both stamps this
+    /// file's readers accept, so the upgrade is always one they must refuse.
     fn racing_upgrade<T>(path: &Path, extra: &'static str, f: impl FnOnce() -> T) -> T {
+        let next = MEMORY_INDEX_SCHEMA_VERSION.max(crate::memdb::MEMORY_DB_SCHEMA_VERSION) + 1;
         let p = path.to_path_buf();
         AFTER_VERSION.with(|h| {
             *h.borrow_mut() = Some(Box::new(move || {
                 let w = Connection::open(&p).unwrap();
                 w.execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {extra} PRAGMA user_version = 2; COMMIT"
+                    "BEGIN IMMEDIATE; {extra} PRAGMA user_version = {next}; COMMIT"
                 ))
                 .unwrap();
             }))

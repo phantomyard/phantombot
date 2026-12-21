@@ -44,7 +44,10 @@ import {
   type NTNostrEvent,
 } from "../src/lib/nostrCrypto.ts";
 import { npubEncode } from "../src/lib/nostrIdentity.ts";
-import { GROUP_BUFFER_MAX, matchAtMentions, PHANTOM_HANDOFF_BUDGET } from "../src/channels/core/routing.ts";
+import { GROUP_BUFFER_MAX, matchAtMentions } from "../src/channels/core/routing.ts";
+
+/** Small budget so the pause tests stay fast; the real cap is a runaway guard. */
+const PHANTOM_HANDOFF_BUDGET = 60;
 import { clearReplyModeOverride, setReplyModeOverride } from "../src/lib/replyMode.ts";
 
 /** A tool-backed progress chunk payload (#688: only these are tool calls). */
@@ -1859,6 +1862,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       relayHex: opts.relayHex,
       screen: opts.screen,
       ...(opts.holdRelayPollMs ? { holdRelayPollMs: opts.holdRelayPollMs } : {}),
+      handoffBudget: PHANTOM_HANDOFF_BUDGET,
       fetchProfiles: opts.profiles
         ? async (authors: string[]) => {
             const out = new Map<string, { name?: string; bot?: boolean }>();

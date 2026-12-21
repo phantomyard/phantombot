@@ -775,7 +775,10 @@ mod tests {
         let newer = dir.path().join("newer.sqlite");
         Connection::open(&newer)
             .unwrap()
-            .execute_batch("PRAGMA user_version = 2")
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                MEMORY_DB_SCHEMA_VERSION + 1,
+            ))
             .unwrap();
         assert!(open(&newer).is_err());
     }

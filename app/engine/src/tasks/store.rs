@@ -48,6 +48,8 @@ pub struct Task {
     /// Vault entry NAMES the command gets as env vars (never values).
     pub command_env_names: Vec<String>,
     pub claim: Option<Claim>,
+    /// `trusted === 1`: an owner-trusted agent task (schema v2).
+    pub trusted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -183,6 +185,7 @@ fn task(r: &Row) -> Option<Task> {
         command: o("command")?,
         command_env_names: env_names(o("command_secrets")?)?,
         claim: claim(o("claim")?)?,
+        trusted: r.get::<_, Option<i64>>("trusted").ok()?.unwrap_or(0) == 1,
     })
 }
 
