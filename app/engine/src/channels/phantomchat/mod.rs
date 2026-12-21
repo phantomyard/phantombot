@@ -1,6 +1,7 @@
 //! PhantomChat wire protocol. Storage and channel orchestration are separate
 //! from these pure protocol operations; importing this module opens no store.
 pub mod crypto;
+pub mod ingress;
 pub mod media;
 pub mod relay_catchup;
 pub mod relay_health;
