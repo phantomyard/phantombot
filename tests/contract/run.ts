@@ -16,6 +16,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { type CaseResult, type Impl, runCase, skipped, type Suite } from "./runner.ts";
+import { judgeSuite } from "./judge.cases.ts";
 import { memorySuite } from "./memory.cases.ts";
 import { memoryWritesSuite } from "./memory-writes.cases.ts";
 import { replyModeSuite } from "./reply-mode.cases.ts";
@@ -32,6 +33,7 @@ export const SUITES: Suite[] = [
   tasksSuite,
   rootHelpSuite,
   replyModeSuite,
+  judgeSuite,
 ];
 const ROOT = resolve(import.meta.dir, "..", "..");
 
