@@ -45,17 +45,30 @@ teammate is woken and no handoff budget is spent). This is how work that was
 @mentioned to a phantom in a group keeps reporting there without the owner
 having to write again.
 
+```
+# The typed tool (preferred inside a turn)
+pbot_task {action:"add", description:"Rust port loop",
+  prompt:"Do the next step from #861, then post a short card.",
+  every:"10m", trusted:true, group:"$PHANTOMBOT_CONVERSATION"}
+```
+
 ```bash
-# One loop per group, reporting an update card every ten minutes
+# The same task from a shell
 phantombot task add "Rust port loop" "Do the next step from #861, then post a short card." \
   --every 10m --trusted --group "$PHANTOMBOT_CONVERSATION"
 
 # Post by hand, outside a loop (trusted turns only)
+pbot_group {action:"post", message:"status: on track"}
 phantombot group post "status: on track" --group <id>
 ```
 
-- The member list comes from what the persona recorded on its last turn in the
-  group, so a group it has never taken a turn in cannot be posted to.
+- The member list is the current roster the live listener keeps persisted on
+  membership changes (adds and removes between turns take effect on the next
+  fire), falling back to what the persona last saw on a turn in the group. A
+  group it has never taken a turn in cannot be posted to.
+- Each bound wake is told its destination group and the OpenUI card contract
+  (the wake itself still runs in its own `tick:<id>` conversation, so
+  cancellation and history stay isolated). A self-review fire posts nothing.
 - One active task per persona and group: `--group` refuses a second one,
   naming the live task; pass `--replace` to cancel it and take over.
 - The loop stops itself when the phantom is removed from the group or the

@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runTaskWake, runTick } from "../src/cli/tick.ts";
+import { postGroupMessage } from "../src/cli/groupPost.ts";
 import type { PostGroupMessageInput, PostGroupMessageResult } from "../src/cli/groupPost.ts";
+import { generateIdentity } from "../src/lib/nostrIdentity.ts";
+import type { LocalToolsPool } from "../src/channels/phantomchat/localTools.ts";
 import type { Config } from "../src/config.ts";
 import type { Harness, HarnessChunk, HarnessRequest } from "../src/harnesses/types.ts";
 import { openTaskStore, type TaskStore } from "../src/lib/tasks.ts";
@@ -23,15 +26,19 @@ const CONVERSATION = "phantomchat:group:abc123";
 
 class ScriptedHarness implements Harness {
   invocations = 0;
+  requests: HarnessRequest[] = [];
   constructor(
     public readonly id: string,
     private readonly script: HarnessChunk[],
+    private readonly onInvoke?: () => Promise<void> | void,
   ) {}
   async available(): Promise<boolean> {
     return true;
   }
-  async *invoke(_req: HarnessRequest): AsyncGenerator<HarnessChunk> {
+  async *invoke(req: HarnessRequest): AsyncGenerator<HarnessChunk> {
     this.invocations++;
+    this.requests.push(req);
+    await this.onInvoke?.();
     for (const c of this.script) yield c;
   }
 }
@@ -55,9 +62,17 @@ beforeEach(async () => {
   await writeFile(join(agentDir, "BOOT.md"), "# Phantom\n", "utf8");
   // The persona remembers the group (two other members) — that member list is
   // what a group post is gift-wrapped for.
+  // The listener keys group state by the raw channel conversation id
+  // (`group:<id>`), and keeps the current roster persisted.
   await writeFile(
     join(agentDir, "phantomchat-groups.json"),
-    JSON.stringify({ [CONVERSATION]: { name: "Rust port", seen: ["aa".repeat(32), "bb".repeat(32)] } }),
+    JSON.stringify({
+      "group:abc123": {
+        name: "Rust port",
+        seen: ["aa".repeat(32), "bb".repeat(32)],
+        roster: ["aa".repeat(32), "bb".repeat(32)],
+      },
+    }),
   );
   config = {
     defaultPersona: "phantom",
@@ -96,7 +111,7 @@ const failingSeam = (reason: "left" | "unknown-group" | "send-failed") =>
 
 function boundTask(
   now: Date,
-  opts: { deliverTo?: string | null; trusted?: boolean } = {},
+  opts: { deliverTo?: string | null; trusted?: boolean; review?: boolean } = {},
 ) {
   const deliverTo = opts.deliverTo === undefined ? CONVERSATION : opts.deliverTo;
   const r = store.add({
@@ -106,6 +121,7 @@ function boundTask(
     description: "group loop",
     now,
     trusted: opts.trusted ?? true,
+    ...(opts.review ? { reviewIntervalMs: 0 } : {}),
     ...(deliverTo ? { deliverTo } : {}),
   });
   if (!r.ok) throw new Error(r.error);
@@ -174,6 +190,82 @@ describe("runTaskWake — group delivery", () => {
     expect(store.get(task.id)!.active).toBe(false);
     // The reason is on the record, in task_runs.
     expect(store.taskRuns(task.id).at(-1)?.outputExcerpt).toContain("group task stopped");
+  });
+
+  test("the bound wake is told its group and the OpenUI card contract", async () => {
+    const now = new Date("2026-12-21T10:00:00Z");
+    const task = boundTask(now);
+    const card = 'Step 2 done.\n```openui\nroot = Card("Loop", [Text("ok")])\n```';
+    const harness = new ScriptedHarness("h", [{ type: "done", finalText: card }]);
+    const code = await runTaskWake(task.id, wakeInput(harness) as never);
+    expect(code).toBe(0);
+    const req = harness.requests[0]!;
+    expect(req.systemPrompt).toContain(CONVERSATION);
+    expect(req.systemPrompt).toContain("# PhantomChat cards");
+    expect(req.systemPrompt).toContain("# Group loop report");
+    expect(req.systemPrompt).toContain(`pbot_task {action:"cancel"`);
+    // History/cancellation isolation is unchanged: the wake runs in its own
+    // tick conversation.
+    expect(req.conversation).toBe(`tick:${task.id}`);
+    // The card reaches the group verbatim.
+    expect(posts[0]!.text).toBe(card);
+  });
+
+  test("an unbound wake gets neither the group report nor the card contract", async () => {
+    const now = new Date("2026-12-21T10:00:00Z");
+    const task = boundTask(now, { deliverTo: null });
+    const harness = new ScriptedHarness("h", [{ type: "done", finalText: "quiet" }]);
+    await runTaskWake(task.id, wakeInput(harness) as never);
+    const req = harness.requests[0]!;
+    expect(req.systemPrompt).not.toContain("# Group loop report");
+    expect(req.systemPrompt).not.toContain("# PhantomChat cards");
+  });
+
+  test("a self-review fire is not a report: no card suffix, nothing posted", async () => {
+    const now = new Date("2026-12-21T10:00:00Z");
+    // reviewIntervalMs 0 → the first fire is due for self-review.
+    const task = boundTask(now, { review: true });
+    const harness = new ScriptedHarness("h", [{ type: "done", finalText: "KEEP" }]);
+    const code = await runTaskWake(task.id, wakeInput(harness) as never);
+    expect(code).toBe(0);
+    expect(harness.requests[0]!.systemPrompt).not.toContain("# Group loop report");
+    expect(posts).toHaveLength(0);
+    expect(store.get(task.id)!.active).toBe(true);
+  });
+
+  test("a membership change while the wake runs is honoured at delivery", async () => {
+    const now = new Date("2026-12-21T10:00:00Z");
+    const task = boundTask(now);
+    // The post path needs the persona's PhantomChat channel.
+    await writeFile(join(agentDir, "identity.json"), JSON.stringify({ nsec: generateIdentity().nsec }));
+    await writeFile(
+      join(agentDir, "phantomchat.json"),
+      JSON.stringify({ relays: ["wss://relay.example"], allowed_npubs: [generateIdentity().npub] }),
+    );
+    const sent: Array<{ members: string[]; text: string }> = [];
+    const harness = new ScriptedHarness("h", [{ type: "done", finalText: "card" }], async () => {
+      // The admin removes bb while the harness is still working: the roster
+      // the listener persists changes under the wake's feet.
+      await writeFile(
+        join(agentDir, "phantomchat-groups.json"),
+        JSON.stringify({
+          "group:abc123": { name: "Rust port", seen: ["aa".repeat(32), "bb".repeat(32)], roster: ["aa".repeat(32)] },
+        }),
+      );
+    });
+    const realPost = async (input: PostGroupMessageInput): Promise<PostGroupMessageResult> =>
+      postGroupMessage({
+        ...input,
+        makePool: () => ({ close() {} }) as unknown as LocalToolsPool,
+        send: async (args) => {
+          sent.push({ members: args.members, text: args.text });
+        },
+      });
+    const code = await runTaskWake(task.id, wakeInput(harness, realPost) as never);
+    expect(code).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.members).toEqual(["aa".repeat(32)]);
+    expect(sent[0]!.text).toBe("card");
   });
 
   test("a transient send failure does NOT stop the loop", async () => {

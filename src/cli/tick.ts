@@ -1,6 +1,10 @@
 import { COMMAND_TASK_ENV_VAR } from "./task.ts";
 import { postGroupMessage } from "./groupPost.ts";
 import { resolveGroupTarget } from "../channels/phantomchat/groupPost.ts";
+import {
+  PHANTOMCHAT_CARDS_INSTRUCTION,
+  phantomchatGroupLoopInstruction,
+} from "../channels/core/prompts.ts";
 import { createTaskCapability, ENV_TASK_CAPABILITY, taskCancellation } from "../security/taskCancellation.ts";
 /**
  * `phantombot tick` — fired every minute by the platform scheduler.
@@ -898,6 +902,17 @@ export async function runTaskWake(
         // that lets tier-2 retrieval avoid replaying my own unreviewed
         // speculation back to me as though someone had said it.
         origin: "task",
+        // A group-bound wake reports into its group, but it runs in the task's
+        // own conversation (`tick:<id>`) for cancellation and history
+        // isolation — so the destination group and the OpenUI card contract
+        // have to be told to the harness explicitly (the foreground
+        // instruction that opened the loop is in another conversation). A
+        // self-review fire is not a report and gets neither.
+        ...(task.deliverTo !== undefined && !isReview
+          ? {
+              systemPromptSuffix: `${phantomchatGroupLoopInstruction(task.deliverTo, task.id)}\n\n${PHANTOMCHAT_CARDS_INSTRUCTION}`,
+            }
+          : {}),
         // Threat screen. Only a turn the principal typed into Telegram,
         // PhantomChat, ACP or the chat TUI is trusted; a scheduled wake is
         // not, whoever scheduled it — the prompt sat in a table since then,
@@ -1039,7 +1054,9 @@ export async function runTaskWake(
     // Silent by construction: no "@" is added, so no teammate is woken and
     // none of the phantom handoff budget is spent. A held or failed fire has
     // nothing to say and posts nothing (its task_runs row carries the reason).
-    if (task.deliverTo !== undefined && status === "ok" && finalText.trim().length > 0) {
+    // A self-review fire is not a report — never post KEEP/STOP/MODIFY into
+    // the group.
+    if (!isReview && task.deliverTo !== undefined && status === "ok" && finalText.trim().length > 0) {
       const delivery = await (input.postGroup ?? postGroupMessage)({
         config: await effectiveConfigFor(task.persona),
         persona: task.persona,

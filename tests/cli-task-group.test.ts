@@ -225,6 +225,65 @@ describe("resolveGroupTarget", () => {
       problem: "bad-conversation",
     });
   });
+
+  // Kai's #877 finding: the live listener records group state under the raw
+  // channel conversation id (`group:<id>`), while a task carries the
+  // persona-facing key (`phantomchat:group:<id>`). Both name one group.
+  test("resolves a group from the state the live listener actually writes", async () => {
+    const principal = "aa".repeat(32);
+    const teammate = "bb".repeat(32);
+    await writeFile(
+      join(agentDir, "phantomchat-groups.json"),
+      JSON.stringify({ "group:abc123": { name: "Rust port", seen: [principal, teammate], roster: [principal, teammate] } }),
+    );
+    const r = resolveGroupTarget(agentDir, CONVERSATION);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.target.groupId).toBe("abc123");
+      expect(r.target.members).toEqual([principal, teammate]);
+    }
+    // And `left` recorded under the listener key refuses.
+    await writeFile(
+      join(agentDir, "phantomchat-groups.json"),
+      JSON.stringify({ "group:abc123": { seen: [principal], roster: [principal], left: true } }),
+    );
+    expect(resolveGroupTarget(agentDir, CONVERSATION)).toEqual({ ok: false, problem: "left" });
+  });
+
+  test("the current roster wins over the last-shown snapshot", async () => {
+    const principal = "aa".repeat(32);
+    const removed = "cc".repeat(32);
+    const added = "dd".repeat(32);
+    await writeFile(
+      join(agentDir, "phantomchat-groups.json"),
+      JSON.stringify({
+        "group:abc123": { seen: [principal, removed], roster: [principal, added] },
+      }),
+    );
+    const r = resolveGroupTarget(agentDir, CONVERSATION);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.target.members).toEqual([principal, added]);
+  });
+});
+
+describe("GroupStateStore key + roster", () => {
+  test("both key forms address one entry, and the roster persists", () => {
+    const state = new GroupStateStore(agentDir);
+    const principal = "aa".repeat(32);
+    const teammate = "bb".repeat(32);
+    // Written under the listener key, read under the task key.
+    state.setRoster("group:abc123", [principal, teammate]);
+    expect(state.roster(CONVERSATION)).toEqual([principal, teammate]);
+    expect(new GroupStateStore(agentDir).roster(CONVERSATION)).toEqual([principal, teammate]);
+    // A membership change between turns updates it.
+    state.setRoster("group:abc123", [principal]);
+    expect(new GroupStateStore(agentDir).roster(CONVERSATION)).toEqual([principal]);
+    // Removal under the task key is visible under the listener key.
+    state.markLeft(CONVERSATION);
+    expect(new GroupStateStore(agentDir).left("group:abc123")).toBe(true);
+    state.clearLeft("group:abc123");
+    expect(state.left(CONVERSATION)).toBe(false);
+  });
 });
 
 describe("GroupStateStore.left", () => {

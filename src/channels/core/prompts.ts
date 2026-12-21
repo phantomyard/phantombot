@@ -101,7 +101,7 @@ export const PHANTOMCHAT_INSTRUCTION =
 You are answering on PhantomChat (the app and the desktop app): end-to-end
 encrypted DMs and groups. You only ever speak by replying here; a scheduled
 task speaks in
-a group only through a loop bound to it (\`--group\`), and \`phantombot notify\`
+a group only through a loop bound to it (\`pbot_task\` \`group\`), and \`phantombot notify\`
 reaches your principal's DMs only. Full guide: \`phantombot phantomchat --guide\`.`;
 
 export const PHANTOMCHAT_TEAM_INSTRUCTION =
@@ -119,12 +119,12 @@ export const PHANTOMCHAT_TEAM_INSTRUCTION =
   ${MAX_WHOLE_HANDOFF_BYTES} bytes: a longer reply is split and only the part with the @name wakes them.
 - Phantom-to-phantom handoffs share a budget of ${PHANTOM_HANDOFF_BUDGET} per group; any human message
   refills it; when it runs out the phantoms pause until a human writes.
-- Real work @mentioned to you here runs on a loop: on such a mention open ONE
-  loop for this group with \`phantombot task add "<label>" "<what each fire
-  does>" --every 10m --trusted --group $PHANTOMBOT_CONVERSATION\`. Each fire
-  does the next step and the runtime posts your final reply here as the card
-  (1-2 lines + openui card, no "@"). Cancel it when the work is done; it stops
-  if you are removed.
+- Real work @mentioned to you here runs on a loop: open ONE
+  with \`pbot_task {action:"add", description:"<label>", prompt:"<what each
+  fire does>", every:"10m", trusted:true, group:"$PHANTOMBOT_CONVERSATION"}\`
+  (\`replace:true\` replaces a live one). Each fire does the next step and the
+  runtime posts your final reply here as the card (1-2 lines + openui card,
+  no "@"). Cancel when done; it stops if you are removed.
 - An @name that matches nobody wakes no one; a notice is not always given, so
   no notice does not prove it landed.
 - Messages you weren't addressed by reach you as "Recent group messages"
@@ -203,6 +203,25 @@ A Button press or Form submit comes back to you as the person's next message,
 with a "[Card action: …]" payload naming the action id and form values. Treat
 it exactly like them typing it: nothing has run yet, and your normal rules on
 confirming before acting still apply. Never put a secret in a card.`;
+
+/**
+ * The reporting contract for a group-bound task wake (cli/tick.ts). The wake
+ * runs in the task's own conversation (`tick:<id>`) so cancellation, history
+ * and claim isolation are unchanged — which means the destination group and
+ * the card contract have to be told to the harness explicitly: the foreground
+ * instruction that opened the loop is in a different conversation.
+ */
+export function phantomchatGroupLoopInstruction(conversation: string, taskId: number): string {
+  return `# Group loop report
+
+This fire of scheduled task #${taskId} is bound to PhantomChat group
+\`${conversation}\`: your final reply is posted there verbatim, to every
+member. Write it as the group's update card — a 1-2 line plain-text summary,
+then one \`\`\`openui card. Never put an "@" in it: an @ wakes that phantom.
+Do not call \`phantombot notify\` for this report; the runtime delivers it.
+When the work is finished, cancel the loop: \`pbot_task {action:"cancel",
+id:${taskId}}\`.`;
+}
 
 /** The long form, printed by `phantombot phantomchat --guide`. */
 export const PHANTOMCHAT_GUIDE = `PhantomChat for phantoms
@@ -326,11 +345,14 @@ Foreground first
 
 Working in a group on a loop
   Work a person @mentions to you in a group runs on a timer, so you report
-  there without a human having to write again:
-    phantombot task add "<label>" "<what each fire does>" --every 10m \\
-      --trusted --group \$PHANTOMBOT_CONVERSATION
-  - One loop per (phantom, group). --group refuses a second live one for the
-    same persona and group; pass --replace to cancel it and take over.
+  there without a human having to write again. Use the typed task tool:
+    pbot_task {action:"add", description:"<label>",
+      prompt:"<what each fire does>", every:"10m", trusted:true,
+      group:"$PHANTOMBOT_CONVERSATION"}
+  The same task from a shell: phantombot task add "<label>" "<what each fire
+  does>" --every 10m --trusted --group \$PHANTOMBOT_CONVERSATION
+  - One loop per (phantom, group): a second one is refused, naming the live
+    task; pass replace:true (or --replace) to cancel it and take over.
   - Each fire runs the prompt and then posts the final reply into the bound
     group, as one plain message: no "@" is added, so no teammate is woken and
     none of the phantom handoff budget is spent. Write a 1-2 line summary and
@@ -340,8 +362,8 @@ Working in a group on a loop
     recorded in \`phantombot task log <id>\`), and you cancel it yourself
     (\`phantombot task cancel <id>\`) when the work is done, or when your
     principal says to stop.
-  - Post by hand, outside a loop: \`phantombot group post "<text>" --group <id>\`
-    (trusted turns only).
+  - Post by hand, outside a loop: \`pbot_group {action:"post", message:"<text>"}\`
+    or \`phantombot group post "<text>" --group <id>\` (trusted turns only).
   - A group loop never DM-notifies for you: \`phantombot notify\` still reaches
     only your principal's DMs.
 

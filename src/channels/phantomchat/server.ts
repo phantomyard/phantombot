@@ -444,6 +444,11 @@ export async function runPhantomchatServer(
     }
     if (at !== undefined) o.listAt = at;
     teamRosters.set(conversationId, members);
+    // Persist the CURRENT roster, not just the last-shown snapshot: a
+    // group-bound task's outbound post encrypts to this list, so an add or
+    // remove between turns must take effect for the next fire.
+    groupState.setRoster(conversationId, [...members]);
+    if (members.has(ourHex)) groupState.clearLeft(conversationId);
   };
 
   /** Record the member list of a group message a HUMAN principal sent. An
@@ -502,7 +507,9 @@ export async function runPhantomchatServer(
         groupState.markLeft(msg.conversationId);
         return;
       }
-      teamRosters.get(msg.conversationId)?.delete(removed);
+      const roster = teamRosters.get(msg.conversationId);
+      roster?.delete(removed);
+      if (roster) groupState.setRoster(msg.conversationId, [...roster]);
     }
   };
 

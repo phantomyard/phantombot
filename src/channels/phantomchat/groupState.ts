@@ -22,6 +22,11 @@ interface GroupState {
   nameAt?: number;
   /** Member hexes as of the last turn this phantom took here. */
   seen?: string[];
+  /** The CURRENT member hexes, kept up to date from the principal's
+   *  membership controls and messages — not just what a turn last showed.
+   *  A group-bound task's outbound post encrypts to this list, so a member
+   *  added or removed between turns gets (or stops getting) the loop cards. */
+  roster?: string[];
   /** The conversation's class, from the principal's `group_create`. */
   kind?: GroupKind;
   /** Turns this phantom has taken here (counted from this feature on). */
@@ -38,6 +43,18 @@ interface GroupState {
 
 export type GroupKind = "session" | "group";
 
+/**
+ * The persisted key for a conversation. The live listener keys its state by
+ * the raw channel conversation id (`group:<id>`); a task, `group post` or the
+ * environment carries the persona-facing key (`phantomchat:group:<id>`). They
+ * name the same group, so both resolve to the one persisted entry.
+ */
+export function groupStateKey(conversationId: string): string {
+  return conversationId.startsWith("phantomchat:")
+    ? conversationId.slice("phantomchat:".length)
+    : conversationId;
+}
+
 export class GroupStateStore {
   private readonly groups = new Map<string, GroupState>();
   private readonly path: string;
@@ -49,12 +66,15 @@ export class GroupStateStore {
       for (const [id, raw] of Object.entries(parsed ?? {})) {
         if (!raw || typeof raw !== "object") continue;
         const r = raw as Record<string, unknown>;
-        this.groups.set(id, {
+        this.groups.set(groupStateKey(id), {
           ...(typeof r.name === "string" && Number.isFinite(r.nameAt)
             ? { name: groupLabel(r.name, GROUP_NAME_MAX), nameAt: r.nameAt as number }
             : {}),
           ...(Array.isArray(r.seen)
             ? { seen: r.seen.filter((h): h is string => typeof h === "string") }
+            : {}),
+          ...(Array.isArray(r.roster)
+            ? { roster: r.roster.filter((h): h is string => typeof h === "string") }
             : {}),
           ...(r.kind === "session" || r.kind === "group" ? { kind: r.kind } : {}),
           ...(Number.isInteger(r.turns) && (r.turns as number) > 0 ? { turns: r.turns as number } : {}),
@@ -72,37 +92,50 @@ export class GroupStateStore {
   }
 
   name(conversationId: string): string | undefined {
-    return this.groups.get(conversationId)?.name;
+    return this.groups.get(groupStateKey(conversationId))?.name;
   }
 
   seen(conversationId: string): string[] | undefined {
-    return this.groups.get(conversationId)?.seen;
+    return this.groups.get(groupStateKey(conversationId))?.seen;
+  }
+
+  /** The current roster (updated on membership changes), if known. */
+  roster(conversationId: string): string[] | undefined {
+    return this.groups.get(groupStateKey(conversationId))?.roster;
+  }
+
+  /** Record the current member list, independent of what a turn was shown. */
+  setRoster(conversationId: string, members: string[]): void {
+    const key = groupStateKey(conversationId);
+    const prev = this.groups.get(key);
+    if (prev?.roster && sameSet(prev.roster, members)) return;
+    this.put(key, { ...prev, roster: [...members] });
   }
 
   kind(conversationId: string): GroupKind | undefined {
-    return this.groups.get(conversationId)?.kind;
+    return this.groups.get(groupStateKey(conversationId))?.kind;
   }
 
   setKind(conversationId: string, kind: GroupKind): void {
-    const prev = this.groups.get(conversationId);
+    const prev = this.groups.get(groupStateKey(conversationId));
     if (prev?.kind === kind) return;
     this.put(conversationId, { ...prev, kind });
   }
 
   /** Count one turn here; returns the new count (1 on the first). */
   countTurn(conversationId: string): number {
-    const prev = this.groups.get(conversationId);
+    const prev = this.groups.get(groupStateKey(conversationId));
     const turns = (prev?.turns ?? 0) + 1;
     this.put(conversationId, { ...prev, turns });
     return turns;
   }
 
   nudgedName(conversationId: string): string | undefined {
-    return this.groups.get(conversationId)?.nudgedName;
+    return this.groups.get(groupStateKey(conversationId))?.nudgedName;
   }
 
   setNudgedName(conversationId: string, name: string): void {
-    const prev = this.groups.get(conversationId);
+    const prev = this.groups.get(groupStateKey(conversationId));
     if (prev?.nudgedName === name) return;
     this.put(conversationId, { ...prev, nudgedName: name });
   }
@@ -110,14 +143,14 @@ export class GroupStateStore {
   setName(conversationId: string, name: string, at: number): void {
     const label = groupLabel(name, GROUP_NAME_MAX);
     if (!label) return;
-    const prev = this.groups.get(conversationId);
+    const prev = this.groups.get(groupStateKey(conversationId));
     if (prev?.nameAt !== undefined && at < prev.nameAt) return;
     if (prev?.name === label && prev.nameAt === at) return;
     this.put(conversationId, { ...prev, name: label, nameAt: at });
   }
 
   setSeen(conversationId: string, members: string[]): void {
-    const prev = this.groups.get(conversationId);
+    const prev = this.groups.get(groupStateKey(conversationId));
     // A turn in the group proves we are in it again, whatever we recorded
     // when the admin removed us.
     if (prev?.seen && sameSet(prev.seen, members) && !prev.left) return;
@@ -127,20 +160,31 @@ export class GroupStateStore {
 
   /** Record that the admin removed this phantom from the group. */
   markLeft(conversationId: string): void {
-    const prev = this.groups.get(conversationId);
+    const key = groupStateKey(conversationId);
+    const prev = this.groups.get(key);
     if (prev?.left) return;
-    this.put(conversationId, { ...prev, left: true });
+    this.put(key, { ...prev, left: true });
+  }
+
+  /** The admin added this phantom back: clear the removal flag. */
+  clearLeft(conversationId: string): void {
+    const key = groupStateKey(conversationId);
+    const prev = this.groups.get(key);
+    if (!prev?.left) return;
+    const { left: _left, ...rest } = prev;
+    this.put(key, rest);
   }
 
   /** True when this phantom was removed from the group and has not been
    *  back since. Absent/false for a group it never left. */
   left(conversationId: string): boolean {
-    return this.groups.get(conversationId)?.left === true;
+    return this.groups.get(groupStateKey(conversationId))?.left === true;
   }
 
   private put(conversationId: string, state: GroupState): void {
-    this.groups.delete(conversationId);
-    this.groups.set(conversationId, state);
+    const key = groupStateKey(conversationId);
+    this.groups.delete(key);
+    this.groups.set(key, state);
     while (this.groups.size > GROUPS_MAX) {
       this.groups.delete(this.groups.keys().next().value!);
     }

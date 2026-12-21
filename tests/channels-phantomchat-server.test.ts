@@ -22,6 +22,7 @@ import {
 import type { Harness, HarnessChunk, HarnessRequest } from "../src/harnesses/types.ts";
 import { openMemoryStore, type MemoryStore } from "../src/memory/store.ts";
 import { createPhantomchatChannel } from "../src/channels/phantomchat/channel.ts";
+import { GroupStateStore } from "../src/channels/phantomchat/groupState.ts";
 import { encryptFileBytes } from "../src/channels/phantomchat/fileEncrypt.ts";
 import { runPhantomchatServer } from "../src/channels/phantomchat/server.ts";
 import { NOSTR_KIND_ACTIVITY, type ActivityPayload } from "../src/channels/phantomchat/activity.ts";
@@ -3527,6 +3528,37 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await omarAsks(t, srv);
     await srv.stop();
     expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+  });
+
+  test("membership: the current roster is persisted between turns, for group-bound posts", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(100);
+    // Persisted under the raw channel conversation id the listener uses.
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toEqual(
+      expect.arrayContaining([
+        t.andrewHex.toLowerCase(),
+        t.lenaHex.toLowerCase(),
+        t.kaiHex.toLowerCase(),
+        t.omarHex.toLowerCase(),
+      ]),
+    );
+    // Remove Omar between turns — no further turn happens.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_remove_member", targetPubkey: t.omarHex }));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).roster("group:PR")).not.toContain(t.omarHex.toLowerCase());
+    // Add him back between turns — the roster follows.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member", targetPubkey: t.omarHex, groupName: "PR",
+      memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+    }));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toContain(t.omarHex.toLowerCase());
+    await srv.stop();
   });
 
   test("membership: a control read back from history does not change the roster", async () => {

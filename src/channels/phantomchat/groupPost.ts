@@ -9,10 +9,11 @@
  * gives a DM, for a group.
  *
  * Addressing: a group has no address of its own in the protocol — a message is
- * gift-wrapped per member — so the member list comes from what this persona
- * recorded on its last turn there (`GroupStateStore.seen`, written by
- * channels/phantomchat/server.ts#takeGroupDetail). A group this persona has
- * never taken a turn in has no member list and cannot be posted to.
+ * gift-wrapped per member — so the member list comes from the CURRENT roster
+ * the live listener keeps persisted on membership changes
+ * (`GroupStateStore.roster`), falling back to the member list last shown on a
+ * turn (`seen`) for state written before the roster was tracked. A group this
+ * persona has never taken a turn in has no member list and cannot be posted to.
  *
  * Wake-free by construction: the text is sent as a plain group message, never
  * with an "@", so it wakes no teammate and spends none of the phantom handoff
@@ -46,7 +47,7 @@ export interface GroupTarget {
   /** `phantomchat:group:<groupId>` — what a task's deliver_to holds. */
   conversation: string;
   groupId: string;
-  /** Members other than this persona, as last seen on a turn in the group. */
+  /** The current member list (self excluded by the transport). */
   members: string[];
 }
 
@@ -68,7 +69,7 @@ export function resolveGroupTarget(
   if (!groupId) return { ok: false, problem: "bad-conversation" };
   const state = new GroupStateStore(agentDir);
   if (state.left(conversation)) return { ok: false, problem: "left" };
-  const members = state.seen(conversation);
+  const members = state.roster(conversation) ?? state.seen(conversation);
   if (!members || members.length === 0) return { ok: false, problem: "unknown-group" };
   return { ok: true, target: { conversation, groupId, members } };
 }
