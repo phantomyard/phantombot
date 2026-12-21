@@ -161,6 +161,43 @@ pub struct DurableFact {
 /// The slice of `MemoryStore` the turn engine (R3), the screener (R4) and
 /// the channels (R5) need. The extractor/redaction/admin methods land on
 /// this trait as R1 ports them; until then they stay TypeScript-only.
+/// `ExtractedFactWrite`: one fact the extractor wants to persist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtractedFactWrite {
+    pub fact: String,
+    /// 0..1; clamped on write.
+    pub confidence: f64,
+    pub source: FactSource,
+    pub source_turn_id: Option<i64>,
+}
+
+/// `ClaimedExtraction`: leased turns + the ownership token that gates every
+/// later commit/release (Kai, PR #320).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaimedExtraction {
+    pub token: String,
+    pub turns: Vec<Turn>,
+}
+
+/// `FactExtractionRequest` (#626): queued eviction-cliff pass.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactExtractionRequest {
+    pub persona: String,
+    pub conversation: String,
+    pub requested_at: SystemTime,
+    /// Monotonic per-row CAS token for `clear_fact_extraction_request`.
+    pub generation: i64,
+}
+
+/// `FactPruneCutoffs`: per-source ISO cutoff; last_seen_at < cutoff retires.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactPruneCutoffs {
+    pub principal: String,
+    pub self_observed: String,
+    pub other: String,
+    pub unverified: String,
+}
+
 pub trait TurnStore {
     /// `appendTurn`: created_at = now (UTC).
     fn append_turn(&self, turn: &AppendTurn) -> Result<()>;
@@ -193,6 +230,61 @@ pub trait TurnStore {
     fn append_capture(&self, persona: &str, conversation: &str, tags: &[String]) -> Result<()>;
     /// `requestFactExtraction`: queue an eviction-cliff pass.
     fn request_fact_extraction(&self, persona: &str, conversation: &str) -> Result<()>;
+    /// `turnsAfterId`: full rows after `after_id`, oldest first.
+    fn turns_after_id(
+        &self,
+        persona: &str,
+        conversation: &str,
+        after_id: i64,
+        limit: Option<usize>,
+    ) -> Result<Vec<Turn>>;
+    /// `listFactExtractionRequests`: all queued requests, oldest first.
+    fn list_fact_extraction_requests(&self) -> Result<Vec<FactExtractionRequest>>;
+    /// `clearFactExtractionRequest`: generation CAS delete; true = removed.
+    fn clear_fact_extraction_request(
+        &self,
+        persona: &str,
+        conversation: &str,
+        snapshot_generation: i64,
+    ) -> Result<bool>;
+    /// `claimEvictedForExtraction`: one IMMEDIATE txn — read cursor, lease
+    /// evicted turns above it or with a stale lease, advance cursor.
+    fn claim_evicted_for_extraction(
+        &self,
+        persona: &str,
+        conversation: &str,
+        window_size: usize,
+        limit: usize,
+        lease_ms: u64,
+    ) -> Result<ClaimedExtraction>;
+    /// `releaseExtractionLease`: expire leases this token still owns.
+    fn release_extraction_lease(
+        &self,
+        persona: &str,
+        conversation: &str,
+        turn_ids: &[i64],
+        token: &str,
+    ) -> Result<()>;
+    /// `commitExtraction`: write facts + drop lease iff token still holds it.
+    fn commit_extraction(
+        &self,
+        persona: &str,
+        conversation: &str,
+        turn_id: i64,
+        token: &str,
+        facts: &[ExtractedFactWrite],
+    ) -> Result<bool>;
+    /// `commitExtractedTurn`: no-fact commit; drop lease iff token matches.
+    fn commit_extracted_turn(
+        &self,
+        persona: &str,
+        conversation: &str,
+        turn_id: i64,
+        token: &str,
+    ) -> Result<()>;
+    /// `pruneExpiredDurableFacts`: rows pruned.
+    fn prune_expired_durable_facts(&self, persona: &str, cutoffs: &FactPruneCutoffs)
+        -> Result<i64>;
 }
 
 /// `JournalSource`: self | heartbeat | task | channel.
