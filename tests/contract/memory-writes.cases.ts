@@ -29,7 +29,8 @@ const memoryDb = (c: Ctx) => join(dataDir(c), "memory.sqlite");
 function norm(v: unknown): string {
   return String(v)
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "<TIME>")
-    .replace(/\d{4}-\d{2}-\d{2}/g, "<DATE>");
+    .replace(/\d{4}-\d{2}-\d{2}/g, "<DATE>")
+    .replace(/\d{8}T\d{6}Z/g, "<STAMP>");
 }
 
 /** A persona as a real host has it: dir, identity, vault, memory.sqlite, index. */
@@ -128,6 +129,32 @@ function dailySnapshot(c: Ctx): string[] {
   return out;
 }
 
+const BACKUP_NAME = /^memory\.[0-9]{8}T[0-9]{6}Z\.sqlite$/;
+
+/** The restore point a case's `memory backup` took, by full path. */
+function backupFile(ctx: Ctx): string {
+  const dir = join(dataDir(ctx), "backups");
+  const name = readdirSync(dir).find((n) => BACKUP_NAME.test(n));
+  if (!name) throw new Error("no restore point in " + dir);
+  return join(dir, name);
+}
+
+/** Restore points and the copy a restore moves the live database aside to. */
+function backupSnapshot(c: Ctx): string[] {
+  const out: string[] = [];
+  let points: string[] = [];
+  try {
+    points = readdirSync(join(dataDir(c), "backups")).filter((n) => !n.startsWith(".")).sort();
+  } catch {}
+  out.push(`backups: ${points.map(norm).join(",") || "(none)"}`);
+  let prev: string[] = [];
+  try {
+    prev = readdirSync(dataDir(c)).filter((n) => n.includes(".pre-restore-")).sort();
+  } catch {}
+  out.push(`pre-restore: ${prev.map(norm).join(",") || "(none)"}`);
+  return out;
+}
+
 const S = (args: string[], env: Record<string, string> = {}) => ({
   args: () => ["memory", "capture", ...args],
   env,
@@ -137,10 +164,13 @@ export const memoryWritesSuite: Suite = {
   area: "memory-writes",
   route: "memory",
   logPrefix: "journal",
+  // A restore point's name carries the second it was taken.
+  normText: (t) => t.replace(/\d{8}T\d{6}Z/g, "<STAMP>"),
   files: (c) => ({
     memory: dbSnapshot(c),
     index: indexSnapshot(c),
     daily: dailySnapshot(c),
+    backups: backupSnapshot(c),
   }),
   cases: [
     {
@@ -203,6 +233,22 @@ export const memoryWritesSuite: Suite = {
         S(["a", "b", "--tag", "decision"]),
         S(["007", "--tag", "decision"]),
       ],
+    },
+    {
+      name: "memory backup and restore: a snapshot, its listing, and rolling back a later capture",
+      setup: (c) => prime(c),
+      steps: [
+        { args: () => ["memory", "backup", "--list"] },
+        { args: () => ["memory", "backup"] },
+        { args: () => ["memory", "backup", "--list"] },
+        S(["captured after the snapshot", "--tag", "norm"]),
+        { args: (ctx) => ["memory", "restore", "--from", backupFile(ctx)] },
+        { args: (ctx) => ["memory", "restore", "--from", backupFile(ctx), "--yes"] },
+      ],
+    },
+    {
+      name: "memory backup: nothing to snapshot, and a missing --from",
+      steps: [{ args: () => ["memory", "backup"] }, { args: () => ["memory", "restore"] }],
     },
   ],
 };
