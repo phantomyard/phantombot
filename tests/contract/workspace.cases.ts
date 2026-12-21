@@ -287,9 +287,11 @@ export const workspaceSuite: Suite = {
       name: "colour and reporter follow consola's environment probes",
       steps: [
         // The provider probe is JS string truthiness: "false" still names GitHub Actions.
-        { env: { GITHUB_ACTIONS: "false" }, args: () => ["workspace"] },
+        // TERM=dumb keeps the plain expectation platform-neutral: on Windows consola/utils
+        // colours whenever isWindows && !isDumbTerminal, and neither step is CI-coloured.
+        { env: { GITHUB_ACTIONS: "false", TERM: "dumb" }, args: () => ["workspace"] },
         // CI alone switches to the Basic reporter but does not colour the output.
-        { env: { CI: "1" }, args: () => ["workspace"] },
+        { env: { CI: "1", TERM: "dumb" }, args: () => ["workspace"] },
         // consola/utils colours on CI only for CI plus a classic provider var.
         { env: { CI: "1", GITHUB_ACTIONS: "1" }, args: () => ["workspace"] },
         // NO_COLOR/FORCE_COLOR are key-presence probes, so an empty value counts.
