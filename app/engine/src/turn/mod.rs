@@ -16,6 +16,7 @@ pub mod env;
 pub mod fallback;
 pub mod harness;
 pub mod killer;
+pub mod nightly;
 pub mod orchestrator;
 pub mod payload;
 pub mod pi;

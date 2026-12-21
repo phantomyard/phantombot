@@ -76,9 +76,6 @@ pub const INTERRUPTED_MARKER: &str = "[interrupted before reply]";
 /// Conversation-key prefixes that name a channel; anything else is local.
 const CHANNELS: &[&str] = &["phantomchat", "telegram", "acp", "tick", "system"];
 
-/// `src/lib/nightly.ts` NIGHTLY_CONVERSATION_PREFIX.
-const NIGHTLY_CONVERSATION_PREFIX: &str = "system:nightly:";
-
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -98,7 +95,7 @@ pub fn is_silence_token(text: &str) -> bool {
 
 /// `isNightlyConversation`.
 pub fn is_nightly_conversation(conversation: &str) -> bool {
-    conversation.starts_with(NIGHTLY_CONVERSATION_PREFIX)
+    crate::turn::nightly::is_nightly_conversation(conversation)
 }
 
 /// `failureReasonForHistory`: whitespace collapsed, trimmed, UTF-16 slice to
