@@ -68,7 +68,7 @@ pub struct PolicyError {
 }
 
 impl PolicyError {
-    fn new(outcome: SecurityOutcome, message: impl Into<String>) -> Self {
+    pub fn new(outcome: SecurityOutcome, message: impl Into<String>) -> Self {
         PolicyError {
             outcome,
             message: message.into(),
