@@ -264,7 +264,14 @@ impl KillCoordinator {
                     );
                     continue;
                 }
-                let wait = at - now;
+                // An external abort has no condvar of its own: poll it at the
+                // same 50ms cadence as the other wake-ups instead of sleeping
+                // past a long deadline (TS listens on the signal's event).
+                let wait = if signal.is_some() {
+                    (at - now).min(Duration::from_millis(50))
+                } else {
+                    at - now
+                };
                 let _ = cv.wait_timeout(s, wait).unwrap();
             }
         });
