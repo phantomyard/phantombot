@@ -1241,7 +1241,12 @@ fn run_cli(args: &[String]) -> Option<i32> {
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     // The front door: a command line run never reaches the GUI (front.rs).
-    match front::route(args.get(1..).unwrap_or_default(), front::interactive()) {
+    let argv0 = args.first().map(String::as_str).unwrap_or_default();
+    match front::route_named(
+        argv0,
+        args.get(1..).unwrap_or_default(),
+        front::interactive(),
+    ) {
         front::Route::Desktop => {}
         route => std::process::exit(front::launch(route, &sidecar_path())),
     }

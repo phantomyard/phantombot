@@ -19,6 +19,7 @@
 //! its area on every build in the PR that ports it and everything else stays
 //! on the TypeScript engine.
 
+pub mod call_name;
 pub mod cli;
 pub mod config;
 pub mod js;
@@ -27,6 +28,7 @@ pub mod localtime;
 pub mod log;
 pub mod memdb;
 pub mod memory;
+pub mod migrate;
 pub mod paths;
 pub mod persona;
 pub mod registry;
