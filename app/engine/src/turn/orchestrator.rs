@@ -861,9 +861,15 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
             mcp_none: input.mcp_none,
             security_session: None,
         };
+        // The chain deadline compares against the SAME clock the turn runs
+        // on: an injected test clock must bound the fallback's budget too,
+        // or a fixed test instant looks expired against the wall clock.
+        let now_fn: Option<Box<dyn Fn() -> i64 + '_>> = input
+            .now_ms
+            .map(|f| Box::new(move || f().round() as i64) as Box<dyn Fn() -> i64>);
         let opts = RunWithFallbackOptions {
             chain_deadline_ms: input.chain_deadline_ms.map(|v| v as i64),
-            now_ms: None,
+            now_ms: now_fn.as_deref(),
             ..Default::default()
         };
         let chunks = run_with_fallback(input.harnesses, &req, &opts);

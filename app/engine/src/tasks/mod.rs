@@ -23,6 +23,7 @@ pub(crate) mod dispatch;
 pub(crate) mod format;
 mod store;
 pub(crate) mod tick;
+pub(crate) mod wake;
 
 use crate::memory::config;
 use crate::vault::{err, out, parse, resolve};

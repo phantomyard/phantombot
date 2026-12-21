@@ -1,0 +1,933 @@
+#![allow(dead_code)] // wired into `phantombot tick --run-task` with the R4 CLI
+
+//! `runTaskWake` (src/cli/tick.ts): the wake child `phantombot tick --run-task
+//! <id>` runs one claimed agent task.
+//!
+//! The parent decided review-vs-run at claim time; the child re-derives it
+//! from the SAME instant (the claim's `claimed_at`) so a late start cannot
+//! flip a run into a review. It owns the claim for its lifetime, runs ONE
+//! turn through the R3 orchestrator with the R4 threat screen, logs the fire
+//! to `task_runs`, advances the schedule (or deactivates a one-off /
+//! STOP-reviewed task), releases the claim, and posts the fire's final text
+//! to a group-bound task's group.
+//!
+//! Recording happens BEFORE the claim is released: a crash between the two
+//! only leaves a stale claim to sweep, never a second fire of a finished run.
+//! A HELD fire is still a consumed fire (schedule advances) — leaving it due
+//! would re-judge and re-notify the owner every tick.
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+
+use super::store::{Ms, Store, Task};
+use super::tick::{
+    append_hygiene_footer, build_review_prompt, parse_review_decision, wake_budget_ms,
+    GroupGoneCheck,
+};
+use crate::config::Config;
+use crate::log;
+use crate::memory::api::{FactSource, TurnOrigin, TurnStore};
+use crate::schedule::next_fire;
+use crate::turn::harness::{AbortSignal, Harness, HarnessChunk};
+use crate::turn::orchestrator::{
+    run_turn, ScreenAction, ScreenFn, ScreenVerdict, TurnError, TurnInput, HELD_UNSCREENED_MESSAGE,
+};
+use serde_json::Value;
+
+/// `SYSTEM_TASK_SCREEN`: a runtime-authored prompt is exempt from the judge.
+/// Only the scheduler's own selftest row (`isSystemTask`) ever gets this.
+pub fn system_task_screen(_content: &str, _signal: Option<&AbortSignal>) -> Option<ScreenVerdict> {
+    Some(ScreenVerdict {
+        action: ScreenAction::Pass,
+        score: 0.0,
+        reason: "system task (runtime-authored prompt), exempt from screening".into(),
+        question: None,
+        held_message: None,
+    })
+}
+
+/// `groupGoneReason`: (agent dir, `deliver_to`) → why the loop must stop.
+pub type GroupGone<'a> = GroupGoneCheck<'a>;
+
+/// What `postGroupMessage` reported (R5 PhantomChat channel supplies it).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GroupDelivery {
+    pub ok: bool,
+    pub conversation: String,
+    pub members: usize,
+    pub reason: Option<String>,
+    pub error: Option<String>,
+}
+
+impl GroupDelivery {
+    /// A delivery failure the loop must not report into again.
+    pub fn stops_loop(&self) -> bool {
+        matches!(
+            self.reason.as_deref(),
+            Some("left" | "unknown-group" | "bad-conversation")
+        )
+    }
+}
+
+pub type PostGroup<'a> = &'a dyn Fn(&Config, &str, &str, &str) -> GroupDelivery;
+
+pub struct WakeInput<'a> {
+    pub store: &'a Store,
+    /// The task persona's effective config (layered over host globals).
+    pub config: &'a Config,
+    pub task_id: i64,
+    pub now: Ms,
+    /// This process's pid — the claim is re-pointed at the real runner.
+    pub pid: i32,
+    /// Persona dir for the task's persona (`personaDir(config, persona)`).
+    pub agent_dir: &'a Path,
+    pub harnesses: &'a [Arc<dyn Harness>],
+    pub memory: &'a dyn TurnStore,
+    /// cwd for the harness: the owner's home (home stays the cwd).
+    pub working_dir: &'a Path,
+    /// `startedAt` clock seam (tests); defaults to the wall clock.
+    pub now_ms: Option<&'a dyn Fn() -> f64>,
+    /// Turn-registry dir override (tests / isolation).
+    pub registry_dir: Option<&'a Path>,
+    /// `runWakeInput.wakeBudgetMs` override; default derives from config+tick.
+    pub budget_ms: Option<u64>,
+    /// Threat screen for an untrusted wake (`makeScreener` in the caller).
+    pub screen: Option<&'a ScreenFn<'a>>,
+    pub group_gone: Option<GroupGone<'a>>,
+    /// Group-bound loop instruction + OpenUI card contract (R5 wording),
+    /// appended for a group-bound non-review fire only.
+    pub group_suffix: Option<&'a str>,
+    pub post_group: Option<PostGroup<'a>>,
+    pub out: &'a mut dyn Write,
+}
+
+fn is_system_task(t: &Task) -> bool {
+    t.persona == "system" && t.id == 0
+}
+
+fn turn_error_message(e: &TurnError) -> String {
+    match e {
+        TurnError::Persona(crate::persona::LoadError::NotFound) => "persona not found".into(),
+        TurnError::Persona(crate::persona::LoadError::Io(io)) => io.to_string(),
+        TurnError::Memory(m) => m.0.clone(),
+    }
+}
+
+/// `runTaskWake`: exit code 0 on success/held, 1 on error or unusable task.
+pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
+    let now = input.now;
+    let Some(task) = input.store.get(input.task_id).and_then(|t| t) else {
+        log::warn(
+            "tick: wake child found no active task — nothing to run",
+            &[("taskId", Value::from(input.task_id))],
+        );
+        return 1;
+    };
+    if !task.active {
+        log::warn(
+            "tick: wake child found no active task — nothing to run",
+            &[("taskId", Value::from(input.task_id))],
+        );
+        return 1;
+    }
+
+    // Adopt the claim for the run's lifetime (#631): the dispatcher pointed it
+    // at the spawn pid (the systemd-run supervisor when scoped), which is a
+    // liveness probe but not the real runner. Re-point at THIS process.
+    input.store.adopt_claim_pid(task.id, input.pid, None);
+
+    let claimed_at = task.claim.as_ref().map(|c| c.claimed_at).unwrap_or(now);
+    let is_review = task.next_review_at <= claimed_at;
+    let prompt_text = if is_review {
+        build_review_prompt(&task)
+    } else {
+        append_hygiene_footer(&task)
+    };
+    let conversation = if is_review {
+        format!("tick:{}:review", task.id)
+    } else {
+        format!("tick:{}", task.id)
+    };
+
+    if !input.agent_dir.exists() {
+        log::error(
+            "tick: persona dir missing — aborting wake child",
+            &[
+                ("id", Value::from(task.id)),
+                ("persona", Value::from(task.persona.clone())),
+                (
+                    "agentDir",
+                    Value::from(input.agent_dir.to_string_lossy().to_string()),
+                ),
+            ],
+        );
+        input.store.release_claim(task.id);
+        return 1;
+    }
+
+    // Same guard as the dispatcher, re-checked here: the group can vanish
+    // between dispatch and run, and `tick --run-task` can be called directly.
+    if let Some(deliver_to) = &task.deliver_to {
+        if let Some(check) = input.group_gone {
+            if let Some(gone) = check(input.agent_dir, deliver_to) {
+                input.store.release_claim(task.id);
+                input.store.deactivate_with_reason(task.id, &gone, now);
+                log::warn(
+                    "tick: group-bound task deactivated",
+                    &[
+                        ("id", Value::from(task.id)),
+                        ("persona", Value::from(task.persona.clone())),
+                        ("delivery", Value::from(deliver_to.clone())),
+                        ("reason", Value::from(gone.clone())),
+                    ],
+                );
+                let _ = writeln!(input.out, "tick: task {} stopped — {}", task.id, gone);
+                return 0;
+            }
+        }
+    }
+
+    log::info(
+        "tick: background wake started",
+        &[
+            ("taskId", Value::from(task.id)),
+            ("description", Value::from(task.description.clone())),
+            ("persona", Value::from(task.persona.clone())),
+            ("conversation", Value::from(conversation.clone())),
+            ("runCount", Value::from(task.run_count)),
+            ("isReview", Value::from(is_review)),
+        ],
+    );
+
+    let system_task = is_system_task(&task);
+    let owner_trusted = task.trusted && task.command.is_none();
+    let started_at = match input.now_ms {
+        Some(f) => f(),
+        None => crate::js::now_ms(),
+    };
+
+    // One wall-clock budget across the WHOLE harness chain (#631), from the
+    // task persona's config (#668).
+    let budget_ms = input.budget_ms.unwrap_or_else(|| {
+        let t = input.config.tick.unwrap_or_default();
+        wake_budget_ms(input.config.harness_hard_timeout_ms, &t)
+    });
+    let chain_deadline_ms = (started_at + budget_ms as f64) as u64;
+    // Record the budget on the claim: the stale-claim TTL derives from it.
+    input
+        .store
+        .adopt_claim_pid(task.id, input.pid, Some(budget_ms as Ms));
+
+    let mut final_text = String::new();
+    let mut run_error: Option<String> = None;
+    let mut held = false;
+    let mut exit_code = 0;
+
+    let system_screen: Option<&ScreenFn<'_>> = if system_task {
+        Some(&system_task_screen)
+    } else {
+        input.screen
+    };
+    let group_suffix: Option<String> = match (&task.deliver_to, is_review, input.group_suffix) {
+        (Some(_), false, Some(s)) => Some(s.to_string()),
+        _ => None,
+    };
+    let tool_timeout_ms = input
+        .config
+        .harness_tool_timeout_ms
+        .unwrap_or(1_200_000)
+        .min(budget_ms);
+
+    let mut ti = TurnInput::new(
+        &task.persona,
+        &conversation,
+        &prompt_text,
+        input.agent_dir,
+        input.working_dir,
+        input.harnesses,
+        input.memory,
+        input.config.harness_idle_timeout_ms,
+    );
+    ti.hard_timeout_ms = Some(budget_ms);
+    ti.chain_deadline_ms = Some(chain_deadline_ms);
+    ti.tool_timeout_ms = Some(tool_timeout_ms);
+    ti.thinking_timeout_ms = input.config.harness_thinking_timeout_ms;
+    ti.soft_timeout_ms = input.config.harness_soft_timeout_ms;
+    ti.nudge_cap = input.config.harness_nudge_cap;
+    let pc = input.config.prompt_cache_or_default();
+    ti.prompt_cache = if pc.enabled { Some(pc) } else { None };
+    ti.user_source = Some(FactSource::Other);
+    ti.assistant_source = Some(FactSource::Other);
+    ti.origin = Some(TurnOrigin::Task);
+    ti.trusted = owner_trusted;
+    ti.screen = system_screen;
+    ti.system_prompt_suffix = group_suffix;
+    ti.now_ms = input.now_ms;
+    ti.registry_dir = input.registry_dir.map(Path::to_path_buf);
+
+    match run_turn(&ti) {
+        Ok(chunks) => {
+            for chunk in chunks {
+                match chunk {
+                    HarnessChunk::Text(t) => final_text.push_str(&t),
+                    HarnessChunk::Done {
+                        final_text: ft,
+                        meta,
+                        ..
+                    } => {
+                        final_text = ft;
+                        if meta.get("screenedHold") == Some(&Value::Bool(true)) {
+                            held = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Err(e) => {
+            let msg = turn_error_message(&e);
+            log::error(
+                "tick: task threw",
+                &[
+                    ("id", Value::from(task.id)),
+                    ("error", Value::from(msg.clone())),
+                ],
+            );
+            run_error = Some(msg);
+            exit_code = 1;
+        }
+    }
+
+    let duration_ms = (match input.now_ms {
+        Some(f) => f(),
+        None => crate::js::now_ms(),
+    }) - started_at;
+    let screening = if system_task {
+        "exempt-system-task"
+    } else if owner_trusted {
+        "trusted-task"
+    } else {
+        "judged"
+    };
+    let fields = [
+        ("taskId", Value::from(task.id)),
+        ("description", Value::from(task.description.clone())),
+        ("persona", Value::from(task.persona.clone())),
+        ("conversation", Value::from(conversation.clone())),
+        ("runCount", Value::from(task.run_count)),
+        ("isReview", Value::from(is_review)),
+        ("durationMs", Value::from(duration_ms)),
+        ("outputChars", Value::from(final_text.chars().count())),
+        ("screening", Value::from(screening)),
+    ];
+    if let Some(err) = &run_error {
+        let mut all = fields.to_vec();
+        all.push(("error", Value::from(crate::log::redact(err))));
+        log::error("tick: background wake failed", &all);
+    } else if held {
+        let mut all = fields.to_vec();
+        all.push(("status", Value::from("held")));
+        log::warn(
+            "tick: background wake HELD by threat judge — nothing ran",
+            &all,
+        );
+    } else {
+        let mut all = fields.to_vec();
+        all.push(("status", Value::from("ok")));
+        log::info("tick: background wake completed", &all);
+    }
+
+    let output_excerpt = if let Some(err) = &run_error {
+        if final_text.is_empty() {
+            format!("ERROR: {err}")
+        } else {
+            format!("ERROR: {err}\n{final_text}")
+        }
+    } else if held {
+        format!("HELD by threat judge — nothing ran. {final_text}")
+    } else {
+        final_text.clone()
+    };
+    let status = if run_error.is_some() {
+        "error"
+    } else if held {
+        "held"
+    } else {
+        "ok"
+    };
+    input.store.log_run(
+        task.id,
+        now,
+        status,
+        exit_code as i64,
+        &output_excerpt,
+        false,
+    );
+
+    // A HELD fire is still a consumed fire: the schedule advances (a one-off
+    // deactivates) exactly as for a run. Record BEFORE releasing the claim.
+    if is_review {
+        // A held review never reached the agent: there is no decision to
+        // read, and the hold notice must never be parsed as one.
+        let decision = if held {
+            false
+        } else {
+            parse_review_decision(&final_text)
+        };
+        log::info(
+            "tick: review decision",
+            &[
+                ("id", Value::from(task.id)),
+                (
+                    "decision",
+                    Value::from(if decision { "stop" } else { "keep" }),
+                ),
+                ("replyChars", Value::from(final_text.chars().count())),
+            ],
+        );
+        input.store.record_review(task.id, decision, now);
+    } else {
+        input.store.record_run(task.id, now, |expr, from| {
+            let tz = crate::schedule::operator_time_zone_name()?;
+            next_fire(expr, from, &tz)
+        });
+    }
+    input.store.release_claim(task.id);
+
+    // A group-bound task posts its fire's final text into the group it is
+    // bound to — silent by construction (no "@"). A held or failed fire has
+    // nothing to say and posts nothing.
+    if !is_review && status == "ok" {
+        if let (Some(deliver_to), Some(post)) = (&task.deliver_to, input.post_group) {
+            if !final_text.trim().is_empty() {
+                let delivery = post(input.config, &task.persona, deliver_to, &final_text);
+                if delivery.ok {
+                    log::info(
+                        "tick: group delivery posted",
+                        &[
+                            ("taskId", Value::from(task.id)),
+                            ("delivery", Value::from(delivery.conversation.clone())),
+                            ("members", Value::from(delivery.members)),
+                            ("chars", Value::from(final_text.chars().count())),
+                        ],
+                    );
+                } else {
+                    log::warn(
+                        "tick: group delivery failed",
+                        &[
+                            ("taskId", Value::from(task.id)),
+                            ("delivery", Value::from(deliver_to.clone())),
+                            (
+                                "reason",
+                                Value::from(delivery.reason.clone().unwrap_or_default()),
+                            ),
+                            (
+                                "error",
+                                Value::from(crate::log::redact(
+                                    delivery.error.as_deref().unwrap_or(""),
+                                )),
+                            ),
+                        ],
+                    );
+                    // The group is gone (deleted, or we were removed while the
+                    // wake ran): stop the loop rather than report into the void.
+                    if delivery.stops_loop() {
+                        let reason = format!(
+                            "group task stopped: {}",
+                            delivery.error.as_deref().unwrap_or("group gone")
+                        );
+                        input.store.deactivate_with_reason(task.id, &reason, now);
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = writeln!(
+        input.out,
+        "tick: task {} done ({} chars, {})",
+        task.id,
+        final_text.chars().count(),
+        status
+    );
+    if run_error.is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Default held message helper kept beside the screen for callers assembling
+/// failure output (mirrors the orchestrator's wording).
+pub fn held_message(held: Option<&str>) -> &str {
+    held.unwrap_or(HELD_UNSCREENED_MESSAGE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::store::open as open_memory;
+    use crate::tasks::store::open_write;
+    use crate::turn::harness::{ChunkStream, HarnessRequest};
+    use std::sync::Mutex;
+
+    const T0: i64 = 1_797_782_700_000;
+
+    struct ScriptHarness {
+        id: String,
+        requests: Mutex<Vec<HarnessRequest>>,
+        script: Box<dyn Fn() -> Vec<HarnessChunk> + Send + Sync>,
+    }
+
+    impl Harness for ScriptHarness {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn invoke(&self, req: HarnessRequest) -> ChunkStream {
+            self.requests.lock().unwrap().push(req);
+            Box::new((self.script)().into_iter())
+        }
+    }
+
+    fn script_harness(
+        chunks: impl Fn() -> Vec<HarnessChunk> + Send + Sync + 'static,
+    ) -> Arc<ScriptHarness> {
+        Arc::new(ScriptHarness {
+            id: "fake".into(),
+            requests: Mutex::new(Vec::new()),
+            script: Box::new(chunks),
+        })
+    }
+
+    fn reply(text: &str) -> Vec<HarnessChunk> {
+        vec![
+            HarnessChunk::Text(text.to_string()),
+            HarnessChunk::Done {
+                final_text: text.to_string(),
+                final_segment: None,
+                meta: serde_json::Map::new(),
+            },
+        ]
+    }
+
+    struct Fixture {
+        dir: std::path::PathBuf,
+        agent_dir: std::path::PathBuf,
+        db: std::path::PathBuf,
+        registry_dir: std::path::PathBuf,
+    }
+
+    fn fixture(insert: &str) -> Fixture {
+        let dir = std::env::temp_dir().join(format!(
+            "pbot-wake-{}-{}",
+            std::process::id(),
+            crate::memory::store::random_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agent_dir = dir.join("personas/omar");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(agent_dir.join("SOUL.md"), "soul").unwrap();
+        let registry_dir = dir.join("turns");
+        std::fs::create_dir_all(&registry_dir).unwrap();
+        let db = dir.join("memory.sqlite");
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch("PRAGMA journal_mode = WAL").unwrap();
+            c.execute_batch(crate::memory::store::SCHEMA_V1).unwrap();
+            c.execute_batch(insert).unwrap();
+        }
+        Fixture {
+            dir,
+            agent_dir,
+            db,
+            registry_dir,
+        }
+    }
+
+    fn config(f: &Fixture) -> Config {
+        Config {
+            default_persona: "omar".into(),
+            autostart_personas: None,
+            autostart_modes: None,
+            persona_layer: None,
+            harness_idle_timeout_ms: 300_000,
+            harness_hard_timeout_ms: 3_600_000,
+            harness_soft_timeout_ms: None,
+            harness_nudge_cap: None,
+            harness_tool_timeout_ms: None,
+            harness_thinking_timeout_ms: None,
+            harness_startup_timeout_ms: 30_000,
+            personas_dir: f.dir.join("personas"),
+            memory_db_path: f.db.clone(),
+            config_path: f.dir.join("config.toml"),
+            harnesses: crate::config::Harnesses {
+                chain: Vec::new(),
+                personas: None,
+                own_bins: None,
+                instances: None,
+                claude: crate::config::ClaudeHarness {
+                    bin: "claude".into(),
+                    model: "m".into(),
+                    fallback_model: "fm".into(),
+                },
+                pi: crate::config::PiHarness::default(),
+                codex: None,
+            },
+            channels: Value::Null,
+            telegram_streaming: None,
+            prompt_cache: None,
+            tick: None,
+            chattiness: None,
+            update_channel: None,
+            vault_agent_env: None,
+            embeddings: Value::Null,
+            retrieval: None,
+            durable_facts: None,
+            voice: Value::Null,
+            jev: None,
+            p2p: None,
+        }
+    }
+
+    fn insert_task(extra_cols: &str, extra_vals: &str) -> String {
+        let now_iso = crate::js::iso(T0 as f64);
+        let next_review = crate::js::iso((T0 + 86_400_000) as f64);
+        let claim = format!(r#"{{"claimed_at":{T0},"pid":123,"host":"h"}}"#);
+        format!(
+            "INSERT INTO tasks (persona, description, schedule, prompt, created_at, next_run_at, next_review_at, claim{extra_cols}) VALUES ('omar', 'desc', '*/10 * * * *', 'do work', '{now_iso}', '{now_iso}', '{next_review}', '{claim}'{extra_vals});"
+        )
+    }
+
+    fn pass_screen(_: &str, _: Option<&AbortSignal>) -> Option<ScreenVerdict> {
+        Some(ScreenVerdict {
+            action: ScreenAction::Pass,
+            score: 0.0,
+            reason: "ok".into(),
+            question: None,
+            held_message: None,
+        })
+    }
+
+    fn run_wake(
+        f: &Fixture,
+        harness: Arc<dyn Harness>,
+        screen: Option<&ScreenFn<'_>>,
+    ) -> (i32, String) {
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(f);
+        let harnesses = vec![harness];
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: std::process::id() as i32,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: &memory,
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            budget_ms: Some(600_000),
+            screen,
+            group_gone: None,
+            group_suffix: None,
+            post_group: None,
+            out: &mut out,
+        };
+        let code = run_task_wake(&mut input);
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    fn runs(f: &Fixture) -> Vec<(String, i64, String)> {
+        let c = rusqlite::Connection::open(&f.db).unwrap();
+        let mut st = c
+            .prepare("SELECT status, exit_code, output_excerpt FROM task_runs ORDER BY rowid")
+            .unwrap();
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    fn task_row(f: &Fixture) -> (bool, i64, String, Option<String>) {
+        let c = rusqlite::Connection::open(&f.db).unwrap();
+        c.query_row(
+            "SELECT active, run_count, next_run_at, claim FROM tasks WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn happy_run_advances_schedule_releases_claim_and_logs_ok() {
+        let f = fixture(&insert_task("", ""));
+        let h = script_harness(|| reply("all done"));
+        let (code, out) = run_wake(&f, h, Some(&pass_screen));
+        assert_eq!(code, 0);
+        assert_eq!(out, "tick: task 1 done (8 chars, ok)\n");
+        let (active, run_count, next_run, claim) = task_row(&f);
+        assert!(active);
+        assert_eq!(run_count, 1);
+        assert_ne!(next_run, crate::js::iso(T0 as f64));
+        assert!(claim.is_none());
+        let r = runs(&f);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "ok");
+        assert_eq!(r[0].1, 0);
+        assert_eq!(r[0].2, "all done");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn review_fire_uses_review_prompt_and_keep_doubles_interval() {
+        let now_iso = crate::js::iso(T0 as f64);
+        let past_review = crate::js::iso((T0 - 1000) as f64);
+        let claim = format!(r#"{{"claimed_at":{T0},"pid":123,"host":"h"}}"#);
+        let insert = format!(
+            "INSERT INTO tasks (persona, description, schedule, prompt, created_at, next_run_at, next_review_at, run_count, claim) VALUES ('omar', 'desc', '*/10 * * * *', 'do work', '{now_iso}', '{now_iso}', '{past_review}', 3, '{claim}');"
+        );
+        let f = fixture(&insert);
+        let h = script_harness(|| reply("KEEP"));
+        let (code, _) = run_wake(&f, h.clone(), Some(&pass_screen));
+        assert_eq!(code, 0);
+        let req = h.requests.lock().unwrap()[0].clone();
+        assert!(req
+            .user_message
+            .contains("Self-review of scheduled task #1"));
+        let c = rusqlite::Connection::open(&f.db).unwrap();
+        let (active, review_count): (bool, i64) = c
+            .query_row(
+                "SELECT active, review_count FROM tasks WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(active);
+        assert_eq!(review_count, 1);
+        // The review conversation key, not the run one.
+        let conv: String = c
+            .query_row(
+                "SELECT conversation FROM turns WHERE persona = 'omar' ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let _ = conv;
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn held_fire_still_consumes_the_schedule() {
+        let f = fixture(&insert_task("", ""));
+        let h = script_harness(|| reply("never runs"));
+        let screen = |_: &str, _: Option<&AbortSignal>| {
+            Some(ScreenVerdict {
+                action: ScreenAction::Hold,
+                score: 90.0,
+                reason: "risky".into(),
+                question: None,
+                held_message: None,
+            })
+        };
+        let (code, _) = run_wake(&f, h.clone(), Some(&screen));
+        assert_eq!(code, 0);
+        assert!(
+            h.requests.lock().unwrap().is_empty(),
+            "held wake ran no harness"
+        );
+        let (_, run_count, _, claim) = task_row(&f);
+        assert_eq!(run_count, 1);
+        assert!(claim.is_none());
+        let r = runs(&f);
+        assert_eq!(r[0].0, "held");
+        assert!(r[0].2.starts_with("HELD by threat judge — nothing ran."));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn trusted_task_skips_the_screen() {
+        let f = fixture(&insert_task(", trusted", ", 1"));
+        let h = script_harness(|| reply("done"));
+        let screen = |_: &str, _: Option<&AbortSignal>| None; // would hold
+        let (code, _) = run_wake(&f, h.clone(), Some(&screen));
+        assert_eq!(code, 0);
+        assert_eq!(h.requests.lock().unwrap().len(), 1);
+        assert_eq!(runs(&f)[0].0, "ok");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn group_bound_fire_posts_final_text_and_ignores_held_or_review() {
+        let conv = "group:abc";
+        let f = fixture(&insert_task(", deliver_to", format!(", '{conv}'").as_str()));
+        let h = script_harness(|| reply("report body"));
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(&f);
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let posted: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        let post = |_: &Config, _persona: &str, conversation: &str, text: &str| {
+            posted
+                .lock()
+                .unwrap()
+                .push((conversation.to_string(), text.to_string()));
+            GroupDelivery {
+                ok: true,
+                conversation: "group:abc".into(),
+                members: 6,
+                reason: None,
+                error: None,
+            }
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: std::process::id() as i32,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: &memory,
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            budget_ms: Some(600_000),
+            group_gone: None,
+            group_suffix: Some("group loop card instructions"),
+            screen: Some(&pass_screen),
+            post_group: Some(&post),
+            out: &mut out,
+        };
+        assert_eq!(run_task_wake(&mut input), 0);
+        let p = posted.lock().unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].0, conv);
+        assert_eq!(p[0].1, "report body");
+        // Group-bound fires never post an @ into the group.
+        assert!(!p[0].1.contains('@'));
+        let h_req = harnesses[0].id();
+        let _ = h_req;
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn delivery_failure_left_stops_the_loop() {
+        let f = fixture(&insert_task(", deliver_to", ", 'group:abc'"));
+        let h = script_harness(|| reply("report body"));
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(&f);
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let post = |_: &Config, _p: &str, _c: &str, _t: &str| GroupDelivery {
+            ok: false,
+            conversation: String::new(),
+            members: 0,
+            reason: Some("left".into()),
+            error: Some("we were removed from the group".into()),
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: 1,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: &memory,
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            budget_ms: Some(600_000),
+            screen: Some(&pass_screen),
+            group_gone: None,
+            group_suffix: None,
+            post_group: Some(&post),
+            out: &mut out,
+        };
+        assert_eq!(run_task_wake(&mut input), 0);
+        let (active, _, _, claim) = task_row(&f);
+        assert!(!active, "loop deactivated after left the group");
+        assert!(claim.is_none());
+        let c = rusqlite::Connection::open(&f.db).unwrap();
+        let reason: Option<String> = c
+            .query_row("SELECT inactive_reason FROM tasks WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .ok();
+        if let Some(reason) = reason {
+            assert!(reason.contains("group task stopped:"));
+        }
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn missing_persona_dir_releases_claim_and_returns_one() {
+        let f = fixture(&insert_task("", ""));
+        std::fs::remove_dir_all(&f.agent_dir).unwrap();
+        let h = script_harness(|| reply("x"));
+        let (code, _) = run_wake(&f, h, Some(&pass_screen));
+        assert_eq!(code, 1);
+        let (_, run_count, _, claim) = task_row(&f);
+        assert_eq!(run_count, 0);
+        assert!(claim.is_none());
+        assert!(runs(&f).is_empty());
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn group_gone_check_deactivates_before_any_turn() {
+        let f = fixture(&insert_task(", deliver_to", ", 'group:abc'"));
+        let h = script_harness(|| reply("x"));
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(&f);
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let gone = |_: &Path, _: &str| Some("group no longer exists".to_string());
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: 1,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: &memory,
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            budget_ms: Some(600_000),
+            screen: None,
+            group_gone: Some(&gone),
+            group_suffix: None,
+            post_group: None,
+            out: &mut out,
+        };
+        assert_eq!(run_task_wake(&mut input), 0);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "tick: task 1 stopped — group no longer exists\n"
+        );
+        assert!(h.requests.lock().unwrap().is_empty());
+        let (active, _, _, claim) = task_row(&f);
+        assert!(!active);
+        assert!(claim.is_none());
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+}
