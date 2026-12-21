@@ -214,16 +214,28 @@ impl Config {
         self.durable_facts.unwrap_or(DEFAULT_DURABLE_FACTS)
     }
 
-    /// The chain for `persona`: its own `harnesses.personas` entry, else the
-    /// host chain (buildChain.ts).
+    /// `harnessChainIds(config, persona)` (buildChain.ts): the persona's own
+    /// `harnesses.personas` chain when NON-EMPTY, else the host chain. An empty
+    /// override (`chain = []`) falls back — it must never yield zero harnesses.
     pub fn chain_for(&self, persona: &str) -> &[String] {
-        self.harnesses
-            .personas
-            .as_ref()
-            .and_then(|p| p.get(persona))
-            .map(Vec::as_slice)
-            .unwrap_or(&self.harnesses.chain)
+        pick_chain(
+            self.harnesses.personas.as_ref(),
+            persona,
+            &self.harnesses.chain,
+        )
     }
+}
+
+fn pick_chain<'a>(
+    personas: Option<&'a BTreeMap<String, Vec<String>>>,
+    persona: &str,
+    host: &'a [String],
+) -> &'a [String] {
+    personas
+        .and_then(|p| p.get(persona))
+        .filter(|c| !c.is_empty())
+        .map(Vec::as_slice)
+        .unwrap_or(host)
 }
 
 /// `loadConfig(persona?)`. R1 port pending.
@@ -237,4 +249,28 @@ pub fn load_for_persona(_persona: &str) -> Result<Config> {
     Err(MemError(
         "config::load_for_persona not ported yet (R1)".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn chain_for_matches_harness_chain_ids() {
+        let host = v(&["claude", "pi"]);
+        let mut map = BTreeMap::new();
+        map.insert("kai".to_string(), v(&["pi"]));
+        map.insert("empty".to_string(), Vec::new());
+        // non-empty override wins
+        assert_eq!(pick_chain(Some(&map), "kai", &host), &v(&["pi"])[..]);
+        // empty override falls back to host (was: zero harnesses)
+        assert_eq!(pick_chain(Some(&map), "empty", &host), &host[..]);
+        // no entry / no table -> host
+        assert_eq!(pick_chain(Some(&map), "lena", &host), &host[..]);
+        assert_eq!(pick_chain(None, "kai", &host), &host[..]);
+    }
 }
