@@ -10,8 +10,9 @@
 //! wired into the table without a group from disappearing silently.
 //!
 //! `phantombot --help` and `-h` are served from here behind the R7 contract
-//! route (`PHANTOMYARD_CONTRACT_ROUTE=root-help`); the root invocation as a
-//! whole is routed at R9.
+//! route (`PHANTOMYARD_CONTRACT_ROUTE=root-help`), together with the root
+//! invocation that names no command: `--version` and the citty error forms
+//! (root help on stdout, the error on stderr, exit 1). Openly routed at R9.
 
 /// One section of the root help, in display order.
 pub struct HelpGroup {
@@ -187,16 +188,117 @@ pub fn is_known_command(name: &str) -> bool {
         .any(|group| group.commands.contains(&name))
 }
 
+/// Commands the entrypoint dispatches before citty runs (src/cliMain.ts):
+/// the `_complete` tab-completion backend and the `__*` entrypoints (`__pi`,
+/// `__body_guard`, `__browser`, `__browser_probe`, `__sandbox_run`,
+/// `__sandbox_exec`, `__security_mcp`). None are in HELP_GROUPS and the
+/// TypeScript engine owns them until their areas are ported, so the root
+/// hands them over instead of calling them unknown commands.
+pub fn is_entrypoint_command(name: &str) -> bool {
+    name == "_complete" || name.starts_with("__")
+}
+
 /// Root `--help` / `-h`: citty renders the root surface when `--help` or
-/// `-h` is in argv and no known subcommand is named. A named command
-/// (`--help workspace`, `workspace --help`) gets its own usage from that
-/// command's branch instead.
+/// `-h` is in argv and no known subcommand (nor a pre-citty entrypoint
+/// command) is named. A named command (`--help workspace`,
+/// `workspace --help`) gets its own usage from that command's branch instead.
 pub fn requested(args: &[String]) -> bool {
     let wants_help = args.iter().any(|a| a == "--help" || a == "-h");
     wants_help
         && !args
             .iter()
-            .any(|a| !a.starts_with('-') && is_known_command(a))
+            .any(|a| !a.starts_with('-') && (is_known_command(a) || is_entrypoint_command(a)))
+}
+
+/// What the root invocation is, as citty's `runMain` resolves it before any
+/// subcommand runs (src/cliMain.ts, src/lib/cliInvocation.ts).
+#[derive(Debug, PartialEq, Eq)]
+pub enum RootInvocation {
+    /// `phantombot --version`: the bare version on stdout, exit 0.
+    Version,
+    /// No subcommand named: root help on stdout, `No command specified.` on
+    /// stderr, exit 1.
+    NoCommand,
+    /// A positional that names no command: root help, `Unknown command`, exit 1.
+    Unknown(String),
+}
+
+/// Launch flags (`--prompt`, `--persona`, `--no-tui`): they open the TUI or
+/// refuse without a terminal (src/lib/tuiGate.ts), never a command dispatch.
+fn is_launch_flag(arg: &str) -> bool {
+    let name = arg.split('=').next().unwrap_or(arg);
+    matches!(name, "--prompt" | "--persona" | "--no-tui")
+}
+
+/// Classify `args` for the forms the root answers itself. `interactive` is a
+/// terminal on stdin and stdout: a bare call there opens the TUI, so it is
+/// not ours until R8.
+///
+/// `None` means an actual command invocation (or the TUI): another branch
+/// owns it.
+pub fn classify(args: &[String], interactive: bool) -> Option<RootInvocation> {
+    // `--version` alone is answered by the entrypoint before citty: the bare
+    // version on stdout, not consola's prefixed log (isVersionInvocation).
+    if args.len() == 1 && args[0] == "--version" {
+        return Some(RootInvocation::Version);
+    }
+    if args.iter().any(|a| is_launch_flag(a)) {
+        return None;
+    }
+    let positional = args.iter().find(|a| !a.starts_with('-'));
+    match positional {
+        // A known command gets its own branch (or TypeScript, until R9), and
+        // a pre-citty entrypoint command belongs to the TypeScript engine
+        // (src/cliMain.ts) — never an unknown root command.
+        Some(name) if is_known_command(name) || is_entrypoint_command(name) => None,
+        Some(name) => Some(RootInvocation::Unknown(name.clone())),
+        None if args.is_empty() && interactive => None,
+        None => Some(RootInvocation::NoCommand),
+    }
+}
+
+fn interactive() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// The root invocation without a command, behind the R7 contract route:
+/// `phantombot`, `phantombot --version`, `phantombot <unknown>`.
+///
+/// The version goes to stdout bare (the TypeScript entrypoint writes it
+/// directly, not through consola). The error forms print the root help on
+/// stdout first, then consola's error line on stderr, exit 1: citty's
+/// `runMain` catches the `CLIError` and shows the root usage through the
+/// custom renderer before reporting it.
+pub fn invocation(args: &[String]) -> Option<i32> {
+    match classify(args, interactive())? {
+        RootInvocation::Version => Some(show_version()),
+        RootInvocation::NoCommand => Some(show_with_error(None)),
+        RootInvocation::Unknown(name) => Some(show_with_error(Some(&name))),
+    }
+}
+
+fn show_version() -> i32 {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(format!("{}\n", crate::version::VERSION).as_bytes());
+    let _ = out.flush();
+    0
+}
+
+fn show_with_error(unknown: Option<&str>) -> i32 {
+    use std::io::Write;
+    let text = render(stdout_columns(), crate::version::VERSION);
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(text.as_bytes());
+        let _ = out.flush();
+    }
+    match unknown {
+        Some(name) => crate::cli::show_error(&format!("Unknown command `{name}`")),
+        None => crate::cli::show_error("No command specified."),
+    }
+    1
 }
 
 /// `process.stdout.columns`: the terminal's width on a TTY, `None` on a pipe
@@ -425,6 +527,57 @@ mod tests {
         // No help flag at all.
         assert!(!requested(&argv(&["workspace"])));
         assert!(!requested(&argv(&[])));
+        // Entrypoint commands are not root commands, even with --help.
+        assert!(!requested(&argv(&["__pi", "--help"])));
+        assert!(!requested(&argv(&["_complete", "--", "--help"])));
+    }
+
+    #[test]
+    fn pre_citty_entrypoint_commands_are_never_unknown_root_commands() {
+        assert!(is_entrypoint_command("_complete"));
+        for name in [
+            "__pi",
+            "__body_guard",
+            "__browser",
+            "__browser_probe",
+            "__sandbox_run",
+            "__sandbox_exec",
+            "__security_mcp",
+        ] {
+            assert!(is_entrypoint_command(name), "{name}");
+            assert_eq!(classify(&argv(&[name]), false), None, "{name}");
+        }
+        assert_eq!(classify(&argv(&["_complete", "--", "foo"]), false), None);
+        assert!(!is_entrypoint_command("workspace"));
+        assert!(!is_entrypoint_command("_other"));
+    }
+
+    #[test]
+    fn classify_the_root_invocations_citty_answers() {
+        use RootInvocation::*;
+        assert_eq!(classify(&argv(&["--version"]), false), Some(Version));
+        // Not the version probe: citty dispatches and finds no command.
+        assert_eq!(classify(&argv(&["-v"]), false), Some(NoCommand));
+        assert_eq!(
+            classify(&argv(&["--version", "x"]), false),
+            Some(Unknown("x".into()))
+        );
+        assert_eq!(
+            classify(&argv(&["bogus"]), false),
+            Some(Unknown("bogus".into()))
+        );
+        assert_eq!(
+            classify(&argv(&["--foo", "x"]), false),
+            Some(Unknown("x".into()))
+        );
+        // A bare call without a terminal is usage; with one it is the TUI.
+        assert_eq!(classify(&argv(&[]), false), Some(NoCommand));
+        assert_eq!(classify(&argv(&[]), true), None);
+        // A known command, and every launch-flag form, belong elsewhere.
+        assert_eq!(classify(&argv(&["workspace"]), false), None);
+        assert_eq!(classify(&argv(&["--prompt", "hi"]), false), None);
+        assert_eq!(classify(&argv(&["--persona=kai"]), false), None);
+        assert_eq!(classify(&argv(&["--no-tui"]), false), None);
     }
 
     #[test]

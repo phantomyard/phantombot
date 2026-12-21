@@ -14,14 +14,20 @@
  * command (`--help workspace`, `workspace --help`) shows that command's own
  * usage and belongs to its own suite.
  *
- * The root invocation as a whole (no arguments, unknown command without
- * `--help`, `--version`) is routed at R9, not here.
+ * The root invocation that names no command is part of the same R7 surface:
+ * `--version` alone prints the bare version (the entrypoint answers it
+ * before citty), while a bare call without a terminal and an unknown
+ * positional both print the root help on stdout and consola's error line on
+ * stderr, exit 1 (citty's `runMain` shows the root usage for a `CLIError`).
+ * With a terminal a bare call opens the TUI instead; that is not a case.
  *
  * A bare `--help`/`-h` reaches the engine directly only from `ts` and the bare
  * Rust engine: the packaged app's front door prints its own `phantomyard-ai`
  * header first (app/src-tauri/src/front.rs, asserted by the S1 front-door
  * step in ci.yml), so the bare-help cases are `engineOnly` and the runner
- * skips them when an impl is `phantomyard-ai`.
+ * skips them when an impl is `phantomyard-ai`. The app's front door also
+ * answers `--version` itself (probing the engine) and opens Desktop for a
+ * bare call with no terminal, so those two cases are `engineOnly` as well.
  */
 
 import type { Suite } from "./runner.ts";
@@ -57,6 +63,35 @@ export const rootHelpSuite: Suite = {
       steps: [
         { env: PLAIN, args: () => ["bogus", "--help"], color: false },
         { env: PLAIN, args: () => ["--foo", "--help"], color: false },
+      ],
+    },
+    {
+      name: "root --version prints the bare version",
+      engineOnly: true,
+      steps: [
+        { env: PLAIN, args: () => ["--version"], color: false },
+        // Written straight to stdout, so colour environments leave it alone.
+        { env: { FORCE_COLOR: "1" }, args: () => ["--version"], color: false },
+      ],
+    },
+    {
+      name: "a bare root invocation with no terminal prints the root help and errors",
+      engineOnly: true,
+      steps: [
+        { env: PLAIN, args: () => [], color: false },
+        // `-v` is not the version probe: citty looks for a command and finds none.
+        { env: PLAIN, args: () => ["-v"], color: false },
+      ],
+    },
+    {
+      name: "an unknown command prints the root help and names it",
+      steps: [
+        { env: PLAIN, args: () => ["bogus"], color: false },
+        // The first positional anywhere in argv is the command citty looks
+        // for: flags before it are parsed, a known command here would dispatch.
+        { env: PLAIN, args: () => ["--foo", "bogus"], color: false },
+        // Only an exact single `--version` is the version probe.
+        { env: PLAIN, args: () => ["--version", "x"], color: false },
       ],
     },
   ],

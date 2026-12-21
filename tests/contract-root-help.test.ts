@@ -24,18 +24,29 @@ describe("contract: root-help (TypeScript engine)", () => {
   );
 });
 
-test("bare-help cases skip the packaged app front door, not the engines", () => {
+test("engine-only cases skip the packaged app front door, not the engines", () => {
   const ran = (impl: { argv: string[] }) =>
     rootHelpSuite.cases.filter((c) => !skipped(c, impl)).map((c) => c.name);
-  const bare = [
+  const engineOnly = [
     "root --help and -h print the grouped command surface",
     "root help stays plain under colour environments",
+    "root --version prints the bare version",
+    "a bare root invocation with no terminal prints the root help and errors",
   ];
-  const unknown = "an unknown positional with --help still shows the root surface";
-  // The app front door answers a bare --help itself, but passes an unknown
+  const through = [
+    "an unknown positional with --help still shows the root surface",
+    "an unknown command prints the root help and names it",
+  ];
+  // The app front door answers a bare --help and --version itself and opens
+  // Desktop for a bare call with no terminal, but passes an unknown
   // positional through to the engine (front.rs route).
-  expect(ran(implOf("ph/phantomyard-ai"))).toEqual([unknown]);
-  expect(ran({ argv: ["C:\\Program Files\\Phantomyard\\phantomyard-ai.exe"] })).toEqual([unknown]);
-  expect(ran(implOf("ts"))).toEqual([...bare, unknown]);
-  expect(ran({ argv: ["app/target/debug/phantomyard-native"] })).toEqual([...bare, unknown]);
+  expect(ran(implOf("ph/phantomyard-ai"))).toEqual(through);
+  expect(ran({ argv: ["C:\\Program Files\\Phantomyard\\phantomyard-ai.exe"] })).toEqual(through);
+  expect(ran(implOf("ts"))).toEqual([...engineOnly.slice(0, 2), ...through.slice(0, 1), ...engineOnly.slice(2), ...through.slice(1)]);
+  expect(ran({ argv: ["app/target/debug/phantomyard-native"] })).toEqual([
+    ...engineOnly.slice(0, 2),
+    ...through.slice(0, 1),
+    ...engineOnly.slice(2),
+    ...through.slice(1),
+  ]);
 });
