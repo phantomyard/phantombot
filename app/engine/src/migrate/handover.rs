@@ -724,8 +724,7 @@ fn copy_dir_mode(source: &Path, dest: &Path) -> Result<(), HandoverError> {
         .map_err(|e| io_err(source, e))?
         .permissions()
         .mode();
-    fs::set_permissions(dest, fs::Permissions::from_mode(mode))
-        .map_err(|e| io_err(dest, e))
+    fs::set_permissions(dest, fs::Permissions::from_mode(mode)).map_err(|e| io_err(dest, e))
 }
 
 #[cfg(not(unix))]
