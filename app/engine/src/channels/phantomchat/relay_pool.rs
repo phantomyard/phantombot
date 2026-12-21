@@ -5,7 +5,7 @@
 use super::relay_health::{RelayHealthTracker, RelayRecovery, RelayReport, PUBLISH_CONFIRM_QUORUM};
 use super::relay_session::{Error, Incoming, RelaySession};
 use futures_util::future::join_all;
-use nostr::{Event, Filter, Keys, RelayUrl};
+use nostr::{Event, EventId, Filter, Keys, RelayUrl};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{
@@ -50,10 +50,30 @@ struct State {
     recovery: RelayRecovery,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecoveryReport {
+    pub relay: String,
+    pub event_id: String,
+    pub found: bool,
+    pub released: bool,
+}
+
+// Even a panic/cancelled future must clear the single-flight latch. The guard
+// exists before spawn, so aborting an unpolled job also runs this cleanup.
+struct ProbeGuard(Arc<Mutex<State>>);
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().expect("pool state");
+        let State { health, recovery } = &mut *state;
+        recovery.finish_probe(health, false, now());
+    }
+}
+
 pub struct OutboundRelayPool {
     keys: Keys,
     state: Arc<Mutex<State>>,
     jobs: JoinSet<DeliveryReport>,
+    probes: JoinSet<RecoveryReport>,
     timing: ReadbackTiming,
     closed: bool,
 }
@@ -78,6 +98,7 @@ impl OutboundRelayPool {
                 recovery: RelayRecovery::default(),
             })),
             jobs: JoinSet::new(),
+            probes: JoinSet::new(),
             timing,
             closed: false,
         })
@@ -193,6 +214,67 @@ impl OutboundRelayPool {
         Ok(false)
     }
 
+    /// Offer from the fixed-rate inbound poll, never from publish. This starts
+    /// at most one owned, relay-specific probe per jittered minute. No sleeping
+    /// timer/task is installed; an undrained result applies backpressure too.
+    pub fn offer_recovery_probe(&mut self, at_ms: u64) -> Result<bool, Error> {
+        self.offer_probe(at_ms, jitter())
+    }
+    fn offer_probe(&mut self, at_ms: u64, factor: f64) -> Result<bool, Error> {
+        if self.closed {
+            return Err(Error::Closed);
+        }
+        if !self.probes.is_empty() {
+            return Ok(false);
+        }
+        let request = {
+            let mut state = self.state.lock().expect("pool state");
+            let State { health, recovery } = &mut *state;
+            recovery.begin_probe(health, at_ms, factor)
+        };
+        let Some(request) = request else {
+            return Ok(false);
+        };
+        let guard = ProbeGuard(self.state.clone());
+        let keys = self.keys.clone();
+        let limit = self.timing.timeout;
+        self.probes.spawn(async move {
+            // Connect, AUTH and the exact-id query share the hard deadline.
+            let found = timeout(limit, async {
+                let id = EventId::from_hex(&request.event_id).ok()?;
+                let mut session = RelaySession::connect(&request.relay, keys).await.ok()?;
+                let found = read_back_id(&mut session, id, limit).await;
+                session.close().await;
+                Some(found)
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+            let released = {
+                let mut state = guard.0.lock().expect("pool state");
+                let State { health, recovery } = &mut *state;
+                recovery.finish_probe(health, found, now())
+            };
+            RecoveryReport {
+                relay: request.relay,
+                event_id: request.event_id,
+                found,
+                released,
+            }
+        });
+        Ok(true)
+    }
+    /// A miss never adds strikes or changes stored-copy statistics. Only the
+    /// exact event's verified presence can release a dropping quarantine.
+    pub fn take_recovery_completed(&mut self) -> Result<Vec<RecoveryReport>, Error> {
+        let mut reports = Vec::new();
+        while let Some(result) = self.probes.try_join_next() {
+            reports.push(result.map_err(|_| Error::Io)?);
+        }
+        Ok(reports)
+    }
+
     /// Drain completed results regularly; the bounded queue counts completed
     /// jobs too so reports cannot accumulate silently on a long-lived server.
     pub fn take_completed(&mut self) -> Result<Vec<DeliveryReport>, Error> {
@@ -215,17 +297,23 @@ impl OutboundRelayPool {
     pub async fn close(&mut self) {
         self.closed = true;
         self.jobs.abort_all();
+        self.probes.abort_all();
         while self.jobs.join_next().await.is_some() {}
+        while self.probes.join_next().await.is_some() {}
         self.state.lock().expect("pool state").recovery.close();
     }
 }
 
 async fn read_back(session: &mut RelaySession, event: &Event, limit: Duration) -> bool {
+    read_back_id(session, event.id, limit).await
+}
+
+async fn read_back_id(session: &mut RelaySession, event_id: EventId, limit: Duration) -> bool {
     // The complete REQ/read operation, including authentication, shares one
     // deadline. Session filtering verifies both signature and the exact id.
     timeout(limit, async {
         session
-            .subscribe("stored", vec![Filter::new().id(event.id)])
+            .subscribe("stored", vec![Filter::new().id(event_id)])
             .await
             .ok()?;
         loop {
@@ -233,7 +321,7 @@ async fn read_back(session: &mut RelaySession, event: &Event, limit: Duration) -
                 Incoming::Event {
                     subscription,
                     event: found,
-                } if subscription == "stored" && found.id == event.id => return Some(()),
+                } if subscription == "stored" && found.id == event_id => return Some(()),
                 Incoming::Eose(id) if id == "stored" => return None,
                 // AUTH-required CLOSED can precede the challenge/ACK. The
                 // session replays the REQ on AUTH; keep the outer deadline.

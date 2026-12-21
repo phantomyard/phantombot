@@ -56,7 +56,14 @@ not replace that shared sink. Partial relay failures remain explicit; the last
 successful poll advances only after all EOSE responses and awaited ingestion
 acknowledgements. Cancelling a poll drops its owned sockets and retains retry
 cadence. This coordinator opens separate pull sockets and does not start a timer
-or wire the channel server. The full transport still needs recovery probes,
+or wire the channel server. The outbound pool's `offer_recovery_probe` accepts
+cadence opportunities from the inbound poll: a single owned job reads one
+previously confirmed exact event from one dropping-quarantined relay. Connect,
+AUTH and readback share a hard deadline; a miss adds no strikes, and only a
+verified match can release quarantine. Probe completion/error reports are bounded
+and must be drained separately from publish reports. Close/drop cancels probes;
+an aborted or panicked job clears its single-flight latch. The caller still must
+wire the fixed-rate poll and drain both queues. The full transport still needs
 outbound connection reuse, fresh-wrap retries and P2P receipt integration before
 orchestration can use it. Full channel orchestration and
 five-platform acceptance remain R5
