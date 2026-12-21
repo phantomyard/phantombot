@@ -7,7 +7,7 @@ use super::{
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
-use nostr::Keys;
+use nostr::{Keys, Timestamp};
 use std::{
     collections::HashSet,
     future::{poll_fn, Future},
@@ -26,6 +26,17 @@ const LIVE_REPLAY_SECONDS: u64 = 120;
 pub enum TransportWake {
     Read { notice: ReadNotice, live: bool },
     Poll { elapsed_ms: u64 },
+}
+
+pub enum TransportStep {
+    Read {
+        relay: String,
+        result: Result<(), Error>,
+    },
+    Maintenance {
+        recovery: Result<Vec<RecoveryReport>, Error>,
+        catchup: Option<Result<PullReport, Error>>,
+    },
 }
 
 pub struct RelayTransport {
@@ -113,6 +124,33 @@ impl RelayTransport {
         }
         let live = self.live_at(notice.received_at);
         Ok(TransportWake::Read { notice, live })
+    }
+
+    /// Dispatch one wake through the shared ingress or run both maintenance jobs.
+    /// Read and maintenance failures are returned separately from transport closure.
+    pub async fn service_next(
+        &mut self,
+        mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+    ) -> Result<TransportStep, Error> {
+        match self.next().await? {
+            TransportWake::Read { notice, live } => {
+                let result = match notice.result {
+                    Ok(incoming) => self.ingest(incoming, live, &mut sink).await,
+                    Err(error) => Err(error),
+                };
+                Ok(TransportStep::Read {
+                    relay: notice.relay,
+                    result,
+                })
+            }
+            TransportWake::Poll { elapsed_ms } => {
+                let recovery = self.poll_recovery(elapsed_ms);
+                let catchup = self
+                    .poll_catchup(Timestamp::now().as_secs(), &mut sink)
+                    .await;
+                Ok(TransportStep::Maintenance { recovery, catchup })
+            }
+        }
     }
 
     fn live_at(&self, at: Instant) -> bool {

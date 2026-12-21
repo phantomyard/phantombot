@@ -418,7 +418,7 @@ fn event_flood_is_bounded_and_never_completes_the_pull() {
 fn transport_deduplicates_between_reader_and_catchup() {
     use crate::channels::phantomchat::{
         ingress::Inbound,
-        transport::{RelayTransport, TransportWake},
+        transport::{RelayTransport, TransportStep, TransportWake},
     };
 
     let (url, listener) = listener();
@@ -471,31 +471,30 @@ fn transport_deduplicates_between_reader_and_catchup() {
         };
         assert!(live);
         assert!(matches!(notice.result, Ok(super::Incoming::Eose(_))));
-        let TransportWake::Read { notice, live } = transport.next().await.unwrap() else {
-            panic!("expected inbound relay event after EOSE");
-        };
         let mut delivered = 0;
-        transport
-            .ingest(notice.result.unwrap(), live, async |inbound| {
-                assert!(matches!(inbound, Inbound::Reaction { live: true, .. }));
-                delivered += 1;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let TransportWake::Poll { elapsed_ms } = transport.next().await.unwrap() else {
-            panic!("expected maintenance wake while the read socket is idle");
-        };
-        assert!(elapsed_ms >= POLL_INTERVAL.as_millis() as u64);
-        assert!(transport.poll_recovery(elapsed_ms).unwrap().is_empty());
-        let report = transport
-            .poll_catchup(Timestamp::now().as_secs(), async |_| {
+        assert!(matches!(
+            transport
+                .service_next(async |inbound| {
+                    assert!(matches!(inbound, Inbound::Reaction { live: true, .. }));
+                    delivered += 1;
+                    Ok(())
+                })
+                .await
+                .unwrap(),
+            TransportStep::Read { result: Ok(()), .. }
+        ));
+        let TransportStep::Maintenance { recovery, catchup } = transport
+            .service_next(async |_| {
                 delivered += 1;
                 Ok(())
             })
             .await
             .unwrap()
-            .unwrap();
+        else {
+            panic!("expected maintenance while the read socket is idle");
+        };
+        assert!(recovery.unwrap().is_empty());
+        let report = catchup.unwrap().unwrap();
         assert!(report.complete());
         assert_eq!(report.ingested, 1);
         assert_eq!(delivered, 1);
