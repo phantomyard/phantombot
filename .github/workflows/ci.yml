@@ -17,7 +17,7 @@ name: PR checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, rust]
 
 # Explicit least-privilege scope. `pull_request` defaults to read-only
 # already, but stating it makes the intended attack surface auditable

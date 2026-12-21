@@ -1,7 +1,7 @@
 name: Security sandbox
 on:
   pull_request:
-    branches: [main]
+    branches: [main, rust]
 permissions:
   contents: read
 jobs:
