@@ -28,7 +28,7 @@ use crate::memdb::{schema_version, MEMORY_DB_SCHEMA_VERSION};
 pub const SCHEMA_V1: &str = include_str!("schema_v1.sql");
 
 pub struct SqliteMemoryStore {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 /// `openMemoryStore`: busy_timeout first, WAL (retried: the switch ignores
@@ -104,7 +104,7 @@ fn now_iso() -> String {
     js::iso(js::now_ms())
 }
 
-fn time_of(iso: &str) -> SystemTime {
+pub(crate) fn time_of(iso: &str) -> SystemTime {
     match js::parse_iso(iso) {
         Some(ms) if ms >= 0.0 => UNIX_EPOCH + Duration::from_millis(ms as u64),
         Some(ms) => UNIX_EPOCH - Duration::from_millis((-ms) as u64),
@@ -139,7 +139,7 @@ pub fn normalize_fact(fact: &str) -> String {
 }
 
 /// JavaScript `\s` (and `String.prototype.trim`): WhiteSpace + LineTerminator.
-fn js_space(c: char) -> bool {
+pub(crate) fn js_space(c: char) -> bool {
     matches!(
         c,
         '\u{0009}'..='\u{000D}'

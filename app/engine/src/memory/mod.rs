@@ -22,6 +22,7 @@ pub mod api;
 pub(crate) mod config;
 mod embed;
 pub mod index;
+pub mod journal;
 mod json;
 mod search;
 pub mod store;
