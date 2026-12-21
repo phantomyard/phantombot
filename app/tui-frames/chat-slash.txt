@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ bob                                       channel: stable · autostart: off
+
+ Say something to bob. ctrl+s for settings.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   /stop  Abort the current turn and drop anything queued behind it
+   /reset  Start a fresh context window here (history is kept and stays searchable)
+   /status  Show harness, uptime, context usage
+   /harness  List or switch the active harness
+   /update  Install the latest phantombot release (resign — macOS-only: re-sign the current bina…
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+  › /
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+ ➤ ↵ Send ➤ Alt+↵ Line ▶ / Cmds ↕ ↑↓ Scroll ⚙ ctrl+s Settings ✖ ctrl+q Quit
+

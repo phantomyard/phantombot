@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ configure ▸ choose
+
+ New Persona
+ Start a fresh phantom, or bring an existing OpenClaw agent across — its persona files, memory and
+ knowledge base.
+
+ ▸ Create a new persona (current)
+   Import from OpenClaw (an existing OpenClaw agent directory)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ⇅ ↑↓ Select → ↵ Continue ✖ ctrl+q Quit
+

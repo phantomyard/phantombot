@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ settings                                       channel: stable · ○ stopped
+
+ PHANTOMS                                                                            2 on this host
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+     name           status     brain          channels               boot     memory
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+ ▸   alice           ⚠ setup    claude          cli only               ✓         208 KB     default
+     bob             ⚠ setup    claude          cli only               ✗         208 KB
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+ HOST
+ channel                 stable                   version         <VERSION>
+ service                 ○ stopped                default         alice
+ personas dir            <ROOT>/data/phantombot/personas
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ✉ ↵ Chat ⚙ c Configure + n New ✚ d Doctor ✗ x Remove ▤ S System ← esc Back
+

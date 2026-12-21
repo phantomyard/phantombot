@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ doctor                                            ⚠ check the yellow lines
+
+ ALICE
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+ CORE
+ ✓ memory database       208 KB · 0 restore points
+ ✓ secrets vault         no vault yet
+ ✓ nightly sweep         nothing pending
+ ✓ capture               0 from 0 turns in 24h
+ ✓ default persona       alice (from config)
+ ✓ release ring          stable · v<VERSION>
+ CHANNELS
+ ✓ telegram              not configured
+ ✓ phantomchat           not configured
+ ⚠ embeddings            no provider · keyword search only
+   → optional — memory search works on keyword matching without it
+ INTEGRATIONS
+ ✓ mcp servers           0 servers for alice
+ STATUS
+   phantom               alice · v<VERSION>
+   channel               stable
+   chain                 claude
+   models                claude: opus
+   memory                okf active (local keyword + link-graph)
+   voice                 none
+   dreaming              OK (nothing pending)
+
+
+
+
+
+
+
+
+
+
+
+ ↕ ↑↓ Scroll ▶ a Run again ← esc Back
+

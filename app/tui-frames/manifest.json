@@ -1,0 +1,95 @@
+{
+  "recordedFrom": "rust @ 02b8c54 (Ink TUI, before any TypeScript is deleted)",
+  "size": {
+    "cols": 100,
+    "rows": 40
+  },
+  "placeholders": [
+    "<ROOT>",
+    "<VERSION>",
+    "<TIME>"
+  ],
+  "fixture": "two persona dirs (alice default+brain record, bob bare), no channels, TZ=UTC, PATH without harness binaries, systemctl stub reports inactive",
+  "frames": [
+    {
+      "name": "first-run-choose",
+      "file": "first-run-choose.txt",
+      "note": "First run, no persona: the new-persona picker (Create / Import from OpenClaw)."
+    },
+    {
+      "name": "wizard-name",
+      "file": "wizard-name.txt",
+      "note": "Wizard step: persona name, with the examples card and the validity hint."
+    },
+    {
+      "name": "wizard-identity",
+      "file": "wizard-identity.txt",
+      "note": "Wizard step after the name: the one-line identity question."
+    },
+    {
+      "name": "chat-empty",
+      "file": "chat-empty.txt",
+      "note": "Chat screen for a persona with no history (empty-state hint, prompt box, footer)."
+    },
+    {
+      "name": "chat-slash",
+      "file": "chat-slash.txt",
+      "note": "Chat screen with the slash-command menu open (typed \"/\")."
+    },
+    {
+      "name": "chat-key-inspector",
+      "file": "chat-key-inspector.txt",
+      "note": "Chat screen with the key inspector open (Ctrl-K), no keys pressed yet."
+    },
+    {
+      "name": "chat-transcript",
+      "file": "chat-transcript.txt",
+      "note": "Chat screen with two seeded turns (user + assistant, fixed timestamps 09:30 UTC)."
+    },
+    {
+      "name": "dashboard",
+      "file": "dashboard.txt",
+      "note": "Settings dashboard: persona table (2 phantoms), HOST block, footer badges."
+    },
+    {
+      "name": "configure",
+      "file": "configure.txt",
+      "note": "Configure screen for alice: settings rows with badges + live STATUS block."
+    },
+    {
+      "name": "configure-identity-row",
+      "file": "configure-identity-row.txt",
+      "note": "Configure screen with the Identity row selected."
+    },
+    {
+      "name": "identity-choose",
+      "file": "identity-choose.txt",
+      "note": "Identity file picker dialog (SOUL.md / IDENTITY.md / AGENTS.md)."
+    },
+    {
+      "name": "doctor",
+      "file": "doctor.txt",
+      "note": "Doctor screen for alice: CORE / CHANNELS / INTEGRATIONS checks and STATUS block."
+    },
+    {
+      "name": "system",
+      "file": "system.txt",
+      "note": "System screen, overview tab: SERVICES table (clock reading normalised to <TIME>)."
+    },
+    {
+      "name": "new-persona",
+      "file": "new-persona.txt",
+      "note": "New-persona picker reached from the dashboard (n): Create / Import / Restore."
+    },
+    {
+      "name": "remove-confirm",
+      "file": "remove-confirm.txt",
+      "note": "Remove confirmation dialog for bob (typed-name confirm, danger screen)."
+    },
+    {
+      "name": "mcp-servers",
+      "file": "mcp-servers.txt",
+      "note": "MCP servers screen for alice with no servers registered."
+    }
+  ]
+}
