@@ -20,6 +20,7 @@
 
 pub mod api;
 pub(crate) mod config;
+pub mod drawers;
 mod embed;
 pub mod index;
 pub mod journal;
@@ -38,7 +39,7 @@ pub fn run(args: &[String]) -> Option<i32> {
 }
 
 /// `memoryIndexPath(persona)`.
-fn index_path(persona: &str) -> std::path::PathBuf {
+pub(crate) fn index_path(persona: &str) -> std::path::PathBuf {
     crate::paths::xdg_data_home()
         .join("phantombot")
         .join("memory-index")

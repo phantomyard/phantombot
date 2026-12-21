@@ -397,7 +397,18 @@ pub trait Drawers {
     /// File one entry; the id is derived from the text, so twice = no-op.
     fn file(&self, persona: &str, kind: DrawerKind, text: &str) -> Result<String>;
     /// Close a commitment as met (`discharge`) or missed (`expire`).
-    fn close_commitment(&self, persona: &str, id: &str, met: bool) -> Result<bool>;
+    fn close_commitment(&self, persona: &str, id: &str, met: bool) -> Result<CloseOutcome>;
+}
+
+/// What `memory drawers --discharge|--expire` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseOutcome {
+    /// Was active, now closed as asked.
+    Closed,
+    /// Not active: `status` it holds; `same` = already closed this way (exit 0).
+    Already { status: String, same: bool },
+    /// No commitment with this id for this persona.
+    NotFound,
 }
 
 /// The search index the turn path writes to after every turn
