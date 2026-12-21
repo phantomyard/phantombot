@@ -53,6 +53,15 @@ pub struct Parent {
     pub version: Option<&'static str>,
 }
 
+/// One option's value when the caller needs the exact string it was given:
+/// absent, a single string, or some other parsed shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RawStr<'a> {
+    Absent,
+    Str(&'a str),
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Bool(bool),
@@ -208,6 +217,18 @@ impl Parsed {
             self.text(name)
         } else {
             None
+        }
+    }
+
+    /// The raw value when it is a single string (a string-typed option keeps
+    /// its exact text); [`RawStr::Absent`] when not given; [`RawStr::Other`]
+    /// for any other shape (bool, number, list), which the caller may hand
+    /// back to the engine.
+    pub fn str_value(&self, name: &str) -> RawStr<'_> {
+        match self.raw(name) {
+            None => RawStr::Absent,
+            Some(Value::Str(s)) => RawStr::Str(s),
+            Some(_) => RawStr::Other,
         }
     }
 }
