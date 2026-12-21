@@ -234,6 +234,11 @@ impl RelaySession {
         }
     }
 
+    /// An idle reader must distinguish silence from an unanswered AUTH.
+    pub fn authentication_pending(&self) -> bool {
+        self.auth_id.is_some()
+    }
+
     async fn frame(&mut self, deadline: Instant) -> Result<Frame> {
         if Instant::now() >= deadline {
             return Err(Error::Timeout);

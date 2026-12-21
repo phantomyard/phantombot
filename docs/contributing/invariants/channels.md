@@ -35,9 +35,19 @@ alone. Storage results feed per-relay health and known recovery ids; two verifie
 copies satisfy the quorum, and ephemeral events skip storage checks. Callers must
 drain completed reports or `flush()` regularly; a full queue refuses more work.
 Close/drop cancels owned jobs and never scores cancellation as a relay drop.
-The full transport still needs recovery/catch-up timers, persistent session
-management, fresh-wrap retries and P2P receipt integration before orchestration
-can use it. Full channel orchestration and
+Native `relay_reader.rs` owns one persistent read worker per normalized relay,
+independent of write quarantine. Workers replay unchanged filters after reconnect,
+use capped jittered exponential backoff (a handshake alone never resets it), and
+send verified events and EOSE in order through a bounded queue. Backpressure
+waits for capacity instead of dropping messages. A refused subscription gets a
+bounded authentication/replay grace even when other subscriptions remain active;
+idle timeouts preserve the socket, unanswered AUTH reconnects. Failures are
+explicit notices, never synthetic EOSE. Downstream must ingest/deduplicate replayed
+events and mark catch-up success only after processing the corresponding EOSE.
+Close/drop aborts connect, retry sleeps and blocked sends; replacement callers
+must close the old reader. The full transport still needs periodic catch-up and
+recovery probes, outbound connection reuse, fresh-wrap retries and P2P receipt
+integration before orchestration can use it. Full channel orchestration and
 five-platform acceptance remain R5
 delivery gates; protocol unit tests alone do not satisfy them. Status and
 ownership live in [tracker #861](https://github.com/phantomyard/phantombot/issues/861).
