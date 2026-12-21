@@ -43,6 +43,86 @@ impl Default for TurnIndexingSettings {
     }
 }
 
+/// `config.retrieval` → the `TurnIndexingSettings` `makeTurnIndexer` reads
+/// (src/orchestrator/turnIndexer.ts): `None` where TypeScript returns
+/// `undefined` — retrieval or turn indexing is off, or the value lacks the
+/// resolved `RetrievalSettings` shape. The TOML `turn_indexing` spelling and
+/// snake_case keys are accepted alongside the resolved camelCase ones.
+///
+/// Values are clamped exactly as `buildTurnIndexingConfig` clamps them, so an
+/// un-clamped raw table cannot slip past the resolved-config expectations.
+pub fn turn_indexing_from_retrieval(
+    retrieval: Option<&serde_json::Value>,
+) -> Option<TurnIndexingSettings> {
+    let raw = retrieval?;
+    if !json_bool(raw.get("enabled")).unwrap_or(false) {
+        return None;
+    }
+    let ti = raw
+        .get("turnIndexing")
+        .or_else(|| raw.get("turn_indexing"))?;
+    if !json_bool(ti.get("enabled")).unwrap_or(false) {
+        return None;
+    }
+    let d = TurnIndexingSettings::default();
+    let interval = json_int(ti.get("interval"));
+    let batch_size = json_int(ti.get("batchSize").or_else(|| ti.get("batch_size")));
+    let flush_after_hours = json_number(
+        ti.get("flushAfterHours")
+            .or_else(|| ti.get("flush_after_hours")),
+    );
+    let repair_batch_size = json_int(
+        ti.get("repairBatchSize")
+            .or_else(|| ti.get("repair_batch_size")),
+    );
+    Some(TurnIndexingSettings {
+        enabled: true,
+        interval: interval.unwrap_or(d.interval).clamp(1, 10_000),
+        batch_size: batch_size.unwrap_or(d.batch_size as i64).clamp(1, 5_000) as usize,
+        flush_after_hours: flush_after_hours
+            .unwrap_or(d.flush_after_hours)
+            .clamp(0.0, 8_760.0),
+        repair_batch_size: repair_batch_size
+            .unwrap_or(d.repair_batch_size)
+            .clamp(0, 1_000),
+    })
+}
+
+/// `asBool` (src/config.ts) on a JSON value.
+fn json_bool(v: Option<&serde_json::Value>) -> Option<bool> {
+    match v? {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::String(s) => match crate::js::trim(s).to_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Some(true),
+            "0" | "false" | "no" | "off" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// JS `Number(v)` for a JSON string/number, kept only when finite
+/// (`asNumber`/`asInt` in src/config.ts).
+fn json_number(v: Option<&serde_json::Value>) -> Option<f64> {
+    match v? {
+        serde_json::Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        serde_json::Value::String(s) => {
+            let t = crate::js::trim(s);
+            if t.is_empty() {
+                return Some(0.0);
+            }
+            t.parse::<f64>().ok().filter(|f| f.is_finite())
+        }
+        _ => None,
+    }
+}
+
+/// `asInt`: `Math.floor(Number(v))`, `None` when not finite.
+fn json_int(v: Option<&serde_json::Value>) -> Option<i64> {
+    let n = json_number(v)?.floor();
+    (n.abs() < 9.0e15).then_some(n as i64)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexConversationTurnsResult {
     pub triggered: bool,
