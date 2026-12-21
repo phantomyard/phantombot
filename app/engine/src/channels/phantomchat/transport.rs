@@ -8,6 +8,7 @@ use super::{
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
+use crate::channels::routing::{GroupAddressing, HandoffDecision};
 use nostr::{nips::nip19::FromBech32, Keys, PublicKey, Timestamp};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -56,6 +57,25 @@ pub struct GroupRoster {
 }
 
 impl GroupRoster {
+    /// Evaluate an admitted live message. A phantom sender has a resolved
+    /// name, or an empty name if its profile has no display name.
+    pub fn address_live_message(
+        &self,
+        state: &mut GroupAddressing,
+        text: &str,
+        self_name: &str,
+        phantom_sender_name: Option<&str>,
+    ) -> HandoffDecision {
+        if let Some(sender_name) = phantom_sender_name {
+            return state.phantom_message(text, sender_name, &self.names, self_name);
+        }
+        let wake = state.human_message(text, &self.names, self_name);
+        HandoffDecision {
+            wake: !self.other_bot || wake,
+            pause_notice: None,
+        }
+    }
+
     fn from_profiles(
         self_name: &str,
         configured_names: &[String],
@@ -87,6 +107,38 @@ impl GroupRoster {
             names,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn live_addressing_keeps_human_thread_across_phantom_handoff() {
+    let solo = GroupRoster {
+        names: vec!["Kai".into()],
+        other_bot: false,
+    };
+    let team = GroupRoster {
+        names: vec!["Kai".into(), "Lena".into()],
+        other_bot: true,
+    };
+    let mut state = GroupAddressing::default();
+    assert!(
+        solo.address_live_message(&mut state, "hello", "Kai", None)
+            .wake
+    );
+    assert!(
+        !team
+            .address_live_message(&mut state, "Lena, hello", "Kai", None)
+            .wake
+    );
+    assert!(
+        team.address_live_message(&mut state, "@Kai take a look", "Kai", Some("Lena"))
+            .wake
+    );
+    assert!(
+        !team
+            .address_live_message(&mut state, "and this?", "Kai", None)
+            .wake
+    );
 }
 
 #[cfg(test)]
