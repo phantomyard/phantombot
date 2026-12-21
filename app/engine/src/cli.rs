@@ -741,6 +741,28 @@ pub fn show_error(message: &str) {
     let _ = err.write_all(format!("\n{badge} {msg}\n\n").as_bytes());
 }
 
+/// citty's `runMain` catch for a thrown non-CLIError (a command's own
+/// `throw new Error(...)`): `consola.error(error, "\n")` prints the error
+/// object — the message plus its stack, which names source files and is not
+/// part of any contract — and then `consola.error(error.message)` prints the
+/// message again. The caller's contract normalisation strips the stack
+/// frames, so the badge line twice is what remains.
+pub fn show_thrown(message: &str) {
+    let mut err = std::io::stderr().lock();
+    if basic_reporter() {
+        let _ = err.write_all(format!("[error] {message}\n\n[error] {message}\n").as_bytes());
+        return;
+    }
+    let color = color_supported();
+    let msg = character_format(message, color);
+    let badge = if color {
+        "\x1b[41m\x1b[30m ERROR \x1b[39m\x1b[49m"
+    } else {
+        " ERROR "
+    };
+    let _ = err.write_all(format!("\n{badge} {msg}\n\n{badge} {msg}\n\n").as_bytes());
+}
+
 fn help_target(
     cmd: &'static CommandDef,
     argv: &[String],
