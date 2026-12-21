@@ -18,6 +18,7 @@
 //! would print in a zone Rust does not name with certainty
 //! ([`crate::localtime`]).
 
+mod add;
 mod format;
 mod store;
 
@@ -34,6 +35,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "show" => one(rest, false),
         "log" => one(rest, true),
         "cancel" if r2 => cancel(rest),
+        "add" if r2 => add::run(rest),
         _ => None,
     }
 }

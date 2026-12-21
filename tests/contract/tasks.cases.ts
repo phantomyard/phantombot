@@ -407,5 +407,49 @@ export const tasksSuite: Suite = {
       },
       steps: [step(["cancel", "abc"], {}), step(["cancel", "1.0"], {}), step(["cancel", "1", "2"], {}), step(["cancel", "--help"], {})],
     },
+    // ---- add: the --trusted and --group refusal gates (R2) ---------------
+    {
+      name: "add: --trusted refused from an untrusted turn, a sandbox and a command task",
+      setup: seedQueue,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1", PHANTOMBOT_SECURITY_SESSION: "sess-1" }),
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_COMMAND_TASK: "1", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--trusted", "--command", "/bin/true"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TRUSTED: "1" }),
+      ],
+    },
+    {
+      name: "add: --group refused from the same callers",
+      setup: seedQueue,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_CONVERSATION: "conv-1" }),
+        step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_SECURITY_SESSION: "sess-1" }),
+        step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_COMMAND_TASK: "1", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--command", "/bin/true", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TRUSTED: "1" }),
+      ],
+    },
+    {
+      name: "add: --silent warns before a refusal; a blank --command is refused",
+      setup: seedQueue,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--silent", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--command", "   "], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+      ],
+    },
+    {
+      name: "add: a persona with no dir is refused before the store is touched",
+      fallback: true,
+      setup: seedQueue,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--trusted", "--persona", "nobody"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+      ],
+    },
+    {
+      name: "add: a refusal on a database Rust will not open still refuses (and creates it)",
+      fallback: true,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+      ],
+    },
   ]),
 };
