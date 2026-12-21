@@ -19,6 +19,7 @@ pub mod killer;
 pub mod nightly;
 pub mod nightly_commitment_review;
 pub mod nightly_compact;
+pub mod nightly_driver;
 pub mod orchestrator;
 pub mod payload;
 pub mod pi;
