@@ -145,7 +145,7 @@ fn parse_bool_str(s: &str) -> Option<bool> {
 }
 
 /// `asBool` (src/config.ts) on a JSON value.
-fn json_bool(v: Option<&serde_json::Value>) -> Option<bool> {
+pub(crate) fn json_bool(v: Option<&serde_json::Value>) -> Option<bool> {
     match v? {
         serde_json::Value::Bool(b) => Some(*b),
         serde_json::Value::String(s) => parse_bool_str(s),
@@ -170,7 +170,7 @@ fn int_from_str(s: &str) -> Option<i64> {
 
 /// JS `Number(v)` for a JSON string/number, kept only when finite
 /// (`asNumber`/`asInt` in src/config.ts).
-fn json_number(v: Option<&serde_json::Value>) -> Option<f64> {
+pub(crate) fn json_number(v: Option<&serde_json::Value>) -> Option<f64> {
     match v? {
         serde_json::Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
         serde_json::Value::String(s) => num_from_str(s),
@@ -179,7 +179,7 @@ fn json_number(v: Option<&serde_json::Value>) -> Option<f64> {
 }
 
 /// `asInt`: `Math.floor(Number(v))`, `None` when not finite.
-fn json_int(v: Option<&serde_json::Value>) -> Option<i64> {
+pub(crate) fn json_int(v: Option<&serde_json::Value>) -> Option<i64> {
     let n = json_number(v)?.floor();
     (n.abs() < 9.0e15).then_some(n as i64)
 }
