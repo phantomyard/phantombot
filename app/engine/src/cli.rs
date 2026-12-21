@@ -1,0 +1,748 @@
+//! The command tree, argument parser and help/usage text in Rust (R7).
+//!
+//! Until R7 the Rust engine took only the plain forms of a command and left
+//! help, usage errors and parser corner cases to the TypeScript engine. R7
+//! owns them for every command, so R9 can delete the TypeScript CLI without
+//! losing user-visible help or error text.
+//!
+//! This module mirrors citty's `renderUsage` and `parseArgs` (the parser the
+//! TypeScript CLI uses today) byte-for-byte for the non-TTY output the
+//! contract runner records, including its `[log] ` prefix (consola's default
+//! reporter) and its parser quirks: unknown flags are accepted, a boolean
+//! flag followed by a non-boolean word pushes that word into the positionals,
+//! `--no-x` sets false, a repeated flag becomes a list and `String(list)`
+//! joins with commas. The colour codes are applied only on a colour-capable
+//! terminal, like consola.
+//!
+//! Commands are declared as data ([`CommandDef`]); a leaf's `run` receives
+//! the parsed arguments. Commands that are not ported yet still return `None`
+//! from `run_native` and never reach this module.
+
+use crate::js;
+use std::io::{IsTerminal, Write};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ArgKind {
+    Positional,
+    String,
+    Boolean,
+}
+
+pub struct ArgDef {
+    pub name: &'static str,
+    pub kind: ArgKind,
+    /// Positionals: required unless false. Flags: only required when true.
+    pub required: bool,
+    pub description: &'static str,
+}
+
+pub struct CommandDef {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub args: &'static [ArgDef],
+    pub subcommands: &'static [CommandDef],
+    pub run: Option<fn(&Parsed) -> i32>,
+}
+
+/// The command that contains the one being rendered (citty's `parent`):
+/// only the root carries a version, and a subcommand's parent does not pass
+/// the root's version down (citty: `cmdMeta.version || parentMeta.version`).
+#[derive(Clone, Copy)]
+pub struct Parent {
+    pub name: &'static str,
+    pub version: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Str(String),
+    Num(f64),
+    List(Vec<Value>),
+}
+
+impl Value {
+    fn truthy(&self) -> bool {
+        match self {
+            Value::Bool(b) => *b,
+            Value::Str(s) => !s.is_empty(),
+            Value::Num(n) => *n != 0.0 && !n.is_nan(),
+            // An array is truthy in JavaScript, even when empty.
+            Value::List(_) => true,
+        }
+    }
+
+    fn js_string(&self) -> String {
+        match self {
+            Value::Bool(b) => b.to_string(),
+            Value::Str(s) => s.clone(),
+            Value::Num(n) => js_number_string(*n),
+            Value::List(items) => items
+                .iter()
+                .map(Value::js_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        }
+    }
+}
+
+/// The values parsed for a leaf command, addressed by argument name.
+pub struct Parsed {
+    values: Vec<(String, Value)>,
+}
+
+impl Parsed {
+    fn raw(&self, name: &str) -> Option<&Value> {
+        self.values.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    /// JavaScript truthiness of the value (`args.x ? ...`).
+    pub fn truthy(&self, name: &str) -> bool {
+        self.raw(name).map(Value::truthy).unwrap_or(false)
+    }
+
+    /// JavaScript `String(args.x)`; `None` when the argument is undefined.
+    pub fn text(&self, name: &str) -> Option<String> {
+        self.raw(name).map(Value::js_string)
+    }
+
+    /// `args.x ? String(args.x) : undefined`.
+    pub fn truthy_text(&self, name: &str) -> Option<String> {
+        if self.truthy(name) {
+            self.text(name)
+        } else {
+            None
+        }
+    }
+}
+
+fn put(values: &mut Vec<(String, Value)>, name: &str, value: Value) {
+    if let Some((_, old)) = values.iter_mut().find(|(k, _)| k == name) {
+        match old {
+            Value::List(list) => list.push(value),
+            _ => {
+                let prev = old.clone();
+                *old = Value::List(vec![prev, value]);
+            }
+        }
+    } else {
+        values.push((name.to_string(), value));
+    }
+}
+
+/// JavaScript `String(+s)` for the numeric case; `None` when `+s` is not a
+/// finite number (so mri keeps the original string).
+fn js_finite_number(s: &str) -> Option<f64> {
+    let t = js::trim(s);
+    if t.is_empty() {
+        return Some(0.0);
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("inf") || lower.contains("nan") || lower.contains('_') {
+        return None;
+    }
+    let n = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u64::from_str_radix(h, 16).ok()? as f64
+    } else if let Some(o) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
+        u64::from_str_radix(o, 8).ok()? as f64
+    } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
+        u64::from_str_radix(b, 2).ok()? as f64
+    } else {
+        t.parse::<f64>().ok()?
+    };
+    if n.is_finite() {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+/// JavaScript `String(number)` for the values a command line can produce
+/// (integers, decimals and the common exponent forms).
+fn js_number_string(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".into();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
+    }
+    if n == 0.0 {
+        return "0".into();
+    }
+    if n.fract() == 0.0 && n.abs() < 1e21 {
+        return format!("{n:.0}");
+    }
+    let s = n.to_string();
+    if let Some((mantissa, exp)) = s.split_once('e') {
+        if !exp.starts_with('-') {
+            return format!("{mantissa}e+{}", exp.trim_start_matches('+'));
+        }
+        return format!("{mantissa}e{exp}");
+    }
+    s
+}
+
+enum Raw {
+    Bool(bool),
+    Str(String),
+}
+
+impl Raw {
+    fn truthy(&self) -> bool {
+        match self {
+            Raw::Bool(b) => *b,
+            Raw::Str(s) => !s.is_empty(),
+        }
+    }
+}
+
+fn to_val(
+    values: &mut Vec<(String, Value)>,
+    positionals: &mut Vec<Value>,
+    name: &str,
+    val: Raw,
+    strings: &[&str],
+    booleans: &[&str],
+) {
+    // mri's toVal: string option, then a boolean value, then a boolean
+    // option (a non-true/false word becomes a positional), then untyped.
+    let nxt = if strings.contains(&name) {
+        match val {
+            Raw::Bool(true) => Value::Str(String::new()),
+            Raw::Bool(false) => Value::Str("false".into()),
+            Raw::Str(s) => Value::Str(s),
+        }
+    } else if booleans.contains(&name) {
+        match val {
+            Raw::Bool(b) => Value::Bool(b),
+            Raw::Str(s) if s == "false" => Value::Bool(false),
+            Raw::Str(s) if s == "true" => Value::Bool(true),
+            Raw::Str(s) => {
+                let truthy = !s.is_empty();
+                let coerced = match js_finite_number(&s) {
+                    Some(n) => Value::Num(n),
+                    None => Value::Str(s),
+                };
+                positionals.push(coerced);
+                Value::Bool(truthy)
+            }
+        }
+    } else {
+        match val {
+            Raw::Bool(b) => Value::Bool(b),
+            Raw::Str(s) => match js_finite_number(&s) {
+                Some(n) => Value::Num(n),
+                None => Value::Str(s),
+            },
+        }
+    };
+    put(values, name, nxt);
+}
+
+/// citty's `parseArgs` over mri's `parseRawArgs` for these definitions.
+pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
+    let strings: Vec<&str> = defs
+        .iter()
+        .filter(|d| d.kind == ArgKind::String)
+        .map(|d| d.name)
+        .collect();
+    let booleans: Vec<&str> = defs
+        .iter()
+        .filter(|d| d.kind == ArgKind::Boolean)
+        .map(|d| d.name)
+        .collect();
+
+    let mut values: Vec<(String, Value)> = Vec::new();
+    let mut positionals: Vec<Value> = Vec::new();
+    let mut i = 0usize;
+    while i < raw.len() {
+        let arg = raw[i].as_str();
+        if arg == "--" {
+            i += 1;
+            while i < raw.len() {
+                positionals.push(Value::Str(raw[i].clone()));
+                i += 1;
+            }
+            break;
+        }
+        let dashes = arg.bytes().take_while(|b| *b == b'-').count();
+        if dashes == 0 {
+            positionals.push(Value::Str(arg.to_string()));
+        } else if arg[dashes..].starts_with("no-") {
+            let name = &arg[dashes + 3..];
+            put(&mut values, name, Value::Bool(false));
+        } else {
+            let bytes = arg.as_bytes();
+            let mut idx = dashes + 1;
+            while idx < arg.len() && bytes[idx] != b'=' {
+                idx += 1;
+            }
+            let name = &arg[dashes..idx.min(arg.len())];
+            let inline = if idx < arg.len() { &arg[idx + 1..] } else { "" };
+            let val = if !inline.is_empty() {
+                Raw::Str(inline.to_string())
+            } else if i + 2 > raw.len() || raw[i + 1].starts_with('-') {
+                Raw::Bool(true)
+            } else {
+                i += 1;
+                Raw::Str(raw[i].clone())
+            };
+            if dashes == 2 {
+                to_val(
+                    &mut values,
+                    &mut positionals,
+                    name,
+                    val,
+                    &strings,
+                    &booleans,
+                );
+            } else {
+                let chars: Vec<char> = name.chars().collect();
+                for (ci, ch) in chars.iter().enumerate() {
+                    let v = if ci + 1 < chars.len() || val.truthy() {
+                        match &val {
+                            Raw::Bool(b) => Raw::Bool(*b),
+                            Raw::Str(s) => Raw::Str(s.clone()),
+                        }
+                    } else {
+                        Raw::Str(String::new())
+                    };
+                    to_val(
+                        &mut values,
+                        &mut positionals,
+                        &ch.to_string(),
+                        v,
+                        &strings,
+                        &booleans,
+                    );
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let mut take = 0usize;
+    for d in defs {
+        if d.kind == ArgKind::Positional {
+            if take < positionals.len() {
+                put(&mut values, d.name, positionals[take].clone());
+                take += 1;
+            } else if d.required {
+                return Err(format!(
+                    "Missing required positional argument: {}",
+                    d.name.to_uppercase()
+                ));
+            }
+        } else if d.required && !values.iter().any(|(k, _)| k == d.name) {
+            return Err(format!("Missing required argument: --{}", d.name));
+        }
+    }
+    Ok(Parsed { values })
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn pad_start(s: &str, width: usize) -> String {
+    let len = utf16_len(s);
+    format!("{}{s}", " ".repeat(width.saturating_sub(len)))
+}
+
+fn pad_end(s: &str, width: usize) -> String {
+    let len = utf16_len(s);
+    format!("{s}{}", " ".repeat(width.saturating_sub(len)))
+}
+
+/// citty's `formatLineColumns`: every column — including the first — gets the
+/// line prefix, so a trailing empty column still emits its prefix.
+fn format_line_columns(lines: &[Vec<String>], prefix: &str) -> String {
+    let mut widths: Vec<usize> = Vec::new();
+    for line in lines {
+        for (i, cell) in line.iter().enumerate() {
+            let len = utf16_len(cell);
+            if widths.len() <= i {
+                widths.push(len);
+            } else if len > widths[i] {
+                widths[i] = len;
+            }
+        }
+    }
+    lines
+        .iter()
+        .map(|line| {
+            line.iter()
+                .enumerate()
+                .map(|(i, cell)| {
+                    let padded = if i == 0 {
+                        pad_start(cell, widths[i])
+                    } else {
+                        pad_end(cell, widths[i])
+                    };
+                    format!("{prefix}{padded}")
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn heading(text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[4m\x1b[1m{text}\x1b[22m\x1b[24m")
+    } else {
+        text.to_string()
+    }
+}
+
+/// citty's `renderUsage`. `color` is false for the contract runner and any
+/// pipe; consola colours only a terminal that advertises colour.
+pub fn render_usage(cmd: &CommandDef, parent: Option<Parent>, color: bool) -> String {
+    let command_name = match parent {
+        Some(p) => format!("{} {}", p.name, cmd.name),
+        None => cmd.name.to_string(),
+    };
+    let version = parent.and_then(|p| p.version);
+
+    let mut arg_lines: Vec<Vec<String>> = Vec::new();
+    let mut pos_lines: Vec<Vec<String>> = Vec::new();
+    let mut command_lines: Vec<Vec<String>> = Vec::new();
+    let mut usage_line: Vec<String> = Vec::new();
+
+    for arg in cmd.args {
+        match arg.kind {
+            ArgKind::Positional => {
+                let name = arg.name.to_uppercase();
+                let required = arg.required;
+                pos_lines.push(vec![
+                    format!("`{name}`"),
+                    arg.description.to_string(),
+                    String::new(),
+                ]);
+                usage_line.push(if required {
+                    format!("<{name}>")
+                } else {
+                    format!("[{name}]")
+                });
+            }
+            _ => {
+                let arg_str = format!("--{}", arg.name);
+                let required = arg.required;
+                arg_lines.push(vec![
+                    format!("`{}{}`", arg_str, if required { " (required)" } else { "" }),
+                    arg.description.to_string(),
+                ]);
+                if required {
+                    usage_line.push(arg_str);
+                }
+            }
+        }
+    }
+
+    if !cmd.subcommands.is_empty() {
+        let mut names: Vec<&str> = Vec::new();
+        for sub in cmd.subcommands {
+            command_lines.push(vec![format!("`{}`", sub.name), sub.description.to_string()]);
+            names.push(sub.name);
+        }
+        usage_line.push(names.join("|"));
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let header = format!(
+        "{} ({}{})",
+        cmd.description,
+        command_name,
+        version.map(|v| format!(" v{v}")).unwrap_or_default()
+    );
+    lines.push(if color {
+        format!("\x1b[90m{header}\x1b[39m")
+    } else {
+        header
+    });
+    lines.push(String::new());
+
+    let has_options = !arg_lines.is_empty() || !pos_lines.is_empty();
+    lines.push(format!(
+        "{} `{}{} {}`",
+        heading("USAGE", color),
+        command_name,
+        if has_options { " [OPTIONS]" } else { "" },
+        usage_line.join(" ")
+    ));
+    lines.push(String::new());
+
+    if !pos_lines.is_empty() {
+        lines.push(heading("ARGUMENTS", color));
+        lines.push(String::new());
+        lines.push(format_line_columns(&pos_lines, "  "));
+        lines.push(String::new());
+    }
+    if !arg_lines.is_empty() {
+        lines.push(heading("OPTIONS", color));
+        lines.push(String::new());
+        lines.push(format_line_columns(&arg_lines, "  "));
+        lines.push(String::new());
+    }
+    if !command_lines.is_empty() {
+        lines.push(heading("COMMANDS", color));
+        lines.push(String::new());
+        lines.push(format_line_columns(&command_lines, "  "));
+        lines.push(String::new());
+        lines.push(format!(
+            "Use `{command_name} <command> --help` for more information about a command."
+        ));
+    }
+    lines.join("\n")
+}
+
+/// consola's `n(e)`: an env var is truthy when set to anything non-empty
+/// other than "false".
+fn env_truthy(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(v) => !v.is_empty() && v != "false",
+        Err(_) => false,
+    }
+}
+
+fn env_present(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
+/// CI providers from consola's detection table (env var, and whether the
+/// provider itself makes the run "CI" — some local emulators do not).
+const CI_PROVIDERS: &[(&str, bool)] = &[
+    ("APPVEYOR", true),
+    ("AWS_APP_ID", true),
+    ("SYSTEM_TEAMFOUNDATIONCOLLECTIONURI", true),
+    ("INPUT_AZURE_STATIC_WEB_APPS_API_TOKEN", true),
+    ("AC_APPCIRCLE", true),
+    ("bamboo_planKey", true),
+    ("BITBUCKET_COMMIT", true),
+    ("BITRISE_IO", true),
+    ("BUDDY_WORKSPACE_ID", true),
+    ("BUILDKITE", true),
+    ("CIRCLECI", true),
+    ("CIRRUS_CI", true),
+    ("CF_PAGES", true),
+    ("CODEBUILD_BUILD_ARN", true),
+    ("CF_BUILD_ID", true),
+    ("DRONE", true),
+    ("DRONE_BUILD_EVENT", true),
+    ("DSARI", true),
+    ("GITHUB_ACTIONS", true),
+    ("GITLAB_CI", true),
+    ("CI_MERGE_REQUEST_ID", true),
+    ("GO_PIPELINE_LABEL", true),
+    ("LAYERCI", true),
+    ("HUDSON_URL", true),
+    ("JENKINS_URL", true),
+    ("MAGNUM", true),
+    ("NETLIFY", true),
+    ("NETLIFY_LOCAL", false),
+    ("NEVERCODE", true),
+    ("RENDER", true),
+    ("SAILCI", true),
+    ("SEMAPHORE", true),
+    ("SCREWDRIVER", true),
+    ("SHIPPABLE", true),
+    ("TDDIUM", true),
+    ("STRIDER", true),
+    ("TEAMCITY_VERSION", true),
+    ("TRAVIS", true),
+    ("NOW_BUILDER", true),
+    ("VERCEL", false),
+    ("VERCEL_ENV", false),
+    ("APPCENTER_BUILD_ID", true),
+    ("CODESANDBOX_SSE", false),
+    ("CODESANDBOX_HOST", false),
+    ("STACKBLITZ", true),
+    ("STORMKIT", true),
+    ("CLOUDSPHERE_APP_ID", true),
+    ("ZEABUR", true),
+    ("RAILWAY", true),
+    ("RAILWAY_PROJECT_ID", true),
+    ("RAILWAY_SERVICE_ID", true),
+    ("DENO_DEPLOYMENT_ID", true),
+    ("FIREBASE_APP_HOSTING", true),
+];
+
+/// consola's `T || R`: CI (or a CI provider) or a test run. In CI/test the
+/// default reporter is the plain `[log] ` / `[error] ` BasicReporter; every
+/// other run uses the FancyReporter (which strips `` `tokens` `` unless
+/// colour is on, and badges `error`).
+///
+/// The log-level suppression consola applies under NODE_ENV=test (and the
+/// TypeScript source's test-only lock-off) is not mirrored: a built binary
+/// never runs in that mode, so no contract case can observe it.
+fn basic_reporter() -> bool {
+    let mut provider_ci = false;
+    for (var, is_ci) in CI_PROVIDERS {
+        if env_present(var) {
+            provider_ci = *is_ci;
+            break;
+        }
+    }
+    let t = env_truthy("CI") || provider_ci;
+    let r = std::env::var("NODE_ENV")
+        .map(|v| v == "test")
+        .unwrap_or(false)
+        || env_truthy("TEST");
+    t || r
+}
+
+/// consola's `colors` module: whether ANSI codes are written at all.
+fn color_supported() -> bool {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let disabled = env_present("NO_COLOR") || argv.iter().any(|a| a == "--no-color");
+    let forced = env_present("FORCE_COLOR") || argv.iter().any(|a| a == "--color");
+    let windows = cfg!(windows);
+    let term = std::env::var("TERM").unwrap_or_default();
+    let dumb = term == "dumb";
+    let compatible = std::io::stdout().is_terminal() && !term.is_empty() && !dumb;
+    let ci = env_present("CI")
+        && (env_present("GITHUB_ACTIONS") || env_present("GITLAB_CI") || env_present("CIRCLECI"));
+    !disabled && (forced || (windows && !dumb) || compatible || ci)
+}
+
+fn cyan(text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[36m{text}\x1b[39m")
+    } else {
+        text.to_string()
+    }
+}
+
+fn underline(text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[4m{text}\x1b[24m")
+    } else {
+        text.to_string()
+    }
+}
+
+/// consola FancyReporter's `characterFormat`: `` `x` `` is cyan, and
+/// `_x_` surrounded by whitespace is underlined. Without colour the tokens
+/// just lose their backticks/underscores, which is exactly what the contract
+/// runner records.
+fn character_format(text: &str, color: bool) -> String {
+    let ticks = regex::Regex::new("`([^`]+)`").unwrap();
+    let out = ticks
+        .replace_all(text, |caps: &regex::Captures| cyan(&caps[1], color))
+        .into_owned();
+    let underscores = regex::Regex::new(r"\s+_([^_]+)_\s+").unwrap();
+    underscores
+        .replace_all(&out, |caps: &regex::Captures| {
+            format!(" {} ", underline(&caps[1], color))
+        })
+        .into_owned()
+}
+
+/// citty's `showUsage`: consola.log(renderUsage + "\n").
+pub fn show_usage(cmd: &CommandDef, parent: Option<Parent>) {
+    let color = color_supported();
+    let text = render_usage(cmd, parent, color);
+    let message = format!("{text}\n");
+    let mut out = std::io::stdout().lock();
+    if basic_reporter() {
+        let _ = out.write_all(format!("[log] {message}\n").as_bytes());
+    } else {
+        let _ = out.write_all(format!("{}\n", character_format(&message, color)).as_bytes());
+    }
+    let _ = out.flush();
+}
+
+/// citty's `consola.error(error.message)` for a CLIError.
+pub fn show_error(message: &str) {
+    let mut err = std::io::stderr().lock();
+    if basic_reporter() {
+        let _ = err.write_all(format!("[error] {message}\n").as_bytes());
+        return;
+    }
+    let color = color_supported();
+    let msg = character_format(message, color);
+    let badge = if color {
+        "\x1b[41m\x1b[30m ERROR \x1b[39m\x1b[49m"
+    } else {
+        " ERROR "
+    };
+    // FancyReporter badges errors (level < 2): "\n" + line + "\n", then the
+    // reporter writes the line plus its own newline to stderr.
+    let _ = err.write_all(format!("\n{badge} {msg}\n\n").as_bytes());
+}
+
+fn help_target(
+    cmd: &'static CommandDef,
+    argv: &[String],
+    parent: Option<Parent>,
+) -> (&'static CommandDef, Option<Parent>) {
+    let mut cur = cmd;
+    let mut par = parent;
+    let mut rest = argv;
+    while let Some(i) = rest.iter().position(|a| !a.starts_with('-')) {
+        let Some(sub) = cur.subcommands.iter().find(|c| c.name == rest[i]) else {
+            break;
+        };
+        rest = &rest[i + 1..];
+        par = Some(Parent {
+            name: cur.name,
+            version: None,
+        });
+        cur = sub;
+    }
+    (cur, par)
+}
+
+fn run_cmd(cmd: &'static CommandDef, argv: &[String], parent: Option<Parent>) -> i32 {
+    let parsed = match parse_args(argv, cmd.args) {
+        Ok(p) => p,
+        Err(msg) => {
+            show_usage(cmd, parent);
+            show_error(&msg);
+            return 1;
+        }
+    };
+    if !cmd.subcommands.is_empty() {
+        if let Some(i) = argv.iter().position(|a| !a.starts_with('-')) {
+            let name = argv[i].as_str();
+            if let Some(sub) = cmd.subcommands.iter().find(|c| c.name == name) {
+                return run_cmd(
+                    sub,
+                    &argv[i + 1..],
+                    Some(Parent {
+                        name: cmd.name,
+                        version: None,
+                    }),
+                );
+            }
+            show_usage(cmd, parent);
+            show_error(&format!("Unknown command `{name}`"));
+            return 1;
+        }
+    }
+    match cmd.run {
+        Some(run) => run(&parsed),
+        None => {
+            show_usage(cmd, parent);
+            show_error("No command specified.");
+            1
+        }
+    }
+}
+
+/// citty's `runMain` for a command tree whose parent is already known
+/// (`--help`/`-h` anywhere prints usage for the deepest named subcommand;
+/// parse and dispatch errors print usage plus `[error] …` and exit 1).
+pub fn run_command(cmd: &'static CommandDef, argv: &[String], parent: Option<Parent>) -> i32 {
+    if argv.iter().any(|a| a == "--help" || a == "-h") {
+        let (target, par) = help_target(cmd, argv, parent);
+        show_usage(target, par);
+        return 0;
+    }
+    run_cmd(cmd, argv, parent)
+}

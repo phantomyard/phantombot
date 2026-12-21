@@ -5,9 +5,10 @@
 //! built-in phantombot engine as before. A ported area only takes over once
 //! the contract tests in tests/contract/ pass against it on every build.
 //!
-//! Ported so far: `workspace lock|unlock|status` (S2), `vault
-//! list|get|set|unset|exec` (S3), `memory search` (S3 memory, D), `task list|show|log` (tasks, T1),
-//! and behind the contract-route gate `memory capture` (R1).
+//! Ported so far: `workspace lock|unlock|status` (S2, with help/usage/parser
+//! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
+//! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
+//! contract-route gate `memory capture` (R1).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -18,6 +19,7 @@
 //! its area on every build in the PR that ports it and everything else stays
 //! on the TypeScript engine.
 
+pub mod cli;
 pub mod config;
 pub mod js;
 pub mod liveness;
@@ -30,6 +32,7 @@ pub mod persona;
 pub mod registry;
 pub mod tasks;
 pub mod vault;
+pub mod version;
 pub mod workspace;
 pub mod workspace_lock;
 

@@ -249,12 +249,15 @@ jobs:
           VERSION="1.1.${RUN_NUMBER}"
           TAG="v${VERSION}"
           # Replace only the literal placeholder so the doc comment in
-          # src/version.ts survives.
-          sed -i "s/0.1.0-dev/${VERSION}/" src/version.ts
+          # src/version.ts survives. The Rust engine carries its own copy
+          # (app/engine/src/version.rs) with the same placeholder contract.
+          sed -i "s/0.1.0-dev/${VERSION}/" src/version.ts app/engine/src/version.rs
           # The binary must not lie about its own version, or phantombot
           # update would loop.
           grep -q "VERSION = \"${VERSION}\"" src/version.ts \
             || { echo "version injection failed"; cat src/version.ts; exit 1; }
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs \
+            || { echo "rust version injection failed"; cat app/engine/src/version.rs; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
