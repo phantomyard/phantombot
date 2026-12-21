@@ -18,6 +18,7 @@ import { join, resolve } from "node:path";
 import { type CaseResult, type Impl, runCase, skipped, type Suite } from "./runner.ts";
 import { envSuite } from "./env.cases.ts";
 import { judgeSuite } from "./judge.cases.ts";
+import { maintainSuite } from "./maintain.cases.ts";
 import { memorySuite } from "./memory.cases.ts";
 import { memoryWritesSuite } from "./memory-writes.cases.ts";
 import { replyModeSuite } from "./reply-mode.cases.ts";
@@ -38,6 +39,7 @@ export const SUITES: Suite[] = [
   replyModeSuite,
   judgeSuite,
   serviceSuite,
+  maintainSuite,
 ];
 const ROOT = resolve(import.meta.dir, "..", "..");
 
