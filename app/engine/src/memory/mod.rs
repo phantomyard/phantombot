@@ -24,6 +24,7 @@ mod embed;
 pub mod index;
 mod json;
 mod search;
+pub mod store;
 
 use crate::vault::{out, parse, resolve};
 
