@@ -1,16 +1,16 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
-    group_control::{classify, persist_control},
+    group_control::{classify, load_membership, persist_control},
     inbox_filter,
     ingress::{Inbound, Ingress},
-    relay_catchup::{PullReport, RelayCatchUp, POLL_INTERVAL},
+    relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
     relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
 use nostr::{nips::nip19::FromBech32, Keys, PublicKey, Timestamp};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     future::{poll_fn, Future},
     path::Path,
     pin::pin,
@@ -46,6 +46,85 @@ fn configured_principal(persona_dir: &Path, sender: &str) -> bool {
         })
     };
     contains("allowed_npubs") && !contains("relay_npubs")
+}
+
+/// Names used by the addressing gate and whether it should engage.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GroupRoster {
+    pub names: Vec<String>,
+    pub other_bot: bool,
+}
+
+impl GroupRoster {
+    fn from_profiles(
+        self_name: &str,
+        configured_names: &[String],
+        members: &[PublicKey],
+        own_key: PublicKey,
+        siblings: &HashSet<PublicKey>,
+        profiles: &BTreeMap<PublicKey, RelayProfile>,
+    ) -> Self {
+        let others = members.iter().filter(|key| **key != own_key);
+        let remote_bots = others
+            .clone()
+            .filter_map(|key| profiles.get(key))
+            .filter(|profile| profile.bot);
+        let mut seen = HashSet::new();
+        let names: Vec<_> = std::iter::once(self_name)
+            .chain(configured_names.iter().map(String::as_str))
+            .chain(
+                remote_bots
+                    .clone()
+                    .filter_map(|profile| profile.name.as_deref()),
+            )
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .map(str::to_owned)
+            .collect();
+        Self {
+            other_bot: names.len() > 1
+                || remote_bots.count() > 0
+                || others.clone().any(|key| siblings.contains(key)),
+            names,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn roster_ignores_human_names_and_detects_unnamed_bots() {
+    let own = Keys::generate().public_key();
+    let human = Keys::generate().public_key();
+    let bot = Keys::generate().public_key();
+    let profiles = BTreeMap::from([
+        (
+            human,
+            RelayProfile {
+                bot: false,
+                name: Some("Andrew".into()),
+            },
+        ),
+        (
+            bot,
+            RelayProfile {
+                bot: true,
+                name: None,
+            },
+        ),
+    ]);
+    let siblings = HashSet::new();
+    let solo = GroupRoster::from_profiles("Kai", &[], &[own, human], own, &siblings, &profiles);
+    assert_eq!(solo.names, ["Kai"]);
+    assert!(!solo.other_bot);
+    let team = GroupRoster::from_profiles(
+        "Kai",
+        &["kai".into()],
+        &[own, human, bot],
+        own,
+        &siblings,
+        &profiles,
+    );
+    assert_eq!(team.names, ["Kai"]);
+    assert!(team.other_bot);
 }
 
 #[derive(Debug)]
@@ -207,6 +286,43 @@ impl RelayTransport {
         };
         self.close().await;
         result
+    }
+
+    /// Resolve the addressing roster for a group the caller has admitted.
+    /// A persisted leave fences the roster before any relay lookup.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn group_roster(
+        &self,
+        persona_dir: &Path,
+        group_id: &str,
+        own_key: PublicKey,
+        self_name: &str,
+        configured_names: &[String],
+        siblings: &HashSet<PublicKey>,
+        observed_members: &[PublicKey],
+    ) -> Result<Option<GroupRoster>, Error> {
+        let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
+        let members = match membership {
+            Some(state) if state.left => return Ok(None),
+            Some(state) if state.roster.is_some() || state.seen.is_some() => state
+                .live_members()
+                .iter()
+                .filter_map(|key| PublicKey::from_hex(key).ok())
+                .collect(),
+            _ => observed_members.to_vec(),
+        };
+        let profiles = self
+            .catchup
+            .profiles(members.iter().copied().filter(|key| *key != own_key))
+            .await;
+        Ok(Some(GroupRoster::from_profiles(
+            self_name,
+            configured_names,
+            &members,
+            own_key,
+            siblings,
+            &profiles,
+        )))
     }
 
     /// Run the configured channel with relay-backed principal classification.
