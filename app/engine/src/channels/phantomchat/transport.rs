@@ -632,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_delivers_admitted_group_message_then_suppresses_messages_after_deletion() {
+    fn channel_delivers_only_admitted_group_messages_before_deletion() {
         use super::super::crypto::wrap_nip17;
         use futures_util::{SinkExt, StreamExt};
         use serde_json::{json, Value};
@@ -648,6 +648,14 @@ mod tests {
                 let own_key = recipient.public_key().to_hex();
                 let principal = Keys::generate();
                 let principal_key = principal.public_key().to_hex();
+                let (rejected, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "rejected before deletion",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_015,
+                )
+                .unwrap();
                 let (before, _) = wrap_nip17(
                     &principal,
                     &recipient.public_key(),
@@ -681,6 +689,7 @@ mod tests {
                     assert!(socket.next().await.unwrap().unwrap().is_text());
                     for frame in [
                         json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", rejected[0]]),
                         json!(["EVENT", "inbox", before[0]]),
                         json!(["EVENT", "inbox", events[0]]),
                         json!(["EVENT", "inbox", later[0]]),
@@ -744,6 +753,7 @@ mod tests {
                 let siblings = HashSet::new();
                 let mut reads = 0;
                 let mut delivered = 0;
+                let mut admission_checks = 0;
                 let run = transport.run_configured_channel(
                     async { shutdown.await.unwrap() },
                     dir.path(),
@@ -753,8 +763,12 @@ mod tests {
                     &[],
                     async |group, rumor| {
                         assert_eq!(group, "room");
-                        assert_eq!(rumor.content, "message before deletion");
-                        Ok(true)
+                        admission_checks += 1;
+                        match rumor.content.as_str() {
+                            "rejected before deletion" => Ok(false),
+                            "message before deletion" => Ok(true),
+                            other => panic!("unexpected admission check for {other}"),
+                        }
                     },
                     async |inbound, decision| {
                         let Inbound::Message { rumor, live: true } = inbound else {
@@ -769,7 +783,7 @@ mod tests {
                         if let TransportStep::Read { result, .. } = step {
                             result.unwrap();
                             reads += 1;
-                            if reads == 4 {
+                            if reads == 5 {
                                 assert!(path.exists());
                                 stop.take().unwrap().send(()).unwrap();
                             }
@@ -782,6 +796,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
+                assert_eq!(admission_checks, 2);
                 assert_eq!(delivered, 1);
                 let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
                 assert_eq!(state["group:room"]["left"], true);
