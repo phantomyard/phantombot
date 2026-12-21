@@ -6,9 +6,12 @@
 //! sending) arrives with the orchestrator's fallback chain; the runner needs
 //! these three pure functions at the non-zero-exit path.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use crate::js;
+use crate::tasks::format::utf16_prefix;
 
 /// `HarnessFailureCause`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +252,266 @@ pub fn parse_retry_deadline_ms(text: &str, now: i64) -> Option<u64> {
     }
 }
 
+/** Consecutive failures on one harness before a DEGRADED alert fires. */
+pub const DEGRADE_AFTER_FAILURES: usize = 3;
+
+/** Floor between repeat alerts of the same kind within one open incident. */
+pub const REALERT_MS: i64 = 6 * 60 * 60 * 1000;
+
+/// Sends one alert line to the owner; `persona` is the persona whose turn
+/// produced the alert (#638). Contracted to never throw (a panic is caught at
+/// the thread boundary).
+pub type AlertSender = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
+
+#[derive(Clone)]
+struct IncidentState {
+    consecutive_failures: usize,
+    cause: HarnessFailureCause,
+    alerted_at: HashMap<&'static str, i64>,
+}
+
+/// `HarnessAlertOptions` + `HarnessAlerter`: decides when to SPEAK about a
+/// degraded or exhausted harness. Not a scheduler and not a retry policy.
+pub struct HarnessAlerter {
+    incidents: Mutex<HashMap<String, IncidentState>>,
+    send: Mutex<Option<AlertSender>>,
+    host: Mutex<Option<String>>,
+    now: Box<dyn Fn() -> i64 + Send + Sync>,
+    send_timeout_ms: u64,
+}
+
+impl Default for HarnessAlerter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HarnessAlerter {
+    pub fn new() -> Self {
+        Self {
+            incidents: Mutex::new(HashMap::new()),
+            send: Mutex::new(None),
+            host: Mutex::new(None),
+            now: Box::new(|| js::now_ms().round() as i64),
+            send_timeout_ms: ALERT_SEND_TIMEOUT_MS,
+        }
+    }
+
+    /// Test seam — clock, host, sender and deadline injected.
+    pub fn with_options(
+        send: Option<AlertSender>,
+        now: Option<Box<dyn Fn() -> i64 + Send + Sync>>,
+        host: Option<&str>,
+        send_timeout_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            incidents: Mutex::new(HashMap::new()),
+            send: Mutex::new(send),
+            host: Mutex::new(host.map(str::to_string)),
+            now: now.unwrap_or_else(|| Box::new(|| js::now_ms().round() as i64)),
+            send_timeout_ms: send_timeout_ms.unwrap_or(ALERT_SEND_TIMEOUT_MS),
+        }
+    }
+
+    /// Install the sender once host config is loaded. Until then every alert
+    /// is a no-op — `ask`, tests and one-shot CLI paths have no channel.
+    pub fn configure(&self, send: AlertSender, host: Option<&str>) {
+        *self.send.lock().unwrap() = Some(send);
+        *self.host.lock().unwrap() = host.map(str::to_string);
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.send.lock().unwrap().is_some()
+    }
+
+    /// Record a recoverable failure; returns the incident's failure count.
+    pub fn note_failure(
+        &self,
+        harness_id: &str,
+        error: &str,
+        http_status: Option<u16>,
+        stderr_tail: Option<&[String]>,
+    ) -> usize {
+        let joined = stderr_tail.map(|l| l.join("\n"));
+        let cause = classify_failure(error, http_status, joined.as_deref());
+        let mut incidents = self.incidents.lock().unwrap();
+        let state = incidents
+            .entry(harness_id.to_string())
+            .or_insert_with(|| IncidentState {
+                consecutive_failures: 0,
+                cause,
+                alerted_at: HashMap::new(),
+            });
+        // A run is per-CAUSE: changing cause starts a fresh count, while
+        // alerted_at SURVIVES so a flapping cause is no way around the floor.
+        if state.cause != cause {
+            state.consecutive_failures = 0;
+        }
+        state.consecutive_failures += 1;
+        state.cause = cause;
+        state.consecutive_failures
+    }
+
+    /// Close the incident — the harness answered a turn.
+    pub fn note_success(&self, harness_id: &str) {
+        self.incidents.lock().unwrap().remove(harness_id);
+    }
+
+    /// The harness failed but the turn still ended. Alerts once the run
+    /// crosses DEGRADE_AFTER_FAILURES, only for `auth` and `empty`.
+    pub fn note_degraded(&self, harness_id: &str, served_by: Option<&str>, persona: Option<&str>) {
+        let state = {
+            let incidents = self.incidents.lock().unwrap();
+            match incidents.get(harness_id) {
+                Some(s) => s.clone(),
+                None => return,
+            }
+        };
+        if state.cause != HarnessFailureCause::Auth && state.cause != HarnessFailureCause::Empty {
+            return;
+        }
+        if state.consecutive_failures < DEGRADE_AFTER_FAILURES {
+            return;
+        }
+        let served = match served_by {
+            Some(s) => format!("{s} serving"),
+            None => "no fallback left".to_string(),
+        };
+        let line = if state.cause == HarnessFailureCause::Auth {
+            format!(
+                "\u{1f511} {harness_id} auth failure \u{d7}{}{} \u{b7} {served}, run `{harness_id} /login`",
+                state.consecutive_failures,
+                self.host_tag()
+            )
+        } else {
+            format!(
+                "\u{1f507} {harness_id} empty reply \u{d7}{}{} \u{b7} {served}, harness returns no text",
+                state.consecutive_failures,
+                self.host_tag()
+            )
+        };
+        self.emit(harness_id, "degraded", &line, persona);
+    }
+
+    /// Nothing in the chain could answer — always alerts (subject to the
+    /// per-kind re-alert floor).
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_exhausted(
+        &self,
+        harness_id: &str,
+        error: &str,
+        http_status: Option<u16>,
+        chain: &[&str],
+        stderr_tail: Option<&[String]>,
+        persona: Option<&str>,
+        earlier: Option<(&str, &str)>,
+    ) {
+        let joined = stderr_tail.map(|l| l.join("\n"));
+        let cause = classify_failure(error, http_status, joined.as_deref());
+        let label = match cause {
+            HarnessFailureCause::RateLimit => "rate limited",
+            HarnessFailureCause::Auth => "auth failure",
+            HarnessFailureCause::Timeout => "timed out",
+            _ => "harness error",
+        };
+        let detail = match (cause, http_status) {
+            (HarnessFailureCause::RateLimit, Some(status)) => format!(" {status}"),
+            (HarnessFailureCause::RateLimit, None) => " 429".to_string(),
+            _ => String::new(),
+        };
+        let chain_text = if chain.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", chain.join(" \u{2192} "))
+        };
+        let exhaustion = if chain.len() <= 1 {
+            "no usable fallback configured"
+        } else {
+            "no fallback left"
+        };
+        let stderr_preview = match stderr_tail {
+            Some(lines) if !lines.is_empty() => {
+                let start = lines.len().saturating_sub(2);
+                let preview: Vec<String> = lines[start..]
+                    .iter()
+                    .map(|l| utf16_prefix(l, 200))
+                    .collect();
+                format!(" \u{b7} {}", preview.join(" | "))
+            }
+            _ => String::new(),
+        };
+        let earlier_preview = match earlier {
+            Some((id, excerpt)) if id != harness_id => {
+                format!(" \u{b7} {id}: {}", utf16_prefix(excerpt, 160))
+            }
+            _ => String::new(),
+        };
+        let line = format!(
+            "\u{1f6a8} {harness_id} {label}{detail}{} \u{b7} {exhaustion}{chain_text}, turn undelivered{stderr_preview}{earlier_preview}",
+            self.host_tag()
+        );
+        self.emit(harness_id, "exhausted", &line, persona);
+    }
+
+    /// Drop all state. Tests only.
+    pub fn clear(&self) {
+        self.incidents.lock().unwrap().clear();
+    }
+
+    /// Resolve the send within `send_timeout_ms` — a relay that accepts the
+    /// socket and never ACKs must not stall the turn the alert reports on.
+    /// The send thread is abandoned on timeout, fire-and-forget.
+    fn with_deadline(&self, send: AlertSender, message: String, persona: Option<String>) {
+        let (tx, rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            send(&message, persona.as_deref());
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(Duration::from_millis(self.send_timeout_ms));
+    }
+
+    /// ` \ud83d\udda5 <host>` — empty when the host is unknown.
+    fn host_tag(&self) -> String {
+        match self.host.lock().unwrap().as_deref() {
+            Some(host) => format!(" \u{1f5a5} {host}"),
+            None => String::new(),
+        }
+    }
+
+    /// Send, honouring per-incident dedup. Missing (exhausted path) is treated
+    /// as a fresh incident so the alert still goes out.
+    fn emit(&self, harness_id: &str, kind: &'static str, message: &str, persona: Option<&str>) {
+        let Some(send) = self.send.lock().unwrap().clone() else {
+            return;
+        };
+        let now = (self.now)();
+        {
+            let mut incidents = self.incidents.lock().unwrap();
+            let state = incidents
+                .entry(harness_id.to_string())
+                .or_insert_with(|| IncidentState {
+                    consecutive_failures: 1,
+                    cause: HarnessFailureCause::Other,
+                    alerted_at: HashMap::new(),
+                });
+            if let Some(&last) = state.alerted_at.get(kind) {
+                if now - last < REALERT_MS {
+                    return;
+                }
+            }
+            state.alerted_at.insert(kind, now);
+        }
+        self.with_deadline(send, message.to_string(), persona.map(str::to_string));
+    }
+}
+
+/// Process-wide alerter, mirroring `cooldownStore`. Silent until `phantombot
+/// run` installs a sender.
+pub fn global_alerter() -> &'static HarnessAlerter {
+    static ALERTER: OnceLock<HarnessAlerter> = OnceLock::new();
+    ALERTER.get_or_init(HarnessAlerter::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +689,376 @@ mod tests {
             parse_retry_deadline_ms("try again at 9:00 AM", now),
             Some(16 * 3_600_000 + 2 * 60_000)
         );
+    }
+
+    fn new_alerter(clock: Arc<Mutex<i64>>) -> (Arc<HarnessAlerter>, Arc<Mutex<Vec<String>>>) {
+        let sent: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = sent.clone();
+        let c = clock.clone();
+        let alerter = Arc::new(HarnessAlerter::with_options(
+            Some(Arc::new(move |m: &str, _p: Option<&str>| {
+                sink.lock().unwrap().push(m.to_string());
+            })),
+            Some(Box::new(move || *c.lock().unwrap())),
+            Some("robbie"),
+            None,
+        ));
+        (alerter, sent)
+    }
+
+    fn fail_n_times(alerter: &HarnessAlerter, n: usize, error: &str, served_by: Option<&str>) {
+        for _ in 0..n {
+            alerter.note_failure("claude", error, None, None);
+            alerter.note_degraded("claude", served_by, None);
+        }
+    }
+
+    #[test]
+    fn degraded_stays_silent_below_threshold() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES - 1,
+            "claude api error: authentication_failed",
+            Some("pi"),
+        );
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn degraded_fires_once_for_a_dead_credential() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES + 5,
+            "claude api error: authentication_failed",
+            Some("pi"),
+        );
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("claude"));
+        assert!(sent[0].contains("robbie"));
+        assert!(sent[0].contains("pi"));
+        assert!(sent[0].contains("\u{1f511} claude auth failure \u{d7}3"));
+    }
+
+    #[test]
+    fn rate_limit_absorbed_by_fallback_stays_silent() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES + 3,
+            "claude api error: rate_limit",
+            Some("pi"),
+        );
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn success_closes_incident_so_next_outage_alerts_again() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock.clone());
+        let err = "claude api error: authentication_failed";
+        fail_n_times(&alerter, DEGRADE_AFTER_FAILURES, err, Some("pi"));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        alerter.note_success("claude");
+        *clock.lock().unwrap() += 60_000;
+        fail_n_times(&alerter, DEGRADE_AFTER_FAILURES, err, Some("pi"));
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unbroken_incident_honours_realert_floor() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock.clone());
+        let err = "claude api error: authentication_failed";
+        fail_n_times(&alerter, DEGRADE_AFTER_FAILURES, err, Some("pi"));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        *clock.lock().unwrap() += REALERT_MS - 1;
+        fail_n_times(&alerter, 1, err, Some("pi"));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        *clock.lock().unwrap() += 2;
+        fail_n_times(&alerter, 1, err, Some("pi"));
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn wedged_timeout_absorbed_stays_silent() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        for _ in 0..DEGRADE_AFTER_FAILURES + 2 {
+            alerter.note_failure("claude", "pi timed out after 300000ms", None, None);
+        }
+        alerter.note_degraded("claude", Some("pi"), None);
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persistent_empty_replies_degrade_like_auth() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        fail_n_times(&alerter, 1, "empty reply", Some("pi"));
+        assert_eq!(sent.lock().unwrap().len(), 0);
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES - 1,
+            "empty reply",
+            Some("pi"),
+        );
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].contains("empty reply"));
+            assert!(sent[0].contains("pi serving"));
+            assert!(sent[0].contains("\u{1f507} claude empty reply"));
+        }
+        alerter.note_success("claude");
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES - 1,
+            "empty reply",
+            Some("pi"),
+        );
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn no_served_by_says_no_fallback_left() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        for _ in 0..DEGRADE_AFTER_FAILURES {
+            alerter.note_failure("pi", "empty reply", None, None);
+            alerter.note_degraded("pi", None, None);
+        }
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("pi empty reply"));
+        assert!(sent[0].contains("no fallback left"));
+        assert!(!sent[0].contains("serving"));
+    }
+
+    #[test]
+    fn mixed_causes_do_not_inflate_an_auth_count() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES - 1,
+            "claude api error: rate_limit",
+            Some("pi"),
+        );
+        fail_n_times(
+            &alerter,
+            1,
+            "claude api error: authentication_failed",
+            Some("pi"),
+        );
+        assert!(sent.lock().unwrap().is_empty());
+
+        fail_n_times(&alerter, 4, "claude api error: rate_limit", Some("pi"));
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES,
+            "claude api error: authentication_failed",
+            Some("pi"),
+        );
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(&format!("\u{d7}{DEGRADE_AFTER_FAILURES}")));
+    }
+
+    #[test]
+    fn stray_non_auth_failure_resets_run_but_not_floor() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES + 2,
+            "claude api error: authentication_failed",
+            Some("pi"),
+        );
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        alerter.note_success("claude");
+        fail_n_times(
+            &alerter,
+            2,
+            "claude api error: authentication_failed",
+            Some("pi"),
+        );
+        fail_n_times(&alerter, 1, "empty reply", Some("pi"));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        fail_n_times(
+            &alerter,
+            DEGRADE_AFTER_FAILURES,
+            "claude api error: authentication_failed",
+            Some("pi"),
+        );
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn hanging_sender_cannot_stall_the_turn() {
+        let alerter = HarnessAlerter::with_options(
+            Some(Arc::new(|_: &str, _: Option<&str>| {
+                std::thread::sleep(Duration::from_secs(5));
+            })),
+            None,
+            None,
+            Some(50),
+        );
+        let started = std::time::Instant::now();
+        alerter.note_exhausted(
+            "claude",
+            "claude api error: rate_limit",
+            None,
+            &["claude"],
+            None,
+            None,
+            None,
+        );
+        assert!(started.elapsed() < Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn exhausted_names_rate_limit_and_missing_fallback() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        alerter.note_exhausted(
+            "claude",
+            "claude api error: rate_limit",
+            None,
+            &["claude"],
+            None,
+            None,
+            None,
+        );
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].contains('\n'));
+        assert!(sent[0].contains("\u{1f6a8} claude rate limited 429"));
+        assert!(sent[0].contains("no usable fallback configured [claude]"));
+    }
+
+    #[test]
+    fn exhausted_generic_outage_reports_chain() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        alerter.note_exhausted(
+            "pi",
+            "pi exited with code 1",
+            None,
+            &["claude", "pi"],
+            None,
+            None,
+            None,
+        );
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("harness error"));
+        assert!(!sent[0].contains("rate limited"));
+        assert!(sent[0].contains("[claude \u{2192} pi]"));
+        assert!(sent[0].contains("no fallback left"));
+        assert!(!sent[0].contains("no usable fallback configured"));
+    }
+
+    #[test]
+    fn exhausted_names_a_wedged_harness() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        alerter.note_exhausted(
+            "pi",
+            "pi timed out after 300000ms",
+            None,
+            &["pi"],
+            None,
+            None,
+            None,
+        );
+        let sent = sent.lock().unwrap();
+        assert!(sent[0].contains("\u{1f6a8} pi timed out"));
+        assert!(!sent[0].contains("harness error"));
+        assert!(sent[0].contains("no usable fallback configured [pi]"));
+        assert!(!sent[0].contains("no fallback left"));
+    }
+
+    #[test]
+    fn exhausted_surfaces_last_two_stderr_lines_and_earlier_failure() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        let tail: Vec<String> = vec![
+            "some old line".into(),
+            "rate limit exceeded".into(),
+            "retrying in 60s".into(),
+        ];
+        alerter.note_exhausted(
+            "pi",
+            "pi exited with code 1",
+            None,
+            &["claude", "pi"],
+            Some(&tail),
+            Some("omar"),
+            Some(("claude", "claude api error: rate_limit")),
+        );
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("rate limit exceeded | retrying in 60s"));
+        assert!(!sent[0].contains("some old line"));
+        assert!(!sent[0].contains('\n'));
+        assert!(sent[0].contains(" \u{b7} claude: claude api error: rate_limit"));
+    }
+
+    #[test]
+    fn exhausted_silent_without_sender_and_survives_a_panicking_sender() {
+        let alerter = HarnessAlerter::new();
+        assert!(!alerter.enabled());
+        alerter.note_exhausted(
+            "claude",
+            "claude api error: rate_limit",
+            None,
+            &["claude"],
+            None,
+            None,
+            None,
+        );
+
+        let alerter = HarnessAlerter::with_options(
+            Some(Arc::new(|_: &str, _: Option<&str>| panic!("telegram down"))),
+            None,
+            None,
+            None,
+        );
+        alerter.note_exhausted(
+            "claude",
+            "claude api error: rate_limit",
+            None,
+            &["claude"],
+            None,
+            None,
+            None,
+        );
+    }
+
+    #[test]
+    fn alert_truncates_in_utf16_units() {
+        let clock = Arc::new(Mutex::new(0));
+        let (alerter, sent) = new_alerter(clock);
+        // 159 a's + a 2-unit emoji: slice(0,160) cuts it mid-pair — bun
+        // writes the lone surrogate as U+FFFD.
+        let excerpt = format!("{}{}", "a".repeat(159), "\u{1f600}");
+        alerter.note_exhausted(
+            "pi",
+            "pi exited with code 1",
+            None,
+            &["claude", "pi"],
+            None,
+            None,
+            Some(("claude", excerpt.as_str())),
+        );
+        let sent = sent.lock().unwrap();
+        assert!(sent[0].contains(&format!("\u{b7} claude: {}\u{fffd}", "a".repeat(159))));
+        assert!(!sent[0].contains("\u{1f600}"));
     }
 }
