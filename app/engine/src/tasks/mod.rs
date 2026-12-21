@@ -21,6 +21,7 @@
 mod add;
 pub(crate) mod dispatch;
 pub(crate) mod format;
+pub(crate) mod run_tick;
 mod store;
 pub(crate) mod tick;
 pub(crate) mod wake;
