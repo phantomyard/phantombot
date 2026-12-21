@@ -150,7 +150,12 @@ export function trustedAddRefusal(env: NodeJS.ProcessEnv, command: string | unde
  * must not be able to point it. Same authority as `--trusted` — a trusted turn
  * or the owner's own shell.
  */
-export function groupAddRefusal(env: NodeJS.ProcessEnv): string | undefined {
+export function groupAddRefusal(
+  env: NodeJS.ProcessEnv, command: string | undefined,
+): string | undefined {
+  if (command !== undefined) {
+    return "--group applies to agent tasks only; a command task's fire posts nothing into a group.";
+  }
   if (env.PHANTOMBOT_SECURITY_SESSION !== undefined) {
     return "--group refused: this is a sandboxed turn.";
   }
@@ -245,7 +250,7 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
     }
     let deliverTo: string | undefined;
     if (input.group !== undefined) {
-      const refusal = groupAddRefusal(input.env ?? process.env);
+      const refusal = groupAddRefusal(input.env ?? process.env, input.command);
       if (refusal) {
         err.write(`${refusal}\n`);
         return 2;

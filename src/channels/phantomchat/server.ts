@@ -417,7 +417,7 @@ export async function runPhantomchatServer(
   // to the revocation, so an old add can never restore a removed phantom. A
   // phantom re-added later carries a newer time and comes back. In memory, like
   // the rosters: after a restart the principal's next message rebuilds both.
-  const rosterOrder = new Map<string, { listAt: number; removedAt: Map<string, number> }>();
+  const rosterOrder = new Map<string, { listAt: number; removedAt: Map<string, number>; deletedAt?: number }>();
   const orderFor = (conversationId: string) => {
     let o = rosterOrder.get(conversationId);
     if (!o) {
@@ -436,6 +436,9 @@ export async function runPhantomchatServer(
     // but is still filtered by every removal we know of.
     const when = at ?? Infinity;
     if (at !== undefined && at < o.listAt) return;
+    // The group was deleted for everyone at or after this list: it cannot come
+    // back from a stale create, add or principal message.
+    if (o.deletedAt !== undefined && o.deletedAt >= when) return;
     // Our own removal at or after this list ends our team: an older list must
     // not make it a team again.
     if ((o.removedAt.get(ourHex) ?? -Infinity) >= when) return;
@@ -491,6 +494,16 @@ export async function runPhantomchatServer(
       // and would be woken by the mention bubble alone.
       await ensureProfiles([...members]);
       applyRosterList(msg.conversationId, members, change.at);
+    } else if (change.deleted) {
+      // The group's admin deleted it for everyone (`group_delete`): it is gone,
+      // so a group-bound task loop (cli/tick.ts) must stop rather than keep
+      // posting into a group nobody else has.
+      const o = orderFor(msg.conversationId);
+      if (change.at < (o.deletedAt ?? -Infinity)) return;
+      o.deletedAt = change.at;
+      teamRosters.delete(msg.conversationId);
+      groupState.markLeft(msg.conversationId);
+      return;
     } else if (change.removed) {
       const removed = change.removed.toLowerCase();
       const o = orderFor(msg.conversationId);

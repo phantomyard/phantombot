@@ -150,6 +150,14 @@ describe("runTaskAdd --group", () => {
     expect(store.list("phantom")).toHaveLength(0);
   });
 
+  test("--group on a --command task is refused from the shell too", async () => {
+    const r = await add({ group: CONVERSATION, command: "/bin/job", trusted: false }, {});
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("--group");
+    expect(r.err).toContain("command task");
+    expect(store.list("phantom")).toHaveLength(0);
+  });
+
   test("a second loop for the same group is refused, naming the live one", async () => {
     await add({ group: CONVERSATION });
     const r = await add({ group: "abc123" }, {});
@@ -188,11 +196,19 @@ describe("runTaskAdd --group", () => {
 
 describe("groupAddRefusal", () => {
   test("allowed from the owner's shell and a trusted turn only", () => {
-    expect(groupAddRefusal({})).toBeUndefined();
-    expect(groupAddRefusal({ PHANTOMBOT_TRUSTED: "1", PHANTOMBOT_TURN_ID: "t" })).toBeUndefined();
-    expect(groupAddRefusal({ PHANTOMBOT_TURN_ID: "t" })).toContain("trusted turn");
-    expect(groupAddRefusal({ PHANTOMBOT_SECURITY_SESSION: "s" })).toContain("sandboxed");
-    expect(groupAddRefusal({ PHANTOMBOT_COMMAND_TASK: "1" })).toContain("command task");
+    expect(groupAddRefusal({}, undefined)).toBeUndefined();
+    expect(groupAddRefusal({ PHANTOMBOT_TRUSTED: "1", PHANTOMBOT_TURN_ID: "t" }, undefined)).toBeUndefined();
+    expect(groupAddRefusal({ PHANTOMBOT_TURN_ID: "t" }, undefined)).toContain("trusted turn");
+    expect(groupAddRefusal({ PHANTOMBOT_SECURITY_SESSION: "s" }, undefined)).toContain("sandboxed");
+    expect(groupAddRefusal({ PHANTOMBOT_COMMAND_TASK: "1" }, undefined)).toContain("command task");
+  });
+
+  // Lena's #877 finding: the env gate only fires inside a command fire, so
+  // `task add --command … --group …` from the owner's shell used to be
+  // accepted, storing deliver_to that no fire would ever post to (and holding
+  // the one-loop-per-group slot).
+  test("a command task is refused even from the owner's shell", () => {
+    expect(groupAddRefusal({}, "/bin/job")).toContain("command task");
   });
 });
 

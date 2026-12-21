@@ -3561,6 +3561,32 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await srv.stop();
   });
 
+  // Lena's #877 finding: an admin delete broadcasts a `group_delete` control,
+  // which the listener dropped, so a group-bound loop kept firing into a
+  // deleted group. Deleting must end the team AND mark the group left, and a
+  // stale create/add must not bring it back.
+  test("membership: a group_delete control marks the group left and a stale create cannot restore it", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).left("group:PR")).toBe(false);
+    // The admin deletes the group for everyone.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_delete" }));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).left("group:PR")).toBe(true);
+    // A delayed create (older) back from a relay must not resurrect it.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member", memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+    }, 100_000));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).left("group:PR")).toBe(true);
+    await srv.stop();
+  });
+
   test("membership: a control read back from history does not change the roster", async () => {
     const t = team();
     const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
