@@ -6,11 +6,12 @@
 //! `meta.description` of every top-level command, one source of truth; the
 //! contract fixtures under `tests/fixtures/root-help/` are recorded from the
 //! TypeScript renderer at 60, 80 and 100 columns so the two engines cannot
-//! disagree, and `root_help_groups_cover_every_command` keeps a command wired
-//! into the table without a group from disappearing silently.
+//! disagree, and `every_listed_command_has_a_description` keeps a command
+//! wired into the table without a group from disappearing silently.
 //!
-//! Rendered by `phantomyard-ai`/`phantombot --help` once the root invocation
-//! is routed (R9); until then the contract suite is the only caller.
+//! `phantombot --help` and `-h` are served from here behind the R7 contract
+//! route (`PHANTOMYARD_CONTRACT_ROUTE=root-help`); the root invocation as a
+//! whole is routed at R9.
 
 /// One section of the root help, in display order.
 pub struct HelpGroup {
@@ -179,6 +180,117 @@ fn description(key: &str) -> &'static str {
         .unwrap_or("")
 }
 
+/// A top-level command named anywhere in the surface table.
+pub fn is_known_command(name: &str) -> bool {
+    HELP_GROUPS
+        .iter()
+        .any(|group| group.commands.contains(&name))
+}
+
+/// Root `--help` / `-h`: citty renders the root surface when `--help` or
+/// `-h` is in argv and no known subcommand is named. A named command
+/// (`--help workspace`, `workspace --help`) gets its own usage from that
+/// command's branch instead.
+pub fn requested(args: &[String]) -> bool {
+    let wants_help = args.iter().any(|a| a == "--help" || a == "-h");
+    wants_help
+        && !args
+            .iter()
+            .any(|a| !a.starts_with('-') && is_known_command(a))
+}
+
+/// `process.stdout.columns`: the terminal's width on a TTY, `None` on a pipe
+/// (the renderer then uses 80), as Node reports it.
+pub fn stdout_columns() -> Option<usize> {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: TIOCGWINSZ fills the winsize struct for the stdout fd.
+        let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
+        if ok && ws.ws_col > 0 {
+            return Some(usize::from(ws.ws_col));
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        win::columns()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+/// `phantombot --help`: write the root help at the terminal width, plain
+/// (the TypeScript path writes the renderer's string directly, not through
+/// consola, so reporter prefixes and colour never apply).
+pub fn show() -> i32 {
+    use std::io::Write;
+    let text = render(stdout_columns(), crate::version::VERSION);
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+    0
+}
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct SmallRect {
+        left: i16,
+        top: i16,
+        right: i16,
+        bottom: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct ConsoleScreenBufferInfo {
+        size: Coord,
+        cursor_position: Coord,
+        attributes: u16,
+        window: SmallRect,
+        maximum_window_size: Coord,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(std_handle: u32) -> *mut c_void;
+        fn GetConsoleScreenBufferInfo(
+            handle: *mut c_void,
+            info: *mut ConsoleScreenBufferInfo,
+        ) -> i32;
+    }
+
+    pub fn columns() -> Option<usize> {
+        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+        let mut info = ConsoleScreenBufferInfo::default();
+        // SAFETY: the handle is this process's stdout and the struct is a
+        // valid out-parameter for GetConsoleScreenBufferInfo.
+        let ok = unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) };
+        if ok == 0 {
+            return None;
+        }
+        let width = i32::from(info.window.right) - i32::from(info.window.left) + 1;
+        (width > 0).then_some(width as usize)
+    }
+}
+
 /// Render the root help at `columns` (clamped to 60..100, default 80).
 pub fn render(columns: Option<usize>, version: &str) -> String {
     let width = columns.unwrap_or(80).clamp(60, 100);
@@ -293,5 +405,33 @@ mod tests {
                 assert!(!description(key).is_empty(), "{key} has no description");
             }
         }
+    }
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn requested_only_when_help_and_no_command_is_named() {
+        assert!(requested(&argv(&["--help"])));
+        assert!(requested(&argv(&["-h"])));
+        // citty shows the root surface for an unknown positional too.
+        assert!(requested(&argv(&["bogus", "--help"])));
+        assert!(requested(&argv(&["--foo", "--help"])));
+        // A named command gets its own usage, ported or not.
+        assert!(!requested(&argv(&["workspace", "--help"])));
+        assert!(!requested(&argv(&["--help", "workspace"])));
+        assert!(!requested(&argv(&["install", "--help"])));
+        // No help flag at all.
+        assert!(!requested(&argv(&["workspace"])));
+        assert!(!requested(&argv(&[])));
+    }
+
+    #[test]
+    fn known_commands_come_from_the_groups() {
+        assert!(is_known_command("workspace"));
+        assert!(is_known_command("backfill-identity"));
+        assert!(!is_known_command("bogus"));
+        assert!(!is_known_command(""));
     }
 }

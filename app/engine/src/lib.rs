@@ -8,7 +8,7 @@
 //! Ported so far: `workspace lock|unlock|status` (S2, with help/usage/parser
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
 //! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
-//! contract-route gate `memory capture` (R1).
+//! contract-route gate `memory capture` (R1) and root `--help` (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -44,6 +44,9 @@ pub mod workspace_lock;
 pub fn run_native(args: &[String]) -> Option<i32> {
     if !native_enabled() {
         return None;
+    }
+    if root_help::requested(args) {
+        return contract_route("root-help").then(root_help::show);
     }
     let (command, rest) = args.split_first()?;
     match command.as_str() {
