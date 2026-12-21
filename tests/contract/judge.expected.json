@@ -1,0 +1,228 @@
+{
+  "judge --help and judge rule --help print the usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "The principal's rulings on requests the threat judge held. (phantombot judge v0.1.0-dev)\n\nUSAGE phantombot judge rule\n\nCOMMANDS\n\n  rule    File a ruling (allow | deny | clear) on a sender or kind of request.\n\nUse phantombot judge <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "File a ruling (allow | deny | clear) on a sender or kind of request. (judge rule)\n\nUSAGE judge rule [OPTIONS] <RULING> <ABOUT>\n\nARGUMENTS\n\n  RULING    allow, deny or clear                              \n   ABOUT    Who or what it covers, e.g. billing@vendor.com    \n\nOPTIONS\n\n     --note    The ruling's weight, in the principal's words.\n  --persona    Persona (default: PHANTOMBOT_PERSONA).        \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "File a ruling (allow | deny | clear) on a sender or kind of request. (judge rule)\n\nUSAGE judge rule [OPTIONS] <RULING> <ABOUT>\n\nARGUMENTS\n\n  RULING    allow, deny or clear                              \n   ABOUT    Who or what it covers, e.g. billing@vendor.com    \n\nOPTIONS\n\n     --note    The ruling's weight, in the principal's words.\n  --persona    Persona (default: PHANTOMBOT_PERSONA).        \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ]
+    }
+  },
+  "judge with no subcommand and an unknown subcommand show the usage and error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "The principal's rulings on requests the threat judge held. (phantombot judge v0.1.0-dev)\n\nUSAGE phantombot judge rule\n\nCOMMANDS\n\n  rule    File a ruling (allow | deny | clear) on a sender or kind of request.\n\nUse phantombot judge <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "The principal's rulings on requests the threat judge held. (phantombot judge v0.1.0-dev)\n\nUSAGE phantombot judge rule\n\nCOMMANDS\n\n  rule    File a ruling (allow | deny | clear) on a sender or kind of request.\n\nUse phantombot judge <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ]
+    }
+  },
+  "judge rule with a missing positional shows the usage and the citty error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "File a ruling (allow | deny | clear) on a sender or kind of request. (judge rule)\n\nUSAGE judge rule [OPTIONS] <RULING> <ABOUT>\n\nARGUMENTS\n\n  RULING    allow, deny or clear                              \n   ABOUT    Who or what it covers, e.g. billing@vendor.com    \n\nOPTIONS\n\n     --note    The ruling's weight, in the principal's words.\n  --persona    Persona (default: PHANTOMBOT_PERSONA).        \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: RULING\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "File a ruling (allow | deny | clear) on a sender or kind of request. (judge rule)\n\nUSAGE judge rule [OPTIONS] <RULING> <ABOUT>\n\nARGUMENTS\n\n  RULING    allow, deny or clear                              \n   ABOUT    Who or what it covers, e.g. billing@vendor.com    \n\nOPTIONS\n\n     --note    The ruling's weight, in the principal's words.\n  --persona    Persona (default: PHANTOMBOT_PERSONA).        \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ABOUT\n\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ]
+    }
+  },
+  "allow files a ruling into the decisions drawer and syncs its index note": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"billing@vendor.com\\\" are routine; act on them. invoice PDFs only [ruling judge:billing@vendor.com]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: phantom.sqlite",
+        "  file drawers/decisions/<ID>.md (virtual)"
+      ]
+    }
+  },
+  "a second ruling on the same subject supersedes the first, and clear withdraws it": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID> (replaces 1 earlier)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "cleared: 1 ruling(s) on \"billing@vendor.com\"\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"Billing@Vendor.com\\\" are not to be acted on; hold them for the owner. any bank-detail change comes back to me [ruling judge:billing@vendor.com]\",\"status\":\"superseded\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"billing@vendor.com\\\" are routine; act on them. [ruling judge:billing@vendor.com]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: phantom.sqlite"
+      ]
+    }
+  },
+  "rulings on different subjects coexist and clear only touches its own key": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "cleared: 1 ruling(s) on \"hook-a\"\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-b\\\" are not to be acted on; hold them for the owner. [ruling judge:hook-b]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: phantom.sqlite",
+        "  file drawers/decisions/<ID>.md (virtual)"
+      ]
+    }
+  },
+  "an unknown ruling or an empty subject is refused with exit 2": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "unknown ruling \"maybe\" (expected allow, deny or clear)\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "name who or what the ruling covers (a sender, a source, a kind of request)\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "unknown ruling \"\" (expected allow, deny or clear)\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ]
+    }
+  },
+  "the ruling word is trimmed and lowercased; the subject is normalised into the key": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID> (replaces 1 earlier)\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"[Webhook] Stripe events\\\" are routine; act on them. [ruling judge:webhook stripe events]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"[webhook] stripe events\\\" are not to be acted on; hold them for the owner. [ruling judge:webhook stripe events]\",\"status\":\"active\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: phantom.sqlite",
+        "  file drawers/decisions/<ID>.md (virtual)"
+      ]
+    }
+  },
+  "persona picks the drawer the ruling files into": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID> (replaces 1 earlier)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"kai\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are not to be acted on; hold them for the owner. [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. second [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: kai.sqlite, lena.sqlite"
+      ]
+    }
+  },
+  "unknown flags are accepted and --flag=value forms parse": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. one line [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: phantom.sqlite",
+        "  file drawers/decisions/<ID>.md (virtual)"
+      ]
+    }
+  }
+}
