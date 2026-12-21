@@ -472,5 +472,40 @@ export const tasksSuite: Suite = {
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
       ],
     },
+    {
+      name: "help and subcommand help",
+      steps: [
+        step(["--help"]),
+        step(["-h"]),
+        step(["add", "--help"]),
+        step(["list", "-h"]),
+        step(["show", "--help"]),
+        step(["cancel", "--help"]),
+        step(["log", "--help"]),
+        step(["selftest", "--help"]),
+      ],
+    },
+    {
+      name: "usage errors",
+      setup: prime,
+      steps: [step(["show"]), step(["add"]), step(["add", "only a prompt"]), step(["bogus"]), step(["show", "-1"])],
+    },
+    {
+      name: "parser corner cases: extra positionals, --all=, repeated and unknown flags",
+      setup: prime,
+      steps: [
+        step(["list", "x"]),
+        step(["list", "--all=true"]),
+        step(["list", "--no-all"]),
+        step(["log", "1", "--all"]),
+        step(["show", "1", "2"]),
+      ],
+    },
+    {
+      name: "number-coerced ids hand over to TypeScript",
+      fallback: true,
+      setup: prime,
+      steps: [step(["show", "0x10"]), step(["show", "1.5"]), step(["show", "1e3"])],
+    },
   ]),
 };
