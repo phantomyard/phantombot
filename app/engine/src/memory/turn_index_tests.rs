@@ -340,3 +340,89 @@ fn turn_indexer_replays_typescript_scenarios() {
         }
     }
 }
+
+#[test]
+fn turn_indexing_from_retrieval_matches_make_turn_indexer_gates() {
+    // makeTurnIndexer: `!retrieval?.enabled || !turnIndexing?.enabled` → undefined.
+    assert!(turn_indexing_from_retrieval(None).is_none());
+    assert!(turn_indexing_from_retrieval(Some(&json!({
+        "enabled": false,
+        "turnIndexing": { "enabled": true }
+    })))
+    .is_none());
+    assert!(turn_indexing_from_retrieval(Some(&json!({ "enabled": true }))).is_none());
+    assert!(turn_indexing_from_retrieval(Some(&json!({
+        "enabled": true,
+        "turnIndexing": { "enabled": false }
+    })))
+    .is_none());
+    assert!(turn_indexing_from_retrieval(Some(&json!({ "enabled": "yes" }))).is_none());
+
+    // Resolved camelCase shape with only `enabled`: DEFAULT_TURN_INDEXING.
+    let s = turn_indexing_from_retrieval(Some(&json!({
+        "enabled": true,
+        "turnIndexing": { "enabled": true }
+    })))
+    .unwrap();
+    assert_eq!(s, TurnIndexingSettings::default());
+
+    // Raw TOML spelling + snake_case keys.
+    let s = turn_indexing_from_retrieval(Some(&json!({
+        "enabled": true,
+        "turn_indexing": {
+            "enabled": true,
+            "interval": 7,
+            "batch_size": 50,
+            "flush_after_hours": 2.5,
+            "repair_batch_size": 4
+        }
+    })))
+    .unwrap();
+    assert_eq!(
+        s,
+        TurnIndexingSettings {
+            enabled: true,
+            interval: 7,
+            batch_size: 50,
+            flush_after_hours: 2.5,
+            repair_batch_size: 4,
+        }
+    );
+
+    // Clamps mirror buildTurnIndexingConfig (1..10_000 / 1..5_000 / 0..8_760 / 0..1_000).
+    let s = turn_indexing_from_retrieval(Some(&json!({
+        "enabled": true,
+        "turnIndexing": {
+            "enabled": true,
+            "interval": 0,
+            "batchSize": 99_999,
+            "flushAfterHours": -1,
+            "repairBatchSize": 5_000
+        }
+    })))
+    .unwrap();
+    assert_eq!(
+        s,
+        TurnIndexingSettings {
+            enabled: true,
+            interval: 1,
+            batch_size: 5_000,
+            flush_after_hours: 0.0,
+            repair_batch_size: 1_000,
+        }
+    );
+
+    // String numbers are read the way asInt/asNumber read env strings.
+    let s = turn_indexing_from_retrieval(Some(&json!({
+        "enabled": true,
+        "turnIndexing": {
+            "enabled": "true",
+            "interval": "12",
+            "flushAfterHours": "1.5"
+        }
+    })))
+    .unwrap();
+    assert_eq!(s.interval, 12);
+    assert_eq!(s.flush_after_hours, 1.5);
+    assert_eq!(s.batch_size, 200);
+}
