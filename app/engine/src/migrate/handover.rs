@@ -363,18 +363,41 @@ pub fn desktop_store_data_dir(profile_dir: &Path) -> PathBuf {
     desktop_store_dir(profile_dir).join("data").join(APP_DIR)
 }
 
-/// Check the receipt against the desktop persona vaults and the profile.
-/// Read-only: nothing is written, removed or decrypted beyond opening the
-/// vaults.
-pub fn verify_handover(roots: &Roots) -> Proof {
-    let profile_dir = roots.phantomchat_user_data_dir();
-    verify_handover_in(&profile_dir, &desktop_store_data_dir(&profile_dir))
+/// The relocated desktop persona store's data dir:
+/// `<app_data>/phantombot/data/phantombot` — the twin of
+/// [`desktop_store_data_dir`] once [`relocate_desktop_store`] has moved the
+/// store into the new desktop app's engine root.
+pub fn relocated_store_data_dir(root: &Roots) -> PathBuf {
+    root.desktop_engine_root().join("data").join(APP_DIR)
 }
 
-/// As [`verify_handover`], with the two directories injected for tests. The
-/// second is the persona store's data dir (`.../phantombot`, whose `personas/`
-/// holds the vaults).
+/// Check the receipt against the desktop persona vaults and the profile.
+/// Read-only: nothing is written, removed or decrypted beyond opening the
+/// vaults. The vaults are accepted from the profile's desktop store or from
+/// the relocated store in the new desktop app's engine root, so a run that
+/// stopped part-way through moving the store still proves the hand-over
+/// instead of misreporting the handed keys as lost.
+pub fn verify_handover(roots: &Roots) -> Proof {
+    let profile_dir = roots.phantomchat_user_data_dir();
+    verify_handover_across(
+        &profile_dir,
+        &[
+            desktop_store_data_dir(&profile_dir),
+            relocated_store_data_dir(roots),
+        ],
+    )
+}
+
+/// As [`verify_handover`], with one persona-store data dir injected for
+/// tests. The dir is `.../phantombot`, whose `personas/` holds the vaults.
 pub fn verify_handover_in(profile_dir: &Path, app_data_dir: &Path) -> Proof {
+    verify_handover_across(profile_dir, &[app_data_dir.to_path_buf()])
+}
+
+/// The proof against any of the given persona-store data dirs: a handed-over
+/// key counts as present when one store's vault decrypts it to its recorded
+/// digest.
+fn verify_handover_across(profile_dir: &Path, app_data_dirs: &[PathBuf]) -> Proof {
     if !profile_dir.is_dir() {
         return Proof::NothingToDo;
     }
@@ -425,7 +448,6 @@ pub fn verify_handover_in(profile_dir: &Path, app_data_dir: &Path) -> Proof {
         reasons.push(format!("the Electron hand-over reported: {error}"));
     }
 
-    let personas_root = app_data_dir.join("personas");
     for key in &receipt.keys {
         if key.persona.contains('/')
             || key.persona.contains('\\')
@@ -439,31 +461,41 @@ pub fn verify_handover_in(profile_dir: &Path, app_data_dir: &Path) -> Proof {
             reenter.push(key.name.clone());
             continue;
         }
-        let persona_dir = personas_root.join(&key.persona);
-        let value = identity::read_secret(&persona_dir).and_then(|secret| {
-            let vault = Vault::open_existing(&persona_dir, &secret).ok()?;
-            match vault.get(&key.name).ok()? {
-                Some(Ok(value)) => Some(value),
-                _ => None,
-            }
-        });
-        match value {
-            Some(value) if sha256_hex(value.as_bytes()) == key.sha256 => {}
-            Some(_) => {
-                reasons.push(format!(
-                    "{} in persona {} does not match the handed-over key",
-                    key.name, key.persona
-                ));
-                reenter.push(key.name.clone());
-            }
-            None => {
-                reasons.push(format!(
-                    "{} is not in persona {}'s vault (or will not decrypt)",
-                    key.name, key.persona
-                ));
-                reenter.push(key.name.clone());
+        let mut matched = false;
+        let mut mismatched = false;
+        for data_dir in app_data_dirs {
+            let persona_dir = data_dir.join("personas").join(&key.persona);
+            let value = identity::read_secret(&persona_dir).and_then(|secret| {
+                let vault = Vault::open_existing(&persona_dir, &secret).ok()?;
+                match vault.get(&key.name).ok()? {
+                    Some(Ok(value)) => Some(value),
+                    _ => None,
+                }
+            });
+            match value {
+                Some(value) if sha256_hex(value.as_bytes()) == key.sha256 => {
+                    matched = true;
+                    break;
+                }
+                Some(_) => mismatched = true,
+                None => {}
             }
         }
+        if matched {
+            continue;
+        }
+        if mismatched {
+            reasons.push(format!(
+                "{} in persona {} does not match the handed-over key",
+                key.name, key.persona
+            ));
+        } else {
+            reasons.push(format!(
+                "{} is not in persona {}'s vault (or will not decrypt)",
+                key.name, key.persona
+            ));
+        }
+        reenter.push(key.name.clone());
     }
 
     // Every encrypted original still in the profile must have been handed
@@ -691,6 +723,70 @@ fn collect_store(
     Ok(())
 }
 
+/// Every regular file and directory still present in `from` also exists in
+/// `to`, files byte-identical: the signature of a copy that was verified
+/// complete while the removal of the original stopped part-way. A symlink or
+/// other non-regular entry in `from` answers false — never guess.
+fn store_leftovers_are_in_copy(from: &Path, to: &Path) -> bool {
+    fn walk(rel: &Path, from: &Path, to: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(from.join(rel)) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let child_rel = rel.join(entry.file_name());
+            let src = from.join(&child_rel);
+            let dst = to.join(&child_rel);
+            let Ok(meta) = fs::symlink_metadata(&src) else {
+                return false;
+            };
+            if meta.is_dir() {
+                match fs::symlink_metadata(&dst) {
+                    Ok(m) if m.is_dir() => {}
+                    _ => return false,
+                }
+                if !walk(&child_rel, from, to) {
+                    return false;
+                }
+            } else if meta.is_file() {
+                let Ok(dst_meta) = fs::symlink_metadata(&dst) else {
+                    return false;
+                };
+                if !dst_meta.is_file() || dst_meta.len() != meta.len() {
+                    return false;
+                }
+                let (Ok(a), Ok(b)) = (fs::read(&src), fs::read(&dst)) else {
+                    return false;
+                };
+                if a != b {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+    match fs::symlink_metadata(from) {
+        Ok(meta) if meta.is_dir() => walk(Path::new(""), from, to),
+        _ => false,
+    }
+}
+
+/// Total regular files and bytes under a tree (the relocated store's size).
+fn tree_totals(root: &Path) -> Result<(usize, u64), HandoverError> {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    collect_store(root, Path::new(""), &mut files, &mut dirs)?;
+    let mut bytes = 0u64;
+    for (_, path) in &files {
+        bytes += fs::metadata(path).map_err(|e| io_err(path, e))?.len();
+    }
+    Ok((files.len(), bytes))
+}
+
 fn copy_store_tree(from: &Path, to: &Path) -> Result<(usize, u64), HandoverError> {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
@@ -849,7 +945,25 @@ pub fn run_handover(
             // exists there is nowhere safe to put it, so nothing is touched.
             let desktop_root = roots.desktop_engine_root();
             let store = desktop_store_dir(&profile_dir);
-            if fs::symlink_metadata(&store).is_ok() && fs::symlink_metadata(&desktop_root).is_ok() {
+            let store_present = fs::symlink_metadata(&store).is_ok();
+            let root_present = fs::symlink_metadata(&desktop_root).is_ok();
+            // A previous run may have copied the store and then failed to
+            // finish removing the original (`remove_dir_all` is not atomic,
+            // so the original is left part-walked). The verified copy is then
+            // the only complete store: accept it when the proof holds against
+            // it AND every byte still left in the original is in the copy.
+            // Anything else with both present is a real conflict.
+            let already_relocated = store_present
+                && root_present
+                && store_leftovers_are_in_copy(&store, &desktop_root)
+                && matches!(
+                    verify_handover_across(
+                        &profile_dir,
+                        &[desktop_root.join("data").join(APP_DIR)]
+                    ),
+                    Proof::Proven { .. }
+                );
+            if store_present && root_present && !already_relocated {
                 return Ok(HandoverOutcome::StoreConflict {
                     from: store,
                     to: desktop_root,
@@ -857,7 +971,17 @@ pub fn run_handover(
             }
             let backup =
                 backup_profile(&profile_dir, &migrate_backups_root(roots), stamp, created)?;
-            let relocated = relocate_desktop_store(&profile_dir, &desktop_root)?;
+            let relocated = if already_relocated {
+                let (files, bytes) = tree_totals(&desktop_root)?;
+                Some(Relocated {
+                    from: store,
+                    to: desktop_root,
+                    files,
+                    bytes,
+                })
+            } else {
+                relocate_desktop_store(&profile_dir, &desktop_root)?
+            };
             fs::remove_dir_all(&profile_dir).map_err(|e| HandoverError::RemoveFailed {
                 path: profile_dir.clone(),
                 detail: e.to_string(),
@@ -1551,6 +1675,79 @@ mod tests {
         );
 
         fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_failed_source_removal_resumes_from_the_verified_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        write_desktop_store(&profile_dir);
+        let store = desktop_store_dir(&profile_dir);
+        let dest = roots.desktop_engine_root();
+        fs::create_dir_all(&dest).unwrap();
+        copy_store_tree(&store, &dest).unwrap();
+        // `remove_dir_all` stopped part-way: part of the original is gone,
+        // the verified copy is whole, the receipt and blobs stay.
+        fs::remove_file(store.join("data/memory.sqlite")).unwrap();
+        fs::remove_file(store.join("config/config.toml")).unwrap();
+
+        match run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap() {
+            HandoverOutcome::Removed {
+                relocated: Some(relocated),
+                ..
+            } => {
+                assert_eq!(relocated.to, dest);
+                assert!(relocated.files >= 3, "{relocated:?}");
+            }
+            other => panic!("expected Removed with the resumed copy, got {other:?}"),
+        }
+        assert!(!profile_dir.exists(), "the leftover profile is gone");
+        assert_eq!(
+            fs::read(dest.join("data/memory.sqlite")).unwrap(),
+            b"SQLite format 3\0",
+            "the verified copy is untouched"
+        );
+        assert!(dest.join("state/phantombot/engine.lock").is_file());
+    }
+
+    #[test]
+    fn a_leftover_not_in_the_copy_is_still_a_conflict() {
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        write_desktop_store(&profile_dir);
+        let store = desktop_store_dir(&profile_dir);
+        let dest = roots.desktop_engine_root();
+        fs::create_dir_all(&dest).unwrap();
+        copy_store_tree(&store, &dest).unwrap();
+        // A file the copy does not hold: never assume the destination is the
+        // relocated store.
+        fs::create_dir_all(store.join("state/new")).unwrap();
+        fs::write(store.join("state/new/chat-keys.json"), b"k").unwrap();
+
+        match run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap() {
+            HandoverOutcome::StoreConflict { from, to } => {
+                assert_eq!(from, store);
+                assert_eq!(to, dest);
+            }
+            other => panic!("expected StoreConflict, got {other:?}"),
+        }
+        assert!(profile_dir.is_dir(), "the profile is kept");
+    }
+
+    #[test]
+    fn the_relocated_store_proves_the_handover_after_the_original_is_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        let store = desktop_store_dir(&profile_dir);
+        let dest = roots.desktop_engine_root();
+        fs::create_dir_all(&dest).unwrap();
+        copy_store_tree(&store, &dest).unwrap();
+        fs::remove_dir_all(&store).unwrap();
+
+        match verify_handover(&roots) {
+            Proof::Proven { keys } => assert_eq!(keys.len(), 1),
+            other => panic!("expected Proven from the relocated store, got {other:?}"),
+        }
     }
 
     #[test]
