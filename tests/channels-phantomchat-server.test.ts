@@ -22,6 +22,7 @@ import {
 import type { Harness, HarnessChunk, HarnessRequest } from "../src/harnesses/types.ts";
 import { openMemoryStore, type MemoryStore } from "../src/memory/store.ts";
 import { createPhantomchatChannel } from "../src/channels/phantomchat/channel.ts";
+import { GroupStateStore } from "../src/channels/phantomchat/groupState.ts";
 import { encryptFileBytes } from "../src/channels/phantomchat/fileEncrypt.ts";
 import { runPhantomchatServer } from "../src/channels/phantomchat/server.ts";
 import { NOSTR_KIND_ACTIVITY, type ActivityPayload } from "../src/channels/phantomchat/activity.ts";
@@ -3527,6 +3528,184 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await omarAsks(t, srv);
     await srv.stop();
     expect(harness.lastRequest?.userMessage ?? "").not.toContain("a phantom member of this team group");
+  });
+
+  test("membership: the current roster is persisted between turns, for group-bound posts", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(100);
+    // Persisted under the raw channel conversation id the listener uses.
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toEqual(
+      expect.arrayContaining([
+        t.andrewHex.toLowerCase(),
+        t.lenaHex.toLowerCase(),
+        t.kaiHex.toLowerCase(),
+        t.omarHex.toLowerCase(),
+      ]),
+    );
+    // Remove Omar between turns — no further turn happens.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_remove_member", targetPubkey: t.omarHex }));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).roster("group:PR")).not.toContain(t.omarHex.toLowerCase());
+    // Add him back between turns — the roster follows.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member", targetPubkey: t.omarHex, groupName: "PR",
+      memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+    }));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toContain(t.omarHex.toLowerCase());
+    await srv.stop();
+  });
+
+  // Kai's #877 finding: after a listener restart the in-memory team is empty,
+  // so a removal for somebody else changed nothing and the persisted roster —
+  // the recipient list a group-bound loop post encrypts to — kept the removed
+  // member. The removal must apply to the stored roster too.
+  test("membership: a removal on a cold listener drops the member from the persisted roster", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    new GroupStateStore(agentDir).setRoster("group:PR", seeded, Date.now() - 60_000);
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // No turn in this run: the in-memory team stays empty (a restart).
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }));
+    await groupSleep(120);
+    await srv.stop();
+    const stored = new GroupStateStore(agentDir).roster("group:PR");
+    expect(stored).not.toContain(t.omarHex.toLowerCase());
+    expect(stored).toContain(t.kaiHex.toLowerCase());
+  });
+
+  test("membership: a stale removal read after a restart cannot drop a member of the newer roster", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    new GroupStateStore(agentDir).setRoster("group:PR", seeded, Date.now());
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // A removal from BEFORE the roster we hold (a delayed control): it loses.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }, 60_000));
+    await groupSleep(120);
+    await srv.stop();
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toContain(t.omarHex.toLowerCase());
+  });
+
+  // Kai's #877 ordering finding: a removal must not move the roster's own
+  // stamp. With `rosterAt` advanced by the first removal, a second removal
+  // (arriving out of order, but still AFTER the last full list) looked stale
+  // and left a revoked member on the recipient list a bound post encrypts to.
+  test("membership: out-of-order removals across a restart both drop their member", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    new GroupStateStore(agentDir).setRoster("group:PR", seeded, Date.now() - 120_000);
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // Cold listener (a restart): the NEWER removal arrives first (Omar, 100s
+    // ago), then the OLDER one (Kai, 110s ago) — both after the 120s-ago list.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }, 100_000));
+    await groupSleep(120);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.kaiHex,
+    }, 110_000));
+    await groupSleep(120);
+    await srv.stop();
+    const stored = new GroupStateStore(agentDir).roster("group:PR");
+    expect(stored).not.toContain(t.omarHex.toLowerCase());
+    expect(stored).not.toContain(t.kaiHex.toLowerCase());
+    expect(stored).toContain(t.andrewHex.toLowerCase());
+    expect(stored).toContain(t.lenaHex.toLowerCase());
+  });
+
+  test("membership: out-of-order removals on a warm listener persist per member", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(200);
+    // The newer removal (Omar) is seen first; the older one (Kai, still after
+    // the principal's list) arrives a moment later.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }));
+    await groupSleep(200);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.kaiHex,
+    }, 250));
+    await groupSleep(120);
+    await srv.stop();
+    const stored = new GroupStateStore(agentDir).roster("group:PR");
+    expect(stored).not.toContain(t.omarHex.toLowerCase());
+    expect(stored).not.toContain(t.kaiHex.toLowerCase());
+  });
+
+  // Kai's #877 finding: a group last written before `roster` existed carries
+  // only the member list a turn was shown (`seen`), and resolveGroupTarget
+  // falls back to it — so a removal that ignored the legacy snapshot left the
+  // revoked member on the recipient list a bound loop post encrypts to.
+  test("membership: a removal applies to a legacy seen-only group snapshot", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    // The shape an older build wrote: `seen` only, no `roster`.
+    new GroupStateStore(agentDir).setSeen("group:PR", seeded);
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toBeUndefined();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // Cold listener: no turn in this run, only the persisted snapshot.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }));
+    await groupSleep(120);
+    await srv.stop();
+    const after = new GroupStateStore(agentDir);
+    // The snapshot is promoted to a roster so the recipient list is tracked.
+    expect(after.roster("group:PR")).not.toContain(t.omarHex.toLowerCase());
+    expect(after.roster("group:PR")).toContain(t.kaiHex.toLowerCase());
+    expect(after.removals("group:PR")?.[t.omarHex.toLowerCase()]).toBeDefined();
+  });
+
+  // Lena's #877 finding: an admin delete broadcasts a `group_delete` control,
+  // which the listener dropped, so a group-bound loop kept firing into a
+  // deleted group. Deleting must end the team AND mark the group left, and a
+  // stale create/add must not bring it back.
+  test("membership: a group_delete control marks the group left and a stale create cannot restore it", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).left("group:PR")).toBe(false);
+    // The admin deletes the group for everyone.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_delete" }));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).left("group:PR")).toBe(true);
+    // A delayed create (older) back from a relay must not resurrect it.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_add_member", memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
+    }, 100_000));
+    await groupSleep(100);
+    expect(new GroupStateStore(agentDir).left("group:PR")).toBe(true);
+    await srv.stop();
   });
 
   test("membership: a control read back from history does not change the roster", async () => {

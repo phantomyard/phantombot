@@ -26,7 +26,13 @@ describe("phantomchat guide", () => {
   test("group changes: the tool it names exists, and the wait it states is the real one", () => {
     expect(PBOT_TOOLS.map((t) => t.name)).toContain("pbot_group");
     const group = PBOT_TOOLS.find((t) => t.name === "pbot_group")!;
-    expect((group.inputSchema.properties.action as { enum: string[] }).enum).toEqual(["add", "remove", "rename"]);
+    expect((group.inputSchema.properties.action as { enum: string[] }).enum).toEqual([
+      "add",
+      "remove",
+      "rename",
+      "post",
+    ]);
+    expect(group.inputSchema.properties).toHaveProperty("message");
     for (const text of [PHANTOMCHAT_TEAM_INSTRUCTION, PHANTOMCHAT_GUIDE]) {
       expect(text).toContain('pbot_group {action:"add"');
       expect(text).toContain('{action:"rename"');

@@ -28,7 +28,7 @@
 import type { Database } from "bun:sqlite";
 
 /** Bump on ANY change to the tables or indexes below. */
-export const MEMORY_DB_SCHEMA_VERSION = 2;
+export const MEMORY_DB_SCHEMA_VERSION = 3;
 
 // ---- turns, durable facts, conversation resets (store.ts) ----
 
@@ -476,7 +476,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   command         TEXT,
   command_secrets TEXT NOT NULL DEFAULT '[]',
   claim           TEXT,
-  trusted         INTEGER NOT NULL DEFAULT 0
+  trusted         INTEGER NOT NULL DEFAULT 0,
+  deliver_to      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS task_runs (
@@ -520,6 +521,11 @@ const TASK_MIGRATIONS: string[] = [
   // as a TRUSTED turn (no threat judge, no sandbox). Only a trusted turn or
   // the owner's own CLI can set it; see cli/task.ts#trustedAddRefusal.
   `ALTER TABLE tasks ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0`,
+  // v6 -> v7 (schema stamp 3): a task bound to a PhantomChat group posts its
+  // fire's final text there (see lib/tasks.ts#Task.deliverTo, cli/tick.ts).
+  // Holds the conversation key, `phantomchat:group:<groupId>`; NULL = the
+  // classic silent fire.
+  `ALTER TABLE tasks ADD COLUMN deliver_to TEXT`,
 ];
 
 /**

@@ -1,4 +1,10 @@
 import { COMMAND_TASK_ENV_VAR } from "./task.ts";
+import { postGroupMessage } from "./groupPost.ts";
+import { resolveGroupTarget } from "../channels/phantomchat/groupPost.ts";
+import {
+  PHANTOMCHAT_CARDS_INSTRUCTION,
+  phantomchatGroupLoopInstruction,
+} from "../channels/core/prompts.ts";
 import { createTaskCapability, ENV_TASK_CAPABILITY, taskCancellation } from "../security/taskCancellation.ts";
 /**
  * `phantombot tick` — fired every minute by the platform scheduler.
@@ -369,7 +375,7 @@ export async function runTick(input: RunTickInput = {}): Promise<number> {
         // mid-rename or mid-restore persona with nothing due loses nothing.
         const reason =
           `orphaned: persona dir missing at ${agentDir} — task deactivated by tick`;
-        const deactivated = taskStore.deactivateOrphaned(task.id, reason, now);
+        const deactivated = taskStore.deactivateWithReason(task.id, reason, now);
         if (deactivated) {
           log.warn("tick: persona dir missing — task deactivated", {
             id: task.id,
@@ -378,6 +384,24 @@ export async function runTick(input: RunTickInput = {}): Promise<number> {
           });
         }
         continue;
+      }
+
+      // A group-bound task dies with its group: no member list, or the admin
+      // removed this phantom, and there is nowhere to report — stop the loop
+      // now instead of spawning a wake whose output has no way out.
+      if (task.deliverTo !== undefined) {
+        const gone = groupGoneReason(agentDir, task.deliverTo);
+        if (gone) {
+          if (taskStore.deactivateWithReason(task.id, gone, now)) {
+            log.warn("tick: group-bound task deactivated", {
+              id: task.id,
+              persona: task.persona,
+              delivery: task.deliverTo,
+              reason: gone,
+            });
+          }
+          continue;
+        }
       }
 
       if (!isCommandTask(task)) {
@@ -580,6 +604,22 @@ export async function runTick(input: RunTickInput = {}): Promise<number> {
  * input is injectable, and production defaults are resolved exactly like the
  * old inline path.
  */
+/**
+ * Why a group-bound task can no longer fire, or undefined when it still can:
+ * the group is unknown to this persona (no member list — never a turn there),
+ * the reference is not a group, or the app's admin removed this phantom from
+ * it (recorded by the listener at the moment of removal).
+ */
+function groupGoneReason(agentDir: string, deliverTo: string): string | undefined {
+  const target = resolveGroupTarget(agentDir, deliverTo);
+  if (target.ok) return undefined;
+  return target.problem === "left"
+    ? `group task stopped: this phantom was removed from ${deliverTo}`
+    : target.problem === "unknown-group"
+      ? `group task stopped: no member list for ${deliverTo} (group deleted, or never taken a turn there)`
+      : `group task stopped: ${deliverTo} is not a PhantomChat group`;
+}
+
 export interface RunTaskWakeInput {
   config?: Config;
   /** "Now" injection point — tests pass a fixed instant. */
@@ -608,6 +648,8 @@ export interface RunTaskWakeInput {
    * {@link isSystemTask}, decided from the task row.
    */
   screen?: (content: string, signal?: AbortSignal) => Promise<ScreenVerdict>;
+  /** Test seam: the group delivery send. Default: cli/groupPost#postGroupMessage. */
+  postGroup?: typeof postGroupMessage;
   out?: WriteSink;
   err?: WriteSink;
 }
@@ -694,6 +736,24 @@ export async function runTaskWake(
       });
       taskStore.releaseClaim(task.id);
       return 1;
+    }
+
+    // Same guard as the dispatcher, re-checked here: the group can vanish
+    // between dispatch and run, and `tick --run-task` can be called directly.
+    if (task.deliverTo !== undefined) {
+      const gone = groupGoneReason(agentDir, task.deliverTo);
+      if (gone) {
+        taskStore.releaseClaim(task.id);
+        taskStore.deactivateWithReason(task.id, gone, now);
+        log.warn("tick: group-bound task deactivated", {
+          id: task.id,
+          persona: task.persona,
+          delivery: task.deliverTo,
+          reason: gone,
+        });
+        out.write(`tick: task ${task.id} stopped — ${gone}\n`);
+        return 0;
+      }
     }
 
     log.info("tick: background wake started", {
@@ -842,6 +902,17 @@ export async function runTaskWake(
         // that lets tier-2 retrieval avoid replaying my own unreviewed
         // speculation back to me as though someone had said it.
         origin: "task",
+        // A group-bound wake reports into its group, but it runs in the task's
+        // own conversation (`tick:<id>`) for cancellation and history
+        // isolation — so the destination group and the OpenUI card contract
+        // have to be told to the harness explicitly (the foreground
+        // instruction that opened the loop is in another conversation). A
+        // self-review fire is not a report and gets neither.
+        ...(task.deliverTo !== undefined && !isReview
+          ? {
+              systemPromptSuffix: `${phantomchatGroupLoopInstruction(task.deliverTo, task.id)}\n\n${PHANTOMCHAT_CARDS_INSTRUCTION}`,
+            }
+          : {}),
         // Threat screen. Only a turn the principal typed into Telegram,
         // PhantomChat, ACP or the chat TUI is trusted; a scheduled wake is
         // not, whoever scheduled it — the prompt sat in a table since then,
@@ -977,6 +1048,47 @@ export async function runTaskWake(
       taskStore.recordRun(task.id, now);
     }
     taskStore.releaseClaim(task.id);
+
+    // A group-bound task posts its fire's final text into the group it is
+    // bound to — that is the loop's report, where the work was asked for.
+    // Silent by construction: no "@" is added, so no teammate is woken and
+    // none of the phantom handoff budget is spent. A held or failed fire has
+    // nothing to say and posts nothing (its task_runs row carries the reason).
+    // A self-review fire is not a report — never post KEEP/STOP/MODIFY into
+    // the group.
+    if (!isReview && task.deliverTo !== undefined && status === "ok" && finalText.trim().length > 0) {
+      const delivery = await (input.postGroup ?? postGroupMessage)({
+        config: await effectiveConfigFor(task.persona),
+        persona: task.persona,
+        conversation: task.deliverTo,
+        text: finalText,
+      });
+      if (delivery.ok) {
+        log.info("tick: group delivery posted", {
+          taskId: task.id,
+          delivery: delivery.conversation,
+          members: delivery.members,
+          chars: finalText.length,
+        });
+      } else {
+        log.warn("tick: group delivery failed", {
+          taskId: task.id,
+          delivery: task.deliverTo,
+          reason: delivery.reason,
+          error: redactForLog(delivery.error),
+        });
+        // The group is gone (deleted, or we were removed while the wake ran):
+        // stop the loop rather than reporting into the void every 10 minutes.
+        if (delivery.reason === "left" || delivery.reason === "unknown-group" || delivery.reason === "bad-conversation") {
+          taskStore.deactivateWithReason(
+            task.id,
+            `group task stopped: ${delivery.error}`,
+            now,
+          );
+        }
+      }
+    }
+
     out.write(
       `tick: task ${task.id} done (${finalText.length} chars, ${status})\n`,
     );
