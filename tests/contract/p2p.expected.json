@@ -1,0 +1,52 @@
+{
+  "p2p help prints the tree and the status subcommand's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run the relay-free P2P transport node used by PhantomChat. (phantombot p2p v0.1.0-dev)\n\nUSAGE phantombot p2p status\n\nCOMMANDS\n\n  status    Show P2P transport config and whether a local node is listening.\n\nUse phantombot p2p <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run the relay-free P2P transport node used by PhantomChat. (phantombot p2p v0.1.0-dev)\n\nUSAGE phantombot p2p status\n\nCOMMANDS\n\n  status    Show P2P transport config and whether a local node is listening.\n\nUse phantombot p2p <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show P2P transport config and whether a local node is listening. (p2p status)\n\nUSAGE p2p status \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "a bare p2p prints the tree and the no-command error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Run the relay-free P2P transport node used by PhantomChat. (phantombot p2p v0.1.0-dev)\n\nUSAGE phantombot p2p status\n\nCOMMANDS\n\n  status    Show P2P transport config and whether a local node is listening.\n\nUse phantombot p2p <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Run the relay-free P2P transport node used by PhantomChat. (phantombot p2p v0.1.0-dev)\n\nUSAGE phantombot p2p status\n\nCOMMANDS\n\n  status    Show P2P transport config and whether a local node is listening.\n\nUse phantombot p2p <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      }
+    ],
+    "files": {}
+  },
+  "p2p usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run the relay-free P2P transport node used by PhantomChat. (phantombot p2p v0.1.0-dev)\n\nUSAGE phantombot p2p status\n\nCOMMANDS\n\n  status    Show P2P transport config and whether a local node is listening.\n\nUse phantombot p2p <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show P2P transport config and whether a local node is listening. (p2p status)\n\nUSAGE p2p status \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}
