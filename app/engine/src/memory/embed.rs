@@ -112,7 +112,7 @@ fn serialize(v: &serde_json::Value, order: &[&str]) -> Option<String> {
 }
 
 /// `encodeURIComponent`.
-fn encode_uri_component(s: &str) -> String {
+pub(crate) fn encode_uri_component(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {

@@ -23,8 +23,10 @@ pub(crate) mod config;
 pub mod drawers;
 mod embed;
 pub mod index;
+pub mod index_write;
 pub mod journal;
 mod json;
+pub mod okf;
 mod search;
 pub mod store;
 
