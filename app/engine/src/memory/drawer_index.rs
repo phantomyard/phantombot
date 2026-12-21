@@ -60,8 +60,8 @@ pub fn sync_drawer_index(
 
 /// `s.slice(0, n)` for a title: UTF-16 units, as JavaScript. A cut through a
 /// surrogate pair leaves a lone high surrogate, which Bun's SQLite stores as
-/// its 3 WTF-8 bytes and reads back as three U+FFFD; writing the same three
-/// replacement characters gives the same stored title either engine writes.
+/// one U+FFFD (EF BF BD); writing the same replacement character gives the
+/// same stored title either engine writes.
 fn title_prefix(s: &str, n: usize) -> String {
     let mut out = String::new();
     let mut units = 0;
@@ -69,7 +69,7 @@ fn title_prefix(s: &str, n: usize) -> String {
         let w = c.len_utf16();
         if units + w > n {
             if units < n {
-                out.push_str("\u{FFFD}\u{FFFD}\u{FFFD}");
+                out.push('\u{FFFD}');
             }
             break;
         }
@@ -121,7 +121,7 @@ mod tests {
     fn title_prefix_slices_in_utf16_units() {
         assert_eq!(title_prefix("abcdef", 3), "abc");
         assert_eq!(title_prefix("ab😀c", 4), "ab😀");
-        assert_eq!(title_prefix("ab😀c", 3), "ab\u{FFFD}\u{FFFD}\u{FFFD}");
+        assert_eq!(title_prefix("ab😀c", 3), "ab\u{FFFD}");
         assert_eq!(title_prefix(&"a".repeat(79), 80), "a".repeat(79));
     }
 }
