@@ -57,6 +57,8 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
+        // S-last b (app/PLAN.md): the migration entry is unrouted until R9.
+        "migrate" if contract_route("migrate") => migrate::cli::run(rest),
         _ => None,
     }
 }
