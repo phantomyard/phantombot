@@ -1,5 +1,6 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
+    inbox_filter,
     ingress::{Inbound, Ingress},
     relay_catchup::{PullReport, RelayCatchUp, POLL_INTERVAL},
     relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
@@ -14,6 +15,9 @@ use std::{
 };
 
 use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
+
+const INBOX_SUBSCRIPTION: &str = "inbox";
+const LIVE_REPLAY_SECONDS: u64 = 120;
 
 #[derive(Debug)]
 pub enum TransportWake {
@@ -36,7 +40,7 @@ impl RelayTransport {
         keys: Keys,
         read_relays: Vec<String>,
         write_relays: Vec<String>,
-        subscriptions: Vec<Subscription>,
+        now_seconds: u64,
     ) -> Result<Self, Error> {
         let catchup = RelayCatchUp::new(read_relays.clone(), keys.clone())?;
         let outbound =
@@ -44,7 +48,13 @@ impl RelayTransport {
         let reader = RelayReader::start(
             read_relays,
             keys.clone(),
-            subscriptions,
+            vec![Subscription {
+                id: INBOX_SUBSCRIPTION.into(),
+                filters: vec![inbox_filter(
+                    keys.public_key(),
+                    now_seconds.saturating_sub(LIVE_REPLAY_SECONDS),
+                )],
+            }],
             32,
             ReaderTiming::default(),
         )?;

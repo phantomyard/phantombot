@@ -1,5 +1,5 @@
 use super::*;
-use nostr::{EventBuilder, Tag};
+use nostr::{EventBuilder, Kind, Tag, Timestamp};
 use serde_json::{json, Value};
 use std::{
     net::{TcpListener, TcpStream},
@@ -418,15 +418,23 @@ fn event_flood_is_bounded_and_never_completes_the_pull() {
 fn transport_deduplicates_between_reader_and_catchup() {
     use crate::channels::phantomchat::{
         ingress::Inbound,
-        relay_reader::Subscription,
         transport::{RelayTransport, TransportWake},
     };
 
     let (url, listener) = listener();
     let reaction = event(Kind::Reaction, "+");
+    let now = Timestamp::now().as_secs();
     let worker = thread::spawn(move || {
         let mut reader = peer(&listener);
-        let subscription = read(&mut reader)[1].clone();
+        let request = read(&mut reader);
+        let subscription = request[1].clone();
+        assert_eq!(subscription, "inbox");
+        let filter = &request[2];
+        assert_eq!(filter["#p"], json!([keys().public_key().to_hex()]));
+        assert_eq!(filter["since"], now - 120);
+        let mut kinds = filter["kinds"].as_array().unwrap().clone();
+        kinds.sort_by_key(|kind| kind.as_u64().unwrap());
+        assert_eq!(kinds, vec![json!(5), json!(7), json!(1059)]);
         send(&mut reader, json!(["EVENT", subscription, reaction]));
         let mut pull = peer_with_timeout(&listener, POLL_INTERVAL + Duration::from_secs(3));
         let subscription = read(&mut pull)[1].clone();
@@ -435,16 +443,8 @@ fn transport_deduplicates_between_reader_and_catchup() {
         assert_disconnected(&mut reader);
     });
     runtime().block_on(async {
-        let mut transport = RelayTransport::start(
-            keys(),
-            vec![url.clone()],
-            vec![url],
-            vec![Subscription {
-                id: "inbox".into(),
-                filters: vec![Filter::new().kind(Kind::Reaction)],
-            }],
-        )
-        .unwrap();
+        let mut transport =
+            RelayTransport::start(keys(), vec![url.clone()], vec![url], now).unwrap();
         let TransportWake::Read(notice) =
             tokio::time::timeout(Duration::from_secs(2), transport.next())
                 .await

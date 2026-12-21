@@ -1,7 +1,7 @@
 //! Bounded one-shot pulls on the full read set. Push and pull must share the
 //! caller's id/rumor deduplicating ingestion sink. No store or turn dispatch here.
 use super::relay_session::{Error, Incoming, RelaySession};
-use nostr::{Event, EventId, Filter, Keys, Kind, RelayUrl, Timestamp};
+use nostr::{Event, EventId, Filter, Keys, RelayUrl};
 use std::{collections::BTreeSet, time::Duration};
 use tokio::{sync::mpsc, task::JoinSet, time::Instant};
 
@@ -93,10 +93,10 @@ impl RelayCatchUp {
             return None;
         }
         self.next_due = Instant::now() + self.interval;
-        let filter = Filter::new()
-            .kinds([Kind::GiftWrap, Kind::Reaction, Kind::EventDeletion])
-            .pubkey(self.keys.public_key())
-            .since(Timestamp::from(now_seconds.saturating_sub(WINDOW_SECONDS)));
+        let filter = super::inbox_filter(
+            self.keys.public_key(),
+            now_seconds.saturating_sub(WINDOW_SECONDS),
+        );
         let result = tokio::time::timeout(
             self.timeout,
             pull(&self.relays, &self.keys, filter, &mut ingest, MAX_EVENTS),
