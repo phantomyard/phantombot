@@ -92,6 +92,15 @@ export interface Case {
    * against TypeScript and every packaged app, which proves the hand-over.
    */
   fallback?: boolean;
+  /**
+   * The engine's own answer, with no app front door in front of it. A bare
+   * `--help`/`-h` is answered by the packaged app itself: `phantomyard-ai
+   * --help` prints the app header before running the engine's `--help`
+   * (app/src-tauri/src/front.rs, asserted by the S1 front-door step in
+   * ci.yml). Skipped whenever an impl is the packaged app; `ts` and
+   * `phantomyard-native` still run it.
+   */
+  engineOnly?: boolean;
   setup?: (ctx: Ctx) => void;
   /** Runs after the steps and the snapshot, even when a step threw. */
   teardown?: (ctx: Ctx) => void;
@@ -452,6 +461,13 @@ export function isBareNative(impl: Impl | undefined): boolean {
   return /^phantomyard-native(\.exe)?$/i.test(exe.split(/[\\/]/).pop() ?? "");
 }
 
+/** The packaged app, whose front door answers a bare `--help` itself. */
+export function isPackagedApp(impl: Impl | undefined): boolean {
+  const exe = impl?.argv[0];
+  if (!exe) return false;
+  return /^phantomyard-ai(\.exe)?$/i.test(exe.split(/[\\/]/).pop() ?? "");
+}
+
 /**
  * Cases that cannot run here: a read-only directory means nothing to root or
  * Windows, a `unixOnly` case needs a Unix shell, and a `fallback` case has no TypeScript to fall back to in the
@@ -459,6 +475,7 @@ export function isBareNative(impl: Impl | undefined): boolean {
  */
 export function skipped(c: Case, impl?: Impl, alt?: Impl): boolean {
   if (c.fallback && (isBareNative(impl) || isBareNative(alt))) return true;
+  if (c.engineOnly && (isPackagedApp(impl) || isPackagedApp(alt))) return true;
   if (c.unixOnly && process.platform === "win32") return true;
   if (!c.posixOnly) return false;
   return process.platform === "win32" || process.getuid?.() === 0;
