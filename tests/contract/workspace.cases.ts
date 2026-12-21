@@ -20,6 +20,8 @@ import { chmodSync } from "node:fs";
 import type { Suite } from "./runner.ts";
 
 const TURN = (id: string) => ({ PHANTOMBOT_TURN_ID: id });
+/** Plain output everywhere: consola colors on Windows by default. */
+const PLAIN = { NO_COLOR: "1" };
 
 export const workspaceSuite: Suite = {
   area: "workspace",
@@ -257,6 +259,74 @@ export const workspaceSuite: Suite = {
         { env: { PHANTOMBOT_WORKSPACE_LOCK_DIR: "elsewhere" }, cwd: "ws", args: (c) => ["workspace", "lock", c.ws("a")] },
         { args: () => ["workspace", "status"] },
         { env: { PHANTOMBOT_WORKSPACE_LOCK_DIR: "elsewhere" }, cwd: "ws", args: () => ["workspace", "status"] },
+      ],
+    },
+    {
+      name: "help prints the command tree and each subcommand's usage",
+      steps: [
+        { env: PLAIN, args: () => ["workspace", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "-h"] },
+        { env: PLAIN, args: () => ["workspace", "lock", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "unlock", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "status", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "-h", "lock"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "status", "--help"], color: true },
+      ],
+    },
+    {
+      name: "usage errors exit 1 with the usage text and the error message",
+      steps: [
+        { env: PLAIN, args: () => ["workspace", "lock"] },
+        { env: PLAIN, args: () => ["workspace", "unlock"] },
+        { env: PLAIN, args: () => ["workspace", "bogus"] },
+        { env: PLAIN, args: () => ["workspace"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "lock"], color: true },
+      ],
+    },
+    {
+      name: "colour and reporter follow consola's environment probes",
+      steps: [
+        // The provider probe is JS string truthiness: "false" still names GitHub Actions.
+        // TERM=dumb keeps the plain expectation platform-neutral: on Windows consola/utils
+        // colours whenever isWindows && !isDumbTerminal, and neither step is CI-coloured.
+        // Goldens are compared after the runner strips ANSI (platform colour differs),
+        // so each step's `color` assertion pins the raw colour decision on both engines;
+        // cli.rs's color_decision test additionally covers the TTY branches.
+        { env: { GITHUB_ACTIONS: "false", TERM: "dumb" }, args: () => ["workspace"], color: false },
+        // CI alone switches to the Basic reporter but does not colour the output.
+        { env: { CI: "1", TERM: "dumb" }, args: () => ["workspace"], color: false },
+        // consola/utils colours on CI only for CI plus a classic provider var.
+        { env: { CI: "1", GITHUB_ACTIONS: "1" }, args: () => ["workspace"], color: true },
+        // NO_COLOR/FORCE_COLOR are key-presence probes, so an empty value counts.
+        { env: { FORCE_COLOR: "" }, args: () => ["workspace"], color: true },
+        { env: { CI: "1", GITHUB_ACTIONS: "1", NO_COLOR: "" }, args: () => ["workspace"], color: false },
+        // FORCE_COLOR wins over a dumb terminal.
+        { env: { FORCE_COLOR: "1", TERM: "dumb" }, args: () => ["workspace"], color: true },
+      ],
+    },
+    {
+      name: "parser corner cases: --, --no- overwrite, unknown flags",
+      setup: (c) => {
+        c.seedTurn("t-1", "running");
+        c.seedLock("a", { turn_id: "t-1" });
+      },
+      steps: [
+        { args: (c) => ["workspace", "status", "--", c.ws("a")] },
+        { args: (c) => ["workspace", "lock", c.ws("b"), "--purpose", "a", "--no-purpose"] },
+        { args: (c) => ["workspace", "lock", c.ws("c"), "--purpose", "a", "--bogus", "x"] },
+        { args: (c) => ["workspace", "lock", c.ws("rel"), "--purpose=a", "--purpose=b"] },
+        { args: (c) => ["workspace", "unlock", c.ws("a"), "--force", "--no-force"] },
+        { args: (c) => ["workspace", "unlock", c.ws("a"), "--no-force", "--force"] },
+        { args: () => ["workspace", "status"] },
+      ],
+    },
+    {
+      name: "a boolean flag's word value is number-coerced into a positional (JS String(number))",
+      steps: [
+        { args: () => ["workspace", "unlock", "--force", "1e21"] },
+        { args: () => ["workspace", "unlock", "--force", "1e-7"] },
+        { args: () => ["workspace", "unlock", "--force", "123456789012345678901"] },
+        { args: () => ["workspace", "unlock", "--force", "007"] },
       ],
     },
   ],
