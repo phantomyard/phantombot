@@ -680,12 +680,13 @@
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
       }
     ],
     "files": {
       "memory": [
-        "(no memory.sqlite)"
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
       ]
     }
   }

@@ -467,6 +467,7 @@ export const tasksSuite: Suite = {
     {
       name: "add: a refusal on a database Rust will not open still refuses (and creates it)",
       fallback: true,
+      setup: (c) => seedPersonaDir(c, "phantom"),
       steps: [
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
       ],
