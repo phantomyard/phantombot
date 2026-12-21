@@ -1,0 +1,257 @@
+{
+  "seedCommitments": [
+    {
+      "kind": "commitments",
+      "content": "[commitment] finish the rust port · 09:00Z",
+      "at": "2026-12-20T09:00:00.000Z"
+    },
+    {
+      "kind": "commitments",
+      "content": "[commitment] finish the rust port · 10:00Z",
+      "at": "2026-12-21T10:00:00.000Z"
+    },
+    {
+      "kind": "commitments",
+      "content": "[commitment]   Finish the   rust port · 11:00Z",
+      "at": "2026-12-19T11:00:00.000Z"
+    },
+    {
+      "kind": "commitments",
+      "content": "!!!",
+      "at": "2026-12-18T00:00:00.000Z"
+    },
+    {
+      "kind": "commitments",
+      "content": "[commitment] task 577: foo — fires 2026-12-22T09:00",
+      "at": "2026-12-18T00:00:00.000Z"
+    },
+    {
+      "kind": "commitments",
+      "content": "[commitment] a real commitment",
+      "at": "2026-12-18T00:00:00.000Z"
+    },
+    {
+      "kind": "decisions",
+      "content": "[decision] not a commitment",
+      "at": "2026-12-18T00:00:00.000Z"
+    }
+  ],
+  "promoteAppends": [
+    {
+      "content": "do the thing",
+      "tags": [
+        "decision"
+      ],
+      "source": "self",
+      "at": "2026-12-21T09:05:00.000Z"
+    },
+    {
+      "content": "scheduled commitment",
+      "tags": [
+        "commitment"
+      ],
+      "source": "task",
+      "at": "2026-12-21T08:00:00.000Z"
+    },
+    {
+      "content": "two tags row",
+      "tags": [
+        "commitment",
+        "lesson"
+      ],
+      "source": "self",
+      "at": "2026-12-21T10:00:00.000Z"
+    },
+    {
+      "content": "tick chatter",
+      "tags": [
+        "norm",
+        "commitment"
+      ],
+      "source": "self",
+      "at": "2026-12-21T11:00:00.000Z",
+      "conversation": "tick:99"
+    },
+    {
+      "content": "misc tag only",
+      "tags": [
+        "misc"
+      ],
+      "source": "self",
+      "at": "2026-12-21T12:00:00.000Z"
+    },
+    {
+      "content": "person tags",
+      "tags": [
+        "person"
+      ],
+      "source": "self",
+      "at": "2026-12-21T23:59:00.000Z"
+    }
+  ],
+  "promoted": [
+    {
+      "drawer": "decisions",
+      "line": "[decision] do the thing · 09:05Z"
+    },
+    {
+      "drawer": "commitments",
+      "line": "[commitment] two tags row · 10:00Z"
+    },
+    {
+      "drawer": "lessons",
+      "line": "[lesson] two tags row · 10:00Z"
+    },
+    {
+      "drawer": "norms",
+      "line": "[norm] tick chatter · 11:00Z"
+    },
+    {
+      "drawer": "people",
+      "line": "[person] person tags · 23:59Z"
+    }
+  ],
+  "promotedAgain": [],
+  "promotedRows": [
+    {
+      "id": "919f30b58e9e3be0",
+      "kind": "commitments",
+      "content": "[commitment] two tags row · 10:00Z",
+      "source": "self",
+      "origin": "memory/2026-12-21.md",
+      "asserted_at": "2026-12-21T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-12-21T00:00:00.000Z",
+      "status": "active"
+    },
+    {
+      "id": "66ebb20578e688e5",
+      "kind": "decisions",
+      "content": "[decision] do the thing · 09:05Z",
+      "source": "self",
+      "origin": "memory/2026-12-21.md",
+      "asserted_at": "2026-12-21T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-12-21T00:00:00.000Z",
+      "status": "active"
+    },
+    {
+      "id": "aae9080c81ba0658",
+      "kind": "lessons",
+      "content": "[lesson] two tags row · 10:00Z",
+      "source": "self",
+      "origin": "memory/2026-12-21.md",
+      "asserted_at": "2026-12-21T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-12-21T00:00:00.000Z",
+      "status": "active"
+    },
+    {
+      "id": "690a371a9845d09a",
+      "kind": "norms",
+      "content": "[norm] tick chatter · 11:00Z",
+      "source": "self",
+      "origin": "memory/2026-12-21.md",
+      "asserted_at": "2026-12-21T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-12-21T00:00:00.000Z",
+      "status": "active"
+    },
+    {
+      "id": "3b36d14aee337601",
+      "kind": "people",
+      "content": "[person] person tags · 23:59Z",
+      "source": "self",
+      "origin": "memory/2026-12-21.md",
+      "asserted_at": "2026-12-21T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-12-21T00:00:00.000Z",
+      "status": "active"
+    }
+  ],
+  "expireScheduler": 1,
+  "hygiene": {
+    "empty": 1,
+    "scheduler": 0,
+    "duplicate": 2
+  },
+  "hygieneAgain": {
+    "empty": 0,
+    "scheduler": 0,
+    "duplicate": 0
+  },
+  "hbRows": [
+    {
+      "id": "11311792c725bbb1",
+      "kind": "commitments",
+      "content": "[commitment]   Finish the   rust port · 11:00Z",
+      "status": "expired"
+    },
+    {
+      "id": "28ec166856456cdc",
+      "kind": "commitments",
+      "content": "[commitment] task 577: foo — fires 2026-12-22T09:00",
+      "status": "expired"
+    },
+    {
+      "id": "3f788711b63c7e8b",
+      "kind": "commitments",
+      "content": "[commitment] finish the rust port · 10:00Z",
+      "status": "active"
+    },
+    {
+      "id": "5f1444c996c49862",
+      "kind": "commitments",
+      "content": "[commitment] a real commitment",
+      "status": "active"
+    },
+    {
+      "id": "8674610f875fbf02",
+      "kind": "commitments",
+      "content": "!!!",
+      "status": "expired"
+    },
+    {
+      "id": "8bd87fe92fca3a4e",
+      "kind": "commitments",
+      "content": "[commitment] finish the rust port · 09:00Z",
+      "status": "expired"
+    },
+    {
+      "id": "3449af6176bcaa6e",
+      "kind": "decisions",
+      "content": "[decision] not a commitment",
+      "status": "active"
+    }
+  ],
+  "normalise": [
+    [
+      "[commitment] finish the rust port · 09:00Z",
+      "finish the rust port"
+    ],
+    [
+      "  Finish   The  Rust  PORT ",
+      "finish the rust port"
+    ],
+    [
+      "[commitment] task 5: x — fires 2026",
+      "task 5: x — fires 2026"
+    ]
+  ],
+  "recentSection": "\n- a stale item 2026-12-10 with text\n- a fresh item 2026-12-21\n- an undated item\n- 2026-12-18 another stale\n",
+  "stale": [
+    {
+      "line": "- a stale item 2026-12-10 with text",
+      "ageHours": 278
+    },
+    {
+      "line": "- 2026-12-18 another stale",
+      "ageHours": 86
+    }
+  ],
+  "staleCustom": [
+    {
+      "line": "- a stale item 2026-12-10 with text",
+      "ageHours": 278
+    },
+    {
+      "line": "- 2026-12-18 another stale",
+      "ageHours": 86
+    }
+  ]
+}

@@ -82,6 +82,10 @@ pub fn debug(msg: &str, fields: &[(&str, Value)]) {
     emit(Level::Debug, msg, fields);
 }
 
+pub fn info(msg: &str, fields: &[(&str, Value)]) {
+    emit(Level::Info, msg, fields);
+}
+
 pub fn warn(msg: &str, fields: &[(&str, Value)]) {
     emit(Level::Warn, msg, fields);
 }

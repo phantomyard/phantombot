@@ -1,0 +1,734 @@
+{
+  "drawerFiles": {
+    "people": "# People\n> a preamble blockquote\nplain preamble\n\n## 2026-06-04\n### A person entry\nBody line one\n  indented detail\n- detail bullet\n\n- [person] flat captured entry\n  continued flat line\n\nnot an entry\n\n## Family\n### Undated entry\nbody\n\n- - [norm] doubled dash entry\n---\n<!-- id: norms:0123456789abcdef -->",
+    "lessons": "## 2026-06-01\n### Lesson with marker\nbody line\n<!-- id: lessons:aaaaaaaaaaaaaaaa -->\n\n- [lesson] flat with marker\n<!-- id: lessons:bbbbbbbbbbbbbbbb -->\n\n### Second block\ntext\n### Third header inside body?\n- col0 bullet no blank\n\n- col0 bullet after blank\n   indented inside bullet\nafter",
+    "decisions": "## 2026-05-01\n### Decision one\nFirst line\n### Decision two\nbody of two\n\n- [decision] flat decision",
+    "norms": "## 2026-04-01\n- [norm] keep it short\n- [norm] an old norm\n",
+    "commitments": "## 2026-03-01\n- [commitment] finish the rust port\n"
+  },
+  "memoryMd": "# MEMORY.md\n\n## Recent\n\n- a stale item 2026-12-10 with text\n- a fresh item 2026-12-21\n- an undated item\n- 2026-12-18 another stale\n\n## About\n- a 2020-01-01 line outside Recent",
+  "now": "2026-12-21T14:00:00.000Z",
+  "mtime": "2026-10-01T00:00:00.000Z",
+  "persona": "p",
+  "parseSamples": [
+    {
+      "name": "mixed",
+      "text": "# People\n> a preamble blockquote\nplain preamble\n\n## 2026-06-04\n### A person entry\nBody line one\n  indented detail\n- detail bullet\n\n- [person] flat captured entry\n  continued flat line\n\nnot an entry\n\n## Family\n### Undated entry\nbody\n\n- - [norm] doubled dash entry\n---\n<!-- id: norms:0123456789abcdef -->",
+      "entries": [
+        {
+          "content": "A person entry\nBody line one\n  indented detail\n- detail bullet",
+          "date": "2026-06-04"
+        },
+        {
+          "content": "[person] flat captured entry\n  continued flat line",
+          "date": "2026-06-04"
+        },
+        {
+          "content": "Undated entry\nbody"
+        },
+        {
+          "content": "[norm] doubled dash entry"
+        }
+      ]
+    },
+    {
+      "name": "markers-blocks",
+      "text": "## 2026-06-01\n### Lesson with marker\nbody line\n<!-- id: lessons:aaaaaaaaaaaaaaaa -->\n\n- [lesson] flat with marker\n<!-- id: lessons:bbbbbbbbbbbbbbbb -->\n\n### Second block\ntext\n### Third header inside body?\n- col0 bullet no blank\n\n- col0 bullet after blank\n   indented inside bullet\nafter",
+      "entries": [
+        {
+          "content": "Lesson with marker\nbody line",
+          "date": "2026-06-01",
+          "idMarker": {
+            "kind": "lessons",
+            "id": "aaaaaaaaaaaaaaaa"
+          }
+        },
+        {
+          "content": "[lesson] flat with marker",
+          "date": "2026-06-01",
+          "idMarker": {
+            "kind": "lessons",
+            "id": "bbbbbbbbbbbbbbbb"
+          }
+        },
+        {
+          "content": "Second block\ntext",
+          "date": "2026-06-01"
+        },
+        {
+          "content": "Third header inside body?\n- col0 bullet no blank",
+          "date": "2026-06-01"
+        },
+        {
+          "content": "col0 bullet after blank\n   indented inside bullet",
+          "date": "2026-06-01"
+        }
+      ]
+    },
+    {
+      "name": "empty-and-crlf",
+      "text": "\r\n## 2026-01-02 \r\n### x  \r\n### y\r\n- - - [norm] three\r\n- [norm] one\r\n",
+      "entries": [
+        {
+          "content": "x",
+          "date": "2026-01-02"
+        },
+        {
+          "content": "y\n- - - [norm] three\n- [norm] one",
+          "date": "2026-01-02"
+        }
+      ]
+    }
+  ],
+  "sync": {
+    "first": {
+      "ingested": [
+        {
+          "kind": "people",
+          "path": "memory/people.md",
+          "parsed": 4,
+          "inserted": 4,
+          "reaffirmed": 0
+        },
+        {
+          "kind": "decisions",
+          "path": "memory/decisions.md",
+          "parsed": 3,
+          "inserted": 3,
+          "reaffirmed": 0
+        },
+        {
+          "kind": "lessons",
+          "path": "memory/lessons.md",
+          "parsed": 5,
+          "inserted": 5,
+          "reaffirmed": 0
+        },
+        {
+          "kind": "commitments",
+          "path": "memory/commitments.md",
+          "parsed": 1,
+          "inserted": 1,
+          "reaffirmed": 0
+        },
+        {
+          "kind": "norms",
+          "path": "memory/norms.md",
+          "parsed": 2,
+          "inserted": 2,
+          "reaffirmed": 0
+        }
+      ],
+      "unchanged": [],
+      "missing": []
+    },
+    "second": {
+      "ingested": [],
+      "unchanged": [
+        "people",
+        "decisions",
+        "lessons",
+        "commitments",
+        "norms"
+      ],
+      "missing": []
+    },
+    "forced": {
+      "ingested": [
+        {
+          "kind": "people",
+          "path": "memory/people.md",
+          "parsed": 4,
+          "inserted": 0,
+          "reaffirmed": 4
+        },
+        {
+          "kind": "decisions",
+          "path": "memory/decisions.md",
+          "parsed": 3,
+          "inserted": 0,
+          "reaffirmed": 3
+        },
+        {
+          "kind": "lessons",
+          "path": "memory/lessons.md",
+          "parsed": 5,
+          "inserted": 0,
+          "reaffirmed": 5
+        },
+        {
+          "kind": "commitments",
+          "path": "memory/commitments.md",
+          "parsed": 1,
+          "inserted": 0,
+          "reaffirmed": 1
+        },
+        {
+          "kind": "norms",
+          "path": "memory/norms.md",
+          "parsed": 2,
+          "inserted": 0,
+          "reaffirmed": 2
+        }
+      ],
+      "unchanged": [],
+      "missing": []
+    }
+  },
+  "rowsAfterSync": [
+    {
+      "id": "59778da274699277",
+      "persona": "p",
+      "kind": "commitments",
+      "content": "[commitment] finish the rust port",
+      "content_norm": "[commitment] finish the rust port",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/commitments.md",
+      "asserted_at": "2026-03-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-03-01T00:00:00.000Z"
+    },
+    {
+      "id": "869e9040cc5b311c",
+      "persona": "p",
+      "kind": "decisions",
+      "content": "[decision] flat decision",
+      "content_norm": "[decision] flat decision",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/decisions.md",
+      "asserted_at": "2026-05-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-05-01T00:00:00.000Z"
+    },
+    {
+      "id": "a77116f8149a13d7",
+      "persona": "p",
+      "kind": "decisions",
+      "content": "Decision one\nFirst line",
+      "content_norm": "decision one first line",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/decisions.md",
+      "asserted_at": "2026-05-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-05-01T00:00:00.000Z"
+    },
+    {
+      "id": "fda21f71a4c63c2f",
+      "persona": "p",
+      "kind": "decisions",
+      "content": "Decision two\nbody of two",
+      "content_norm": "decision two body of two",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/decisions.md",
+      "asserted_at": "2026-05-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-05-01T00:00:00.000Z"
+    },
+    {
+      "id": "3754927ace3e5b25",
+      "persona": "p",
+      "kind": "lessons",
+      "content": "[lesson] flat with marker",
+      "content_norm": "[lesson] flat with marker",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/lessons.md",
+      "asserted_at": "2026-06-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-06-01T00:00:00.000Z"
+    },
+    {
+      "id": "946dfc14f79a3fb8",
+      "persona": "p",
+      "kind": "lessons",
+      "content": "Third header inside body?\n- col0 bullet no blank",
+      "content_norm": "third header inside body? - col0 bullet no blank",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/lessons.md",
+      "asserted_at": "2026-06-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-06-01T00:00:00.000Z"
+    },
+    {
+      "id": "ad73c29115ef97e2",
+      "persona": "p",
+      "kind": "lessons",
+      "content": "Second block\ntext",
+      "content_norm": "second block text",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/lessons.md",
+      "asserted_at": "2026-06-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-06-01T00:00:00.000Z"
+    },
+    {
+      "id": "eb96cd82360c1d1d",
+      "persona": "p",
+      "kind": "lessons",
+      "content": "col0 bullet after blank\n   indented inside bullet",
+      "content_norm": "col0 bullet after blank indented inside bullet",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/lessons.md",
+      "asserted_at": "2026-06-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-06-01T00:00:00.000Z"
+    },
+    {
+      "id": "ffa567dd249a89ad",
+      "persona": "p",
+      "kind": "lessons",
+      "content": "Lesson with marker\nbody line",
+      "content_norm": "lesson with marker body line",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/lessons.md",
+      "asserted_at": "2026-06-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-06-01T00:00:00.000Z"
+    },
+    {
+      "id": "a2dd8b47dbd916b5",
+      "persona": "p",
+      "kind": "norms",
+      "content": "[norm] keep it short",
+      "content_norm": "[norm] keep it short",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/norms.md",
+      "asserted_at": "2026-04-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-04-01T00:00:00.000Z"
+    },
+    {
+      "id": "db06822f60d85aef",
+      "persona": "p",
+      "kind": "norms",
+      "content": "[norm] an old norm",
+      "content_norm": "[norm] an old norm",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/norms.md",
+      "asserted_at": "2026-04-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-04-01T00:00:00.000Z"
+    },
+    {
+      "id": "14373151066e6808",
+      "persona": "p",
+      "kind": "people",
+      "content": "Undated entry\nbody",
+      "content_norm": "undated entry body",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/people.md",
+      "asserted_at": "2026-10-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-10-01T00:00:00.000Z"
+    },
+    {
+      "id": "178b9010dcdc34e2",
+      "persona": "p",
+      "kind": "people",
+      "content": "[person] flat captured entry\n  continued flat line",
+      "content_norm": "[person] flat captured entry continued flat line",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/people.md",
+      "asserted_at": "2026-06-04T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-06-04T00:00:00.000Z"
+    },
+    {
+      "id": "47a6a514240ee0fd",
+      "persona": "p",
+      "kind": "people",
+      "content": "A person entry\nBody line one\n  indented detail\n- detail bullet",
+      "content_norm": "a person entry body line one indented detail - detail bullet",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/people.md",
+      "asserted_at": "2026-06-04T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-06-04T00:00:00.000Z"
+    },
+    {
+      "id": "ed8543ae3d4465e5",
+      "persona": "p",
+      "kind": "people",
+      "content": "[norm] doubled dash entry",
+      "content_norm": "[norm] doubled dash entry",
+      "weight": 1,
+      "status": "active",
+      "supersedes": null,
+      "source": "self",
+      "origin": "memory/people.md",
+      "asserted_at": "2026-10-01T00:00:00.000Z",
+      "last_reaffirmed_at": "2026-10-01T00:00:00.000Z"
+    }
+  ],
+  "syncState": [
+    {
+      "persona": "p",
+      "path": "memory/commitments.md",
+      "content_sha": "fc44c45a3848059ad650560463a085a147fb20c801cd7d123fee89c42df4f0b6",
+      "synced_at": "2026-12-21T14:00:00.000Z"
+    },
+    {
+      "persona": "p",
+      "path": "memory/decisions.md",
+      "content_sha": "a7d4ba81a23f05d31db20181935ba4f5fe8530aaef246e52c1a7a684a3a6b344",
+      "synced_at": "2026-12-21T14:00:00.000Z"
+    },
+    {
+      "persona": "p",
+      "path": "memory/lessons.md",
+      "content_sha": "d7614dbbf9a49b7ca56c8de1c6d79d8db1b7f280315909c749f6ef103c056ab9",
+      "synced_at": "2026-12-21T14:00:00.000Z"
+    },
+    {
+      "persona": "p",
+      "path": "memory/norms.md",
+      "content_sha": "189bb20465b61d9d787b1e559312b651f4e512983a5743884e99d458b66814a6",
+      "synced_at": "2026-12-21T14:00:00.000Z"
+    },
+    {
+      "persona": "p",
+      "path": "memory/people.md",
+      "content_sha": "a073b0d4f28ef542e0a3bb3a89999adad85221089812aa8be2b6447528ad00a4",
+      "synced_at": "2026-12-21T14:00:00.000Z"
+    }
+  ],
+  "exports": {
+    "people": {
+      "markdown": "# People\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-06-04\n\n### A person entry\n  Body line one\n  indented detail\n  - detail bullet\n\n### [person] flat captured entry\n  continued flat line\n\n## 2026-10-01\n\n### Undated entry\n  body\n\n- [norm] doubled dash entry\n",
+      "withId": "# People\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-06-04\n\n### A person entry\n  Body line one\n  indented detail\n  - detail bullet\n<!-- id: people:47a6a514240ee0fd -->\n\n### [person] flat captured entry\n  continued flat line\n<!-- id: people:178b9010dcdc34e2 -->\n\n## 2026-10-01\n\n### Undated entry\n  body\n<!-- id: people:14373151066e6808 -->\n\n- [norm] doubled dash entry\n<!-- id: people:ed8543ae3d4465e5 -->\n",
+      "roundTrip": {
+        "rows": 4,
+        "parsed": 4,
+        "missing": [],
+        "extra": [],
+        "ok": true,
+        "markdown": "# People\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-06-04\n\n### A person entry\n  Body line one\n  indented detail\n  - detail bullet\n\n### [person] flat captured entry\n  continued flat line\n\n## 2026-10-01\n\n### Undated entry\n  body\n\n- [norm] doubled dash entry\n"
+      }
+    },
+    "decisions": {
+      "markdown": "# Decisions\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-05-01\n\n### Decision one\n  First line\n\n### Decision two\n  body of two\n\n- [decision] flat decision\n",
+      "withId": "# Decisions\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-05-01\n\n### Decision one\n  First line\n<!-- id: decisions:a77116f8149a13d7 -->\n\n### Decision two\n  body of two\n<!-- id: decisions:fda21f71a4c63c2f -->\n\n- [decision] flat decision\n<!-- id: decisions:869e9040cc5b311c -->\n",
+      "roundTrip": {
+        "rows": 3,
+        "parsed": 3,
+        "missing": [],
+        "extra": [],
+        "ok": true,
+        "markdown": "# Decisions\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-05-01\n\n### Decision one\n  First line\n\n### Decision two\n  body of two\n\n- [decision] flat decision\n"
+      }
+    },
+    "lessons": {
+      "markdown": "# Lessons\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-06-01\n\n### Lesson with marker\n  body line\n\n- [lesson] flat with marker\n\n### Second block\n  text\n\n### Third header inside body?\n  - col0 bullet no blank\n\n### col0 bullet after blank\n  indented inside bullet\n",
+      "withId": "# Lessons\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-06-01\n\n### Lesson with marker\n  body line\n<!-- id: lessons:ffa567dd249a89ad -->\n\n- [lesson] flat with marker\n<!-- id: lessons:3754927ace3e5b25 -->\n\n### Second block\n  text\n<!-- id: lessons:ad73c29115ef97e2 -->\n\n### Third header inside body?\n  - col0 bullet no blank\n<!-- id: lessons:946dfc14f79a3fb8 -->\n\n### col0 bullet after blank\n  indented inside bullet\n<!-- id: lessons:eb96cd82360c1d1d -->\n",
+      "roundTrip": {
+        "rows": 5,
+        "parsed": 5,
+        "missing": [],
+        "extra": [],
+        "ok": true,
+        "markdown": "# Lessons\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-06-01\n\n### Lesson with marker\n  body line\n\n- [lesson] flat with marker\n\n### Second block\n  text\n\n### Third header inside body?\n  - col0 bullet no blank\n\n### col0 bullet after blank\n  indented inside bullet\n"
+      }
+    },
+    "commitments": {
+      "markdown": "# Commitments\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-03-01\n\n- [commitment] finish the rust port\n",
+      "withId": "# Commitments\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-03-01\n\n- [commitment] finish the rust port\n<!-- id: commitments:59778da274699277 -->\n",
+      "roundTrip": {
+        "rows": 1,
+        "parsed": 1,
+        "missing": [],
+        "extra": [],
+        "ok": true,
+        "markdown": "# Commitments\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-03-01\n\n- [commitment] finish the rust port\n"
+      }
+    },
+    "norms": {
+      "markdown": "# Norms\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-04-01\n\n- [norm] keep it short\n\n- [norm] an old norm\n",
+      "withId": "# Norms\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-04-01\n\n- [norm] keep it short\n<!-- id: norms:a2dd8b47dbd916b5 -->\n\n- [norm] an old norm\n<!-- id: norms:db06822f60d85aef -->\n",
+      "roundTrip": {
+        "rows": 2,
+        "parsed": 2,
+        "missing": [],
+        "extra": [],
+        "ok": true,
+        "markdown": "# Norms\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n> The database is the source of truth; this file is an artefact.\n\n## 2026-04-01\n\n- [norm] keep it short\n\n- [norm] an old norm\n"
+      }
+    }
+  },
+  "renderedEntries": [
+    {
+      "id": "59778da274699277",
+      "one": "- [commitment] finish the rust port",
+      "withId": "- [commitment] finish the rust port\n<!-- id: commitments:59778da274699277 -->"
+    },
+    {
+      "id": "869e9040cc5b311c",
+      "one": "- [decision] flat decision",
+      "withId": "- [decision] flat decision\n<!-- id: decisions:869e9040cc5b311c -->"
+    },
+    {
+      "id": "a77116f8149a13d7",
+      "one": "### Decision one\n  First line",
+      "withId": "### Decision one\n  First line\n<!-- id: decisions:a77116f8149a13d7 -->"
+    },
+    {
+      "id": "fda21f71a4c63c2f",
+      "one": "### Decision two\n  body of two",
+      "withId": "### Decision two\n  body of two\n<!-- id: decisions:fda21f71a4c63c2f -->"
+    },
+    {
+      "id": "3754927ace3e5b25",
+      "one": "- [lesson] flat with marker",
+      "withId": "- [lesson] flat with marker\n<!-- id: lessons:3754927ace3e5b25 -->"
+    },
+    {
+      "id": "eb96cd82360c1d1d",
+      "one": "### col0 bullet after blank\n  indented inside bullet",
+      "withId": "### col0 bullet after blank\n  indented inside bullet\n<!-- id: lessons:eb96cd82360c1d1d -->"
+    }
+  ],
+  "renderDrawer": {
+    "decisions": "- Decision one First line\n- Decision two body of two\n- [decision] flat decision",
+    "empty": "- [commitment] finish the rust port"
+  },
+  "section": {
+    "kind": "decisions",
+    "text": "- Decision one First line\n- Decision two body of two\n- [decision] flat decision",
+    "from": "rows"
+  },
+  "drawerIndex": {
+    "upserted": 15,
+    "removed": 0,
+    "again": {
+      "upserted": 0,
+      "removed": 0
+    }
+  },
+  "virtualNotes": [
+    {
+      "path": "drawers/commitments/59778da274699277.md",
+      "scope": "memory",
+      "title": "commitments: [commitment] finish the rust port",
+      "noteTitle": "commitments: [commitment] finish the rust port",
+      "body": "commitments [59778da274699277]\n\n[commitment] finish the rust port\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/decisions/869e9040cc5b311c.md",
+      "scope": "memory",
+      "title": "decisions: [decision] flat decision",
+      "noteTitle": "decisions: [decision] flat decision",
+      "body": "decisions [869e9040cc5b311c]\n\n[decision] flat decision\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/decisions/a77116f8149a13d7.md",
+      "scope": "memory",
+      "title": "decisions: Decision one First line",
+      "noteTitle": "decisions: Decision one First line",
+      "body": "decisions [a77116f8149a13d7]\n\nDecision one\nFirst line\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/decisions/fda21f71a4c63c2f.md",
+      "scope": "memory",
+      "title": "decisions: Decision two body of two",
+      "noteTitle": "decisions: Decision two body of two",
+      "body": "decisions [fda21f71a4c63c2f]\n\nDecision two\nbody of two\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/lessons/3754927ace3e5b25.md",
+      "scope": "memory",
+      "title": "lessons: [lesson] flat with marker",
+      "noteTitle": "lessons: [lesson] flat with marker",
+      "body": "lessons [3754927ace3e5b25]\n\n[lesson] flat with marker\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/lessons/946dfc14f79a3fb8.md",
+      "scope": "memory",
+      "title": "lessons: Third header inside body? - col0 bullet no blank",
+      "noteTitle": "lessons: Third header inside body? - col0 bullet no blank",
+      "body": "lessons [946dfc14f79a3fb8]\n\nThird header inside body?\n- col0 bullet no blank\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/lessons/ad73c29115ef97e2.md",
+      "scope": "memory",
+      "title": "lessons: Second block text",
+      "noteTitle": "lessons: Second block text",
+      "body": "lessons [ad73c29115ef97e2]\n\nSecond block\ntext\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/lessons/eb96cd82360c1d1d.md",
+      "scope": "memory",
+      "title": "lessons: col0 bullet after blank indented inside bullet",
+      "noteTitle": "lessons: col0 bullet after blank indented inside bullet",
+      "body": "lessons [eb96cd82360c1d1d]\n\ncol0 bullet after blank\n   indented inside bullet\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/lessons/ffa567dd249a89ad.md",
+      "scope": "memory",
+      "title": "lessons: Lesson with marker body line",
+      "noteTitle": "lessons: Lesson with marker body line",
+      "body": "lessons [ffa567dd249a89ad]\n\nLesson with marker\nbody line\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/norms/a2dd8b47dbd916b5.md",
+      "scope": "memory",
+      "title": "norms: [norm] keep it short",
+      "noteTitle": "norms: [norm] keep it short",
+      "body": "norms [a2dd8b47dbd916b5]\n\n[norm] keep it short\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/norms/db06822f60d85aef.md",
+      "scope": "memory",
+      "title": "norms: [norm] an old norm",
+      "noteTitle": "norms: [norm] an old norm",
+      "body": "norms [db06822f60d85aef]\n\n[norm] an old norm\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/people/14373151066e6808.md",
+      "scope": "memory",
+      "title": "people: Undated entry body",
+      "noteTitle": "people: Undated entry body",
+      "body": "people [14373151066e6808]\n\nUndated entry\nbody\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/people/178b9010dcdc34e2.md",
+      "scope": "memory",
+      "title": "people: [person] flat captured entry continued flat line",
+      "noteTitle": "people: [person] flat captured entry continued flat line",
+      "body": "people [178b9010dcdc34e2]\n\n[person] flat captured entry\n  continued flat line\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/people/47a6a514240ee0fd.md",
+      "scope": "memory",
+      "title": "people: A person entry Body line one indented detail - detail bullet",
+      "noteTitle": "people: A person entry Body line one indented detail - detail bullet",
+      "body": "people [47a6a514240ee0fd]\n\nA person entry\nBody line one\n  indented detail\n- detail bullet\n",
+      "virtual": 1
+    },
+    {
+      "path": "drawers/people/ed8543ae3d4465e5.md",
+      "scope": "memory",
+      "title": "people: [norm] doubled dash entry",
+      "noteTitle": "people: [norm] doubled dash entry",
+      "body": "people [ed8543ae3d4465e5]\n\n[norm] doubled dash entry\n",
+      "virtual": 1
+    }
+  ],
+  "retire": {
+    "first": [
+      {
+        "kind": "people",
+        "path": "memory/people.md",
+        "status": "retired",
+        "entries": 4,
+        "archivedTo": "2026-12-21/memory__people.md"
+      },
+      {
+        "kind": "decisions",
+        "path": "memory/decisions.md",
+        "status": "retired",
+        "entries": 3,
+        "archivedTo": "2026-12-21/memory__decisions.md"
+      },
+      {
+        "kind": "lessons",
+        "path": "memory/lessons.md",
+        "status": "retired",
+        "entries": 5,
+        "archivedTo": "2026-12-21/memory__lessons.md"
+      },
+      {
+        "kind": "commitments",
+        "path": "memory/commitments.md",
+        "status": "retired",
+        "entries": 1,
+        "archivedTo": "2026-12-21/memory__commitments.md"
+      },
+      {
+        "kind": "norms",
+        "path": "memory/norms.md",
+        "status": "retired",
+        "entries": 2,
+        "archivedTo": "2026-12-21/memory__norms.md"
+      }
+    ],
+    "again": [
+      {
+        "kind": "people",
+        "path": "memory/people.md",
+        "status": "absent"
+      },
+      {
+        "kind": "decisions",
+        "path": "memory/decisions.md",
+        "status": "absent"
+      },
+      {
+        "kind": "lessons",
+        "path": "memory/lessons.md",
+        "status": "absent"
+      },
+      {
+        "kind": "commitments",
+        "path": "memory/commitments.md",
+        "status": "absent"
+      },
+      {
+        "kind": "norms",
+        "path": "memory/norms.md",
+        "status": "absent"
+      }
+    ],
+    "files": [
+      "memory/archive/2026-12-21/memory__commitments.md",
+      "memory/archive/2026-12-21/memory__commitments.md.exported",
+      "memory/archive/2026-12-21/memory__decisions.md",
+      "memory/archive/2026-12-21/memory__decisions.md.exported",
+      "memory/archive/2026-12-21/memory__lessons.md",
+      "memory/archive/2026-12-21/memory__lessons.md.exported",
+      "memory/archive/2026-12-21/memory__norms.md",
+      "memory/archive/2026-12-21/memory__norms.md.exported",
+      "memory/archive/2026-12-21/memory__people.md",
+      "memory/archive/2026-12-21/memory__people.md.exported"
+    ],
+    "holds": []
+  }
+}
