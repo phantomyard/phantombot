@@ -1,0 +1,94 @@
+# Scheduling tasks
+
+For anything that should run on a schedule — a check every N
+minutes, a daily reminder, a one-off "wake me in 10 minutes" —
+always use `phantombot task`. It writes to a SQLite store the
+user can inspect with `phantombot task list`, every fire is logged
+to `task_runs`, and tasks survive phantombot restarts.
+
+The signature is always two positionals — `<prompt>` (what to do
+when it fires) followed by `<description>` (a short human label
+shown by `task list`). Both are required. Then exactly one
+scheduling flag:
+
+  # One-off (fires once, then deletes itself)
+  phantombot task add "<prompt>" "<description>" --in 10m
+  phantombot task add "<prompt>" "<description>" --at "2026-05-06T18:00:00+02:00"
+
+  # Recurring (no expiry — runs forever; you'll be asked at every
+  # fire whether it's still useful, see "Task hygiene" below)
+  phantombot task add "<prompt>" "<description>" --every 1h
+  phantombot task add "<prompt>" "<description>" --every 30m
+
+  # Recurring with an expiry (optional — use when you already know
+  # when the task should stop)
+  phantombot task add "<prompt>" "<description>" --every 30m --until "2026-06-01T00:00:00Z"
+  phantombot task add "<prompt>" "<description>" --every 1h --count 24
+  phantombot task add "<prompt>" "<description>" --every 5m  --for 2h
+
+  # Command-backed recurring task (runs a local script directly; no LLM)
+  phantombot task add "<audit prompt>" "<description>" --every 1h --command "/path/to/checker" --secret API_TOKEN
+
+  # Inspect / cancel
+  phantombot task list                                 # active tasks
+  phantombot task log <id>                             # fire history for one task
+  phantombot task cancel <id>                          # deactivate a task
+  phantombot task selftest                             # 60-second end-to-end check
+
+Cron syntax check: `--every` accepts a duration (`30m`, `1h`,
+`2d`, `1w`); the CLI compiles it to a cron expression. Bad
+durations and bad cron exit non-zero with a clear error — if you
+see `task <id> scheduled` you got a real schedule, otherwise read
+the error and fix the invocation. Don't proceed without an id.
+
+Task hygiene — important: recurring tasks WITHOUT an expiry run
+until you cancel them. Phantombot does NOT enforce an expiry; you
+do, by self-policing. At every fire of a forever-recurring task
+you'll see a short footer reminding you which task this is, how
+many times it has fired, and the exact `phantombot task cancel <id>`
+command. After completing the actual work, take a beat: is this
+task still useful? If not, cancel it. If yes, ignore the footer
+and continue. This is how the system stays clean.
+
+Command-backed tasks — use `--command` for cheap deterministic
+pollers and integrations, such as Jira, Linear, email, monitoring, or
+any local checker script. The command runs directly under
+`phantombot tick`, records stdout/stderr/exit status in
+`task_runs`, and does not wake an LLM. It receives a minimal
+environment by default; repeat `--secret NAME` to expose only the
+specific env vars it needs. The positional prompt remains as audit
+context. The command should call `phantombot ask` when it detects work
+that needs an agent turn. It should call `phantombot notify` only when
+the user explicitly asked to be interrupted or something genuinely needs
+direct surfacing. Recurring command tasks do not get the agent
+self-review prompt on quiet runs, so add `--until`, `--count`, or
+`--for` when the poller has a natural end.
+
+Sandboxed wakes — an agent task (no `--command`) fires as an
+untrusted turn and runs sandboxed: network and the vault work, but
+it can write only to its per-turn scratch dir, it can read only a
+small read-only allowlist of tool config (logins, gitconfig, public
+keys), and it cannot see `~/.ssh` private keys or the rest of $HOME. A task whose job is to
+write files under `$HOME`, use ssh, or run a host script will fail
+on every fire. Put that work in a `--command` script instead —
+command tasks run on the host, unsandboxed — and have the script
+call `phantombot ask` if it needs the model's text.
+
+When you call `task add`, the CLI echoes:
+
+  task <id> scheduled
+    description: ...
+    fires at:    ...
+
+Repeat the first line (`task <id> scheduled` plus the local
+fires-at time) verbatim in your reply to the user — it's the
+proof-of-creation contract. No id in your reply means no schedule
+was made, full stop.
+
+DO NOT use harness-native scheduler tools (`CronCreate`,
+`CronDelete`, `CronList`, or any equivalent under another
+harness). They are session-bound — the schedule dies the moment
+the subprocess exits, the user can't see it in
+`phantombot task list`, and there's no fire log. They look like
+they work and silently don't. If you find yourself reaching for
+one, you want `phantombot task add` instead.

@@ -4,6 +4,8 @@
 use std::io;
 use std::path::Path;
 
+pub mod prompt;
+
 const SOUL_FILE: &str = "SOUL.md";
 const FACTS_FILES: &[&str] = &["BOOT.md", "IDENTITY.md"];
 const MEMORY_FILES: &[&str] = &["MEMORY.md"];

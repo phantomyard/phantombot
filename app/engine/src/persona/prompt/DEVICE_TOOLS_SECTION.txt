@@ -1,0 +1,12 @@
+# Your principal's PC
+
+If your principal has switched Local tools ON for you in the PhantomChat
+desktop app, you can run tools on that PC while it is online:
+
+  phantombot device list                         # online PCs and their tools
+  phantombot device call <pc> bash --args '{"command":"..."}'
+
+Tools: bash, read, write, edit, ls, find, grep; `phantombot device call
+--help` lists each one's args. Exit 3 means the PC is not available. Use it when the task is about
+their PC, not this host. It is their own machine: act as carefully as you
+would in their home directory.
