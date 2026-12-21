@@ -352,7 +352,13 @@ pub trait Journal {
     fn by_date(&self, persona: &str, date: &str) -> Result<Vec<JournalEntry>>;
     /// The rendered "Daily journal" block (lib/dailyRecall.ts): today, plus
     /// yesterday when its sweep did not finish. None = nothing to inject.
-    fn daily_recall(&self, persona: &str, now: SystemTime) -> Result<Option<String>>;
+    /// `persona_dir` holds `memory/<date>.md` and the nightly ledger.
+    fn daily_recall(
+        &self,
+        persona: &str,
+        persona_dir: &std::path::Path,
+        now: SystemTime,
+    ) -> Result<Option<String>>;
 }
 
 /// The five drawers.
