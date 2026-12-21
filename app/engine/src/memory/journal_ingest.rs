@@ -64,10 +64,7 @@ pub fn parse_journal_line(raw: &str) -> Option<ParsedJournalLine> {
     line = bullet().replace(&line, "").to_string();
 
     let mut tags: Vec<String> = Vec::new();
-    loop {
-        let Some(c) = tag_marker().captures(&line) else {
-            break;
-        };
+    while let Some(c) = tag_marker().captures(&line) {
         let whole = c[0].len();
         for t in c[1].split(',') {
             tags.push(t.trim().to_lowercase());
