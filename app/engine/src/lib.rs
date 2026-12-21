@@ -9,8 +9,8 @@
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
 //! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
 //! contract-route gate `memory capture` (R1), root `--help` and the root
-//! invocation (`--version`, unknown command, no command), `reply-mode` and
-//! `judge rule` (R7).
+//! invocation (`--version`, unknown command, no command), `reply-mode`,
+//! `judge rule` and the `env` alias of `vault` (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -23,6 +23,7 @@
 
 pub mod cli;
 pub mod config;
+pub mod env;
 pub mod js;
 pub mod judge;
 pub mod liveness;
@@ -65,6 +66,7 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
         "reply-mode" if contract_route("reply-mode") => reply_mode::run(rest),
+        "env" if contract_route("env") => env::run(rest),
         "judge" if contract_route("judge") => judge::run(rest),
         _ => None,
     }
