@@ -21,6 +21,7 @@ const LOGS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Stream new lines as they arrive. Use --no-follow to print and exit.",
         default: Some("true"),
+        alias: None,
     },
     ArgDef {
         name: "lines",
@@ -28,6 +29,7 @@ const LOGS_ARGS: &[ArgDef] = &[
         required: false,
         description: "How many trailing lines to show before following.",
         default: Some("50"),
+        alias: None,
     },
 ];
 

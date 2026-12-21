@@ -26,6 +26,7 @@
 pub mod cli;
 pub mod config;
 pub mod env;
+pub mod install;
 pub mod js;
 pub mod judge;
 pub mod liveness;
@@ -78,6 +79,7 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "update" | "fix-signing" | "backfill-identity" if contract_route("maintain") => {
             maintain::run(command, rest)
         }
+        "install" | "uninstall" if contract_route("install") => install::run(command, rest),
         _ => None,
     }
 }

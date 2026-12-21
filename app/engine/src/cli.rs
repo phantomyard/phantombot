@@ -39,6 +39,10 @@ pub struct ArgDef {
     /// defaulting to true renders as `--no-<name>`, a string as `--<name>="v"`.
     /// The value is the JS default's text (`true` or the string itself).
     pub default: Option<&'static str>,
+    /// citty's `alias`: a single extra flag name that parses as this one.
+    /// Help renders it with a single dash (`-dry-run, --dryrun`); the parser
+    /// accepts `--<alias>` and copies the result onto the canonical name.
+    pub alias: Option<&'static str>,
 }
 
 pub struct CommandDef {
@@ -284,16 +288,55 @@ fn to_val(
 
 /// citty's `parseArgs` over mri's `parseRawArgs` for these definitions.
 pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
-    let strings: Vec<&str> = defs
+    // mri's alias table: each canonical name points at its aliases, and each
+    // alias points back at the canonical name, so both spellings share the
+    // string/boolean coercion lists below.
+    let mut alias_map: Vec<(String, Vec<String>)> = Vec::new();
+    for d in defs {
+        if let Some(a) = d.alias {
+            let name = d.name.to_string();
+            let alias = a.to_string();
+            alias_map.push((name.clone(), vec![alias.clone()]));
+            alias_map.push((alias, vec![name]));
+        }
+    }
+    let alias_targets = |name: &str| -> Vec<String> {
+        alias_map
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let mut strings: Vec<&str> = defs
         .iter()
         .filter(|d| d.kind == ArgKind::String)
         .map(|d| d.name)
         .collect();
-    let booleans: Vec<&str> = defs
+    let mut booleans: Vec<&str> = defs
         .iter()
         .filter(|d| d.kind == ArgKind::Boolean)
         .map(|d| d.name)
         .collect();
+    for (name, _) in &alias_map {
+        let canonical_kind = defs
+            .iter()
+            .find(|d| d.name == name.as_str())
+            .map(|d| d.kind);
+        let kind = canonical_kind.or_else(|| {
+            defs.iter()
+                .find(|d| d.alias == Some(name.as_str()))
+                .map(|d| d.kind)
+        });
+        match kind {
+            Some(ArgKind::String) if !strings.contains(&name.as_str()) => {
+                strings.push(name.as_str())
+            }
+            Some(ArgKind::Boolean) if !booleans.contains(&name.as_str()) => {
+                booleans.push(name.as_str())
+            }
+            _ => {}
+        }
+    }
 
     let mut values: Vec<(String, Value)> = Vec::new();
     let mut positionals: Vec<Value> = Vec::new();
@@ -402,6 +445,23 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
             }
         }
     }
+    // mri's alias pass: `out[alias] = out[name]`, in the order the keys were
+    // first seen. Each alias target gets a direct assignment, so a flag given
+    // under both spellings ends up with the later key's value.
+    let keys: Vec<String> = values.iter().map(|(k, _)| k.clone()).collect();
+    for k in keys {
+        let targets = alias_targets(&k);
+        if targets.is_empty() {
+            continue;
+        }
+        let value = match values.iter().find(|(key, _)| *key == k) {
+            Some((_, v)) => v.clone(),
+            None => continue,
+        };
+        for t in targets {
+            set(&mut values, &t, value.clone());
+        }
+    }
     Ok(Parsed { values })
 }
 
@@ -499,9 +559,15 @@ pub fn render_usage(cmd: &CommandDef, parent: Option<Parent>, color: bool) -> St
                 let required = arg.required && arg.default.is_none();
                 let arg_str = if arg.kind == ArgKind::Boolean && arg.default == Some("true") {
                     // citty renders a boolean that defaults to true as `--no-x`.
-                    format!("--no-{}", arg.name)
+                    let mut parts: Vec<String> =
+                        arg.alias.iter().map(|a| format!("--no-{a}")).collect();
+                    parts.push(format!("--no-{}", arg.name));
+                    parts.join(", ")
                 } else {
-                    let mut s = format!("--{}", arg.name);
+                    let mut parts: Vec<String> =
+                        arg.alias.iter().map(|a| format!("-{a}")).collect();
+                    parts.push(format!("--{}", arg.name));
+                    let mut s = parts.join(", ");
                     if arg.kind == ArgKind::String {
                         match arg.default {
                             Some(d) if !d.is_empty() => s.push_str(&format!("=\"{d}\"")),
@@ -883,6 +949,7 @@ mod tests {
             name: "path",
             kind: ArgKind::Positional,
             default: None,
+            alias: None,
             required: false,
             description: "Path",
         },
@@ -890,6 +957,7 @@ mod tests {
             name: "force",
             kind: ArgKind::Boolean,
             default: None,
+            alias: None,
             required: false,
             description: "Force",
         },
@@ -897,6 +965,7 @@ mod tests {
             name: "purpose",
             kind: ArgKind::String,
             default: None,
+            alias: None,
             required: false,
             description: "Purpose",
         },
@@ -904,6 +973,7 @@ mod tests {
             name: "a",
             kind: ArgKind::Boolean,
             default: None,
+            alias: None,
             required: false,
             description: "Short boolean",
         },
@@ -1048,6 +1118,7 @@ mod tests {
             required: false,
             description: "Stream new lines as they arrive. Use --no-follow to print and exit.",
             default: Some("true"),
+            alias: None,
         },
         ArgDef {
             name: "lines",
@@ -1055,6 +1126,7 @@ mod tests {
             required: false,
             description: "How many trailing lines to show before following.",
             default: Some("50"),
+            alias: None,
         },
     ];
 
@@ -1110,6 +1182,7 @@ mod tests {
             required: true,
             description: "Mode",
             default: Some("auto"),
+            alias: None,
         }];
         let p = parse_args(&a(&[]), POS).unwrap();
         assert_eq!(p.text("mode").as_deref(), Some("auto"));
