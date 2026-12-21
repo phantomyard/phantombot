@@ -163,20 +163,12 @@ fn retire_one(
 
     // GATE 1 — coverage, checked against the file's own text.
     let text = std::fs::read_to_string(abs).map_err(|e| super::api::MemError(e.to_string()))?;
-    let file_ids: Vec<String> = parse_drawer(&text)
-        .iter()
-        .map(|e| drawer_entry_id(persona, kind, &e.content))
-        .collect();
     let row_ids: std::collections::HashSet<String> = store
         .drawer_list(persona, Some(kind))?
         .into_iter()
         .map(|e| e.id)
         .collect();
-    let mut seen = std::collections::HashSet::new();
-    let uncovered: Vec<&String> = file_ids
-        .iter()
-        .filter(|id| seen.insert((*id).clone()) && !row_ids.contains(*id))
-        .collect();
+    let uncovered: Vec<String> = uncovered_file_entries(store, persona, kind, &text)?;
     if !uncovered.is_empty() {
         let n = uncovered.len();
         return Ok(DrawerRetirement {
@@ -242,6 +234,27 @@ fn retire_one(
         first_hold: None,
         held_since: None,
     })
+}
+
+/// GATE 1 of the retirement: entry ids the file's own text parses to that
+/// have no row in the table (deduped, file order). Empty = fully covered.
+pub fn uncovered_file_entries(
+    store: &SqliteMemoryStore,
+    persona: &str,
+    kind: DrawerKind,
+    text: &str,
+) -> Result<Vec<String>> {
+    let rows: std::collections::HashSet<String> = store
+        .drawer_list(persona, Some(kind))?
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    Ok(parse_drawer(text)
+        .iter()
+        .map(|e| drawer_entry_id(persona, kind, &e.content))
+        .filter(|id| seen.insert(id.clone()) && !rows.contains(id))
+        .collect())
 }
 
 /// `describeRetirement`: human line for one retirement outcome.

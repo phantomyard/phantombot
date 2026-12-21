@@ -109,7 +109,9 @@ pub struct MaintenanceResult {
 
 /// `runMemoryMaintenance`: dormancy sweep, commitment hygiene and journal
 /// render (the snapshot stage lands with `dbBackup`, R1f). Never throws —
-/// failures are returned.
+/// failures are returned. Each stage is independent and its error is
+/// collected separately, as the TS try/catch blocks are: a database open
+/// failure contributes one error per stage and later stages still run.
 pub fn run_memory_maintenance(
     db_path: &std::path::Path,
     persona: &str,
@@ -119,14 +121,8 @@ pub fn run_memory_maintenance(
     index_path: Option<&std::path::Path>,
 ) -> MaintenanceResult {
     let mut result = MaintenanceResult::default();
-    let s = match store::open(db_path) {
-        Ok(s) => s,
-        Err(e) => {
-            result.errors.push(format!("dormancy sweep: {}", e));
-            return result;
-        }
-    };
-    match s.drawer_sweep_dormant(persona, now) {
+
+    match store::open(db_path).and_then(|s| s.drawer_sweep_dormant(persona, now)) {
         Ok(moved) => result.dormant = moved.len(),
         Err(e) => {
             result.errors.push(format!("dormancy sweep: {e}"));
@@ -136,7 +132,8 @@ pub fn run_memory_maintenance(
             );
         }
     }
-    match expire_junk_commitments(&s, persona) {
+
+    match store::open(db_path).and_then(|s| expire_junk_commitments(&s, persona)) {
         Ok(h) => result.commitment_hygiene = Some(h),
         Err(e) => {
             result.errors.push(format!("commitment hygiene: {e}"));
@@ -146,10 +143,13 @@ pub fn run_memory_maintenance(
             );
         }
     }
+
     if let Some(dir) = persona_dir {
         if !skip_render {
             let today: String = js::iso(js::ms_of(now)).chars().take(10).collect();
-            match render_closed_days(&s, dir, persona, &today, now, index_path) {
+            let render = store::open(db_path)
+                .and_then(|s| render_closed_days(&s, dir, persona, &today, now, index_path));
+            match render {
                 Ok(j) => {
                     for date in &j.failed {
                         result.errors.push(format!(

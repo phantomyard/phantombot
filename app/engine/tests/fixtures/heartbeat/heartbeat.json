@@ -253,5 +253,44 @@
       "line": "- 2026-12-18 another stale",
       "ageHours": 86
     }
-  ]
+  ],
+  "maintenance": {
+    "dormant": 1,
+    "commitmentHygiene": {
+      "empty": 0,
+      "scheduler": 1,
+      "duplicate": 0
+    },
+    "journal": {
+      "rendered": [
+        "2026-12-19"
+      ],
+      "failed": [],
+      "pruned": [],
+      "backlogDays": 0
+    },
+    "errors": [],
+    "days": [
+      {
+        "persona": "p",
+        "date": "2026-12-19",
+        "rendered_at": "2026-12-21T14:00:00.000Z",
+        "fingerprint": "8ed56ca22d4226c791cb70dc0c484499",
+        "entry_count": 1,
+        "pruned_at": null
+      }
+    ],
+    "rows": [
+      {
+        "id": "0000000000000002",
+        "kind": "commitments",
+        "status": "expired"
+      },
+      {
+        "id": "0000000000000001",
+        "kind": "lessons",
+        "status": "dormant"
+      }
+    ]
+  }
 }

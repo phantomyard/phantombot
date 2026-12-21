@@ -23,10 +23,12 @@ import {
   expireSchedulerCommitments,
   extractRecentSection,
   promoteTaggedLines,
+  runHeartbeat,
 } from "../../src/lib/heartbeat.ts";
 import {
   expireJunkCommitments,
   normaliseCommitment,
+  runMemoryMaintenance,
 } from "../../src/lib/nightlyMaintenance.ts";
 import { syncDrawerIndex } from "../../src/memory/drawerIndex.ts";
 import { parseDrawer } from "../../src/memory/drawerIngest.ts";
@@ -444,6 +446,134 @@ const retireFiles = dirFiles(retireDir).map((f) =>
 const retireHolds = dump(rStore.db, "SELECT * FROM drawer_hold_state ORDER BY path");
 rStore.close();
 
+
+// ---------------------------------------------------------------------------
+// Retire held path: GATE 2 (round trip) failure, repeat, and clear.
+// ---------------------------------------------------------------------------
+const heldDir = join(tmp, "held", "personas", PERSONA);
+mkdirSync(join(heldDir, "memory"), { recursive: true });
+for (const kind of exportKinds) {
+  writeAt(join(heldDir, "memory", `${kind}.md`), drawerTexts[kind]!);
+}
+const hStore = await openDrawerStore(join(tmp, "held.sqlite"));
+await syncDrawers({ store: hStore.store, db: hStore.db, personaDir: heldDir, persona: PERSONA, now: NOW });
+// A multi-line row whose body contains an id-marker line: exporting it
+// indents the marker, and the parser still reads it as a marker, so the
+// round trip loses that line -> the id changes -> GATE 2 holds the file.
+const badContent = "body with a hidden marker\n<!-- id: lessons:0123456789abcdef -->\nlast line";
+const bad = hStore.store.fileEntry({
+  persona: PERSONA,
+  kind: "lessons",
+  content: badContent,
+  source: "self",
+  origin: "seed",
+  assertedAt: NOW,
+});
+const normHeld = (list: ReturnType<typeof retireDrawers> extends Promise<infer R> ? R : never) =>
+  list.map((r) => ({
+    kind: r.kind,
+    path: r.path,
+    status: r.status,
+    ...(r.entries !== undefined ? { entries: r.entries } : {}),
+    ...(r.archivedTo !== undefined
+      ? { archivedTo: r.archivedTo.split("/").slice(-2).join("/") }
+      : {}),
+    ...(r.reason !== undefined ? { reason: r.reason } : {}),
+    ...(r.firstHold !== undefined ? { firstHold: r.firstHold } : {}),
+    ...(r.heldSince !== undefined ? { heldSince: r.heldSince } : {}),
+  }));
+const held1 = await retireDrawers({ store: hStore.store, db: hStore.db, personaDir: heldDir, persona: PERSONA, now: NOW });
+const holdsAfterFirst = dump(hStore.db, "SELECT * FROM drawer_hold_state ORDER BY path");
+const held2 = await retireDrawers({ store: hStore.store, db: hStore.db, personaDir: heldDir, persona: PERSONA, now: NOW });
+const holdsAfterAgain = dump(hStore.db, "SELECT * FROM drawer_hold_state ORDER BY path");
+hStore.db.prepare("DELETE FROM drawer_entries WHERE id = ?").run(bad.entry.id);
+const held3 = await retireDrawers({ store: hStore.store, db: hStore.db, personaDir: heldDir, persona: PERSONA, now: NOW });
+const holdsAfterClear = dump(hStore.db, "SELECT * FROM drawer_hold_state ORDER BY path");
+hStore.close();
+
+// ---------------------------------------------------------------------------
+// runHeartbeat over a fresh persona (sync -> absorb -> promote -> retire ->
+// drawer index -> FTS refresh -> staleness).
+// ---------------------------------------------------------------------------
+const runDir = join(tmp, "heartbeat-run", "personas", PERSONA);
+for (const [kind, text] of Object.entries(drawerTexts)) {
+  writeAt(join(runDir, "memory", `${kind}.md`), text);
+}
+writeAt(join(runDir, "MEMORY.md"), memoryMdText);
+// A daily file for today: one new line + one that matches an existing row.
+writeAt(
+  join(runDir, "memory", "2026-12-21.md"),
+  "# 2026-12-21\n- [decision] shipped the port · 09:05Z\n- [lesson] brand new from a file · 12:30Z\n",
+);
+const runDb = join(tmp, "run.sqlite");
+const runJournal = await openJournalStore(runDb);
+const rj = runJournal.store;
+rj.append({ persona: PERSONA, date: "2026-12-21", content: "shipped the port", tags: ["decision"], source: "self", createdAt: new Date("2026-12-21T09:05:00.000Z") });
+rj.append({ persona: PERSONA, date: "2026-12-21", content: "machine commitment", tags: ["commitment"], source: "task", createdAt: new Date("2026-12-21T08:00:00.000Z") });
+rj.append({ persona: PERSONA, date: "2026-12-21", content: "tick norm", tags: ["norm"], source: "self", conversation: "tick:7", createdAt: new Date("2026-12-21T11:00:00.000Z") });
+runJournal.close();
+const runIndex = join(tmp, "run-index.sqlite");
+const runRes = await runHeartbeat({
+  personaDir: runDir,
+  today: "2026-12-21",
+  now: NOW,
+  indexPath: runIndex,
+  memoryDbPath: runDb,
+  persona: PERSONA,
+});
+const runDbRo = new Database(runDb, { readonly: true });
+const runRows = dump(runDbRo, "SELECT id, kind, content, status, origin, source, asserted_at, last_reaffirmed_at FROM drawer_entries ORDER BY kind, id");
+const runJournalRows = dump(runDbRo, "SELECT id, date, content, tags, source, conversation, created_at FROM journal_entries ORDER BY date, created_at, id");
+runDbRo.close();
+const runIndexDb = new Database(runIndex, { readonly: true });
+const runNotes = dump(runIndexDb, "SELECT f.path AS path, f.virtual AS virtual, f.title AS title, n.body AS body FROM files f JOIN notes n ON n.path = f.path ORDER BY f.path");
+runIndexDb.close();
+const runOut = {
+  promoted: runRes.promoted,
+  drawerSync: runRes.drawerSync,
+  drawerRetirement: normHeld(runRes.drawerRetirement ?? []),
+  journalIngest: runRes.journalIngest,
+  staleRecent: runRes.staleRecent,
+  indexedFiles: runRes.indexedFiles,
+  rows: runRows,
+  journalRows: runJournalRows,
+  notes: runNotes,
+};
+
+// ---------------------------------------------------------------------------
+// runMemoryMaintenance orchestration (skipSnapshot: dbBackup is the next PR).
+// ---------------------------------------------------------------------------
+const mDir = join(tmp, "maint", "personas", PERSONA);
+writeAt(join(mDir, "MEMORY.md"), memoryMdText);
+const mDbPath = join(tmp, "maint.sqlite");
+const mOpen = await openDrawerStore(mDbPath);
+// a dormant-able belief (old + weight 0), junk commitments, journal rows
+mOpen.db.prepare(
+  "INSERT INTO drawer_entries (id, persona, kind, content, content_norm, weight, status, source, asserted_at, last_reaffirmed_at) VALUES (?, ?, 'lessons', ?, ?, 0, 'active', 'self', ?, ?)",
+).run("0000000000000001", PERSONA, "an old lesson", "an old lesson", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z");
+mOpen.db.prepare(
+  "INSERT INTO drawer_entries (id, persona, kind, content, content_norm, weight, status, source, asserted_at, last_reaffirmed_at) VALUES (?, ?, 'commitments', ?, ?, 1, 'active', 'self', ?, ?)",
+).run("0000000000000002", PERSONA, "[commitment] task 9: x — fires 2026-12-22", "[commitment] task 9: x — fires 2026-12-22", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z");
+mOpen.close();
+const mJournal = await openJournalStore(mDbPath);
+mJournal.store.append({ persona: PERSONA, date: "2026-12-19", content: "closed day row", tags: ["decision"], source: "self", createdAt: new Date("2026-12-19T06:30:00.000Z") });
+mJournal.close();
+const prevXdg = process.env.XDG_DATA_HOME;
+process.env.XDG_DATA_HOME = join(tmp, "maint-xdg");
+const maint = await runMemoryMaintenance({
+  dbPath: mDbPath,
+  persona: PERSONA,
+  personaDir: mDir,
+  now: NOW,
+  skipSnapshot: true,
+});
+if (prevXdg === undefined) delete process.env.XDG_DATA_HOME;
+else process.env.XDG_DATA_HOME = prevXdg;
+const maintDb = new Database(mDbPath, { readonly: true });
+const maintDays = dump(maintDb, "SELECT * FROM journal_days ORDER BY date");
+const maintRows = dump(maintDb, "SELECT id, kind, status FROM drawer_entries ORDER BY kind, id");
+maintDb.close();
+
 rmSync(tmp, { recursive: true, force: true });
 
 const drawerJson = {
@@ -472,6 +602,17 @@ const drawerJson = {
     files: retireFiles,
     holds: retireHolds,
   },
+  retireHeld: {
+    badId: bad.entry.id,
+    badContent,
+    first: normHeld(held1),
+    again: normHeld(held2),
+    cleared: normHeld(held3),
+    holdsAfterFirst,
+    holdsAfterAgain,
+    holdsAfterClear,
+  },
+  run: runOut,
 };
 
 const journalJson = {
@@ -528,6 +669,14 @@ const heartbeatJson = {
   recentSection,
   stale,
   staleCustom,
+  maintenance: {
+    dormant: maint.dormant,
+    commitmentHygiene: maint.commitmentHygiene,
+    journal: maint.journal,
+    errors: maint.errors,
+    days: maintDays,
+    rows: maintRows,
+  },
 };
 
 writeFileSync(join(outDir, "drawer.json"), JSON.stringify(drawerJson, null, 2));

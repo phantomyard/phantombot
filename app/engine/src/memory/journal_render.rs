@@ -34,13 +34,18 @@ pub fn render_closed_days(
 ) -> Result<JournalRenderResult> {
     let mut out = JournalRenderResult::default();
 
+    enum Step {
+        Rendered,
+        Empty,
+        Unverified,
+    }
     for date in store.journal_unrendered_dates(persona, today)? {
-        let step = (|| -> Result<bool> {
+        let step = (|| -> Result<Step> {
             // Adopt anything already in the file before rendering.
             absorb_day(store, persona_dir, persona, &date)?;
             let entries = store.by_date(persona, &date)?;
             if entries.is_empty() {
-                return Ok(false);
+                return Ok(Step::Empty);
             }
             let text = render_day(&date, &entries);
             let path = journal_day_path(persona_dir, &date);
@@ -52,7 +57,7 @@ pub fn render_closed_days(
             let on_disk =
                 std::fs::read_to_string(&path).map_err(|e| super::api::MemError(e.to_string()))?;
             if day_fingerprint(&on_disk) != day_fingerprint(&text) {
-                return Ok(false);
+                return Ok(Step::Unverified);
             }
             store.journal_mark_rendered(
                 persona,
@@ -62,14 +67,23 @@ pub fn render_closed_days(
                 now,
             )?;
             drop_open_day_index(persona, &date, index_path);
-            Ok(true)
+            Ok(Step::Rendered)
         })();
         match step {
-            Ok(true) => out.rendered.push(date),
-            Ok(false) => {
-                if store.journal_count_day(persona, &date).unwrap_or(0) > 0 {
-                    out.failed.push(date);
-                }
+            Ok(Step::Rendered) => out.rendered.push(date),
+            Ok(Step::Empty) => {}
+            Ok(Step::Unverified) => {
+                // A day whose artefact did not verify is the one case an
+                // operator must see in the log: rows are kept, the file on
+                // disk is not what we meant to write.
+                crate::log::warn(
+                    "journal: rendered day did not verify; keeping rows",
+                    &[
+                        ("persona", serde_json::json!(persona)),
+                        ("date", serde_json::json!(date)),
+                    ],
+                );
+                out.failed.push(date);
             }
             Err(e) => {
                 crate::log::warn(

@@ -313,11 +313,11 @@ pub fn run_heartbeat(
     index_path: Option<&Path>,
 ) -> HeartbeatResult {
     let mut out = HeartbeatResult::default();
-    let idx = index_path
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| super::index_path(persona));
-
-    match drawers_step(store, persona_dir, persona, today, now, &idx) {
+    // `indexPath` omitted: the FTS refresh and the drawer index are skipped,
+    // exactly as the TS `input.indexPath ? open : null` and `indexDrawers`
+    // guard do. The open journal day is still published, under the default
+    // index path (TS `indexOpenDay` falls back to `memoryIndexPath`).
+    match drawers_step(store, persona_dir, persona, today, now, index_path) {
         Ok((promoted, drawer_sync, retirement, journal_ingest)) => {
             if !promoted.is_empty() {
                 crate::log::info(
@@ -357,10 +357,12 @@ pub fn run_heartbeat(
         );
     }
 
-    // FTS-only refresh. Don't touch embeddings.
-    if let Ok(w) = index_write::open(&idx) {
-        if let Ok(r) = w.refresh_stale(persona_dir, false) {
-            out.indexed_files = r.indexed;
+    // FTS-only refresh. Don't touch embeddings. No index path, no refresh.
+    if let Some(idx) = index_path {
+        if let Ok(w) = index_write::open(idx) {
+            if let Ok(r) = w.refresh_stale(persona_dir, false) {
+                out.indexed_files = r.indexed;
+            }
         }
     }
     out
@@ -373,7 +375,7 @@ fn drawers_step(
     persona: &str,
     today: &str,
     now: SystemTime,
-    idx: &Path,
+    idx: Option<&Path>,
 ) -> Result<(
     Vec<Promoted>,
     DrawerSyncResult,
@@ -421,7 +423,7 @@ fn drawers_step(
                 v.push(a);
             }
             journal_ingest = Some(v);
-            index_open_day(store, persona, today, Some(idx));
+            index_open_day(store, persona, today, idx);
         }
         Err(e) => {
             crate::log::warn(
@@ -482,24 +484,27 @@ fn drawers_step(
     }
 
     // Drawer rows into the search index, after this cycle's promotion.
-    if let Ok(w) = index_write::open(idx) {
-        match sync_drawer_index(&w, store, persona) {
-            Ok(r) if r.upserted > 0 || r.removed > 0 => {
-                crate::log::info(
-                    "heartbeat: drawer index synced",
-                    &[
-                        ("persona", serde_json::json!(persona)),
-                        ("upserted", serde_json::json!(r.upserted)),
-                        ("removed", serde_json::json!(r.removed)),
-                    ],
-                );
-            }
-            Ok(_) => {}
-            Err(e) => {
-                crate::log::warn(
-                    "heartbeat: drawer index sync failed",
-                    &[("error", serde_json::json!(e.to_string()))],
-                );
+    // No index path → not opened, not synced (the TS guard skips both).
+    if let Some(idx) = idx {
+        if let Ok(w) = index_write::open(idx) {
+            match sync_drawer_index(&w, store, persona) {
+                Ok(r) if r.upserted > 0 || r.removed > 0 => {
+                    crate::log::info(
+                        "heartbeat: drawer index synced",
+                        &[
+                            ("persona", serde_json::json!(persona)),
+                            ("upserted", serde_json::json!(r.upserted)),
+                            ("removed", serde_json::json!(r.removed)),
+                        ],
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    crate::log::warn(
+                        "heartbeat: drawer index sync failed",
+                        &[("error", serde_json::json!(e.to_string()))],
+                    );
+                }
             }
         }
     }

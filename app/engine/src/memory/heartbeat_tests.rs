@@ -618,3 +618,378 @@ fn heartbeat_promote_and_hygiene_match_typescript() {
 // Silence the unused import warning for the trait only used via method calls.
 #[allow(unused)]
 fn _keep(_: &dyn Fn() -> Result<()>) {}
+
+use super::drawer_retire::{uncovered_file_entries, DrawerRetirement};
+use super::heartbeat::run_heartbeat;
+use super::nightly_maintenance::run_memory_maintenance;
+
+fn retirement_json(r: &DrawerRetirement) -> Value {
+    let mut m = Map::new();
+    m.insert("kind".into(), json!(r.kind.as_str()));
+    m.insert("path".into(), json!(r.path));
+    m.insert("status".into(), json!(r.status));
+    if let Some(e) = r.entries {
+        m.insert("entries".into(), json!(e));
+    }
+    if let Some(a) = &r.archived_to {
+        let norm = a.replace('\\', "/");
+        let parts: Vec<&str> = norm.split('/').collect();
+        m.insert(
+            "archivedTo".into(),
+            json!(parts[parts.len().saturating_sub(2)..].join("/")),
+        );
+    }
+    if let Some(reason) = &r.reason {
+        m.insert("reason".into(), json!(reason));
+    }
+    if let Some(f) = r.first_hold {
+        m.insert("firstHold".into(), json!(f));
+    }
+    if let Some(s) = &r.held_since {
+        m.insert("heldSince".into(), json!(s));
+    }
+    Value::Object(m)
+}
+
+#[test]
+fn retire_held_roundtrip_gate_and_hold_state_match_typescript() {
+    let f = fixture("drawer.json");
+    let now = now_of(&f);
+    let mtime = at(f["mtime"].as_str().unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+
+    let dir = tmp.path().join("held").join("personas").join(PERSONA);
+    seed_drawer_files(&dir, &f["drawerFiles"], mtime);
+    let store = store::open(&tmp.path().join("held.sqlite")).unwrap();
+    sync_drawers(&store, &dir, PERSONA, false, now).unwrap();
+
+    // The marker-in-body row: exporting indents the marker and the parser
+    // still reads it as one, so the round trip loses that line -> GATE 2.
+    let bad_content = s(&f["retireHeld"]["badContent"]);
+    let outcome = store
+        .drawer_file_entry(&FileDrawerEntry {
+            persona: PERSONA.to_string(),
+            kind: Some(DrawerKind::Lessons),
+            content: bad_content.clone(),
+            weight: None,
+            supersedes: None,
+            source: Some(FactSource::SelfObserved),
+            origin: Some("seed".to_string()),
+            asserted_at_ms: Some(crate::js::ms_of(now)),
+        })
+        .unwrap();
+    assert_eq!(json!(outcome.entry.id), f["retireHeld"]["badId"]);
+
+    let held1 = retire_drawers(&store, &dir, PERSONA, None, now).unwrap();
+    assert_eq!(
+        Value::Array(held1.iter().map(retirement_json).collect()),
+        f["retireHeld"]["first"]
+    );
+    assert_eq!(
+        Value::Array(dump(
+            &store.db,
+            "SELECT * FROM drawer_hold_state ORDER BY path"
+        )),
+        f["retireHeld"]["holdsAfterFirst"]
+    );
+    // The file is still on disk while held.
+    assert!(dir.join("memory/lessons.md").exists());
+
+    let held2 = retire_drawers(&store, &dir, PERSONA, None, now).unwrap();
+    assert_eq!(
+        Value::Array(held2.iter().map(retirement_json).collect()),
+        f["retireHeld"]["again"]
+    );
+    assert_eq!(
+        Value::Array(dump(
+            &store.db,
+            "SELECT * FROM drawer_hold_state ORDER BY path"
+        )),
+        f["retireHeld"]["holdsAfterAgain"]
+    );
+
+    // Fix the row; the hold clears and the file retires.
+    store
+        .db
+        .execute(
+            "DELETE FROM drawer_entries WHERE id = ?",
+            [s(&f["retireHeld"]["badId"])],
+        )
+        .unwrap();
+    let held3 = retire_drawers(&store, &dir, PERSONA, None, now).unwrap();
+    assert_eq!(
+        Value::Array(held3.iter().map(retirement_json).collect()),
+        f["retireHeld"]["cleared"]
+    );
+    assert_eq!(
+        Value::Array(dump(
+            &store.db,
+            "SELECT * FROM drawer_hold_state ORDER BY path"
+        )),
+        f["retireHeld"]["holdsAfterClear"]
+    );
+
+    // GATE 1 helper: ids in the file with no row are reported, deduped.
+    let text = f["drawerFiles"]["decisions"].as_str().unwrap();
+    let cdir = tmp.path().join("coverage").join("personas").join(PERSONA);
+    write_file(&cdir.join("memory/decisions.md"), text, mtime);
+    let cstore = store::open(&tmp.path().join("coverage.sqlite")).unwrap();
+    let before = uncovered_file_entries(&cstore, PERSONA, DrawerKind::Decisions, text).unwrap();
+    assert!(!before.is_empty());
+    sync_drawers(&cstore, &cdir, PERSONA, false, now).unwrap();
+    let after = uncovered_file_entries(&cstore, PERSONA, DrawerKind::Decisions, text).unwrap();
+    assert!(after.is_empty());
+}
+
+#[test]
+fn run_heartbeat_matches_typescript() {
+    let f = fixture("drawer.json");
+    let h = fixture("heartbeat.json");
+    let df = fixture("drawer.json");
+    let now = now_of(&f);
+    let mtime = at(f["mtime"].as_str().unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+
+    let dir = tmp
+        .path()
+        .join("heartbeat-run")
+        .join("personas")
+        .join(PERSONA);
+    seed_drawer_files(&dir, &f["drawerFiles"], mtime);
+    write_file(
+        &dir.join("MEMORY.md"),
+        f["memoryMd"].as_str().unwrap(),
+        mtime,
+    );
+    write_file(
+        &dir.join("memory/2026-12-21.md"),
+        "# 2026-12-21\n- [decision] shipped the port · 09:05Z\n- [lesson] brand new from a file · 12:30Z\n",
+        mtime,
+    );
+    let run_db = tmp.path().join("run.sqlite");
+    let store = store::open(&run_db).unwrap();
+    for (content, tags, source, at_ms, conv) in [
+        (
+            "shipped the port",
+            vec!["decision"],
+            "self",
+            "2026-12-21T09:05:00.000Z",
+            None,
+        ),
+        (
+            "machine commitment",
+            vec!["commitment"],
+            "task",
+            "2026-12-21T08:00:00.000Z",
+            None,
+        ),
+        (
+            "tick norm",
+            vec!["norm"],
+            "self",
+            "2026-12-21T11:00:00.000Z",
+            Some("tick:7"),
+        ),
+    ] {
+        store
+            .append(&AppendJournal {
+                persona: PERSONA.to_string(),
+                date: "2026-12-21".to_string(),
+                content: content.to_string(),
+                tags: tags.iter().map(|s| s.to_string()).collect(),
+                source: JournalSource::parse(source),
+                conversation: conv.map(|c| c.to_string()),
+                created_at: Some(at(at_ms)),
+            })
+            .unwrap();
+    }
+
+    let index_path = tmp.path().join("run-index.sqlite");
+    let res = run_heartbeat(&store, &dir, PERSONA, "2026-12-21", now, Some(&index_path));
+    let want = &f["run"];
+    assert_eq!(
+        Value::Array(res.promoted.iter().map(promoted_json).collect()),
+        want["promoted"]
+    );
+    assert_eq!(
+        sync_json(res.drawer_sync.as_ref().unwrap()),
+        want["drawerSync"]
+    );
+    assert_eq!(
+        Value::Array(
+            res.drawer_retirement
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(retirement_json)
+                .collect()
+        ),
+        want["drawerRetirement"]
+    );
+    assert_eq!(
+        Value::Array(
+            res.journal_ingest
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(absorb_json)
+                .collect()
+        ),
+        want["journalIngest"]
+    );
+    assert_eq!(
+        Value::Array(
+            res.stale_recent
+                .iter()
+                .map(|s| json!({"line": s.line, "ageHours": s.age_hours}))
+                .collect()
+        ),
+        want["staleRecent"]
+    );
+    assert_eq!(json!(res.indexed_files), want["indexedFiles"]);
+    assert_eq!(
+        Value::Array(dump(&store.db, "SELECT id, kind, content, status, origin, source, asserted_at, last_reaffirmed_at FROM drawer_entries ORDER BY kind, id")),
+        want["rows"]
+    );
+    assert_eq!(
+        Value::Array(dump(&store.db, "SELECT id, date, content, tags, source, conversation, created_at FROM journal_entries ORDER BY date, created_at, id")),
+        want["journalRows"]
+    );
+    let idx = Connection::open(&index_path).unwrap();
+    assert_eq!(
+        Value::Array(dump(
+            &idx,
+            "SELECT f.path AS path, f.virtual AS virtual, f.title AS title, n.body AS body FROM files f JOIN notes n ON n.path = f.path ORDER BY f.path"
+        )),
+        want["notes"]
+    );
+    drop(idx);
+
+    // `indexPath: None` skips the refresh and the drawer index (TS guard),
+    // and still publishes the open journal day under the default index path.
+    let xdg = tmp.path().join("xdg");
+    let dir2 = tmp.path().join("noindex").join("personas").join(PERSONA);
+    seed_drawer_files(&dir2, &f["drawerFiles"], mtime);
+    write_file(
+        &dir2.join("MEMORY.md"),
+        f["memoryMd"].as_str().unwrap(),
+        mtime,
+    );
+    let store2 = store::open(&tmp.path().join("noindex.sqlite")).unwrap();
+    store2
+        .append(&AppendJournal {
+            persona: PERSONA.to_string(),
+            date: "2026-12-21".to_string(),
+            content: "an open day row".to_string(),
+            tags: vec!["decision".to_string()],
+            source: JournalSource::SelfWritten,
+            conversation: None,
+            created_at: Some(at("2026-12-21T09:00:00.000Z")),
+        })
+        .unwrap();
+    let prev = std::env::var_os("XDG_DATA_HOME");
+    std::env::set_var("XDG_DATA_HOME", &xdg);
+    let res2 = run_heartbeat(&store2, &dir2, PERSONA, "2026-12-21", now, None);
+    match prev {
+        Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+        None => std::env::remove_var("XDG_DATA_HOME"),
+    }
+    assert_eq!(res2.indexed_files, 0);
+    assert!(!tmp.path().join("run-index2.sqlite").exists());
+    let default_ix = xdg.join("phantombot").join("memory-index").join("p.sqlite");
+    let dix = Connection::open(&default_ix).unwrap();
+    let notes = dump(
+        &dix,
+        "SELECT n.path AS path FROM files f JOIN notes n ON n.path = f.path ORDER BY f.path",
+    );
+    assert_eq!(
+        Value::Array(notes),
+        json!([{"path": "memory/2026-12-21.md"}])
+    );
+    let _ = h;
+    let _ = df;
+}
+
+#[test]
+fn run_memory_maintenance_matches_typescript_and_collects_stage_errors() {
+    let df = fixture("drawer.json");
+    let h = fixture("heartbeat.json");
+    let now = now_of(&df);
+    let mtime = at(df["mtime"].as_str().unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+
+    let dir = tmp.path().join("maint").join("personas").join(PERSONA);
+    write_file(
+        &dir.join("MEMORY.md"),
+        df["memoryMd"].as_str().unwrap(),
+        mtime,
+    );
+    let db_path = tmp.path().join("maint.sqlite");
+    {
+        let store = store::open(&db_path).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO drawer_entries (id, persona, kind, content, content_norm, weight, status, source, asserted_at, last_reaffirmed_at) VALUES (?, ?, 'lessons', ?, ?, 0, 'active', 'self', ?, ?)",
+                rusqlite::params!["0000000000000001", PERSONA, "an old lesson", "an old lesson", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+            )
+            .unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO drawer_entries (id, persona, kind, content, content_norm, weight, status, source, asserted_at, last_reaffirmed_at) VALUES (?, ?, 'commitments', ?, ?, 1, 'active', 'self', ?, ?)",
+                rusqlite::params!["0000000000000002", PERSONA, "[commitment] task 9: x — fires 2026-12-22", "[commitment] task 9: x — fires 2026-12-22", "2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"],
+            )
+            .unwrap();
+        store
+            .append(&AppendJournal {
+                persona: PERSONA.to_string(),
+                date: "2026-12-19".to_string(),
+                content: "closed day row".to_string(),
+                tags: vec!["decision".to_string()],
+                source: JournalSource::SelfWritten,
+                conversation: None,
+                created_at: Some(at("2026-12-19T06:30:00.000Z")),
+            })
+            .unwrap();
+    }
+    let idx_path = tmp.path().join("maint-index.sqlite");
+    let r = run_memory_maintenance(&db_path, PERSONA, Some(&dir), now, false, Some(&idx_path));
+    let want = &h["maintenance"];
+    assert_eq!(json!(r.dormant), want["dormant"]);
+    let ch = r.commitment_hygiene.unwrap();
+    assert_eq!(
+        json!({"empty": ch.empty, "scheduler": ch.scheduler, "duplicate": ch.duplicate}),
+        want["commitmentHygiene"]
+    );
+    assert_eq!(render_json(r.journal.as_ref().unwrap()), want["journal"]);
+    assert_eq!(json!(r.errors), want["errors"]);
+    let store = store::open(&db_path).unwrap();
+    assert_eq!(
+        Value::Array(dump(&store.db, "SELECT * FROM journal_days ORDER BY date")),
+        want["days"]
+    );
+    assert_eq!(
+        Value::Array(dump(
+            &store.db,
+            "SELECT id, kind, status FROM drawer_entries ORDER BY kind, id"
+        )),
+        want["rows"]
+    );
+
+    // A database that cannot be opened yields one error PER STAGE and still
+    // runs the journal stage (TS: independent try/catch blocks).
+    let bad_path = tmp.path().join("not-a-db");
+    std::fs::create_dir_all(&bad_path).unwrap();
+    let bad = run_memory_maintenance(&bad_path, PERSONA, Some(&dir), now, false, None);
+    assert_eq!(bad.errors.len(), 3, "{:?}", bad.errors);
+    assert!(bad.errors[0].starts_with("dormancy sweep: "));
+    assert!(bad.errors[1].starts_with("commitment hygiene: "));
+    assert!(bad.errors[2].starts_with("journal render: "));
+    assert_eq!(bad.dormant, 0);
+    assert!(bad.commitment_hygiene.is_none());
+    assert!(bad.journal.is_none());
+    // skip_render drops only the journal stage.
+    let bad2 = run_memory_maintenance(&bad_path, PERSONA, Some(&dir), now, true, None);
+    assert_eq!(bad2.errors.len(), 2);
+}
