@@ -66,6 +66,7 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "task" => tasks::run(rest),
         // S-last b (app/PLAN.md): the migration entry is unrouted until R9.
         "migrate" if contract_route("migrate") => migrate::cli::run(rest),
+        "tick" if contract_route("tick") => tasks::tick_entry::run(rest),
         _ => None,
     }
 }

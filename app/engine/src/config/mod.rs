@@ -281,6 +281,48 @@ fn pick_chain<'a>(
         .unwrap_or(host)
 }
 
+/// `withHostHarnessBins` (src/config.ts): a persona layer takes the host's
+/// probed harness binary paths unless the persona deliberately pinned its own
+/// (`harnesses.ownBins`). The caller passes the host config for the default
+/// persona itself (TypeScript checks `personaConfig === host`).
+pub fn with_host_harness_bins(persona_config: Config, host: &Config) -> Config {
+    let pinned = persona_config
+        .harnesses
+        .own_bins
+        .clone()
+        .unwrap_or_default();
+    let mut out = persona_config;
+    let pick = |id: &str, pinned: &[String], own: String, host_bin: Option<&str>| -> String {
+        if pinned.iter().any(|p| p == id) {
+            own
+        } else {
+            host_bin.map(str::to_string).unwrap_or(own)
+        }
+    };
+    out.harnesses.claude.bin = pick(
+        "claude",
+        &pinned,
+        out.harnesses.claude.bin.clone(),
+        Some(&host.harnesses.claude.bin),
+    );
+    out.harnesses.pi.bin = pick(
+        "pi",
+        &pinned,
+        out.harnesses.pi.bin.clone(),
+        Some(&host.harnesses.pi.bin),
+    );
+    if let Some(codex) = out.harnesses.codex.take() {
+        let bin = pick(
+            "codex",
+            &pinned,
+            codex.bin.clone(),
+            host.harnesses.codex.as_ref().map(|c| c.bin.as_str()),
+        );
+        out.harnesses.codex = Some(CodexHarness { bin, ..codex });
+    }
+    out
+}
+
 /// `loadConfig(persona?)`. R1 port pending.
 pub fn load(_persona: Option<&str>) -> Result<Config> {
     Err(MemError("config::load not ported yet (R1)".into()))
@@ -300,6 +342,82 @@ mod tests {
 
     fn v(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn host_harness_bins_prefer_host_unless_pinned() {
+        let host = Config {
+            default_persona: "omar".into(),
+            autostart_personas: None,
+            autostart_modes: None,
+            persona_layer: None,
+            harness_idle_timeout_ms: 1,
+            harness_hard_timeout_ms: 1,
+            harness_soft_timeout_ms: None,
+            harness_nudge_cap: None,
+            harness_tool_timeout_ms: None,
+            harness_thinking_timeout_ms: None,
+            harness_startup_timeout_ms: 1,
+            personas_dir: PathBuf::from("/p"),
+            memory_db_path: PathBuf::from("/m.sqlite"),
+            config_path: PathBuf::from("/c.toml"),
+            harnesses: Harnesses {
+                chain: Vec::new(),
+                personas: None,
+                own_bins: None,
+                instances: None,
+                claude: ClaudeHarness {
+                    bin: "/host/claude".into(),
+                    model: "a".into(),
+                    fallback_model: "b".into(),
+                },
+                pi: PiHarness {
+                    bin: "/host/pi".into(),
+                    ..PiHarness::default()
+                },
+                codex: Some(CodexHarness {
+                    bin: "/host/codex".into(),
+                    model: "c".into(),
+                }),
+            },
+            channels: serde_json::Value::Null,
+            telegram_streaming: None,
+            prompt_cache: None,
+            tick: None,
+            chattiness: None,
+            update_channel: None,
+            vault_agent_env: None,
+            embeddings: serde_json::Value::Null,
+            retrieval: None,
+            durable_facts: None,
+            voice: serde_json::Value::Null,
+            jev: None,
+            p2p: None,
+        };
+        let mut persona = host.clone();
+        persona.harnesses.own_bins = Some(vec!["pi".into()]);
+        persona.harnesses.claude.bin = "/layer/claude".into();
+        persona.harnesses.pi.bin = "/layer/pi".into();
+        persona.harnesses.codex = Some(CodexHarness {
+            bin: "/layer/codex".into(),
+            model: "c".into(),
+        });
+        let out = with_host_harness_bins(persona, &host);
+        // A pinned bin stays; everything else takes the host's probed path.
+        assert_eq!(out.harnesses.claude.bin, "/host/claude");
+        assert_eq!(out.harnesses.pi.bin, "/layer/pi");
+        assert_eq!(out.harnesses.codex.as_ref().unwrap().bin, "/host/codex");
+        // A host without codex keeps the persona's own bin.
+        let mut no_codex = host.clone();
+        no_codex.harnesses.codex = None;
+        let mut persona2 = host.clone();
+        persona2.harnesses.own_bins = None;
+        persona2.harnesses.codex = Some(CodexHarness {
+            bin: "/layer/codex".into(),
+            model: "c".into(),
+        });
+        let out2 = with_host_harness_bins(persona2, &no_codex);
+        assert_eq!(out2.harnesses.codex.as_ref().unwrap().bin, "/layer/codex");
     }
 
     #[test]

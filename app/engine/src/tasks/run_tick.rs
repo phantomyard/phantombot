@@ -1,5 +1,3 @@
-#![allow(dead_code)] // wired into the `phantombot tick` CLI entry by the next R4 chunk.
-
 //! `runTick` (src/cli/tick.ts), ported: the two-phase tick orchestrator.
 //!
 //! Phase A runs under the single-instance tick lock — the fire marker is
@@ -19,7 +17,7 @@ use super::dispatch::{
     WakeClaims, WakeErrSink, WakeSpawner,
 };
 use super::store::{Ms, Store, Task};
-use super::tick::{is_command_task, select_and_claim, GroupGoneCheck, SelectOpts};
+use super::tick::{select_and_claim, GroupGoneCheck, SelectOpts};
 use crate::log;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -37,8 +35,11 @@ pub trait TaskCapability {
     fn close(&mut self);
 }
 
-/// Builds the poller's task-capability endpoint for one fire.
-pub type CapabilityFactory<'a> = &'a mut dyn FnMut(&Task, u64) -> Box<dyn TaskCapability>;
+/// Builds the poller's task-capability endpoint for one fire. `Err` is a
+/// bind/spawn failure: `createTaskCapability` throws in TypeScript and the
+/// fire is recorded as an error without running the command.
+pub type CapabilityFactory<'a> =
+    &'a mut dyn FnMut(&Task, u64) -> Result<Box<dyn TaskCapability>, String>;
 
 /// The claim surface the wake spawner needs, backed by the open store.
 /// `Arc<Store>` so the spawner's `'static` exit callbacks can hold it (#671).
@@ -90,7 +91,9 @@ pub struct RunTickInput<'a> {
     pub ambient_env: &'a BTreeMap<String, String>,
     pub vault_tracked: &'a [String],
     pub vault_loaded_persona_dir: bool,
-    pub secret_from_vault: &'a mut dyn FnMut(&str) -> Option<String>,
+    /// `getPersonaSecretStrict(config, name, persona)`: the TASK persona's own
+    /// vault value (existing vault only), keyed by (name, persona).
+    pub secret_from_vault: &'a mut dyn FnMut(&str, &str) -> Option<String>,
     /// `createTaskCapability`; `None` leaves the env var unset.
     pub capability: Option<CapabilityFactory<'a>>,
     /// `recordTickFired` — called before the lock so a held tick still marks.
@@ -223,30 +226,49 @@ fn run_one_command(input: &mut RunTickInput<'_>, task: &Task, now: Ms) {
 
     let command = task.command.clone().unwrap_or_default();
     let cwd = input.personas_dir.join(&task.persona);
+    // `createTaskCapability` throws before the command runs when the endpoint
+    // cannot bind — the fire is recorded as an error, exit code 1.
+    let mut capability: Option<Box<dyn TaskCapability>> = None;
+    let mut run_error: Option<String> = None;
+    let mut final_text = String::new();
+    let mut exit_code = 0;
+    match input.capability.as_mut().map(|make| make(task, timeout_ms)) {
+        Some(Ok(cap)) => capability = Some(cap),
+        Some(Err(e)) => {
+            log::error(
+                "tick: task threw",
+                &[
+                    ("id", Value::from(task.id)),
+                    ("error", Value::from(crate::log::redact(&e))),
+                ],
+            );
+            run_error = Some(e);
+            exit_code = 1;
+        }
+        None => {}
+    }
     let mut env = build_command_env(
         input.ambient_env,
         &task.persona,
         &task.command_env_names,
         input.vault_tracked,
         input.vault_loaded_persona_dir,
-        input.secret_from_vault,
+        &mut |name: &str| (input.secret_from_vault)(name, &task.persona),
     );
-    let mut capability = input.capability.as_mut().map(|make| make(task, timeout_ms));
     if let Some(cap) = capability.as_deref() {
         env.insert(ENV_TASK_CAPABILITY.into(), cap.descriptor());
     }
-
-    let result = run_command_task(&command, timeout_ms, &cwd, &env);
+    if run_error.is_none() {
+        let result = run_command_task(&command, timeout_ms, &cwd, &env);
+        final_text = result.output;
+        exit_code = result.exit_code;
+        if exit_code != 0 {
+            run_error = Some(format!("command exited {exit_code}"));
+        }
+    }
     if let Some(cap) = capability.as_deref_mut() {
         cap.close();
     }
-    let final_text = result.output;
-    let exit_code = result.exit_code;
-    let run_error = if exit_code != 0 {
-        Some(format!("command exited {exit_code}"))
-    } else {
-        None
-    };
 
     let output_excerpt = match &run_error {
         Some(err) => {
@@ -308,11 +330,6 @@ fn run_one_command(input: &mut RunTickInput<'_>, task: &Task, now: Ms) {
         task.id,
         utf16_len(&final_text)
     ));
-}
-
-/// Convenience: is this task a command task (re-exported for callers/tests).
-pub fn is_command(task: &Task) -> bool {
-    is_command_task(task)
 }
 
 #[cfg(test)]
@@ -404,7 +421,7 @@ mod tests {
             ambient_env: &EMPTY_ENV,
             vault_tracked: &[],
             vault_loaded_persona_dir: false,
-            secret_from_vault: &mut |_k| None,
+            secret_from_vault: &mut |_k, _p| None,
             capability: None,
             record_fired: &fired,
             spawner,
@@ -447,7 +464,7 @@ mod tests {
             ambient_env: &EMPTY_ENV,
             vault_tracked: &[],
             vault_loaded_persona_dir: false,
-            secret_from_vault: &mut |_k| None,
+            secret_from_vault: &mut |_k, _p| None,
             capability: None,
             record_fired: &rec,
             spawner: &mut spawner,
