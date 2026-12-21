@@ -723,7 +723,7 @@ fn prompt_with(template: &str, persona: &str, today: &str) -> String {
         .replace("%TODAY%", today)
 }
 
-fn nightly_preamble(persona_name: &str, today: &str) -> String {
+pub(crate) fn nightly_preamble(persona_name: &str, today: &str) -> String {
     prompt_with(NIGHTLY_PREAMBLE, persona_name, today)
 }
 
