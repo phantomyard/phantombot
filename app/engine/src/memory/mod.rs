@@ -12,13 +12,13 @@
 //!
 //! Taken: `memory search <query>` with `--persona`, `--scope
 //! memory|kb|turns|all` and `--limit <digits>`. Everything else goes to the
-//! TypeScript engine: other forms and `--help`, a sandboxed session (which
-//! forwards to its broker), a bootstrap or config TypeScript would act on or
-//! warn about ([`config`]), a missing persona or index, a stale index, and any
-//! failed query embedding ([`embed`]). The other `memory` subcommands are not
-//! ported yet.
+//! `PHANTOMYARD_CONTRACT_ROUTE=memory` (R1 writes, app/PLAN.md): `memory
+//! capture` is built alongside TypeScript but not routed until R9. Everything
+//! else `memory` (`get`, `list`, `today`, `index`, `drawers`, `backup`,
+//! `restore`, ...) is not ported yet.
 
 pub mod api;
+pub mod capture;
 pub(crate) mod config;
 pub mod drawer_export;
 pub mod drawer_index;
@@ -49,8 +49,12 @@ use crate::vault::{out, parse, resolve};
 
 pub fn run(args: &[String]) -> Option<i32> {
     let (sub, rest) = args.split_first()?;
+    // R1 writes are not live until R9: the front door routes them to Rust only
+    // under the contract runner's gate (app/PLAN.md).
+    let r1 = crate::contract_route("memory");
     match sub.as_str() {
         "search" => search_command(rest),
+        "capture" if r1 => capture::run(rest),
         _ => None,
     }
 }

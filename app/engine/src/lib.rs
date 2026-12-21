@@ -6,10 +6,17 @@
 //! the contract tests in tests/contract/ pass against it on every build.
 //!
 //! Ported so far: `workspace lock|unlock|status` (S2), `vault
-//! list|get|set|unset|exec` (S3), `memory search` (S3 memory, D), `task list|show|log` (tasks, T1).
+//! list|get|set|unset|exec` (S3), `memory search` (S3 memory, D), `task list|show|log` (tasks, T1),
+//! and behind the contract-route gate `memory capture` (R1).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
+//!
+//! R1-R8 are built alongside TypeScript but are NOT routed until R9
+//! (app/PLAN.md): they run natively only when the contract runner sets
+//! `PHANTOMYARD_CONTRACT_ROUTE=<area>` ([`contract_route`]), so a suite proves
+//! its area on every build in the PR that ports it and everything else stays
+//! on the TypeScript engine.
 
 pub mod config;
 pub mod js;
@@ -44,4 +51,31 @@ pub fn run_native(args: &[String]) -> Option<i32> {
 
 pub fn native_enabled() -> bool {
     js::toggle("PHANTOMYARD_NATIVE", true)
+}
+
+/// `PHANTOMYARD_CONTRACT_ROUTE=<area>`: the contract runner's gate for an
+/// R1-R8 area (app/PLAN.md). Set only by `tests/contract/runner.ts`; without
+/// it an R area's commands go to the TypeScript engine as before R9.
+pub fn contract_route(area: &str) -> bool {
+    route_matches(
+        std::env::var("PHANTOMYARD_CONTRACT_ROUTE").ok().as_deref(),
+        area,
+    )
+}
+
+fn route_matches(value: Option<&str>, area: &str) -> bool {
+    value == Some(area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::route_matches;
+
+    #[test]
+    fn contract_route_only_opens_its_own_area() {
+        assert!(route_matches(Some("memory"), "memory"));
+        assert!(!route_matches(Some("tasks"), "memory"));
+        assert!(!route_matches(Some(""), "memory"));
+        assert!(!route_matches(None, "memory"));
+    }
 }

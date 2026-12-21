@@ -104,6 +104,14 @@ export interface CaseResult {
 
 export interface Suite {
   area: string;
+  /**
+   * The R area name the front door opens for this suite
+   * (`PHANTOMYARD_CONTRACT_ROUTE`). Defaults to `area`: R1-R8 code is not
+   * routed until R9 (app/PLAN.md), so the runner is the only caller that
+   * turns it on. A suite covering one R area's writes next to an
+   * always-live suite names the R area here.
+   */
+  route?: string;
   /** Only log lines whose msg starts with this are part of the contract. */
   logPrefix: string;
   cases: Case[];
@@ -275,10 +283,14 @@ function normPath(v: string, ctx: Ctx): string {
   return out.replaceAll("\\", "/");
 }
 
+// Colour bytes a terminal-aware CLI (clap on a Windows GitHub runner) emits;
+// the same output is plain on Unix, so compare without them everywhere.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
 function normText(text: string, ctx: Ctx, logPrefix: string): string {
   const homes = [ctx.home, ctx.home.replaceAll("\\", "/")];
   const lines: string[] = [];
-  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+  for (const line of text.replace(ANSI, "").replace(/\r\n/g, "\n").split("\n")) {
     let keep = line;
     if (line.startsWith("{")) {
       let parsed: Record<string, unknown> | undefined;
@@ -368,10 +380,16 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
     const steps: StepResult[] = [];
     c.steps.forEach((step, i) => {
       const run = alt && i % 2 === 1 ? alt : impl;
-      const [cmd, ...pre] = run.argv;
+      // The contract runner is the only caller that opens an R1-R8 area's
+      // route (app/PLAN.md). The TypeScript engine ignores the variable.
+      const routed: Impl = {
+        argv: run.argv,
+        env: { ...run.env, PHANTOMYARD_CONTRACT_ROUTE: suite.route ?? suite.area },
+      };
+      const [cmd, ...pre] = routed.argv;
       const r = spawnSync(cmd!, [...pre, ...step.args(ctx)], {
         cwd: step.cwd ? join(home, step.cwd) : home,
-        env: childEnv(ctx, run, step),
+        env: childEnv(ctx, routed, step),
         encoding: "utf8",
         stdio: [step.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         input: step.stdin,
