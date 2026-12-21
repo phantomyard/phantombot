@@ -32,7 +32,10 @@ fn listener() -> (String, TcpListener) {
     (format!("ws://{}", listener.local_addr().unwrap()), listener)
 }
 fn peer(listener: &TcpListener) -> Peer {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    peer_with_timeout(listener, Duration::from_secs(3))
+}
+fn peer_with_timeout(listener: &TcpListener, timeout: Duration) -> Peer {
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match listener.accept() {
             Ok((socket, _)) => {
@@ -129,7 +132,7 @@ fn full_filter_dedup_and_all_ingestion_precedes_success() {
         due().await;
         let mut received = BTreeSet::new();
         let report = pull
-            .poll(now, true, |event| {
+            .poll(now, true, |event: Event| {
                 received.insert(event.id);
                 async {
                     tokio::time::sleep(Duration::from_millis(2)).await;
@@ -204,7 +207,7 @@ fn partial_relay_failure_is_reported_without_claiming_success() {
         due().await;
         let mut got = Vec::new();
         let report = pull
-            .poll(Timestamp::now().as_secs(), true, |event| {
+            .poll(Timestamp::now().as_secs(), true, |event: Event| {
                 got.push(event);
                 std::future::ready(Ok(()))
             })
@@ -409,4 +412,60 @@ fn event_flood_is_bounded_and_never_completes_the_pull() {
         assert_eq!(ingested, 2);
     });
     server.join().unwrap();
+}
+
+#[test]
+fn transport_deduplicates_between_reader_and_catchup() {
+    use crate::channels::phantomchat::{
+        ingress::Inbound, relay_reader::Subscription, transport::RelayTransport,
+    };
+
+    let (url, listener) = listener();
+    let reaction = event(Kind::Reaction, "+");
+    let worker = thread::spawn(move || {
+        let mut reader = peer(&listener);
+        let subscription = read(&mut reader)[1].clone();
+        send(&mut reader, json!(["EVENT", subscription, reaction]));
+        let mut pull = peer_with_timeout(&listener, POLL_INTERVAL + Duration::from_secs(3));
+        let subscription = read(&mut pull)[1].clone();
+        send(&mut pull, json!(["EVENT", subscription, reaction]));
+        send(&mut pull, json!(["EOSE", subscription]));
+        assert_disconnected(&mut reader);
+    });
+    runtime().block_on(async {
+        let mut transport = RelayTransport::start(
+            keys(),
+            vec![url.clone()],
+            vec![url],
+            vec![Subscription {
+                id: "inbox".into(),
+                filters: vec![Filter::new().kind(Kind::Reaction)],
+            }],
+        )
+        .unwrap();
+        let notice = transport.next(Duration::from_secs(2)).await.unwrap();
+        let mut delivered = 0;
+        transport
+            .ingest(notice.result.unwrap(), true, async |inbound| {
+                assert!(matches!(inbound, Inbound::Reaction { live: true, .. }));
+                delivered += 1;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(POLL_INTERVAL).await;
+        let report = transport
+            .poll_catchup(Timestamp::now().as_secs(), true, async |_| {
+                delivered += 1;
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(report.complete());
+        assert_eq!(report.ingested, 1);
+        assert_eq!(delivered, 1);
+        transport.close().await;
+    });
+    worker.join().unwrap();
 }

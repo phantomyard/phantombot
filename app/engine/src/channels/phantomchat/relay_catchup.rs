@@ -2,7 +2,7 @@
 //! caller's id/rumor deduplicating ingestion sink. No store or turn dispatch here.
 use super::relay_session::{Error, Incoming, RelaySession};
 use nostr::{Event, EventId, Filter, Keys, Kind, RelayUrl, Timestamp};
-use std::{collections::BTreeSet, future::Future, time::Duration};
+use std::{collections::BTreeSet, time::Duration};
 use tokio::{sync::mpsc, task::JoinSet, time::Instant};
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -80,15 +80,14 @@ impl RelayCatchUp {
     /// Wall time controls only the overlapping filter window. Monotonic time
     /// owns cadence/deadlines; clock changes cannot suppress or flood polls.
     /// A failed or cancelled poll retries next interval without moving success.
-    pub async fn poll<F, Fut>(
+    pub async fn poll<F>(
         &mut self,
         now_seconds: u64,
         live: bool,
         mut ingest: F,
     ) -> Option<Result<PullReport, Error>>
     where
-        F: FnMut(Event) -> Fut,
-        Fut: Future<Output = Result<(), Error>>,
+        F: AsyncFnMut(Event) -> Result<(), Error>,
     {
         if self.closed || !live || Instant::now() < self.next_due {
             return None;
@@ -116,7 +115,7 @@ enum Notice {
     Finished(String, Result<(), Error>),
 }
 
-async fn pull<F, Fut>(
+async fn pull<F>(
     relays: &[String],
     keys: &Keys,
     filter: Filter,
@@ -124,8 +123,7 @@ async fn pull<F, Fut>(
     max_events: usize,
 ) -> Result<PullReport, Error>
 where
-    F: FnMut(Event) -> Fut,
-    Fut: Future<Output = Result<(), Error>>,
+    F: AsyncFnMut(Event) -> Result<(), Error>,
 {
     let (tx, mut rx) = mpsc::channel(32);
     let mut workers = JoinSet::new();

@@ -3,7 +3,6 @@ use super::crypto::{is_v2, unwrap_nip17, Rumor, V2Context};
 use nostr::{Event, EventId, Keys, Kind, PublicKey};
 use std::{
     collections::{HashSet, VecDeque},
-    future::Future,
     hash::Hash,
 };
 
@@ -62,10 +61,9 @@ impl Ingress {
 
     /// Keep a single owner across arrivals. Record delivery only after the
     /// downstream sink succeeds, so a failed or cancelled pull can replay it.
-    pub async fn ingest<F, Fut, E>(&mut self, event: Event, live: bool, sink: F) -> Result<(), E>
+    pub async fn ingest<F, E>(&mut self, event: Event, live: bool, sink: F) -> Result<(), E>
     where
-        F: FnOnce(Inbound) -> Fut,
-        Fut: Future<Output = Result<(), E>>,
+        F: AsyncFnOnce(Inbound) -> Result<(), E>,
     {
         let id = event.id;
         match event.kind {
