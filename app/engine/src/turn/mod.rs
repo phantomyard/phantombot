@@ -11,6 +11,8 @@ pub mod claude;
 pub mod codex;
 pub mod cooldown;
 pub mod cooldown_persist;
+pub mod decision_model;
+pub mod decision_model_judge;
 pub mod durable_facts;
 pub mod env;
 pub mod fallback;
