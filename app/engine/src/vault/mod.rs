@@ -184,6 +184,34 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
+/// `env` alias runners (src/cli/env.ts, R7): the same vault runners with no
+/// `--persona`/`--allow-empty` and no stdin value, so `phantombot env ...`
+/// behaves exactly like `phantombot vault ...` after its deprecation notice.
+pub(crate) fn alias_list() -> Option<i32> {
+    let vault = resolve::host()?.target(None)?;
+    Some(list(&vault))
+}
+
+pub(crate) fn alias_get(name: &str) -> Option<i32> {
+    let vault = resolve::host()?.target(None)?;
+    get(&vault, name)
+}
+
+pub(crate) fn alias_unset(name: &str) -> Option<i32> {
+    let host = resolve::host()?;
+    if !env_var_name(name) {
+        err(&format!("'{name}' is not a valid env var name.\n"));
+        return Some(2);
+    }
+    let vault = host.target(None)?;
+    Some(unset(&vault, name))
+}
+
+pub(crate) fn alias_set(name: &str, value: Option<&str>) -> Option<i32> {
+    let host = resolve::host()?;
+    set(&host, name, value, false, None)
+}
+
 fn io_failure(e: rusqlite::Error) -> i32 {
     err(&format!("phantombot vault: {e}\n"));
     1

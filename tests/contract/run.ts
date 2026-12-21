@@ -16,6 +16,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { type CaseResult, type Impl, runCase, skipped, type Suite } from "./runner.ts";
+import { envSuite } from "./env.cases.ts";
 import { judgeSuite } from "./judge.cases.ts";
 import { memorySuite } from "./memory.cases.ts";
 import { memoryWritesSuite } from "./memory-writes.cases.ts";
@@ -28,6 +29,7 @@ import { workspaceSuite } from "./workspace.cases.ts";
 export const SUITES: Suite[] = [
   workspaceSuite,
   vaultSuite,
+  envSuite,
   memorySuite,
   memoryWritesSuite,
   tasksSuite,
