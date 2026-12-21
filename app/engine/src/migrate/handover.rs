@@ -160,6 +160,14 @@ pub enum HandoverError {
         path: PathBuf,
         detail: String,
     },
+    /// The verified copy of the desktop persona store is in place, but the
+    /// original could not be fully removed: both paths are named and the
+    /// copy is kept, never deleted on a failed walk.
+    SourceRemoveFailed {
+        source: PathBuf,
+        copy: PathBuf,
+        detail: String,
+    },
 }
 
 impl std::fmt::Display for HandoverError {
@@ -180,6 +188,16 @@ impl std::fmt::Display for HandoverError {
                     path.display()
                 )
             }
+            HandoverError::SourceRemoveFailed {
+                source,
+                copy,
+                detail,
+            } => write!(
+                f,
+                "the desktop persona store was copied to {} but its original {} could not be removed: {detail}; the verified copy is kept",
+                copy.display(),
+                source.display()
+            ),
         }
     }
 }
@@ -742,7 +760,8 @@ fn copy_dir_mode(_source: &Path, _dest: &Path) -> Result<(), HandoverError> {
 /// `Ok(None)` when the profile holds no store. A non-regular entry in the
 /// store is refused (removing the profile would delete what it points at). A
 /// failure while copying removes the half-written destination and leaves the
-/// source in place, so the host is exactly as it was and a re-run can retry.
+/// source in place; a failure to remove the source keeps the verified copy
+/// and returns a [`HandoverError::SourceRemoveFailed`] naming both paths.
 pub fn relocate_desktop_store(
     profile_dir: &Path,
     desktop_root: &Path,
@@ -787,10 +806,15 @@ pub fn relocate_desktop_store(
                 bytes,
             })),
             Err(e) => {
-                // The copy is verified but the original is still there: drop
-                // the copy so a re-run starts from a clean state.
-                let _ = fs::remove_dir_all(desktop_root);
-                Err(io_err(&from, e))
+                // `remove_dir_all` is not atomic: the walk may already have
+                // deleted part of the original. The copy is verified and
+                // whole, so it stays — never delete either side — and the
+                // error names both paths.
+                Err(HandoverError::SourceRemoveFailed {
+                    source: from,
+                    copy: desktop_root.to_path_buf(),
+                    detail: e.to_string(),
+                })
             }
         },
         Err(e) => {
@@ -1495,6 +1519,38 @@ mod tests {
                 "directory mode of {rel:?} is mirrored"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_source_removal_keeps_the_verified_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        let store = desktop_store_dir(&profile_dir);
+        fs::write(store.join("data").join("memory.sqlite"), b"db").unwrap();
+        let dest = roots.desktop_engine_root();
+        // A profile dir with no write bit: the store's entries go, the store
+        // dir itself cannot be unlinked -> remove_dir_all fails mid-walk.
+        fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let err = relocate_desktop_store(&profile_dir, &dest).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("the verified copy is kept"), "{msg}");
+        assert!(msg.contains(dest.to_str().unwrap()), "{msg}");
+        let vault = dest
+            .join("data")
+            .join("phantombot")
+            .join("personas")
+            .join("robbie")
+            .join("vault.sqlite");
+        assert!(vault.is_file(), "the verified copy is not deleted");
+        assert_eq!(
+            fs::read(dest.join("data").join("memory.sqlite")).unwrap(),
+            b"db"
+        );
+
+        fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
