@@ -19,6 +19,7 @@
 //! its area on every build in the PR that ports it and everything else stays
 //! on the TypeScript engine.
 
+pub mod call_name;
 pub mod cli;
 pub mod config;
 pub mod js;

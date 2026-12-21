@@ -9,6 +9,7 @@
 //!   phantomyard-ai -p "<prompt>" one headless answer (phantombot ask)
 //!   phantomyard-ai serve         the phantom as a service (phantombot run)
 //!   phantomyard-ai <anything>    that phantombot command
+//!   phantombot <anything>        the same CLI under the permanent alias (S-last)
 //!
 //! A command already ported to Rust (S2+, the `phantomyard-engine` crate in
 //! app/engine) runs in this process; every other one goes to the built-in
@@ -35,6 +36,23 @@ pub enum Route {
     Version,
     /// Run the built-in phantombot CLI with these arguments.
     Engine(Vec<String>),
+}
+
+/// `argv0` is the name the binary was called by, `args` excludes it.
+///
+/// The permanent `phantombot` alias (S-last in app/PLAN.md) is the phantombot
+/// CLI, whatever it is handed: never the desktop app and never this front
+/// door's own help, because `phantombot --help` is the engine's, as it always
+/// was. `phantombot --version` stays the bare version string scripts parse.
+/// Every other name is the app's own front door, [`route`].
+pub fn route_named(argv0: &str, args: &[String], interactive: bool) -> Route {
+    if phantomyard_engine::call_name::is_phantombot_alias(argv0) {
+        return match (args.len(), args.first().map(String::as_str)) {
+            (1, Some("--version")) => Route::Version,
+            _ => Route::Engine(args.to_vec()),
+        };
+    }
+    route(args, interactive)
 }
 
 /// `args` excludes argv[0]. `interactive` = a terminal on stdin and stdout.
@@ -349,6 +367,59 @@ mod tests {
                 true
             ));
         }
+    }
+
+    #[test]
+    fn the_phantombot_alias_is_always_the_cli() {
+        let alias = "/usr/local/bin/phantombot";
+        // A bare alias never opens the desktop, not even without a terminal.
+        assert_eq!(route_named(alias, &[], false), engine(&[]));
+        assert_eq!(route_named(alias, &[], true), engine(&[]));
+        // The desktop flags are the engine's to reject, not ours to act on.
+        assert_eq!(
+            route_named(alias, &a(&["--desktop"]), true),
+            engine(&["--desktop"])
+        );
+        assert_eq!(
+            route_named(alias, &a(&["--log-path"]), true),
+            engine(&["--log-path"])
+        );
+        // `phantombot --help` is the engine's help, not this front door's.
+        assert_eq!(
+            route_named(alias, &a(&["--help"]), false),
+            engine(&["--help"])
+        );
+        assert_eq!(
+            route_named(alias, &a(&["help", "task"]), false),
+            engine(&["help", "task"])
+        );
+        // `-p` and `serve` are the app's shorthand; phantombot has neither.
+        assert_eq!(
+            route_named(alias, &a(&["-p", "hi"]), false),
+            engine(&["-p", "hi"])
+        );
+        assert_eq!(
+            route_named(alias, &a(&["serve"]), false),
+            engine(&["serve"])
+        );
+        assert_eq!(route_named(alias, &a(&["--version"]), true), Route::Version);
+        // Windows: the same alias with the executable suffix.
+        assert_eq!(
+            route_named("C:\\Users\\andrew\\.local\\bin\\phantombot.exe", &[], false),
+            engine(&[])
+        );
+    }
+
+    #[test]
+    fn the_app_keeps_its_own_front_door() {
+        let app = "/opt/phantomyard/phantomyard-ai";
+        assert_eq!(route_named(app, &[], false), Route::Desktop);
+        assert_eq!(
+            route_named(app, &a(&["-p", "hi"]), false),
+            engine(&["ask", "hi"])
+        );
+        assert_eq!(route_named(app, &a(&["--help"]), false), Route::Help);
+        assert_eq!(route_named(app, &a(&["--version"]), false), Route::Version);
     }
 
     #[test]
