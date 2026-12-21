@@ -24,6 +24,9 @@ pub struct Claim {
     pub claimed_at: Ms,
     pub host: String,
     pub pid: i32,
+    /// `budget_ms`: the run's wall-clock budget, once its runner recorded one
+    /// (#668, schema v1 JSON extra).
+    pub budget_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +53,8 @@ pub struct Task {
     pub claim: Option<Claim>,
     /// `trusted === 1`: an owner-trusted agent task (schema v2).
     pub trusted: bool,
+    /// `deliver_to ?? undefined`: a group-bound task's PhantomChat group.
+    pub deliver_to: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -161,10 +166,26 @@ fn claim(raw: Option<String>) -> Option<Option<Claim>> {
     };
     let at = at.as_i64().filter(|n| (0..ISO_4_DIGIT_END).contains(n))?;
     let pid = pid.as_i64().filter(|p| *p > 0)?;
+    // budget_ms is optional and tolerant: a missing or nonsense value reads
+    // as "unknown budget" (the default TTL applies), never as an invalid
+    // claim. A value Rust could not carry exactly is TypeScript's.
+    let budget_ms = match o.get("budget_ms") {
+        None => None,
+        Some(Value::Number(n)) => {
+            let f = n.as_f64()?;
+            if f.is_finite() && f > 0.0 && f.fract() == 0.0 && f <= SAFE as f64 {
+                Some(f as i64)
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+    };
     Some(Some(Claim {
         claimed_at: at,
         host: host.clone(),
         pid: i32::try_from(pid).ok()?,
+        budget_ms,
     }))
 }
 
@@ -213,6 +234,7 @@ fn task(r: &Row) -> Option<Task> {
         command_env_names: env_names(o("command_secrets")?)?,
         claim: claim(o("claim")?)?,
         trusted: r.get::<_, Option<i64>>("trusted").ok()?.unwrap_or(0) == 1,
+        deliver_to: o("deliver_to")?,
     })
 }
 
@@ -328,6 +350,298 @@ impl Store {
     }
 }
 
+// ── R4 tick write side: the TaskStore mutations (src/lib/tasks.ts) ──
+// Wired into `phantombot tick` by the next R4 chunks.
+#[allow(dead_code)]
+impl Store {
+    /// `DEFAULT_CLAIM_BUDGET_MS` (#668): the budget a claim without one is
+    /// assumed to hold.
+    pub const DEFAULT_CLAIM_BUDGET_MS: Ms = 30 * 60 * 1000;
+    /// `CLAIM_STALE_TTL_MS`: the stale TTL floor, twice the default budget.
+    pub const CLAIM_STALE_TTL_MS: Ms = 2 * Self::DEFAULT_CLAIM_BUDGET_MS;
+
+    /// One IMMEDIATE transaction (SQLite's write lock held throughout), like
+    /// TypeScript's `.transaction(() => …).immediate()`: `None` rolls back.
+    fn immediate<T>(&self, f: impl FnOnce(&Self) -> Option<T>) -> Option<T> {
+        self.db.execute_batch("BEGIN IMMEDIATE").ok()?;
+        match f(self) {
+            Some(v) => {
+                if self.db.execute_batch("COMMIT").is_err() {
+                    let _ = self.db.execute_batch("ROLLBACK");
+                    return None;
+                }
+                Some(v)
+            }
+            None => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                None
+            }
+        }
+    }
+
+    /// `expireStaleTasks`: deactivate every active task past its expires_at.
+    pub fn expire_stale_tasks(&self, now: Ms) -> Option<usize> {
+        self.db
+            .execute(
+                "UPDATE tasks SET active = 0 WHERE active = 1 AND expires_at IS NOT NULL AND expires_at <= ?",
+                [crate::js::iso(now as f64)],
+            )
+            .ok()
+    }
+
+    /// `due`: all active tasks due by `now`, oldest first.
+    pub fn due(&self, now: Ms) -> Option<Vec<Task>> {
+        self.tasks(
+            "SELECT * FROM tasks WHERE active = 1 AND next_run_at <= ? ORDER BY next_run_at ASC",
+            [crate::js::iso(now as f64)],
+        )
+    }
+
+    /// `claimed`: every task with a non-null claim, active or not.
+    pub fn claimed(&self) -> Option<Vec<Task>> {
+        self.tasks(
+            "SELECT * FROM tasks WHERE claim IS NOT NULL",
+            rusqlite::params![],
+        )
+    }
+
+    /// `activeForDelivery`: the active tasks of `persona` bound to the same
+    /// delivery target, oldest first.
+    pub fn active_for_delivery(&self, persona: &str, deliver_to: &str) -> Option<Vec<Task>> {
+        self.tasks(
+            "SELECT * FROM tasks WHERE persona = ? AND deliver_to = ? AND active = 1 ORDER BY id ASC",
+            [persona, deliver_to],
+        )
+    }
+
+    /// `allActive`: every active task across personas, oldest first.
+    pub fn all_active(&self) -> Option<Vec<Task>> {
+        self.tasks(
+            "SELECT * FROM tasks WHERE active = 1 ORDER BY id ASC",
+            rusqlite::params![],
+        )
+    }
+
+    /// `claimForRun`: atomically claim a due task, refusing when the row is
+    /// gone/inactive/not yet due or holds a LIVE claim; a stale claim is
+    /// stolen. `None` is a store error; `Some(None)` a refusal.
+    pub fn claim_for_run(
+        &self,
+        id: i64,
+        claimed_at: Ms,
+        host: &str,
+        pid: i32,
+        now_ms: Ms,
+    ) -> Option<Option<Task>> {
+        let local = crate::tasks::format::hostname()?;
+        self.immediate(|s| -> Option<Option<Task>> {
+            let t = match s.get(id)? {
+                Some(t) => t,
+                None => return Some(None),
+            };
+            if !t.active || t.next_run_at > now_ms {
+                return Some(None);
+            }
+            if let Some(c) = &t.claim {
+                if !claim_is_stale(c, Some(now_ms), &local, crate::liveness::is_alive) {
+                    return Some(None);
+                }
+            }
+            let raw = claim_json(claimed_at, host, pid, None);
+            s.db.execute(
+                "UPDATE tasks SET claim = ? WHERE id = ?",
+                rusqlite::params![raw, id],
+            )
+            .ok()?;
+            Some(Some(s.get(id)??))
+        })
+    }
+
+    /// `releaseClaim`: drop the claim.
+    pub fn release_claim(&self, id: i64) -> Option<()> {
+        self.db
+            .execute("UPDATE tasks SET claim = NULL WHERE id = ?", [id])
+            .ok()?;
+        Some(())
+    }
+
+    /// `adoptClaimPid`: re-point a live claim at the process that owns the
+    /// run now, recording `budget_ms` when one is given (a handoff with none
+    /// preserves whatever is already recorded). A no-op when the claim is
+    /// gone — adoption never resurrects a released claim.
+    pub fn adopt_claim_pid(&self, id: i64, pid: i32, budget_ms: Option<Ms>) -> Option<()> {
+        self.immediate(|s| {
+            let t = match s.get(id)? {
+                Some(t) => t,
+                None => return Some(()),
+            };
+            let Some(c) = &t.claim else { return Some(()) };
+            let budget = match budget_ms {
+                Some(b) if b > 0 => Some(b),
+                _ => c.budget_ms,
+            };
+            let raw = claim_json(c.claimed_at, &c.host, pid, budget);
+            s.db.execute(
+                "UPDATE tasks SET claim = ? WHERE id = ?",
+                rusqlite::params![raw, id],
+            )
+            .ok()?;
+            Some(())
+        })
+    }
+
+    /// `deactivateWithReason`: deactivate an active task and record why in
+    /// task_runs (not run_count), atomically. False when no row matched.
+    pub fn deactivate_with_reason(&self, id: i64, reason: &str, now: Ms) -> Option<bool> {
+        self.immediate(|s| {
+            let n = s
+                .db
+                .execute(
+                    "UPDATE tasks SET active = 0 WHERE id = ? AND active = 1",
+                    [id],
+                )
+                .ok()?;
+            let changed = n > 0;
+            if changed {
+                let excerpt = crate::tasks::format::utf16_prefix(
+                    &crate::log::redact(reason),
+                    500,
+                );
+                s.db.execute(
+                    "INSERT INTO task_runs (task_id, fired_at, status, exit_code, output_excerpt, delivered) VALUES (?, ?, ?, ?, ?, 0)",
+                    rusqlite::params![id, crate::js::iso(now as f64), "error", 1, excerpt],
+                )
+                .ok()?;
+            }
+            Some(changed)
+        })
+    }
+
+    /// `recordRun`: bump run_count, move last_run_at to `now`, and advance
+    /// next_run_at strictly after `now` with `next_fire` (`nextFire`). A
+    /// one-off or a task at max_runs deactivates instead. `next_fire`
+    /// returning `None` (an unparseable schedule) fails the whole call.
+    pub fn record_run(
+        &self,
+        id: i64,
+        now: Ms,
+        next_fire: impl FnOnce(&str, Ms) -> Option<Ms>,
+    ) -> Option<()> {
+        self.immediate(|s| {
+            let t = match s.get(id)? {
+                Some(t) => t,
+                None => return Some(()),
+            };
+            let now_iso = crate::js::iso(now as f64);
+            let next_count = t.run_count + 1;
+            if t.one_off || t.max_runs.is_some_and(|m| next_count >= m) {
+                s.db.execute(
+                    "UPDATE tasks SET last_run_at = ?, run_count = run_count + 1, active = 0 WHERE id = ?",
+                    rusqlite::params![now_iso, id],
+                )
+                .ok()?;
+                return Some(());
+            }
+            let next = next_fire(&t.schedule, now)?;
+            s.db.execute(
+                "UPDATE tasks SET last_run_at = ?, next_run_at = ?, run_count = run_count + 1 WHERE id = ?",
+                rusqlite::params![now_iso, crate::js::iso(next as f64), id],
+            )
+            .ok()?;
+            Some(())
+        })
+    }
+
+    /// `recordReview`: STOP deactivates (bumping review_count); KEEP doubles
+    /// the review interval (floored at 1d, capped at 365d) from `now`.
+    pub fn record_review(&self, id: i64, stop: bool, now: Ms) -> Option<()> {
+        const DAY: Ms = 24 * 60 * 60 * 1000;
+        let t = self.get(id)??;
+        if stop {
+            self.db
+                .execute(
+                    "UPDATE tasks SET active = 0, review_count = review_count + 1 WHERE id = ?",
+                    [id],
+                )
+                .ok()?;
+            return Some(());
+        }
+        let prev = (t.next_review_at - t.created_at).max(DAY);
+        let next_interval = (prev * 2).min(365 * DAY);
+        let next_review = crate::js::iso((now + next_interval) as f64);
+        self.db
+            .execute(
+                "UPDATE tasks SET next_review_at = ?, review_count = review_count + 1 WHERE id = ?",
+                rusqlite::params![next_review, id],
+            )
+            .ok()?;
+        Some(())
+    }
+
+    /// `logRun`: one task_runs row, redacted and cut to 500 UTF-16 units.
+    pub fn log_run(
+        &self,
+        task_id: i64,
+        fired_at: Ms,
+        status: &str,
+        exit_code: i64,
+        output_excerpt: &str,
+        delivered: bool,
+    ) -> Option<()> {
+        let excerpt = crate::tasks::format::utf16_prefix(&crate::log::redact(output_excerpt), 500);
+        self.db
+            .execute(
+                "INSERT INTO task_runs (task_id, fired_at, status, exit_code, output_excerpt, delivered) VALUES (?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    task_id,
+                    crate::js::iso(fired_at as f64),
+                    status,
+                    exit_code,
+                    excerpt,
+                    if delivered { 1 } else { 0 }
+                ],
+            )
+            .ok()?;
+        Some(())
+    }
+}
+
+/// `claimIsStale`: a foreign-host claim is stale only past its TTL; a local
+/// one is stale past the TTL even when its pid still probes alive (a hung
+/// runner), or when the pid is gone (`alive` is Node's `process.kill(pid,0)`
+/// — true for alive or EPERM).
+#[allow(dead_code)]
+pub fn claim_is_stale(
+    claim: &Claim,
+    now_ms: Option<Ms>,
+    local_host: &str,
+    alive: impl Fn(i32) -> bool,
+) -> bool {
+    let ttl = Store::CLAIM_STALE_TTL_MS
+        .max(2 * claim.budget_ms.unwrap_or(Store::DEFAULT_CLAIM_BUDGET_MS));
+    let expired = now_ms.is_some_and(|now| now - claim.claimed_at > ttl);
+    if claim.host != local_host {
+        return expired;
+    }
+    if expired {
+        return true;
+    }
+    !alive(claim.pid)
+}
+
+/// The claim JSON cell exactly as `JSON.stringify` writes it: keys in that
+/// order, `budget_ms` only when known.
+#[allow(dead_code)]
+fn claim_json(claimed_at: Ms, host: &str, pid: i32, budget_ms: Option<Ms>) -> String {
+    let host = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".into());
+    let mut s = format!("{{\"claimed_at\":{claimed_at},\"host\":{host},\"pid\":{pid}");
+    if let Some(b) = budget_ms {
+        s.push_str(&format!(",\"budget_ms\":{b}"));
+    }
+    s.push('}');
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,7 +680,18 @@ mod tests {
             Some(Some(Claim {
                 claimed_at: 1_797_782_700_000,
                 host: "h".into(),
-                pid: 42
+                pid: 42,
+                budget_ms: Some(5),
+            }))
+        );
+        // A nonsense budget reads as no budget, never an invalid claim.
+        assert_eq!(
+            c(r#"{"claimed_at":1797782700000,"host":"h","pid":42,"budget_ms":"x"}"#),
+            Some(Some(Claim {
+                claimed_at: 1_797_782_700_000,
+                host: "h".into(),
+                pid: 42,
+                budget_ms: None,
             }))
         );
         // Wrong types: no claim, in both engines.
@@ -396,5 +721,295 @@ mod tests {
         assert_eq!(env_names(Some("{}".into())), Some(vec![]));
         assert_eq!(env_names(None), Some(vec![]));
         assert_eq!(env_names(Some("[".into())), None);
+    }
+
+    // ── R4 tick write side ──
+
+    const T0: i64 = 1_797_782_700_000; // 2026-12-20T16:05:00.000Z
+
+    fn db() -> Store {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::memory::store::SCHEMA_V1).unwrap();
+        Store { db: c }
+    }
+
+    /// One active recurring task, due at `next_run` (an ISO instant).
+    fn add_task(s: &Store, next_run: &str) -> i64 {
+        s.db.execute(
+            "INSERT INTO tasks (persona, description, schedule, prompt, created_at, next_run_at, next_review_at) VALUES ('omar', 'd', '*/10 * * * *', 'p', '2026-12-01T00:00:00.000Z', ?, '2026-12-01T00:00:00.000Z')",
+            [next_run],
+        )
+        .unwrap();
+        s.db.last_insert_rowid()
+    }
+
+    #[test]
+    fn claim_cell_is_written_like_json_stringify() {
+        assert_eq!(
+            claim_json(T0, "me", 42, None),
+            r#"{"claimed_at":1797782700000,"host":"me","pid":42}"#
+        );
+        assert_eq!(
+            claim_json(T0, "a\"b", 7, Some(900)),
+            r#"{"claimed_at":1797782700000,"host":"a\"b","pid":7,"budget_ms":900}"#
+        );
+    }
+
+    #[test]
+    fn claim_is_stale_reads_like_typescript() {
+        let c = |host: &str, at: i64, budget: Option<i64>| Claim {
+            claimed_at: at,
+            host: host.into(),
+            pid: 42,
+            budget_ms: budget,
+        };
+        assert_eq!(Store::CLAIM_STALE_TTL_MS, 3_600_000); // 2 × 30 min
+        let now = Some(T0 + 10_000);
+        // Local: alive within TTL is live; dead is stale.
+        assert!(!claim_is_stale(&c("me", T0, None), now, "me", |_| true));
+        assert!(claim_is_stale(&c("me", T0, None), now, "me", |_| false));
+        // Foreign: only the TTL decides; the pid is never probed.
+        assert!(!claim_is_stale(&c("other", T0, None), now, "me", |_| false));
+        assert!(claim_is_stale(
+            &c("other", T0 - 4_000_000_000, None),
+            now,
+            "me",
+            |_| true
+        ));
+        // Past the TTL a still-alive pid is a hung runner: stale.
+        let ttl = Store::CLAIM_STALE_TTL_MS;
+        assert!(!claim_is_stale(
+            &c("me", T0 - ttl, None),
+            Some(T0),
+            "me",
+            |_| true
+        ));
+        assert!(claim_is_stale(
+            &c("me", T0 - ttl - 1, None),
+            Some(T0),
+            "me",
+            |_| true
+        ));
+        // A larger recorded budget raises the TTL (2× the budget).
+        assert!(!claim_is_stale(
+            &c("me", T0 - ttl - 1, Some(2 * ttl)),
+            Some(T0),
+            "me",
+            |_| true
+        ));
+        // No nowMs: never expired by time.
+        assert!(!claim_is_stale(&c("other", 0, None), None, "me", |_| false));
+    }
+
+    #[test]
+    fn claim_for_run_refuses_live_claims_and_steals_stale_ones() {
+        let s = db();
+        let me = crate::tasks::format::hostname().unwrap();
+        let pid = std::process::id() as i32;
+        let id = add_task(&s, "2026-12-20T16:00:00.000Z");
+
+        let first = s.claim_for_run(id, T0, &me, pid, T0).unwrap().unwrap();
+        assert_eq!(first.claim.unwrap().pid, pid);
+        let raw: String =
+            s.db.query_row("SELECT claim FROM tasks WHERE id = ?", [id], |r| r.get(0))
+                .unwrap();
+        assert_eq!(
+            raw,
+            format!(r#"{{"claimed_at":{T0},"host":"{me}","pid":{pid}}}"#)
+        );
+        // A LIVE claim holds the row against a second tick.
+        assert!(s.claim_for_run(id, T0, &me, pid, T0).unwrap().is_none());
+        // A STALE claim (past its TTL) is transparently stolen.
+        s.db.execute(
+            "UPDATE tasks SET claim = ? WHERE id = ?",
+            rusqlite::params![claim_json(T0 - 4_000_000_000, &me, pid, None), id],
+        )
+        .unwrap();
+        let stolen = s.claim_for_run(id, T0, &me, 99, T0).unwrap().unwrap();
+        assert_eq!(stolen.claim.unwrap().pid, 99);
+
+        // Not yet due, and inactive, both refuse.
+        let future = add_task(&s, "2026-12-21T00:00:00.000Z");
+        assert!(s.claim_for_run(future, T0, &me, pid, T0).unwrap().is_none());
+        s.db.execute("UPDATE tasks SET active = 0 WHERE id = ?", [future])
+            .unwrap();
+        assert!(s.claim_for_run(future, T0, &me, pid, T0).unwrap().is_none());
+    }
+
+    #[test]
+    fn adopt_repoints_and_never_resurrects_a_released_claim() {
+        let s = db();
+        let me = crate::tasks::format::hostname().unwrap();
+        let pid = std::process::id() as i32;
+        let id = add_task(&s, "2026-12-20T16:00:00.000Z");
+        s.claim_for_run(id, T0, &me, pid, T0).unwrap().unwrap();
+
+        s.adopt_claim_pid(id, 43, Some(1234)).unwrap();
+        let c = s.get(id).unwrap().unwrap().claim.unwrap();
+        assert_eq!(
+            (c.pid, c.claimed_at, c.host.as_str()),
+            (43, T0, me.as_str())
+        );
+        assert_eq!(c.budget_ms, Some(1234));
+        // A handoff that names no budget preserves the recorded one.
+        s.adopt_claim_pid(id, 44, None).unwrap();
+        let c = s.get(id).unwrap().unwrap().claim.unwrap();
+        assert_eq!((c.pid, c.budget_ms), (44, Some(1234)));
+        // Zero/negative budget is "no budget", never recorded.
+        s.adopt_claim_pid(id, 45, Some(0)).unwrap();
+        assert_eq!(
+            s.get(id).unwrap().unwrap().claim.unwrap().budget_ms,
+            Some(1234)
+        );
+
+        s.release_claim(id).unwrap();
+        assert!(s.get(id).unwrap().unwrap().claim.is_none());
+        s.adopt_claim_pid(id, 46, Some(5)).unwrap();
+        assert!(s.get(id).unwrap().unwrap().claim.is_none());
+    }
+
+    #[test]
+    fn record_run_advances_or_deactivates_atomically() {
+        let s = db();
+        let id = add_task(&s, "2026-12-20T16:00:00.000Z");
+        s.record_run(id, T0, |_, now| Some(now + 600_000)).unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(
+            (t.run_count, t.last_run_at, t.next_run_at, t.active),
+            (1, Some(T0), T0 + 600_000, true)
+        );
+
+        // An unparseable schedule fails the call and writes nothing.
+        let bad = add_task(&s, "2026-12-20T16:00:00.000Z");
+        assert!(s.record_run(bad, T0, |_, _| None).is_none());
+        let t = s.get(bad).unwrap().unwrap();
+        assert_eq!((t.run_count, t.last_run_at), (0, None));
+
+        // One-off: deactivates after the run.
+        let one = add_task(&s, "2026-12-20T16:00:00.000Z");
+        s.db.execute("UPDATE tasks SET one_off = 1 WHERE id = ?", [one])
+            .unwrap();
+        s.record_run(one, T0, |_, now| Some(now + 1)).unwrap();
+        let t = s.get(one).unwrap().unwrap();
+        assert_eq!((t.run_count, t.active), (1, false));
+
+        // max_runs 1 reached: deactivates instead of scheduling again.
+        let capped = add_task(&s, "2026-12-20T16:00:00.000Z");
+        s.db.execute("UPDATE tasks SET max_runs = 1 WHERE id = ?", [capped])
+            .unwrap();
+        s.record_run(capped, T0, |_, now| Some(now + 1)).unwrap();
+        assert!(!s.get(capped).unwrap().unwrap().active);
+    }
+
+    #[test]
+    fn deactivate_with_reason_records_one_error_run() {
+        let s = db();
+        let id = add_task(&s, "2026-12-20T16:00:00.000Z");
+        assert!(s
+            .deactivate_with_reason(id, "orphaned: persona dir missing — task deactivated", T0)
+            .unwrap());
+        assert!(!s.deactivate_with_reason(id, "again", T0).unwrap());
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!((t.active, t.run_count), (false, 0));
+        let runs = s.runs(id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (
+                runs[0].fired_at,
+                runs[0].status.as_str(),
+                runs[0].exit_code,
+                runs[0].delivered
+            ),
+            (T0, "error", 1, false)
+        );
+        assert!(runs[0].output_excerpt.starts_with("orphaned"));
+    }
+
+    #[test]
+    fn log_run_redacts_and_cuts_to_500_utf16_units() {
+        let s = db();
+        let id = add_task(&s, "2026-12-20T16:00:00.000Z");
+        let long = format!("ghp_abcdefghijklmnop1234 {}", "x".repeat(600));
+        s.log_run(id, T0, "ok", 0, &long, true).unwrap();
+        let runs = s.runs(id).unwrap();
+        assert_eq!(runs[0].output_excerpt.len(), 500);
+        assert!(runs[0].output_excerpt.starts_with("ghp_[REDACTED]"));
+        assert!(runs[0].delivered);
+        // UTF-16 units, not bytes or chars: 2 units for each astral char.
+        let emoji = "😀".repeat(400);
+        s.log_run(id, T0 + 1, "ok", 0, &emoji, false).unwrap();
+        let runs = s.runs(id).unwrap();
+        assert_eq!(runs[0].output_excerpt.encode_utf16().count(), 500);
+    }
+
+    #[test]
+    fn expire_then_due_orders_by_next_run() {
+        let s = db();
+        let a = add_task(&s, "2026-12-20T15:00:00.000Z");
+        let b = add_task(&s, "2026-12-20T16:00:00.000Z");
+        let _c = add_task(&s, "2026-12-20T17:00:00.000Z");
+        s.db.execute(
+            "UPDATE tasks SET expires_at = ? WHERE id = ?",
+            ["2026-12-20T16:00:00.000Z", a.to_string().as_str()],
+        )
+        .unwrap();
+        assert_eq!(s.expire_stale_tasks(T0).unwrap(), 1);
+        let due: Vec<i64> = s.due(T0).unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(due, vec![b]);
+        assert!(s.claimed().unwrap().is_empty());
+        let me = crate::tasks::format::hostname().unwrap();
+        let pid = std::process::id() as i32;
+        s.claim_for_run(b, T0, &me, pid, T0).unwrap().unwrap();
+        assert_eq!(s.claimed().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn active_for_delivery_and_all_active() {
+        let s = db();
+        let a = add_task(&s, "2026-12-20T16:00:00.000Z");
+        let _b = add_task(&s, "2026-12-20T16:00:00.000Z");
+        s.db.execute(
+            "UPDATE tasks SET deliver_to = 'group:g1', active = 0 WHERE id = ?",
+            [a],
+        )
+        .unwrap();
+        // Active only: the deactivated group-bound row is not returned.
+        assert!(s
+            .active_for_delivery("omar", "group:g1")
+            .unwrap()
+            .is_empty());
+        assert_eq!(s.all_active().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn record_review_keep_doubles_and_stop_deactivates() {
+        let s = db();
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let id = add_task(&s, "2026-12-20T16:00:00.000Z");
+        // created_at == next_review_at: the interval floor is 1 day -> 2 days.
+        s.record_review(id, false, T0).unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(
+            (t.next_review_at, t.review_count, t.active),
+            (T0 + 2 * DAY, 1, true)
+        );
+        // A huge interval is capped at 365 days.
+        s.db.execute(
+            "UPDATE tasks SET next_review_at = ? WHERE id = ?",
+            [
+                crate::js::iso((1_797_782_700_000i64 + 400 * DAY) as f64).as_str(),
+                id.to_string().as_str(),
+            ],
+        )
+        .unwrap();
+        s.record_review(id, false, T0).unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(t.next_review_at, T0 + 365 * DAY);
+        assert_eq!(t.review_count, 2);
+
+        let stop = add_task(&s, "2026-12-20T16:00:00.000Z");
+        s.record_review(stop, true, T0).unwrap();
+        let t = s.get(stop).unwrap().unwrap();
+        assert_eq!((t.active, t.review_count), (false, 1));
     }
 }
