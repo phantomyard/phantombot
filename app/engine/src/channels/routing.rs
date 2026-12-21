@@ -212,6 +212,40 @@ impl HandoffBudget {
     }
 }
 
+/// Addressing state for one group. Callers establish sender identity and
+/// membership before passing live messages here.
+#[derive(Default)]
+pub struct GroupAddressing {
+    last_addressed: Vec<String>,
+    handoffs: HandoffBudget,
+}
+
+impl GroupAddressing {
+    pub fn human_message(&mut self, text: &str, roster: &[String], self_name: &str) -> bool {
+        self.handoffs.human_message();
+        let matched = match_persona_names(text, roster);
+        self.last_addressed.retain(|name| {
+            roster
+                .iter()
+                .any(|member| member.to_lowercase() == name.to_lowercase())
+        });
+        let (wake, addressed) = decide_group_reply(self_name, &matched, &self.last_addressed);
+        self.last_addressed = addressed;
+        wake
+    }
+
+    pub fn phantom_message(
+        &mut self,
+        text: &str,
+        sender_name: &str,
+        roster: &[String],
+        self_name: &str,
+    ) -> HandoffDecision {
+        self.handoffs
+            .phantom_message(text, sender_name, roster, self_name)
+    }
+}
+
 /// Shared prompt fragments interpolate the same runaway guard as admission.
 pub fn handoff_prompt(team_guide: bool) -> String {
     if team_guide {
@@ -225,6 +259,16 @@ pub fn handoff_prompt(team_guide: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn human_follow_up_cannot_reuse_addressing_after_roster_removal() {
+        let mut group = GroupAddressing::default();
+        let roster = ["Kai".to_owned(), "Lena".to_owned()];
+        assert!(group.human_message("Kai, check this", &roster, "Kai"));
+        assert!(group.human_message("and this", &roster, "Kai"));
+        assert!(!group.human_message("and this", &roster[1..], "Kai"));
+        assert!(!group.human_message("and this", &roster, "Kai"));
+    }
 
     #[test]
     fn recorded_typescript_routing() {
