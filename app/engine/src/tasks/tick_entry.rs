@@ -181,6 +181,30 @@ impl<'a> PersonaConfigs<'a> {
 }
 
 /// `defaultTickLockPath`: `$XDG_STATE_HOME/phantombot/tick.lock`.
+fn group_gone_reason(agent_dir: &Path, deliver_to: &str) -> Option<String> {
+    use crate::channels::phantomchat::group_control::load_membership;
+
+    let reference = deliver_to.trim();
+    let group_id = reference.strip_prefix("phantomchat:group:").or_else(|| {
+        (!reference.contains(|c: char| c == ':' || c == '/' || c.is_whitespace()))
+            .then_some(reference)
+    });
+    let Some(group_id) = group_id.filter(|id| !id.is_empty()) else {
+        return Some(format!(
+            "group task stopped: {deliver_to} is not a PhantomChat group"
+        ));
+    };
+    match load_membership(agent_dir, group_id).ok().flatten() {
+        Some(state) if state.left => Some(format!(
+            "group task stopped: this phantom was removed from {deliver_to}"
+        )),
+        Some(state) if !state.live_members().is_empty() => None,
+        _ => Some(format!(
+            "group task stopped: no member list for {deliver_to} (group deleted, or never taken a turn there)"
+        )),
+    }
+}
+
 fn default_tick_lock_path() -> PathBuf {
     crate::paths::xdg_state_home()
         .join("phantombot")
@@ -395,7 +419,7 @@ pub fn run_tick_with(config: &Config, host: &mut TickHost<'_>) -> i32 {
             .unwrap_or(1)
             .max(1),
         turns_dir: host.turns_dir,
-        group_gone: None,
+        group_gone: Some(&group_gone_reason),
         heal: if has_heal { Some(&mut heal) } else { None },
         command_timeout_ms: &command_timeout,
         ambient_env: host.ambient_env,
@@ -506,7 +530,7 @@ pub fn run_wake_with(config: &Config, task_id: i64, host: &mut WakeHost<'_>) -> 
         index_path: None,
         budget_ms: None,
         screen: Some(screen),
-        group_gone: None,
+        group_gone: Some(&group_gone_reason),
         group_suffix: None,
         post_group: None,
         out: &mut *host.out,
@@ -747,6 +771,40 @@ mod tests {
         assert!(task.claim.is_none());
         assert_eq!(task.run_count, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_wake_stops_after_group_removal_or_deletion() {
+        for state in [r#"{"left":true,"seen":["member"]}"#, "{}"] {
+            let (dir, config, db) = setup("wake-group-gone");
+            insert_task(&db, None, Some(T0 - 1000));
+            let connection = rusqlite::Connection::open(&db).unwrap();
+            connection
+                .execute(
+                    "UPDATE tasks SET deliver_to = 'phantomchat:group:room' WHERE id = 1",
+                    [],
+                )
+                .unwrap();
+            let groups = if state == "{}" {
+                state.to_owned()
+            } else {
+                format!(r#"{{"group:room":{state}}}"#)
+            };
+            std::fs::write(dir.join("personas/omar/phantomchat-groups.json"), groups).unwrap();
+
+            let load = |_p: &str| Err(crate::memory::api::MemError("n/a".into()));
+            let mut out = Vec::new();
+            let mut host = WakeHost {
+                load_persona_config: &load,
+                out: &mut out,
+            };
+            assert_eq!(run_wake_with(&config, 1, &mut host), 0);
+            let task = store::open_write(&db).unwrap().get(1).unwrap().unwrap();
+            assert!(!task.active);
+            assert_eq!(task.run_count, 0);
+            drop(connection);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
