@@ -22,6 +22,7 @@ pub mod api;
 pub(crate) mod config;
 pub mod drawers;
 mod embed;
+pub mod embed_job;
 pub mod index;
 pub mod index_write;
 pub mod journal;
@@ -29,6 +30,7 @@ mod json;
 pub mod okf;
 mod search;
 pub mod store;
+pub mod turn_index;
 
 use crate::vault::{out, parse, resolve};
 

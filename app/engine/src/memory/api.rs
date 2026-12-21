@@ -213,6 +213,9 @@ pub trait TurnStore {
     ) -> Result<Vec<(Role, String)>>;
     /// `countUserTurns`.
     fn count_user_turns(&self, persona: &str, conversation: &str) -> Result<i64>;
+    /// `listConversations`: every conversation the persona has turns in,
+    /// ordered by name.
+    fn list_conversations(&self, persona: &str) -> Result<Vec<String>>;
     /// `purgeQuarantined`: drop embeddable=0 rows once a trusted turn ruled.
     fn purge_quarantined(&self, persona: &str, conversation: &str) -> Result<i64>;
     /// `resetConversationContext` (non-destructive /reset).

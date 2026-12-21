@@ -385,6 +385,14 @@ impl TurnStore for SqliteMemoryStore {
         )?)
     }
 
+    fn list_conversations(&self, persona: &str) -> Result<Vec<String>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT DISTINCT conversation FROM turns WHERE persona = ? ORDER BY conversation",
+        )?;
+        let rows = st.query_map(params![persona], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn purge_quarantined(&self, persona: &str, conversation: &str) -> Result<i64> {
         let n = self.db.execute(
             "DELETE FROM turns WHERE persona = ? AND conversation = ? AND embeddable = 0",

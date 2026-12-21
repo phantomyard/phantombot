@@ -49,8 +49,16 @@ pub enum Embeddings {
         dims: i64,
         query_prefix: String,
         document_prefix: String,
+        /// `openaiCompatible.maxChunkChars`: character guard for note/KB
+        /// embedding requests (`documentChunkChars`, src/config.ts).
+        max_chunk_chars: Option<i64>,
     },
 }
+
+/// `DEFAULT_GEMINI_MAX_CHUNK_CHARS` and
+/// `DEFAULT_OPENAI_COMPATIBLE_MAX_CHUNK_CHARS` (src/config.ts).
+pub const DEFAULT_GEMINI_MAX_CHUNK_CHARS: i64 = 18_000;
+pub const DEFAULT_OPENAI_COMPATIBLE_MAX_CHUNK_CHARS: i64 = 5_000;
 
 /// `EmbeddingSpace` (src/lib/embeddingSpace.ts).
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +96,21 @@ impl Embeddings {
             fingerprint: format!("v1:{hex}"),
             legacy_gemini: provider == "gemini" && model == "gemini-embedding-001" && dims == 1536,
         })
+    }
+
+    /// `documentChunkChars`: the character guard for note/KB embedding
+    /// requests, `None` when the provider is `none`.
+    pub fn document_chunk_chars(&self) -> Option<i64> {
+        match self {
+            Embeddings::None => None,
+            Embeddings::Gemini { .. } => Some(DEFAULT_GEMINI_MAX_CHUNK_CHARS),
+            Embeddings::OpenAi {
+                max_chunk_chars, ..
+            } => Some(match max_chunk_chars {
+                Some(v) if *v > 0 => *v,
+                _ => DEFAULT_OPENAI_COMPATIBLE_MAX_CHUNK_CHARS,
+            }),
+        }
     }
 
     /// True when `resolveEmbedders` gives a query embedder.
@@ -331,6 +354,7 @@ pub fn resolve(host: &Host) -> Option<SearchConfig> {
             if model == PHANTOMOPS_EMBEDDINGS_MODEL || norm_url(&base_url) == PHANTOMOPS_BASE_URL {
                 return None;
             }
+            let max_chunk_chars = as_int(get(openai, "max_chunk_chars")).ok()?;
             Embeddings::OpenAi {
                 base_url,
                 model,
@@ -338,6 +362,7 @@ pub fn resolve(host: &Host) -> Option<SearchConfig> {
                 dims,
                 query_prefix,
                 document_prefix,
+                max_chunk_chars,
             }
         }
         _ => Embeddings::Gemini {
@@ -403,6 +428,7 @@ mod tests {
             dims: 0,
             query_prefix: String::new(),
             document_prefix: String::new(),
+            max_chunk_chars: None,
         };
         assert!(o.space().is_none(), "dims 0 has no space");
         assert!(!o.has_query_embedder());
