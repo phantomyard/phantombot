@@ -10,9 +10,11 @@
 //! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
 //! contract-route gate `memory capture` (R1), root `--help` and the root
 //! invocation (`--version`, unknown command, no command), `reply-mode`,
-//! `judge rule`, the `env` alias of `vault` and the service command trees
-//! (`logs`, `start`, `stop`, `restart` — help/usage/parser only, the action
-//! stays TypeScript) (R7).
+//! `judge rule`, the `env` alias of `vault`, and the R7 command trees —
+//! `logs`/`start`/`stop`/`restart`, `update`/`fix-signing`/`backfill-identity`,
+//! `install`/`uninstall`, `mcp`, `p2p`, `decision-model`/`jev`, `group`,
+//! `acp`, `device` and `notify` (help/usage/parser only, the action stays
+//! TypeScript) (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -23,9 +25,11 @@
 //! its area on every build in the PR that ports it and everything else stays
 //! on the TypeScript engine.
 
+pub mod acp;
 pub mod cli;
 pub mod config;
 pub mod decision_model;
+pub mod device;
 pub mod env;
 pub mod group;
 pub mod install;
@@ -38,6 +42,7 @@ pub mod maintain;
 pub mod mcp;
 pub mod memdb;
 pub mod memory;
+pub mod notify;
 pub mod p2p;
 pub mod paths;
 pub mod persona;
@@ -90,6 +95,9 @@ pub fn run_native(args: &[String]) -> Option<i32> {
             decision_model::run(command, rest)
         }
         "group" if contract_route("group") => group::run(rest),
+        "acp" if contract_route("acp") => acp::run(rest),
+        "device" if contract_route("device") => device::run(rest),
+        "notify" if contract_route("notify") => notify::run(rest),
         _ => None,
     }
 }
