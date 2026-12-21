@@ -31,6 +31,7 @@ pub mod judge;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
+pub mod maintain;
 pub mod memdb;
 pub mod memory;
 pub mod paths;
@@ -73,6 +74,9 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "judge" if contract_route("judge") => judge::run(rest),
         "logs" | "start" | "stop" | "restart" if contract_route("service") => {
             service::run(command, rest)
+        }
+        "update" | "fix-signing" | "backfill-identity" if contract_route("maintain") => {
+            maintain::run(command, rest)
         }
         _ => None,
     }
