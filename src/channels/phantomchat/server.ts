@@ -543,7 +543,9 @@ export async function runPhantomchatServer(
         // stamp: advancing rosterAt here would make an earlier removal of
         // ANOTHER member look stale across a restart, keeping a revoked
         // recipient. Only a full list moves rosterAt.
-        if (groupState.roster(msg.conversationId)) {
+        if (
+          groupState.roster(msg.conversationId) ?? groupState.seen(msg.conversationId)
+        ) {
           groupState.applyRemoval(msg.conversationId, removed, change.at);
         } else {
           groupState.setRoster(msg.conversationId, [...roster]);
@@ -554,8 +556,10 @@ export async function runPhantomchatServer(
       // run) holds no in-memory team yet, but the persisted roster is still
       // the recipient list a bound loop post encrypts to: a removal for
       // somebody else must drop them from it, or the removed member keeps
-      // receiving the loop's cards until a full list arrives.
-      if (!groupState.roster(msg.conversationId)) return;
+      // receiving the loop's cards until a full list arrives. A group written
+      // before `roster` existed carries only the last-shown member list
+      // (`seen`), which a bound post still falls back to — so it counts too.
+      if (!(groupState.roster(msg.conversationId) ?? groupState.seen(msg.conversationId))) return;
       groupState.applyRemoval(msg.conversationId, removed, change.at);
     }
   };

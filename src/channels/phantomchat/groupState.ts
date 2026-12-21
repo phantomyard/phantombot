@@ -156,17 +156,28 @@ export class GroupStateStore {
   applyRemoval(conversationId: string, memberHex: string, at: number): boolean {
     const key = groupStateKey(conversationId);
     const prev = this.groups.get(key);
-    if (!prev?.roster) return false;
+    // A group last written before `roster` existed holds only the member list
+    // a turn was shown (`seen`). That list is still what a group-bound post
+    // encrypts to (resolveGroupTarget falls back to it), so a removal must
+    // apply to it and materialise a real roster from it.
+    const base = prev?.roster ?? prev?.seen;
+    if (!prev || !base) return false;
     if (prev.rosterAt !== undefined && at < prev.rosterAt) return false;
     const hex = memberHex.toLowerCase();
     if (at <= (prev.removedAt?.[hex] ?? -Infinity)) return false;
     const removedAt = { ...(prev.removedAt ?? {}), [hex]: at };
-    const roster = prev.roster.filter((h) => h.toLowerCase() !== hex);
-    if (roster.length === prev.roster.length) {
-      // Not on the list (already out), but keep the time so an older full list
-      // arriving later cannot put them back.
-      this.put(key, { ...prev, removedAt });
-      return false;
+    const roster = base.filter((h) => h.toLowerCase() !== hex);
+    if (roster.length === base.length) {
+      if (prev.roster) {
+        // Not on the list (already out), but keep the time so an older full
+        // list arriving later cannot put them back.
+        this.put(key, { ...prev, removedAt });
+        return false;
+      }
+      // Legacy snapshot without the member: promote it to a roster anyway so
+      // the recipient list stops falling back to the stale `seen`.
+      this.put(key, { ...prev, roster, removedAt });
+      return true;
     }
     this.put(key, { ...prev, roster, removedAt });
     return true;

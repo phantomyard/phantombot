@@ -3655,6 +3655,33 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(stored).not.toContain(t.kaiHex.toLowerCase());
   });
 
+  // Kai's #877 finding: a group last written before `roster` existed carries
+  // only the member list a turn was shown (`seen`), and resolveGroupTarget
+  // falls back to it — so a removal that ignored the legacy snapshot left the
+  // revoked member on the recipient list a bound loop post encrypts to.
+  test("membership: a removal applies to a legacy seen-only group snapshot", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    // The shape an older build wrote: `seen` only, no `roster`.
+    new GroupStateStore(agentDir).setSeen("group:PR", seeded);
+    expect(new GroupStateStore(agentDir).roster("group:PR")).toBeUndefined();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // Cold listener: no turn in this run, only the persisted snapshot.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }));
+    await groupSleep(120);
+    await srv.stop();
+    const after = new GroupStateStore(agentDir);
+    // The snapshot is promoted to a roster so the recipient list is tracked.
+    expect(after.roster("group:PR")).not.toContain(t.omarHex.toLowerCase());
+    expect(after.roster("group:PR")).toContain(t.kaiHex.toLowerCase());
+    expect(after.removals("group:PR")?.[t.omarHex.toLowerCase()]).toBeDefined();
+  });
+
   // Lena's #877 finding: an admin delete broadcasts a `group_delete` control,
   // which the listener dropped, so a group-bound loop kept firing into a
   // deleted group. Deleting must end the team AND mark the group left, and a
