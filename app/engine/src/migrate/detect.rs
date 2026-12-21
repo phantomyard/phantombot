@@ -62,6 +62,13 @@ pub struct Roots {
     /// launcher `phantomyard-ai.com`). The two dirs DIFFER on Windows: the old
     /// program is under `Programs\phantombot`, the app under its own folder.
     pub app_install_dir: PathBuf,
+    /// Where the PhantomChat Electron program itself is installed — the
+    /// desktop app that S-last c removes once its key hand-over is proven
+    /// (`PHANTOMCHAT_INSTALL_DIR` when set, else each platform's install
+    /// location). A directory is only treated as an install when it holds the
+    /// app's executable (see `handover::phantomchat_installs`). An AppImage
+    /// file the user put anywhere is not found here and is left alone.
+    pub phantomchat_app_dirs: Vec<PathBuf>,
 }
 
 impl Roots {
@@ -75,6 +82,9 @@ impl Roots {
             env_dir("PHANTOMBOT_INSTALL_DIR").unwrap_or_else(|| default_old_install_dir(&home));
         let app_install_dir =
             env_dir("PHANTOMYARD_INSTALL_DIR").unwrap_or_else(|| default_app_install_dir(&home));
+        let phantomchat_app_dirs = env_dir("PHANTOMCHAT_INSTALL_DIR")
+            .map(|d| vec![d])
+            .unwrap_or_else(|| default_phantomchat_app_dirs(&home));
         Self {
             config_home: paths::xdg_config_home(),
             data_home: paths::xdg_data_home(),
@@ -82,6 +92,7 @@ impl Roots {
             home,
             old_install_dir,
             app_install_dir,
+            phantomchat_app_dirs,
         }
     }
 
@@ -96,6 +107,9 @@ impl Roots {
             state_home: home.join(".local").join("state"),
             old_install_dir: bin.clone(),
             app_install_dir: bin,
+            // The Linux deb/rpm install dir, mirrored under the fake home so
+            // a test never looks at the real /opt.
+            phantomchat_app_dirs: vec![home.join("opt").join(PHANTOMCHAT_APP_DIR)],
         }
     }
 
@@ -153,6 +167,26 @@ fn default_app_install_dir(home: &Path) -> PathBuf {
         local_app_data(home).join("Phantomyard Desktop")
     } else {
         home.join(".local").join("bin")
+    }
+}
+
+/// The PhantomChat Electron app's folder name (deb/rpm install into
+/// `/opt/PhantomChat`; Windows NSIS into `%LOCALAPPDATA%\Programs\PhantomChat`).
+pub const PHANTOMCHAT_APP_DIR: &str = "PhantomChat";
+
+/// The PhantomChat Electron program's default install locations.
+fn default_phantomchat_app_dirs(home: &Path) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        vec![local_app_data(home)
+            .join("Programs")
+            .join(PHANTOMCHAT_APP_DIR)]
+    } else if cfg!(target_os = "macos") {
+        vec![
+            PathBuf::from("/Applications").join("PhantomChat.app"),
+            home.join("Applications").join("PhantomChat.app"),
+        ]
+    } else {
+        vec![PathBuf::from("/opt").join(PHANTOMCHAT_APP_DIR)]
     }
 }
 

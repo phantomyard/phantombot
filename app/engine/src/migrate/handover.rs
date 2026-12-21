@@ -114,12 +114,17 @@ pub enum HandoverOutcome {
         reasons: Vec<String>,
         keys_to_reenter: Vec<String>,
     },
-    /// The profile was backed up (verified) and removed.
+    /// The profile was backed up (verified) and removed. The Electron program
+    /// itself is removed with it when its install dir is known: `app_removed`
+    /// lists what was deleted, `app_left` what could not be (path + reason) —
+    /// a failed program removal never undoes the proven hand-over.
     Removed {
         backup_dir: PathBuf,
         files: usize,
         bytes: u64,
         keys: Vec<HandedKey>,
+        app_removed: Vec<PathBuf>,
+        app_left: Vec<(PathBuf, String)>,
     },
 }
 
@@ -568,6 +573,34 @@ pub fn backup_profile(
 
 /// The full S-last c step: verify the hand-over proof, and only when it holds
 /// back the profile up and remove it. A failed proof touches nothing.
+/// The path (relative to its install dir) of the executable that marks a
+/// directory as a PhantomChat Electron install.
+pub fn phantomchat_executable_rel() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Contents/MacOS/PhantomChat"
+    } else if cfg!(windows) {
+        "PhantomChat.exe"
+    } else {
+        "phantomchat"
+    }
+}
+
+/// The PhantomChat Electron install dirs that really hold the app (the
+/// executable marker is present). A directory without it is never treated as
+/// an install, so nothing else is ever deleted.
+pub fn phantomchat_installs(roots: &Roots) -> Vec<PathBuf> {
+    let rel = phantomchat_executable_rel();
+    roots
+        .phantomchat_app_dirs
+        .iter()
+        .filter(|dir| dir.join(rel).is_file())
+        .cloned()
+        .collect()
+}
+
+/// The full S-last c step: verify the hand-over proof, and only when it holds
+/// back the profile up, remove it, and remove the Electron program itself. A
+/// failed proof touches nothing.
 pub fn run_handover(
     roots: &Roots,
     stamp: &str,
@@ -590,11 +623,24 @@ pub fn run_handover(
                 path: profile_dir.clone(),
                 detail: e.to_string(),
             })?;
+            // Only now — proof holds and the profile is backed up — is the
+            // Electron program removed. A failure here is reported, not fatal.
+            let mut app_removed = Vec::new();
+            let mut app_left = Vec::new();
+            for install in phantomchat_installs(roots) {
+                match fs::remove_dir_all(&install) {
+                    Ok(()) => app_removed.push(install),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => app_left.push((install, e.to_string())),
+                }
+            }
             Ok(HandoverOutcome::Removed {
                 backup_dir: backup.dir,
                 files: backup.files,
                 bytes: backup.bytes,
                 keys,
+                app_removed,
+                app_left,
             })
         }
     }
@@ -766,8 +812,12 @@ mod tests {
                 files,
                 bytes,
                 keys,
+                app_removed,
+                app_left,
             } => {
                 assert_eq!(keys.len(), 3);
+                assert!(app_removed.is_empty(), "no Electron app in a temp home");
+                assert!(app_left.is_empty());
                 assert!(!profile_dir.exists());
                 assert!(files >= 5);
                 assert!(bytes > 0);
@@ -784,6 +834,100 @@ mod tests {
             }
             other => panic!("expected Removed, got {other:?}"),
         }
+    }
+
+    fn proven_setup(home: &Path) -> (Roots, PathBuf) {
+        let roots = Roots::under(home);
+        let profile_dir = profile(home);
+        persona_vault(home, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        fs::write(
+            profile_dir.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZW5jcnlwdGVk\"}",
+        )
+        .unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [entry("robbie", "PHANTOMBOT_JEV_API_KEY", "sk-live", "ZW5jcnlwdGVk")]
+            }),
+        );
+        (roots, profile_dir)
+    }
+
+    fn fake_electron_install(roots: &Roots) -> PathBuf {
+        let install = roots.phantomchat_app_dirs[0].clone();
+        let exe = install.join(phantomchat_executable_rel());
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "electron app").unwrap();
+        fs::write(install.join("resources.pak"), "x").unwrap();
+        install
+    }
+
+    #[test]
+    fn a_proven_handover_removes_the_electron_program_too() {
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        let install = fake_electron_install(&roots);
+        assert_eq!(phantomchat_installs(&roots), vec![install.clone()]);
+
+        match run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap() {
+            HandoverOutcome::Removed {
+                app_removed,
+                app_left,
+                ..
+            } => {
+                assert_eq!(app_removed, vec![install.clone()]);
+                assert!(app_left.is_empty());
+            }
+            other => panic!("expected Removed, got {other:?}"),
+        }
+        assert!(!install.exists(), "the Electron program is removed");
+        assert!(!profile_dir.exists());
+    }
+
+    #[test]
+    fn an_unproven_handover_leaves_the_electron_program_installed() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        fs::write(profile_dir.join("Preferences"), "{}").unwrap();
+        let install = fake_electron_install(&roots);
+
+        assert!(matches!(
+            run_handover(&roots, "s", "c").unwrap(),
+            HandoverOutcome::Kept { .. }
+        ));
+        assert!(install.join(phantomchat_executable_rel()).is_file());
+        assert!(profile_dir.is_dir());
+    }
+
+    #[test]
+    fn a_directory_without_the_executable_marker_is_not_an_electron_install() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let dir = roots.phantomchat_app_dirs[0].clone();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("readme.txt"), "not the app").unwrap();
+        assert!(phantomchat_installs(&roots).is_empty());
+
+        let (_, _) = proven_setup(t.path());
+        match run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap() {
+            HandoverOutcome::Removed {
+                app_removed,
+                app_left,
+                ..
+            } => {
+                assert!(app_removed.is_empty());
+                assert!(app_left.is_empty());
+            }
+            other => panic!("expected Removed, got {other:?}"),
+        }
+        assert!(
+            dir.join("readme.txt").is_file(),
+            "a foreign dir is untouched"
+        );
     }
 
     #[test]

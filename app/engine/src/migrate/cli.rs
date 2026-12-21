@@ -37,9 +37,9 @@ permanent `phantombot` alias behind. Persona stores, vaults, memory.sqlite,
 tasks and chat keys are kept as they are; the old program is backed up and
 removed only after the alias is proven to run the new binary.
 
-The PhantomChat Electron profile is removed only when its hand-over receipt
-proves every stored key was handed to the persona vault; otherwise the
-profile stays, Electron stays installed, and the keys to re-enter are listed.
+The PhantomChat Electron app and its profile are removed only when its
+hand-over receipt proves every stored key was handed to the persona vault;
+otherwise both stay and the keys to re-enter are listed.
 
 Options:
   --dry-run   Print what is installed and exit without changing anything
@@ -347,6 +347,10 @@ fn inventory_json(inv: &Inventory) -> Value {
             "present": inv.phantomchat.present(),
             "electronProfile": inv.phantomchat.electron_profile,
             "userData": inv.phantomchat.user_data.display().to_string(),
+            "appInstalls": super::handover::phantomchat_installs(&inv.roots)
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<String>>(),
         },
         "needsMigration": inv.needs_migration(),
     })
@@ -390,12 +394,22 @@ fn outcome_json(outcome: &HandoverOutcome) -> Value {
             files,
             bytes,
             keys,
+            app_removed,
+            app_left,
         } => json!({
             "state": "removed",
             "backupDir": backup_dir.display().to_string(),
             "files": files,
             "bytes": bytes,
             "keys": keys.iter().map(handled_key_json).collect::<Vec<Value>>(),
+            "appRemoved": app_removed
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<String>>(),
+            "appLeft": app_left
+                .iter()
+                .map(|(p, why)| json!({"path": p.display().to_string(), "reason": why}))
+                .collect::<Vec<Value>>(),
         }),
     }
 }
@@ -446,11 +460,28 @@ fn render_handover(outcome: &HandoverOutcome) -> Option<String> {
             files,
             bytes,
             keys,
-        } => Some(format!(
-            "PhantomChat profile backed up to {} ({files} file(s), {bytes} bytes) and removed after proving {} key(s) were handed over",
-            backup_dir.display(),
-            keys.len()
-        )),
+            app_removed,
+            app_left,
+        } => {
+            let mut line = format!(
+                "PhantomChat profile backed up to {} ({files} file(s), {bytes} bytes) and removed after proving {} key(s) were handed over",
+                backup_dir.display(),
+                keys.len()
+            );
+            for dir in app_removed {
+                line.push_str(&format!(
+                    "\nremoved the PhantomChat Electron app at {}",
+                    dir.display()
+                ));
+            }
+            for (dir, why) in app_left {
+                line.push_str(&format!(
+                    "\ncould not remove the PhantomChat Electron app at {}: {why}",
+                    dir.display()
+                ));
+            }
+            Some(line)
+        }
     }
 }
 
