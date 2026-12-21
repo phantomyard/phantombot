@@ -10,7 +10,13 @@
 use crate::js;
 use crate::log;
 use crate::paths;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Default staleness bars used by doctor and the maintenance heal.
+/// Heartbeat fires every 30m, so 75m tolerates 2 missed fires; tick fires
+/// every minute, so 5m tolerates 4.
+pub const HEARTBEAT_STALE_MINUTES: f64 = 75.0;
+pub const TICK_STALE_MINUTES: f64 = 5.0;
 
 /// `tickMarkerPath`.
 pub fn tick_marker_path() -> PathBuf {
@@ -19,13 +25,19 @@ pub fn tick_marker_path() -> PathBuf {
         .join("tick.last-fired")
 }
 
-/// `heartbeatMarkerPath`.
-pub fn heartbeat_marker_path(persona: Option<&str>) -> PathBuf {
-    let file = match persona {
+/// `heartbeatMarkerPath`'s file name.
+pub(crate) fn heartbeat_marker_file(persona: Option<&str>) -> String {
+    match persona {
         Some(p) => format!("heartbeat.{p}.last-fired"),
         None => "heartbeat.last-fired".to_string(),
-    };
-    paths::xdg_state_home().join("phantombot").join(file)
+    }
+}
+
+/// `heartbeatMarkerPath`.
+pub fn heartbeat_marker_path(persona: Option<&str>) -> PathBuf {
+    paths::xdg_state_home()
+        .join("phantombot")
+        .join(heartbeat_marker_file(persona))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +103,117 @@ pub fn record_tick_fired(now_ms: f64) {
 /// `recordHeartbeatFired`.
 pub fn record_heartbeat_fired(persona: Option<&str>, now_ms: f64) {
     record_fired(&heartbeat_marker_path(persona), now_ms);
+}
+
+/// `TimerLastFired`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TimerLastFired {
+    /// ISO timestamp of the last recorded fire; `None` when no marker.
+    pub iso: Option<String>,
+    /// Whole-number minutes since the last fire; `None` when no marker.
+    pub age_minutes: Option<f64>,
+    /// Total fires recorded (rough — resets on marker corruption).
+    pub runs: Option<u64>,
+}
+
+/// `loadLastFired`: marker body first (so the ISO does not drift when the
+/// file is touched), mtime fallback when the body is unreadable.
+pub(crate) fn load_last_fired(path: &Path, now_ms: f64) -> TimerLastFired {
+    if !path.exists() {
+        return TimerLastFired::default();
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn(
+                "timerHealth: failed to read marker",
+                &[
+                    ("path", serde_json::Value::from(path.display().to_string())),
+                    ("error", serde_json::Value::from(e.to_string())),
+                ],
+            );
+            return TimerLastFired::default();
+        }
+    };
+    if let Some(parsed) = parse_marker(&text) {
+        if let Some(t) = js::parse_iso(&parsed.iso) {
+            let age_ms = now_ms - t;
+            return TimerLastFired {
+                iso: Some(parsed.iso),
+                age_minutes: Some(0.0_f64.max((age_ms / 60_000.0).round())),
+                runs: Some(parsed.runs),
+            };
+        }
+    }
+    // Fall back to mtime if the body is unreadable.
+    match std::fs::metadata(path).and_then(|m| m.modified()) {
+        Ok(mt) => {
+            let ms = js::ms_of(mt);
+            TimerLastFired {
+                iso: Some(js::iso(ms)),
+                age_minutes: Some(0.0_f64.max(((now_ms - ms) / 60_000.0).round())),
+                runs: None,
+            }
+        }
+        Err(e) => {
+            log::warn(
+                "timerHealth: failed to read marker",
+                &[
+                    ("path", serde_json::Value::from(path.display().to_string())),
+                    ("error", serde_json::Value::from(e.to_string())),
+                ],
+            );
+            TimerLastFired::default()
+        }
+    }
+}
+
+/// `loadHeartbeatLastFired`.
+pub fn load_heartbeat_last_fired(now_ms: f64, persona: Option<&str>) -> TimerLastFired {
+    load_last_fired(&heartbeat_marker_path(persona), now_ms)
+}
+
+/// `loadPersonaHeartbeatLastFired`: the default persona falls back to the
+/// legacy timer-scoped marker when its per-persona file is missing; a
+/// NON-default persona gets no fallback (a never-maintained persona must not
+/// borrow the legacy marker and look healthy).
+pub fn load_persona_heartbeat_last_fired(
+    persona: &str,
+    is_default: bool,
+    now_ms: f64,
+) -> TimerLastFired {
+    load_persona_heartbeat_last_fired_in(
+        &paths::xdg_state_home().join("phantombot"),
+        persona,
+        is_default,
+        now_ms,
+    )
+}
+
+/// `loadPersonaHeartbeatLastFired` against an explicit state dir (the
+/// maintenance-heal port takes the dir so it can be tested off the host).
+pub fn load_persona_heartbeat_last_fired_in(
+    state_dir: &Path,
+    persona: &str,
+    is_default: bool,
+    now_ms: f64,
+) -> TimerLastFired {
+    let own = load_last_fired(
+        &state_dir.join(heartbeat_marker_file(Some(persona))),
+        now_ms,
+    );
+    if own.iso.is_some() {
+        return own;
+    }
+    if is_default {
+        return load_last_fired(&state_dir.join(heartbeat_marker_file(None)), now_ms);
+    }
+    own
+}
+
+/// `loadTickLastFired`.
+pub fn load_tick_last_fired(now_ms: f64) -> TimerLastFired {
+    load_last_fired(&tick_marker_path(), now_ms)
 }
 
 #[cfg(test)]

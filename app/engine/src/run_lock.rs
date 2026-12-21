@@ -179,7 +179,7 @@ fn acquire_posix(path: &Path) -> Result<LockHandle, LockConflict> {
 #[cfg(windows)]
 fn acquire_windows(path: &Path) -> Result<LockHandle, LockConflict> {
     use std::ffi::c_void;
-    use std::os::windows::io::{AsRawHandle, IntoRawHandle, OwnedHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
 
     // Lock a single byte at a high sentinel offset (legal beyond EOF), so the
     // PID at offset 0 stays readable by a conflicting starter.

@@ -26,6 +26,7 @@ pub mod js;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
+pub mod maintenance_heal;
 pub mod memdb;
 pub mod memory;
 pub mod migrate;
