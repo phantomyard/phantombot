@@ -27,7 +27,9 @@ pub mod binary_identity;
 pub mod call_name;
 pub mod cli;
 pub mod config;
+pub mod decision_model;
 pub mod env;
+pub mod group;
 pub mod install;
 pub mod js;
 pub mod judge;
@@ -40,6 +42,7 @@ pub mod mcp;
 pub mod memdb;
 pub mod memory;
 pub mod migrate;
+pub mod p2p;
 pub mod paths;
 pub mod persona;
 pub mod registry;
@@ -94,6 +97,11 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         }
         "install" | "uninstall" if contract_route("install") => install::run(command, rest),
         "mcp" if contract_route("mcp") => mcp::run(rest),
+        "p2p" if contract_route("p2p") => p2p::run(rest),
+        "decision-model" | "jev" if contract_route("decision-model") => {
+            decision_model::run(command, rest)
+        }
+        "group" if contract_route("group") => group::run(rest),
         _ => None,
     }
 }
