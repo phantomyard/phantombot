@@ -32,6 +32,29 @@ pub enum LiveGroupDelivery {
     Quiet { pause_notice: Option<String> },
 }
 
+impl LiveGroupDelivery {
+    /// Apply the routing decision at the consumer boundary. Recording must be
+    /// idempotent by rumor ID because ingress may retry after publication fails.
+    pub async fn deliver(
+        self,
+        rumor: &super::crypto::Rumor,
+        wake: impl AsyncFnOnce(&super::crypto::Rumor) -> Result<(), Error>,
+        record_quiet: impl AsyncFnOnce(&super::crypto::Rumor) -> Result<(), Error>,
+        publish_pause: impl AsyncFnOnce(&super::crypto::Rumor, &str) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Wake => wake(rumor).await,
+            Self::Quiet { pause_notice } => {
+                record_quiet(rumor).await?;
+                if let Some(notice) = pause_notice {
+                    publish_pause(rumor, &notice).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 impl From<HandoffDecision> for LiveGroupDelivery {
     fn from(decision: HandoffDecision) -> Self {
         match decision {
@@ -872,11 +895,25 @@ mod tests {
                             "@Kai message before deletion" => LiveGroupDelivery::Wake,
                             other => panic!("unexpected delivery for {other}"),
                         };
-                        assert_eq!(decision, Some(expected));
-                        if rumor.content == "@Kai message before deletion" && !failed_wake {
-                            failed_wake = true;
-                            return Err(Error::Io);
-                        }
+                        let decision = decision.expect("delivery obligation");
+                        assert_eq!(decision, expected);
+                        decision
+                            .deliver(
+                                &rumor,
+                                async |_| {
+                                    if !failed_wake {
+                                        failed_wake = true;
+                                        return Err(Error::Io);
+                                    }
+                                    Ok(())
+                                },
+                                async |message| {
+                                    assert_ne!(message.content, "@Kai message before deletion");
+                                    Ok(())
+                                },
+                                async |_, _| panic!("unexpected pause notice"),
+                            )
+                            .await?;
                         delivered += 1;
                         Ok(())
                     },
