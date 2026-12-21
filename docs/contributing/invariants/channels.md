@@ -4,6 +4,19 @@ Part of the phantombot contributor guide: the channel-agnostic core, the Telegra
 
 ## Channel layer (core + adapters)
 
+The `rust` integration branch builds R5 under
+`app/engine/src/channels/phantomchat/`. The protocol module uses `nostr` for
+NIP-44/Schnorr and RustCrypto for the existing `pc-v2` and Blossom AES-GCM wire
+formats. It performs no identity or config writes and is not routed by the
+live command dispatcher before R9. Unit fixtures in
+`app/engine/tests/fixtures/phantomchat-ts.json` were recorded from the current
+TypeScript implementation using synthetic test keys; these are public test
+material, never real identities. `cargo run -p phantomyard-engine --example
+phantomchat_interop` emits native messages for same-host TypeScript receiver
+checks. Full channel orchestration and five-platform acceptance remain R5
+delivery gates; protocol unit tests alone do not satisfy them. Status and
+ownership live in [tracker #861](https://github.com/phantomyard/phantombot/issues/861).
+
 As of #168 the channel layer is split into a **channel-agnostic core** and **thin per-channel adapters**, so a second transport (Matrix, Slack, …) is a small adapter rather than a fork of the engine.
 
 - **`src/channels/core/`** is channel-blind. `engine.ts` holds the streaming turn engine + server loop (moved verbatim out of the old `telegram.ts`); `routing.ts` is the pure group-reply decision; `prompts.ts` holds the channel-layer prompt suffixes (`VOICE_REPLY_INSTRUCTION`, the capture nudge, the voice-unavailable message); `types.ts` defines the contract: `Channel` / `ChannelTransport` / `ChannelMessage`, a `ChannelCapabilities` object (`voice` / `typing` / `attachments` / `encryption`), and `encrypt`/`decrypt` hook signatures.
