@@ -13,7 +13,16 @@ live command dispatcher before R9. Unit fixtures in
 TypeScript implementation using synthetic test keys; these are public test
 material, never real identities. `cargo run -p phantomyard-engine --example
 phantomchat_interop` emits native messages for same-host TypeScript receiver
-checks. Full channel orchestration and five-platform acceptance remain R5
+checks. Native `channels/routing.rs` mirrors name and explicit-mention
+matching, human-thread addressing, sanitized catch-up envelopes, and the per-group
+10,000-handoff runaway guard. Handoffs to any teammate consume the same counter;
+only a human message resets it, and an addressed over-budget handoff sends one
+pause notice. The limit is injectable for tests and shared with prompt fragments.
+These helpers neither authenticate a sender nor dispatch a turn: live wiring must
+apply membership, bot-identity, own-echo and perimeter gates before admission.
+The routing fixtures record TypeScript answers, including Unicode/ASCII boundary
+cases and attacker-controlled envelope fields. Full channel orchestration and
+five-platform acceptance remain R5
 delivery gates; protocol unit tests alone do not satisfy them. Status and
 ownership live in [tracker #861](https://github.com/phantomyard/phantombot/issues/861).
 
