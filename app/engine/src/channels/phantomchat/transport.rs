@@ -656,10 +656,18 @@ mod tests {
                     20_015,
                 )
                 .unwrap();
+                let (quiet, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "@Lena message",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_014,
+                )
+                .unwrap();
                 let (before, _) = wrap_nip17(
                     &principal,
                     &recipient.public_key(),
-                    "message before deletion",
+                    "@Kai message before deletion",
                     vec![vec!["group".into(), "room".into()]],
                     20_016,
                 )
@@ -690,13 +698,14 @@ mod tests {
                     for frame in [
                         json!(["EOSE", "inbox"]),
                         json!(["EVENT", "inbox", rejected[0]]),
+                        json!(["EVENT", "inbox", quiet[0]]),
                         json!(["EVENT", "inbox", before[0]]),
                         json!(["EVENT", "inbox", events[0]]),
                         json!(["EVENT", "inbox", later[0]]),
                     ] {
                         socket.send(frame.to_string().into()).await.unwrap();
                     }
-                    for _ in 0..2 {
+                    for _ in 0..3 {
                         let (profile_socket, _) = listener.accept().await.unwrap();
                         let mut profile_socket = tokio_tungstenite::accept_async(profile_socket)
                             .await
@@ -754,19 +763,20 @@ mod tests {
                 let mut reads = 0;
                 let mut delivered = 0;
                 let mut admission_checks = 0;
+                let configured_names = ["Lena".into()];
                 let run = transport.run_configured_channel(
                     async { shutdown.await.unwrap() },
                     dir.path(),
                     &own_key,
                     &siblings,
                     "Kai",
-                    &[],
+                    &configured_names,
                     async |group, rumor| {
                         assert_eq!(group, "room");
                         admission_checks += 1;
                         match rumor.content.as_str() {
                             "rejected before deletion" => Ok(false),
-                            "message before deletion" => Ok(true),
+                            "@Lena message" | "@Kai message before deletion" => Ok(true),
                             other => panic!("unexpected admission check for {other}"),
                         }
                     },
@@ -774,8 +784,12 @@ mod tests {
                         let Inbound::Message { rumor, live: true } = inbound else {
                             panic!("expected a live group message");
                         };
-                        assert_eq!(rumor.content, "message before deletion");
-                        assert_eq!(decision, Some(LiveGroupDelivery::Wake));
+                        let expected = match rumor.content.as_str() {
+                            "@Lena message" => LiveGroupDelivery::Quiet { pause_notice: None },
+                            "@Kai message before deletion" => LiveGroupDelivery::Wake,
+                            other => panic!("unexpected delivery for {other}"),
+                        };
+                        assert_eq!(decision, Some(expected));
                         delivered += 1;
                         Ok(())
                     },
@@ -783,7 +797,7 @@ mod tests {
                         if let TransportStep::Read { result, .. } = step {
                             result.unwrap();
                             reads += 1;
-                            if reads == 5 {
+                            if reads == 6 {
                                 assert!(path.exists());
                                 stop.take().unwrap().send(()).unwrap();
                             }
@@ -796,8 +810,8 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                assert_eq!(admission_checks, 2);
-                assert_eq!(delivered, 1);
+                assert_eq!(admission_checks, 3);
+                assert_eq!(delivered, 2);
                 let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
                 assert_eq!(state["group:room"]["left"], true);
                 assert_eq!(state["group:room"]["deletedAt"], 20_017);
