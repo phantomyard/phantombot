@@ -28,6 +28,7 @@ import { shape } from "./helpers/sqliteShape.ts";
 /** sha256 of {@link shape} per released version. Append; never edit. */
 const SHAPES: Record<number, string> = {
   1: "cc98a69aea2170535717d40ff2f305605f17be881f72905c2ddeaab6bcb746c4",
+  2: "05497cfadef2d6f6d4f363d5b3f52ec8a28695084b9fb73eba55978f2b0b62b7",
 };
 
 /**

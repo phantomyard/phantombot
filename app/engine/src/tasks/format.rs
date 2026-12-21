@@ -41,11 +41,15 @@ fn stale(c: &Claim, me: &str) -> bool {
 pub fn one_line(t: &Task, me: &str) -> Option<String> {
     let flag = if t.active { "" } else { " [inactive]" };
     let kind = if t.one_off { "once" } else { "recur" };
-    let mode = if truthy(&t.command).is_some() {
-        " command"
-    } else {
-        ""
-    };
+    let mode = format!(
+        "{}{}",
+        if truthy(&t.command).is_some() {
+            " command"
+        } else {
+            ""
+        },
+        if t.trusted { " trusted" } else { "" }
+    );
     let running = match &t.claim {
         None => String::new(),
         Some(c) if stale(c, me) => "  claim=STALE (runner died; next tick reclaims)".into(),
@@ -82,6 +86,9 @@ pub fn full(t: &Task) -> Option<String> {
     };
     s += &format!("schedule:     {schedule}\n");
     s += &format!("active:       {}\n", t.active);
+    if t.trusted {
+        s += "trust:        trusted (no judge, no sandbox)\n";
+    }
     s += &format!("created:      {}\n", iso(t.created_at as f64));
     if let Some(c) = &t.claim {
         s += &format!(

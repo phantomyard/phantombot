@@ -336,6 +336,8 @@ export interface RunPhantomchatServerInput {
   /** Hold-notice poll interval (#768). Tests only; default HOLD_RELAY_POLL_MS. */
   holdRelayPollMs?: number;
   oneShot?: boolean;
+  /** Phantom handoff budget (test seam). Default: PHANTOM_HANDOFF_BUDGET. */
+  handoffBudget?: number;
   /**
    * ServiceControl override for the `/restart` slash command's afterSend.
    * Production leaves this undefined and `/restart` picks up
@@ -1016,6 +1018,7 @@ export async function runPhantomchatServer(
     if (matched.length > 0) state.lastAddressed = matched;
   };
 
+  const handoffBudget = input.handoffBudget ?? PHANTOM_HANDOFF_BUDGET;
   const admitPhantomWake = async (msg: ChannelMessage): Promise<boolean> => {
     if (authorize(msg) === "drop") return false;
     const senderHex = msg.senderId;
@@ -1026,7 +1029,7 @@ export async function runPhantomchatServer(
       if (isHandoff(msg.text ?? "", senderHex, memberHexes)) {
         const count = countHandoff(msg.conversationId);
         const forUs = matchAtMentions(msg.text ?? "", [selfName]).length > 0;
-        if (forUs && count <= PHANTOM_HANDOFF_BUDGET) {
+        if (forUs && count <= handoffBudget) {
           wokenByPhantom = true;
         } else if (forUs) {
           const h = handoffs.get(msg.conversationId)!;
@@ -1038,7 +1041,7 @@ export async function runPhantomchatServer(
               .sendGroupMessage(
                 msg.groupId!,
                 [...others],
-                `⏸ Paused: ${PHANTOM_HANDOFF_BUDGET} phantom handoffs since a human spoke. Say "continue" to carry on.`,
+                `⏸ Paused: ${handoffBudget} phantom handoffs since a human spoke. Say "continue" to carry on.`,
               )
               .catch((e: unknown) =>
                 log.warn("phantomchat: pause notice failed", {

@@ -88,10 +88,49 @@ export interface RunTaskAddInput {
   commandSecrets?: string[];
   /** --persona NAME — file the task against this persona. Default: PHANTOMBOT_PERSONA / host default. */
   persona?: string;
+  /**
+   * --trusted — the wake runs as a TRUSTED turn: no threat judge, no
+   * sandbox, full host access. Agent tasks only; refused unless the caller is
+   * a trusted turn or the owner's own shell (see trustedAddRefusal).
+   */
+  trusted?: boolean;
+  /** Env the trust check reads. Default: process.env (test seam). */
+  env?: NodeJS.ProcessEnv;
   config?: Config;
   store?: TaskStore;
   out?: WriteSink;
   err?: WriteSink;
+}
+
+/** Set by tick in a command task's env, so a poller can never mint a trusted task. */
+export const COMMAND_TASK_ENV_VAR = "PHANTOMBOT_COMMAND_TASK";
+
+/**
+ * Why `--trusted` is refused for this caller, or undefined when allowed.
+ *
+ * A trusted task skips the judge and the sandbox at every fire, so the flag
+ * must come from the owner's authority, never from content: allowed from a
+ * trusted turn (PHANTOMBOT_TRUSTED=1, which the orchestrator sets only for
+ * principal/team turns and a trusted task's own wake) or from a shell with no
+ * turn context at all (the owner at a terminal). Refused inside a sandbox
+ * session, an untrusted turn, and a command task — a poller turning an email
+ * into a trusted task is exactly the injection path this closes.
+ */
+export function trustedAddRefusal(env: NodeJS.ProcessEnv, command: string | undefined): string | undefined {
+  if (command !== undefined) {
+    return "--trusted applies to agent tasks only; a command task already runs on the host.";
+  }
+  if (env.PHANTOMBOT_SECURITY_SESSION !== undefined) {
+    return "--trusted refused: this is a sandboxed turn.";
+  }
+  if (env[COMMAND_TASK_ENV_VAR] !== undefined) {
+    return "--trusted refused: a command task cannot create trusted tasks.";
+  }
+  const inTurn = Boolean(env.PHANTOMBOT_TURN_ID?.trim() || env.PHANTOMBOT_CONVERSATION?.trim());
+  if (inTurn && env.PHANTOMBOT_TRUSTED !== "1") {
+    return "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.";
+  }
+  return undefined;
 }
 
 /**
@@ -165,6 +204,13 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
     if (input.command !== undefined && input.command.trim() === "") {
       err.write("--command cannot be empty.\n");
       return 2;
+    }
+    if (input.trusted === true) {
+      const refusal = trustedAddRefusal(input.env ?? process.env, input.command);
+      if (refusal) {
+        err.write(`${refusal}\n`);
+        return 2;
+      }
     }
     const commandSecrets = normalizeSecrets(input.commandSecrets ?? []);
     if (commandSecrets.length > 0 && input.command === undefined) {
@@ -272,6 +318,7 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
       silent: input.silent ?? false,
       command: input.command?.trim(),
       commandSecrets,
+      trusted: input.trusted === true,
       createdBy: "cli", // agent should set explicitly; fallback for humans
     });
 
@@ -303,6 +350,7 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
       (t.oneOff
         ? `  type:        one-off\n`
         : `  schedule:    ${t.schedule}\n  expiry:      ${describeExpiry(t, isCommandTask)}\n`) +
+      (t.trusted ? `  trust:       trusted (no judge, no sandbox)\n` : "") +
       (!t.oneOff && !hasExpiry && !isCommandTask
         ? `  hygiene:     no expiry — every fire will ask if it's still needed.\n` +
           `               cancel with: phantombot task cancel ${t.id}\n`
@@ -541,7 +589,7 @@ export async function runTaskSelftest(
 function formatTaskOneLine(t: Task, claimState?: "running" | "stale"): string {
   const flag = t.active ? "" : " [inactive]";
   const type = t.oneOff ? "once" : "recur";
-  const mode = t.command ? " command" : "";
+  const mode = (t.command ? " command" : "") + (t.trusted ? " trusted" : "");
   // #631: "running since" replaces "next=" while a claimed run is in flight —
   // the old line kept showing a past next_run_at with no hint anything was
   // actually running, which is how a 95-minute wedge looked like idleness.
@@ -567,6 +615,7 @@ function formatTaskFull(t: Task): string {
     `type:         ${t.oneOff ? "one-off" : "recurring"}\n` +
     `schedule:     ${t.schedule || "(none — one-off)"}\n` +
     `active:       ${t.active}\n` +
+    (t.trusted ? `trust:        trusted (no judge, no sandbox)\n` : "") +
     `created:      ${t.createdAt.toISOString()}\n` +
     (t.claim
       ? `claim:        since ${new Date(t.claim.claimedAt).toISOString()} ` +
@@ -675,6 +724,13 @@ export default defineCommand({
           description:
             "Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.",
         },
+        trusted: {
+          type: "boolean",
+          required: false,
+          description:
+            "Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.",
+          default: false,
+        },
         "force-long-running": {
           type: "boolean",
           required: false,
@@ -703,6 +759,7 @@ export default defineCommand({
           command: args.command as string | undefined,
           commandSecrets: normalizeCliSecretArg(args.secret),
           forceLongRunning: args["force-long-running"] as boolean,
+          trusted: args.trusted as boolean,
           persona: args.persona as string | undefined,
         });
       },
