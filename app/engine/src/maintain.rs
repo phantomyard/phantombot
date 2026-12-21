@@ -21,6 +21,7 @@ const UPDATE_ARGS: &[ArgDef] = &[
         required: false,
         description: "Print whether an update is available without installing. Exit code 2 if available, 0 if up to date.",
         default: Some("false"),
+        alias: None,
     },
     ArgDef {
         name: "force",
@@ -28,6 +29,7 @@ const UPDATE_ARGS: &[ArgDef] = &[
         required: false,
         description: "Skip the install confirmation (use from cron).",
         default: Some("false"),
+        alias: None,
     },
     ArgDef {
         name: "restart",
@@ -35,6 +37,7 @@ const UPDATE_ARGS: &[ArgDef] = &[
         required: false,
         description: "Restart phantombot.service after installing. Useful with --force for unattended updates.",
         default: Some("false"),
+        alias: None,
     },
 ];
 
@@ -45,6 +48,7 @@ const BACKFILL_IDENTITY_ARGS: &[ArgDef] = &[
         required: false,
         description: "Limit to a single persona (default: all personas).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "dry-run",
@@ -52,6 +56,7 @@ const BACKFILL_IDENTITY_ARGS: &[ArgDef] = &[
         required: false,
         description: "Report what would change without writing anything.",
         default: Some("false"),
+        alias: None,
     },
 ];
 
