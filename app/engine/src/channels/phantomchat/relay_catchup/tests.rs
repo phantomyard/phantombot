@@ -417,7 +417,9 @@ fn event_flood_is_bounded_and_never_completes_the_pull() {
 #[test]
 fn transport_deduplicates_between_reader_and_catchup() {
     use crate::channels::phantomchat::{
-        ingress::Inbound, relay_reader::Subscription, transport::RelayTransport,
+        ingress::Inbound,
+        relay_reader::Subscription,
+        transport::{RelayTransport, TransportWake},
     };
 
     let (url, listener) = listener();
@@ -443,7 +445,14 @@ fn transport_deduplicates_between_reader_and_catchup() {
             }],
         )
         .unwrap();
-        let notice = transport.next(Duration::from_secs(2)).await.unwrap();
+        let TransportWake::Read(notice) =
+            tokio::time::timeout(Duration::from_secs(2), transport.next())
+                .await
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("expected inbound relay event before first poll");
+        };
         let mut delivered = 0;
         transport
             .ingest(notice.result.unwrap(), true, async |inbound| {
@@ -453,7 +462,11 @@ fn transport_deduplicates_between_reader_and_catchup() {
             })
             .await
             .unwrap();
-        tokio::time::sleep(POLL_INTERVAL).await;
+        let TransportWake::Poll { elapsed_ms } = transport.next().await.unwrap() else {
+            panic!("expected maintenance wake while the read socket is idle");
+        };
+        assert!(elapsed_ms >= POLL_INTERVAL.as_millis() as u64);
+        assert!(transport.poll_recovery(elapsed_ms).unwrap().is_empty());
         let report = transport
             .poll_catchup(Timestamp::now().as_secs(), true, async |_| {
                 delivered += 1;

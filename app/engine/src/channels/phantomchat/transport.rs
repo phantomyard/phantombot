@@ -1,15 +1,30 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
     ingress::{Inbound, Ingress},
-    relay_catchup::{PullReport, RelayCatchUp},
+    relay_catchup::{PullReport, RelayCatchUp, POLL_INTERVAL},
     relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
 use nostr::Keys;
-use std::time::Duration;
+use std::{
+    future::{poll_fn, Future},
+    pin::pin,
+    task::Poll,
+};
+
+use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
+
+#[derive(Debug)]
+pub enum TransportWake {
+    Read(ReadNotice),
+    Poll { elapsed_ms: u64 },
+}
 
 pub struct RelayTransport {
+    closed: bool,
+    started: Instant,
+    cadence: Interval,
     ingress: Ingress,
     reader: RelayReader,
     catchup: RelayCatchUp,
@@ -33,7 +48,13 @@ impl RelayTransport {
             32,
             ReaderTiming::default(),
         )?;
+        let started = Instant::now();
+        let mut cadence = interval_at(started + POLL_INTERVAL, POLL_INTERVAL);
+        cadence.set_missed_tick_behavior(MissedTickBehavior::Skip);
         Ok(Self {
+            closed: false,
+            started,
+            cadence,
             ingress: Ingress::new(keys),
             reader,
             catchup,
@@ -41,8 +62,24 @@ impl RelayTransport {
         })
     }
 
-    pub async fn next(&mut self, wait: Duration) -> Result<ReadNotice, Error> {
-        self.reader.next(wait).await
+    /// Prioritize maintenance when due even if inbound traffic keeps the queue full.
+    /// The caller handles the poll with its current live state and shared sink.
+    pub async fn next(&mut self) -> Result<TransportWake, Error> {
+        if self.closed {
+            return Err(Error::Closed);
+        }
+        let mut read = pin!(self.reader.next(POLL_INTERVAL.saturating_mul(2)));
+        poll_fn(|cx| {
+            if self.cadence.poll_tick(cx).is_ready() {
+                return Poll::Ready(Ok(TransportWake::Poll {
+                    elapsed_ms: self.started.elapsed().as_millis() as u64,
+                }));
+            }
+            read.as_mut()
+                .poll(cx)
+                .map(|result| result.map(TransportWake::Read))
+        })
+        .await
     }
 
     /// The caller determines live/history mode from the subscription and its EOSE.
@@ -84,6 +121,7 @@ impl RelayTransport {
     }
 
     pub async fn close(&mut self) {
+        self.closed = true;
         self.catchup.close();
         self.reader.close().await;
         self.outbound.close().await;
