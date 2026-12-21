@@ -102,11 +102,6 @@ TypeScript's stamps
 ([rules 102](docs/contributing/invariants/memory.md#inv-102),
 [103](docs/contributing/invariants/memory.md#inv-103)).
 
-The remaining Rust engine is developed on the `rust` integration branch
-([tracker #861](https://github.com/phantomyard/phantombot/issues/861)). Its
-PhantomChat protocol module is tested against recorded TypeScript messages;
-live channel routing stays with TypeScript until the R9 cutover.
-
 ## Five-minute setup
 
 ```bash
