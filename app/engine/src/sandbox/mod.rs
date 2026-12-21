@@ -24,6 +24,7 @@ pub mod policy;
 pub mod runner;
 pub mod session;
 pub mod task_capability;
+pub mod windows_scratch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

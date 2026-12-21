@@ -420,7 +420,25 @@ pub fn run_turn(input: &TurnInput) -> Result<Vec<HarnessChunk>, TurnError> {
         Some(input.now()),
     );
     let mut outcome = TurnOutcome::failed("turn ended without a completion marker");
-    let result = run_turn_body(input, &handle.id);
+    // Scratch workspace (issue #661): provisioned HERE, before the body runs,
+    // so the prompt notice, the harness env var and the teardown all see the
+    // same dir. Fail-open: a scratch failure degrades the turn to "no scratch
+    // dir", it never takes the turn down.
+    let scratch =
+        crate::turn::scratch::provision_scratch(&crate::turn::scratch::ScratchProvisionInput {
+            agent_dir: input.agent_dir,
+            tier: if input.trusted {
+                crate::turn::scratch::ScratchTier::Trusted
+            } else {
+                crate::turn::scratch::ScratchTier::Untrusted
+            },
+            conversation: input.conversation,
+            turn_id: Some(&handle.id),
+            platform: None,
+            now_ms: Some(input.now()),
+        })
+        .ok();
+    let result = run_turn_body(input, &handle.id, scratch.as_ref());
 
     match &result {
         Ok(chunks) => {
@@ -458,10 +476,17 @@ pub fn run_turn(input: &TurnInput) -> Result<Vec<HarnessChunk>, TurnError> {
         outcome = TurnOutcome::cancelled();
     }
     handle.release(Some(&outcome));
+    // Untrusted scratch is ephemeral by construction: gone at turn end, so an
+    // untrusted turn can never leave files a later trusted turn would read.
+    crate::turn::scratch::teardown_scratch(scratch.as_ref());
     result
 }
 
-fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, TurnError> {
+fn run_turn_body(
+    input: &TurnInput,
+    turn_id: &str,
+    scratch: Option<&crate::turn::scratch::TurnScratch>,
+) -> Result<Vec<HarnessChunk>, TurnError> {
     let origin = input.origin.unwrap_or(TurnOrigin::Channel);
     let now = input.now();
     let cache_settings = input.prompt_cache.unwrap_or(DEFAULT_PROMPT_CACHE);
@@ -720,7 +745,7 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
         retrieved_memory,
         durable_facts,
         daily_recall,
-        scratch: None,
+        scratch: scratch.map(|s| s.notice.clone()),
         standing_memory,
     };
     let runtime = Runtime {
@@ -917,7 +942,10 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
                             task_cancellation: input.task_cancellation.clone(),
                             conversation: Some(input.conversation.to_string()),
                             turn_id: Some(turn_id.to_string()),
-                            workspace: input.security_workspace.clone(),
+                            workspace: input
+                                .security_workspace
+                                .clone()
+                                .or_else(|| scratch.filter(|s| s.ephemeral).map(|s| s.dir.clone())),
                             host_paths: None,
                             host,
                         },
@@ -963,7 +991,7 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
             turn_id: Some(turn_id.to_string()),
             working_dir: Some(input.working_dir.to_path_buf()),
             tmp_base_dir: Some(input.agent_dir.join("tmp")),
-            scratch_dir: None,
+            scratch_dir: scratch.map(|s| s.dir.clone()),
             trusted: input.trusted,
             idle_timeout_ms: input.idle_timeout_ms,
             hard_timeout_ms: input.hard_timeout_ms,
@@ -1816,6 +1844,93 @@ mod tests {
             .recent_turns("omar", "cli:default", 10)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn untrusted_turn_gets_ephemeral_scratch_notice_and_dir_then_teardown() {
+        let fx = fixture();
+        let live_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let probe = live_dir.clone();
+        let h = MockHarness::new("mock-claude-scratch-untrusted", move |req| {
+            if let Some(d) = &req.scratch_dir {
+                if d.is_dir() {
+                    *probe.lock().unwrap() = Some(d.clone());
+                }
+            }
+            done("ok")
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        input.screen = Some(&pass_screen);
+        run_turn(&input).unwrap();
+        let req = h.last_request();
+        let dir = req
+            .scratch_dir
+            .clone()
+            .expect("untrusted turn hands the harness a scratch dir");
+        assert!(
+            dir.starts_with(fx.agent_dir.join("scratch").join("untrusted")),
+            "untrusted scratch lives under scratch/untrusted: {}",
+            dir.display()
+        );
+        assert_eq!(
+            live_dir.lock().unwrap().as_ref(),
+            Some(&dir),
+            "the dir exists while the harness runs"
+        );
+        assert!(!dir.exists(), "untrusted scratch is deleted at turn end");
+        assert!(req.system_prompt.contains("# Scratch workspace"));
+        assert!(req.system_prompt.contains("EPHEMERAL"));
+        assert!(req.system_prompt.contains("PHANTOMBOT_SCRATCH"));
+    }
+
+    #[test]
+    fn trusted_turn_scratch_notice_reaches_prompt_and_survives() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-scratch-trusted", |_| done("ok"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&input).unwrap();
+        let req = h.last_request();
+        let dir = req
+            .scratch_dir
+            .clone()
+            .expect("trusted turn hands the harness a scratch dir");
+        assert_eq!(
+            dir,
+            fx.agent_dir
+                .join("scratch")
+                .join("trusted")
+                .join(crate::turn::scratch::scratch_dir_name("cli:default"))
+        );
+        assert!(dir.is_dir(), "trusted scratch survives the turn");
+        assert!(req
+            .system_prompt
+            .contains("Kept across turns until 24h idle"));
     }
 
     #[test]

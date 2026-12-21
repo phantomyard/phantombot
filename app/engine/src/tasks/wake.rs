@@ -426,9 +426,8 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     ));
     // GHSA-w7w8: the production host behind this turn's bounded session —
     // the persona's own phantombot and vault (MCP hub and browser broker
-    // report unavailable until their areas are ported). The turn's untrusted
-    // scratch workspace is not ported yet; the session then uses a private
-    // runtime dir under <persona>/sandbox.
+    // report unavailable until their areas are ported). The untrusted scratch
+    // workspace is provisioned by run_turn itself (issue #661).
     ti.session_host = Some(Arc::new(crate::sandbox::host::PersonaHost::new(
         input.agent_dir,
     )));
@@ -1003,9 +1002,16 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(h.requests.lock().unwrap().len(), 1);
         assert_eq!(runs(&f)[0].0, "ok");
+        let req = h.requests.lock().unwrap()[0].clone();
+        let session = req.security_session.expect("session descriptor");
+        let workspace = session.get("workspace").and_then(Value::as_str).unwrap();
         assert!(
-            f.agent_dir.join("sandbox").is_dir(),
-            "the session provisioned its workspace under persona/sandbox"
+            Path::new(workspace).starts_with(f.agent_dir.join("scratch").join("untrusted")),
+            "the session workspace is the turn's untrusted scratch: {workspace}"
+        );
+        assert!(
+            !Path::new(workspace).exists(),
+            "untrusted scratch is torn down at turn end"
         );
         let _ = std::fs::remove_dir_all(&f.dir);
     }
