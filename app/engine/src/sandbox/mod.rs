@@ -23,6 +23,7 @@ pub mod linux_notify;
 pub mod policy;
 pub mod runner;
 pub mod session;
+pub mod task_capability;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
