@@ -19,6 +19,7 @@
 //! ([`crate::localtime`]).
 
 mod add;
+pub(crate) mod dispatch;
 pub(crate) mod format;
 mod store;
 pub(crate) mod tick;
