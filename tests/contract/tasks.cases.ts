@@ -273,6 +273,18 @@ export const tasksSuite: Suite = {
       setup: seedClaims,
       steps: [step(["list"]), step(["show", "1"]), step(["show", "2"]), step(["show", "3"])],
     },
+    // ---- cancel (R2 writes) ---------------------------------------------
+    {
+      name: "cancel: an existing id goes inactive; an unknown id exits 1",
+      setup: seedQueue,
+      steps: [
+        step(["cancel", "2"], {}),
+        step(["cancel", "2"], {}),
+        step(["cancel", "99"], {}),
+        step(["cancel", "0004"], {}),
+        step(["cancel", "7"], {}),
+      ],
+    },
     // ---- handed to TypeScript -------------------------------------------
     {
       // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0` (normText folds both).
@@ -351,6 +363,49 @@ export const tasksSuite: Suite = {
       fallback: true,
       setup: prime,
       steps: [step(["list", "--persona", "ghost"], {})],
+    },
+    {
+      name: "cancel on a database TypeScript would stamp",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
+        const db = new Database(memoryDb(c));
+        db.exec("PRAGMA user_version = 2");
+        db.close();
+      },
+      steps: [step(["cancel", "1"], {})],
+    },
+    {
+      name: "cancel on a database not in WAL mode",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
+        const db = new Database(memoryDb(c));
+        db.exec("PRAGMA journal_mode = DELETE");
+        db.close();
+      },
+      steps: [step(["cancel", "1"], {})],
+    },
+    {
+      name: "cancel with no database yet",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        for (const s of ["", "-wal", "-shm"]) rmSync(memoryDb(c) + s, { force: true });
+        mkdirSync(dataDir(c), { recursive: true });
+      },
+      steps: [step(["cancel", "1"], {})],
+    },
+    {
+      name: "cancel with an id TypeScript has to coerce",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
+      },
+      steps: [step(["cancel", "abc"], {}), step(["cancel", "1.0"], {}), step(["cancel", "1", "2"], {}), step(["cancel", "--help"], {})],
     },
   ]),
 };
