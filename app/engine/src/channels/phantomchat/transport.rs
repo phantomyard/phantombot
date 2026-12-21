@@ -8,7 +8,7 @@ use super::{
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
-use nostr::{Keys, Timestamp};
+use nostr::{nips::nip19::FromBech32, Keys, PublicKey, Timestamp};
 use std::{
     collections::HashSet,
     future::{poll_fn, Future},
@@ -23,6 +23,30 @@ use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 const INBOX_SUBSCRIPTION: &str = "inbox";
 const LIVE_FALLBACK: Duration = Duration::from_secs(8);
 const LIVE_REPLAY_SECONDS: u64 = 120;
+
+/// The persona store holds both trust tiers. A relay identity stays ineligible
+/// for membership controls even when it also appears in the principal list.
+fn configured_principal(persona_dir: &Path, sender: &str) -> bool {
+    let Some(config) = std::fs::read(persona_dir.join("phantomchat.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    else {
+        return false;
+    };
+    let contains = |field: &str| {
+        config[field].as_array().into_iter().flatten().any(|entry| {
+            let Some(key) = entry.as_str().map(str::trim) else {
+                return false;
+            };
+            if key.starts_with("npub1") {
+                PublicKey::from_bech32(key).is_ok_and(|key| key.to_hex() == sender)
+            } else {
+                key.eq_ignore_ascii_case(sender)
+            }
+        })
+    };
+    contains("allowed_npubs") && !contains("relay_npubs")
+}
 
 #[derive(Debug)]
 pub enum TransportWake {
@@ -186,13 +210,13 @@ impl RelayTransport {
     }
 
     /// Route push and catch-up through the same control handler before turn delivery.
-    /// The owner resolves principal eligibility for the authenticated sender.
+    /// The owner resolves whether the configured principal is human.
     pub async fn run_channel(
         self,
         shutdown: impl Future<Output = ()>,
         persona_dir: &Path,
         own_key: &str,
-        mut is_principal: impl AsyncFnMut(&str) -> Result<bool, Error>,
+        mut is_human: impl AsyncFnMut(&str) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
         report: impl FnMut(TransportStep),
     ) -> Result<(), Error> {
@@ -201,7 +225,10 @@ impl RelayTransport {
             async |inbound| {
                 if let Inbound::Message { rumor, live } = &inbound {
                     if let Some(control) = classify(rumor, *live, rumor.pubkey == own_key) {
-                        if control.membership.is_some() && is_principal(&rumor.pubkey).await? {
+                        if control.membership.is_some()
+                            && configured_principal(persona_dir, &rumor.pubkey)
+                            && is_human(&rumor.pubkey).await?
+                        {
                             persist_control(persona_dir, control, Some(&rumor.pubkey), own_key)
                                 .map_err(|_| Error::Io)?;
                         }
@@ -353,6 +380,28 @@ mod tests {
                     }
                 });
                 let dir = tempfile::tempdir().unwrap();
+                let config_path = dir.path().join("phantomchat.json");
+                assert!(!configured_principal(dir.path(), &principal_key));
+                let npub =
+                    nostr::nips::nip19::ToBech32::to_bech32(&principal.public_key()).unwrap();
+                std::fs::write(
+                    &config_path,
+                    json!({
+                        "allowed_npubs": ["bad key", npub],
+                        "relay_npubs": [principal_key.to_uppercase()]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                assert!(!configured_principal(dir.path(), &principal_key));
+                std::fs::write(
+                    config_path,
+                    json!({
+                        "allowed_npubs": [npub]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
                 let path = dir.path().join("phantomchat-groups.json");
                 let (stop, shutdown) = tokio::sync::oneshot::channel();
                 let mut stop = Some(stop);
