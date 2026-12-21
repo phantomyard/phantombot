@@ -144,7 +144,7 @@ pub fn format_group_context(entries: &[(String, String)]) -> String {
 /// One instance per group. The caller must authenticate membership, establish
 /// bot identity, and exclude own echoes before recording a phantom handoff.
 /// Count handoffs to *all* teammates, including ones not addressed to this bot.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HandoffBudget {
     limit: u64,
     count: u64,
@@ -214,7 +214,7 @@ impl HandoffBudget {
 
 /// Addressing state for one group. Callers establish sender identity and
 /// membership before passing live messages here.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct GroupAddressing {
     last_addressed: Vec<String>,
     handoffs: HandoffBudget,
