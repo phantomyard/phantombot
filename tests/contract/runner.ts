@@ -283,10 +283,14 @@ function normPath(v: string, ctx: Ctx): string {
   return out.replaceAll("\\", "/");
 }
 
+// Colour bytes a terminal-aware CLI (clap on a Windows GitHub runner) emits;
+// the same output is plain on Unix, so compare without them everywhere.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
 function normText(text: string, ctx: Ctx, logPrefix: string): string {
   const homes = [ctx.home, ctx.home.replaceAll("\\", "/")];
   const lines: string[] = [];
-  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+  for (const line of text.replace(ANSI, "").replace(/\r\n/g, "\n").split("\n")) {
     let keep = line;
     if (line.startsWith("{")) {
       let parsed: Record<string, unknown> | undefined;
