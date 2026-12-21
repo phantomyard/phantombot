@@ -2,3 +2,4 @@
 //! `phantomyard-ai` replaces (S-last, app/PLAN.md).
 
 pub mod alias;
+pub mod detect;

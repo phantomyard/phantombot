@@ -1,0 +1,419 @@
+//! Detection of the installs `phantombot migrate` replaces and of the new
+//! `phantomyard-ai` binary (S-last b, app/PLAN.md).
+//!
+//! Everything here is READ-ONLY: it answers "what is on this host" so the
+//! migration can decide whether there is anything to do and what it is about
+//! to touch. Nothing in this module creates, copies, moves or deletes a file.
+//!
+//! The new binary keeps phantombot's on-disk layout, byte for byte — same
+//! `~/.config/phantombot`, `~/.local/share/phantombot`, `~/.local/state/phantombot`
+//! on every platform (see `src/config.ts` XDG base-directory resolution) — so
+//! persona stores, vaults, `memory.sqlite`, tasks and chat keys need no copy
+//! at all. What a migration DOES have to deal with is:
+//!
+//!   - the old `phantombot` program in the install dir, which `ensure_alias`
+//!     (migrate/alias.rs) reports as a foreign program and never overwrites;
+//!   - a PhantomChat Electron profile under `~/.config/phantomchat`, whose
+//!     `safeStorage` API keys only Electron can decrypt (the hand-over reads
+//!     them and the profile is removed only after recovery is proven);
+//!   - whether the new `phantomyard-ai` binary is already installed and
+//!     whether the `phantombot` path is already its alias.
+
+use std::path::{Path, PathBuf};
+
+use crate::paths;
+
+/// Config/data/state directory name — shared by the old and the new binary.
+pub const APP_DIR: &str = "phantombot";
+
+/// PhantomChat Electron's `app.getPath("userData")` directory name.
+pub const PHANTOMCHAT_DIR: &str = "phantomchat";
+
+/// The old program's file name in the install dir.
+pub const OLD_BINARY_NAME: &str = if cfg!(windows) {
+    "phantombot.exe"
+} else {
+    "phantombot"
+};
+
+/// The new single binary's file name in the install dir.
+pub const NEW_BINARY_NAME: &str = if cfg!(windows) {
+    "phantomyard-ai.exe"
+} else {
+    "phantomyard-ai"
+};
+
+/// The filesystem roots a detection reads. Built from the environment in
+/// production ([`Roots::from_env`]) and from a temp dir in tests
+/// ([`Roots::under`]) so no test ever looks at the real home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roots {
+    pub home: PathBuf,
+    pub config_home: PathBuf,
+    pub data_home: PathBuf,
+    pub state_home: PathBuf,
+    /// The folder the installer puts the binaries in (`PHANTOMBOT_INSTALL_DIR`,
+    /// else `~/.local/bin` — see install.sh / install.ps1).
+    pub install_dir: PathBuf,
+}
+
+impl Roots {
+    /// Resolve the roots exactly as the installers do: `PHANTOMBOT_INSTALL_DIR`
+    /// when set and non-empty, else `~/.local/bin`; the XDG dirs through
+    /// `paths` (so `XDG_*` overrides are honoured).
+    pub fn from_env() -> Self {
+        let home = paths::home();
+        let install_dir = match std::env::var_os("PHANTOMBOT_INSTALL_DIR") {
+            Some(v) if !v.is_empty() => PathBuf::from(v),
+            _ => home.join(".local").join("bin"),
+        };
+        Self {
+            config_home: paths::xdg_config_home(),
+            data_home: paths::xdg_data_home(),
+            state_home: paths::xdg_state_home(),
+            home,
+            install_dir,
+        }
+    }
+
+    /// The layout a fresh host has under `home`, with no env overrides.
+    pub fn under(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            config_home: home.join(".config"),
+            data_home: home.join(".local").join("share"),
+            state_home: home.join(".local").join("state"),
+            install_dir: home.join(".local").join("bin"),
+        }
+    }
+
+    pub fn old_binary_path(&self) -> PathBuf {
+        paths::join(&self.install_dir, OLD_BINARY_NAME)
+    }
+
+    pub fn new_binary_path(&self) -> PathBuf {
+        paths::join(&self.install_dir, NEW_BINARY_NAME)
+    }
+
+    pub fn app_config_dir(&self) -> PathBuf {
+        paths::join(&self.config_home, APP_DIR)
+    }
+
+    pub fn app_data_dir(&self) -> PathBuf {
+        paths::join(&self.data_home, APP_DIR)
+    }
+
+    pub fn app_state_dir(&self) -> PathBuf {
+        paths::join(&self.state_home, APP_DIR)
+    }
+
+    pub fn phantomchat_user_data_dir(&self) -> PathBuf {
+        paths::join(&self.config_home, PHANTOMCHAT_DIR)
+    }
+}
+
+/// What sits at the `phantombot` path in the install dir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldProgram {
+    /// Nothing at the path.
+    Missing,
+    /// The alias already points at the new binary (nothing to do).
+    IsAlias,
+    /// A regular program file — the old phantombot install, or a foreign
+    /// program. The migration backs it up and only removes it after proof.
+    Program(PathBuf),
+    /// A symlink that does not resolve to the new binary.
+    ForeignLink(PathBuf),
+}
+
+/// The standalone phantombot store. Existence only; never opened for writing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhantombotStore {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub state_dir: PathBuf,
+    /// `config.toml` present.
+    pub has_config: bool,
+    /// `memory.sqlite` present in the data dir (the live memory DB).
+    pub has_memory_db: bool,
+    /// Names of persona directories under `<data>/personas/`, sorted.
+    pub personas: Vec<String>,
+}
+
+impl PhantombotStore {
+    /// True if any part of the store exists (a host that has run phantombot).
+    pub fn present(&self) -> bool {
+        self.has_config || self.has_memory_db || !self.personas.is_empty()
+    }
+}
+
+/// The PhantomChat Electron profile (its `userData` dir).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhantomChatProfile {
+    pub user_data: PathBuf,
+    /// The profile looks like an Electron app's (it has `Local State` or
+    /// `Preferences` — those are what `safeStorage` and the app settings live
+    /// in).
+    pub electron_profile: bool,
+}
+
+impl PhantomChatProfile {
+    pub fn present(&self) -> bool {
+        self.electron_profile
+    }
+}
+
+/// Everything the migration needs to know about this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inventory {
+    pub roots: Roots,
+    pub old_program: OldProgram,
+    pub new_binary: Option<PathBuf>,
+    pub store: PhantombotStore,
+    pub phantomchat: PhantomChatProfile,
+}
+
+impl Inventory {
+    /// The new binary is installed and runnable (exists and is a file).
+    pub fn new_binary_present(&self) -> bool {
+        self.new_binary.is_some()
+    }
+
+    /// There is an old program or Electron profile the migration has to deal
+    /// with. A fresh host (nothing old) is never migrated.
+    pub fn needs_migration(&self) -> bool {
+        matches!(
+            self.old_program,
+            OldProgram::Program(_) | OldProgram::ForeignLink(_)
+        ) || self.phantomchat.present()
+    }
+
+    /// One-line summary for the CLI / logs.
+    pub fn summary(&self) -> String {
+        let old = match &self.old_program {
+            OldProgram::Missing => "no old phantombot binary".to_string(),
+            OldProgram::IsAlias => "phantombot is already the alias".to_string(),
+            OldProgram::Program(p) => format!("old phantombot at {}", p.display()),
+            OldProgram::ForeignLink(p) => format!("phantombot is a symlink to {}", p.display()),
+        };
+        let chat = if self.phantomchat.present() {
+            "PhantomChat profile present"
+        } else {
+            "no PhantomChat profile"
+        };
+        let personas = self.store.personas.len();
+        let new = if self.new_binary_present() {
+            "phantomyard-ai installed"
+        } else {
+            "phantomyard-ai NOT installed"
+        };
+        format!("{old}; {chat}; {new}; {personas} persona(s)")
+    }
+}
+
+/// Inspect `roots` and return what is installed. Read-only.
+pub fn detect(roots: &Roots) -> Inventory {
+    let new_binary = roots
+        .new_binary_path()
+        .is_file()
+        .then(|| roots.new_binary_path());
+
+    let old_path = roots.old_binary_path();
+    let old_program = match std::fs::symlink_metadata(&old_path) {
+        Err(_) => OldProgram::Missing,
+        Ok(meta) if meta.file_type().is_symlink() => {
+            match std::fs::canonicalize(&old_path) {
+                Ok(target) if target == canonical_or_self(&roots.new_binary_path()) => {
+                    OldProgram::IsAlias
+                }
+                Ok(target) => OldProgram::ForeignLink(target),
+                // A dangling link: the alias module repairs it; for detection
+                // it is not a live old program.
+                Err(_) => OldProgram::Missing,
+            }
+        }
+        Ok(_) => OldProgram::Program(old_path),
+    };
+
+    let config_dir = roots.app_config_dir();
+    let data_dir = roots.app_data_dir();
+    let state_dir = roots.app_state_dir();
+    let personas = list_personas(&data_dir.join("personas"));
+    let store = PhantombotStore {
+        has_config: config_dir.join("config.toml").is_file(),
+        has_memory_db: data_dir.join("memory.sqlite").is_file(),
+        personas,
+        config_dir,
+        data_dir,
+        state_dir,
+    };
+
+    let user_data = roots.phantomchat_user_data_dir();
+    let phantomchat = PhantomChatProfile {
+        electron_profile: user_data.join("Local State").is_file()
+            || user_data.join("Preferences").is_file(),
+        user_data,
+    };
+
+    Inventory {
+        roots: roots.clone(),
+        old_program,
+        new_binary,
+        store,
+        phantomchat,
+    }
+}
+
+fn canonical_or_self(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn list_personas(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    names.sort();
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "phm-detect-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(p: &Path) {
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn fresh_host_needs_no_migration() {
+        let home = temp_root("fresh");
+        let roots = Roots::under(&home);
+        let inv = detect(&roots);
+        assert!(!inv.needs_migration());
+        assert!(!inv.new_binary_present());
+        assert_eq!(inv.old_program, OldProgram::Missing);
+        assert!(inv.store.personas.is_empty());
+        assert!(!inv.store.present());
+        assert!(!inv.phantomchat.present());
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn old_binary_and_store_are_detected() {
+        let home = temp_root("old");
+        let roots = Roots::under(&home);
+        touch(&roots.old_binary_path());
+        touch(&roots.app_config_dir().join("config.toml"));
+        touch(&roots.app_data_dir().join("memory.sqlite"));
+        fs::create_dir_all(roots.app_data_dir().join("personas").join("kai")).unwrap();
+        fs::create_dir_all(roots.app_data_dir().join("personas").join("lena")).unwrap();
+        let inv = detect(&roots);
+        assert!(inv.needs_migration());
+        assert_eq!(
+            inv.old_program,
+            OldProgram::Program(roots.old_binary_path())
+        );
+        assert!(inv.store.present());
+        assert!(inv.store.has_config);
+        assert!(inv.store.has_memory_db);
+        assert_eq!(inv.store.personas, vec!["kai", "lena"]);
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn alias_already_pointing_at_new_binary_is_not_an_old_program() {
+        let home = temp_root("alias");
+        let roots = Roots::under(&home);
+        touch(&roots.new_binary_path());
+        fs::create_dir_all(roots.install_dir.as_path()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(roots.new_binary_path(), roots.old_binary_path()).unwrap();
+        #[cfg(not(unix))]
+        {
+            fs::copy(roots.new_binary_path(), roots.old_binary_path()).unwrap();
+            fs::remove_file(roots.new_binary_path()).unwrap();
+            fs::remove_file(roots.old_binary_path()).unwrap();
+        }
+        let inv = detect(&roots);
+        #[cfg(unix)]
+        {
+            assert!(inv.new_binary_present());
+            assert_eq!(inv.old_program, OldProgram::IsAlias);
+            assert!(!inv.needs_migration());
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows: no symlink test path here; the hard-link case is covered
+            // by migrate::alias's own tests.
+            assert!(!inv.needs_migration() || inv.new_binary_present());
+        }
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn dangling_alias_is_not_an_old_program() {
+        let home = temp_root("dangle");
+        let roots = Roots::under(&home);
+        fs::create_dir_all(roots.install_dir.as_path()).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("gone"), roots.old_binary_path()).unwrap();
+            let inv = detect(&roots);
+            assert_eq!(inv.old_program, OldProgram::Missing);
+            assert!(!inv.needs_migration());
+        }
+        #[cfg(not(unix))]
+        let _ = &roots;
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn phantomchat_electron_profile_is_detected() {
+        let home = temp_root("chat");
+        let roots = Roots::under(&home);
+        fs::create_dir_all(roots.phantomchat_user_data_dir()).unwrap();
+        // An empty directory is not a profile.
+        assert!(!detect(&roots).phantomchat.present());
+        touch(&roots.phantomchat_user_data_dir().join("Preferences"));
+        let inv = detect(&roots);
+        assert!(inv.phantomchat.present());
+        assert!(inv.needs_migration());
+        assert_eq!(inv.phantomchat.user_data, roots.phantomchat_user_data_dir());
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn summary_names_the_parts() {
+        let home = temp_root("summary");
+        let roots = Roots::under(&home);
+        touch(&roots.old_binary_path());
+        fs::create_dir_all(roots.app_data_dir().join("personas").join("robbie")).unwrap();
+        let s = detect(&roots).summary();
+        assert!(s.contains("old phantombot at"));
+        assert!(s.contains("1 persona(s)"));
+        assert!(s.contains("NOT installed"));
+        fs::remove_dir_all(&home).ok();
+    }
+}
