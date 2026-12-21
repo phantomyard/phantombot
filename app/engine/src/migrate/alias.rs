@@ -160,6 +160,34 @@ fn same_unix_file(meta: &fs::Metadata, target: &Path) -> bool {
     }
 }
 
+/// Whether the alias for `target` exists AND is ours: on unix a symlink or
+/// hard link that resolves to `target` itself; on Windows a hard link to the
+/// console launcher `launcher_for(target)` (so `canonicalize` is no use there —
+/// the alias's own path is what it resolves to).
+#[cfg(unix)]
+pub fn is_alias_of(target: &Path) -> bool {
+    let alias = alias_path(target);
+    match fs::symlink_metadata(&alias) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            match (fs::canonicalize(&alias), fs::canonicalize(target)) {
+                (Ok(a), Ok(t)) => a == t,
+                _ => false,
+            }
+        }
+        Ok(meta) => same_unix_file(&meta, target),
+        Err(_) => false,
+    }
+}
+
+/// Whether the alias for `target` exists AND is ours: a hard link to the
+/// Windows console launcher (`<install dir>\bin\phantombot.com` ←
+/// `<install dir>\bin\phantomyard-ai.com`).
+#[cfg(windows)]
+pub fn is_alias_of(target: &Path) -> bool {
+    let alias = alias_path(target);
+    same_windows_file(&alias, &launcher_for(target))
+}
+
 /// Whether the symlink at `alias` (read as `current`) ends at `target`.
 #[cfg(unix)]
 fn points_at(alias: &Path, current: &Path, want: &Path, target: &Path) -> bool {
@@ -303,6 +331,22 @@ mod tests {
         std::os::unix::fs::symlink(&target, &alias).unwrap();
         assert_eq!(ensure_alias(&target).unwrap(), AliasState::Present);
         assert_eq!(fs::read_link(&alias).unwrap(), target);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_alias_of_only_accepts_our_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = binary_in(dir.path());
+        let alias = alias_path(&target);
+        assert!(!is_alias_of(&target));
+        ensure_alias(&target).unwrap();
+        assert!(is_alias_of(&target));
+        // A foreign program at the alias path is not ours, so unwind must
+        // leave it alone.
+        fs::remove_file(&alias).unwrap();
+        fs::write(&alias, b"someone else's phantombot").unwrap();
+        assert!(!is_alias_of(&target));
     }
 
     #[cfg(unix)]

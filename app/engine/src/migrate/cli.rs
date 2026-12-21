@@ -284,7 +284,8 @@ fn inventory_json(inv: &Inventory) -> Value {
     json!({
         "roots": {
             "home": inv.roots.home.display().to_string(),
-            "installDir": inv.roots.install_dir.display().to_string(),
+            "oldInstallDir": inv.roots.old_install_dir.display().to_string(),
+            "appInstallDir": inv.roots.app_install_dir.display().to_string(),
             "configHome": inv.roots.config_home.display().to_string(),
             "dataHome": inv.roots.data_home.display().to_string(),
             "stateHome": inv.roots.state_home.display().to_string(),

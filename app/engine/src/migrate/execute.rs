@@ -24,7 +24,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::alias::{alias_path, ensure_alias, AliasError, AliasState};
+use super::alias::{alias_path, ensure_alias, is_alias_of, AliasError, AliasState};
 use super::backup::{
     backup_program, migrate_backups_root, restore_program_backup, verify_program_backup,
     BackupError, ProgramBackup,
@@ -196,16 +196,22 @@ pub fn migrate_program(
                 path: old_path.clone(),
             });
 
-            // From here on any failure has to put the old install back.
+            // From here on any failure has to put the old install back. Only
+            // an alias this run made (created, or repaired from a dangling
+            // link) is removed again — one that was already ours stays.
+            let mut alias_created = false;
             let outcome = (|| -> Result<(), MigrateError> {
                 let state = ensure_alias(&new_binary).map_err(MigrateError::Alias)?;
+                if state != AliasState::Present {
+                    alias_created = true;
+                }
                 steps.push(Step::AliasEnsured { state });
                 verify_alias(&new_binary, opts.probe, &mut steps)?;
                 Ok(())
             })();
 
             if let Err(cause) = outcome {
-                return Err(unwind(&backup, cause));
+                return Err(unwind(&backup, &new_binary, alias_created, cause));
             }
             Ok(MigrateReport { inventory, steps })
         }
@@ -250,11 +256,17 @@ fn verify_alias(
     steps: &mut Vec<Step>,
 ) -> Result<Option<String>, MigrateError> {
     let link = alias_path(new_binary);
-    let resolved = canonical_or_self(&link);
-    let expected = canonical_or_self(new_binary);
-    if resolved != expected {
-        return Err(MigrateError::AliasMismatch { resolved, expected });
+    // On unix the alias is a symlink that has to resolve to the binary. On
+    // Windows it is a hard link to the console launcher, so its canonical path
+    // is the alias itself — the identity check (not a path compare) is what
+    // can pass there.
+    if !is_alias_of(new_binary) {
+        return Err(MigrateError::AliasMismatch {
+            resolved: canonical_or_self(&link),
+            expected: canonical_or_self(new_binary),
+        });
     }
+    let resolved = canonical_or_self(&link);
     let version = if probe {
         let out = Command::new(&link).arg("--version").output().map_err(|e| {
             MigrateError::ProbeFailed {
@@ -284,14 +296,18 @@ fn verify_alias(
     Ok(version)
 }
 
-/// Put the old install back after a failed switch: remove the alias we may
-/// have created and restore the backed-up program.
-fn unwind(backup: &ProgramBackup, cause: MigrateError) -> MigrateError {
-    let link = alias_path(&backup_replacement_target(backup));
-    // Only remove the alias when it resolved to nothing or to the new binary;
-    // it cannot be the old program (that is in the backups folder).
-    if fs::symlink_metadata(&link).is_ok() {
-        let _ = fs::remove_file(&link);
+/// Put the old install back after a failed switch: remove the alias WE made
+/// (only when it is ours — a foreign program that made `ensure_alias` refuse,
+/// or an alias that was already in place, is left alone) and restore the
+/// backed-up program.
+fn unwind(
+    backup: &ProgramBackup,
+    new_binary: &Path,
+    alias_created: bool,
+    cause: MigrateError,
+) -> MigrateError {
+    if alias_created && is_alias_of(new_binary) {
+        let _ = fs::remove_file(alias_path(new_binary));
     }
     match restore_program_backup(backup) {
         Ok(()) => cause,
@@ -301,15 +317,6 @@ fn unwind(backup: &ProgramBackup, cause: MigrateError) -> MigrateError {
             detail: e.to_string(),
         },
     }
-}
-
-/// The new binary sits beside the alias: `<install dir>/phantomyard-ai`.
-fn backup_replacement_target(backup: &ProgramBackup) -> PathBuf {
-    backup
-        .source_path
-        .parent()
-        .map(|p| p.join(super::detect::NEW_BINARY_NAME))
-        .unwrap_or_else(|| PathBuf::from(super::detect::NEW_BINARY_NAME))
 }
 
 #[cfg(test)]
@@ -417,7 +424,7 @@ mod tests {
         write_bin(&other, "OTHER");
         #[cfg(unix)]
         {
-            fs::create_dir_all(&roots.install_dir).unwrap();
+            fs::create_dir_all(&roots.old_install_dir).unwrap();
             std::os::unix::fs::symlink(&other, roots.old_binary_path()).unwrap();
             let err = migrate_program(&roots, MigrateOptions { probe: false }, STAMP, CREATED)
                 .unwrap_err();
@@ -479,6 +486,73 @@ mod tests {
             })
             .unwrap();
         assert_eq!(verified.as_deref(), Some("phantomyard-ai 1.2.3"));
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// The installed Windows layout: the old program in its own folder and the
+    /// app in a different one. On unix the same split is exercised by giving
+    /// the two binaries different dirs — the alias sits beside the NEW binary,
+    /// never beside the old program.
+    #[test]
+    fn separate_old_and_app_install_dirs_migrate_cleanly() {
+        let home = temp_home("split");
+        let mut roots = Roots::under(&home);
+        roots.old_install_dir = home.join("Programs").join("phantombot");
+        roots.app_install_dir = home.join("Phantomyard Desktop");
+        write_bin(&roots.old_binary_path(), "OLD-PROGRAM");
+        write_bin(&roots.new_binary_path(), "NEW-PROGRAM");
+        let rep = migrate_program(&roots, MigrateOptions { probe: false }, STAMP, CREATED).unwrap();
+        // The old program is gone from its own dir (retired into the backup).
+        assert!(fs::symlink_metadata(roots.old_binary_path()).is_err());
+        assert!(rep.steps.iter().any(|s| matches!(s, Step::Retired { .. })));
+        #[cfg(unix)]
+        {
+            let alias = alias_path(&roots.new_binary_path());
+            assert_eq!(alias, roots.app_install_dir.join("phantombot"));
+            assert_eq!(
+                fs::canonicalize(&alias).unwrap(),
+                fs::canonicalize(roots.new_binary_path()).unwrap()
+            );
+        }
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// A foreign program sitting at the alias path makes `ensure_alias` refuse;
+    /// unwind must leave it — and its target — alone, and put the old program
+    /// back. (On Windows that is the foreign `<app dir>\bin\phantombot.com`;
+    /// on unix the same shape is a live symlink at the alias path.)
+    #[cfg(unix)]
+    #[test]
+    fn unwind_never_deletes_a_foreign_program_at_the_alias_path() {
+        let home = temp_home("foreignalias");
+        let mut roots = Roots::under(&home);
+        roots.old_install_dir = home.join("Programs").join("phantombot");
+        roots.app_install_dir = home.join("Phantomyard Desktop");
+        write_bin(&roots.old_binary_path(), "OLD-PROGRAM");
+        write_bin(&roots.new_binary_path(), "NEW-PROGRAM");
+        let other = home.join("other-program");
+        write_bin(&other, "OTHER");
+        let alias = alias_path(&roots.new_binary_path());
+        fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+
+        let err =
+            migrate_program(&roots, MigrateOptions { probe: false }, STAMP, CREATED).unwrap_err();
+        assert!(
+            matches!(err, MigrateError::Alias(AliasError::Conflict(_))),
+            "{err}"
+        );
+        // The foreign program and its link are untouched.
+        assert_eq!(
+            fs::canonicalize(&alias).unwrap(),
+            fs::canonicalize(&other).unwrap()
+        );
+        assert_eq!(fs::read_to_string(&other).unwrap(), "OTHER");
+        // And the old install is back exactly as it was.
+        assert_eq!(
+            fs::read_to_string(roots.old_binary_path()).unwrap(),
+            "OLD-PROGRAM"
+        );
         fs::remove_dir_all(&home).ok();
     }
 

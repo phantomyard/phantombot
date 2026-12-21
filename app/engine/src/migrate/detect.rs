@@ -52,47 +52,59 @@ pub struct Roots {
     pub config_home: PathBuf,
     pub data_home: PathBuf,
     pub state_home: PathBuf,
-    /// The folder the installer puts the binaries in (`PHANTOMBOT_INSTALL_DIR`,
-    /// else `~/.local/bin` — see install.sh / install.ps1).
-    pub install_dir: PathBuf,
+    /// Where the OLD `phantombot` program lives (`PHANTOMBOT_INSTALL_DIR` when
+    /// set, else `~/.local/bin` on unix and `%LOCALAPPDATA%\Programs\phantombot`
+    /// on Windows — the folder install.sh / install.ps1 install into).
+    pub old_install_dir: PathBuf,
+    /// Where the NEW `phantomyard-ai` binary lives (`PHANTOMYARD_INSTALL_DIR`
+    /// when set, else `~/.local/bin` on unix and `%LOCALAPPDATA%\Phantomyard Desktop`
+    /// on Windows — the Tauri install dir, whose `bin\` holds the console
+    /// launcher `phantomyard-ai.com`). The two dirs DIFFER on Windows: the old
+    /// program is under `Programs\phantombot`, the app under its own folder.
+    pub app_install_dir: PathBuf,
 }
 
 impl Roots {
     /// Resolve the roots exactly as the installers do: `PHANTOMBOT_INSTALL_DIR`
-    /// when set and non-empty, else `~/.local/bin`; the XDG dirs through
-    /// `paths` (so `XDG_*` overrides are honoured).
+    /// and `PHANTOMYARD_INSTALL_DIR` when set and non-empty, else each
+    /// platform's install dirs; the XDG dirs through `paths` (so `XDG_*`
+    /// overrides are honoured).
     pub fn from_env() -> Self {
         let home = paths::home();
-        let install_dir = match std::env::var_os("PHANTOMBOT_INSTALL_DIR") {
-            Some(v) if !v.is_empty() => PathBuf::from(v),
-            _ => home.join(".local").join("bin"),
-        };
+        let old_install_dir =
+            env_dir("PHANTOMBOT_INSTALL_DIR").unwrap_or_else(|| default_old_install_dir(&home));
+        let app_install_dir =
+            env_dir("PHANTOMYARD_INSTALL_DIR").unwrap_or_else(|| default_app_install_dir(&home));
         Self {
             config_home: paths::xdg_config_home(),
             data_home: paths::xdg_data_home(),
             state_home: paths::xdg_state_home(),
             home,
-            install_dir,
+            old_install_dir,
+            app_install_dir,
         }
     }
 
-    /// The layout a fresh host has under `home`, with no env overrides.
+    /// The layout a fresh host has under `home`, with no env overrides: on
+    /// unix both binaries live in `~/.local/bin`.
     pub fn under(home: &Path) -> Self {
+        let bin = home.join(".local").join("bin");
         Self {
             home: home.to_path_buf(),
             config_home: home.join(".config"),
             data_home: home.join(".local").join("share"),
             state_home: home.join(".local").join("state"),
-            install_dir: home.join(".local").join("bin"),
+            old_install_dir: bin.clone(),
+            app_install_dir: bin,
         }
     }
 
     pub fn old_binary_path(&self) -> PathBuf {
-        paths::join(&self.install_dir, OLD_BINARY_NAME)
+        paths::join(&self.old_install_dir, OLD_BINARY_NAME)
     }
 
     pub fn new_binary_path(&self) -> PathBuf {
-        paths::join(&self.install_dir, NEW_BINARY_NAME)
+        paths::join(&self.app_install_dir, NEW_BINARY_NAME)
     }
 
     pub fn app_config_dir(&self) -> PathBuf {
@@ -109,6 +121,38 @@ impl Roots {
 
     pub fn phantomchat_user_data_dir(&self) -> PathBuf {
         paths::join(&self.config_home, PHANTOMCHAT_DIR)
+    }
+}
+
+fn env_dir(name: &str) -> Option<PathBuf> {
+    match std::env::var_os(name) {
+        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
+        _ => None,
+    }
+}
+
+fn local_app_data(home: &Path) -> PathBuf {
+    env_dir("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"))
+}
+
+/// The old `phantombot` program's folder: install.sh puts it in
+/// `~/.local/bin`; install.ps1 puts it in `%LOCALAPPDATA%\Programs\phantombot`.
+fn default_old_install_dir(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        local_app_data(home).join("Programs").join("phantombot")
+    } else {
+        home.join(".local").join("bin")
+    }
+}
+
+/// The new app's folder: `~/.local/bin` on unix (the single binary sits beside
+/// the alias), `%LOCALAPPDATA%\Phantomyard Desktop` on Windows (the Tauri
+/// per-user install dir, with the console launcher in its `bin\`).
+fn default_app_install_dir(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        local_app_data(home).join("Phantomyard Desktop")
+    } else {
+        home.join(".local").join("bin")
     }
 }
 
@@ -347,7 +391,7 @@ mod tests {
         let home = temp_root("alias");
         let roots = Roots::under(&home);
         touch(&roots.new_binary_path());
-        fs::create_dir_all(roots.install_dir.as_path()).unwrap();
+        fs::create_dir_all(roots.old_install_dir.as_path()).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(roots.new_binary_path(), roots.old_binary_path()).unwrap();
         #[cfg(not(unix))]
@@ -376,7 +420,7 @@ mod tests {
     fn dangling_alias_is_not_an_old_program() {
         let home = temp_root("dangle");
         let roots = Roots::under(&home);
-        fs::create_dir_all(roots.install_dir.as_path()).unwrap();
+        fs::create_dir_all(roots.old_install_dir.as_path()).unwrap();
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(home.join("gone"), roots.old_binary_path()).unwrap();
