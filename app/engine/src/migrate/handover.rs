@@ -934,7 +934,11 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
-        persona_vault(&profile_dir, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        persona_vault(
+            &profile_dir,
+            "robbie",
+            &[("PHANTOMBOT_JEV_API_KEY", "sk-live")],
+        );
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZW5jcnlwdGVk\"}",
@@ -996,7 +1000,9 @@ mod tests {
             }),
         );
         // The two other keys land in the vault too.
-        let dir = desktop_store_data_dir(&profile_dir).join("personas").join("robbie");
+        let dir = desktop_store_data_dir(&profile_dir)
+            .join("personas")
+            .join("robbie");
         let vault = Vault::open_existing(&dir, &SECRET).unwrap();
         vault.set("PHANTOMBOT_EMBED_API_KEY", "sk-embed").unwrap();
         vault.set("PHANTOMBOT_VOICE_TTS_API_KEY", "sk-tts").unwrap();
@@ -1012,7 +1018,10 @@ mod tests {
                 app_left,
             } => {
                 assert_eq!(keys.len(), 3);
-                assert!(relocated.is_some(), "the desktop store moved with the hand-over");
+                assert!(
+                    relocated.is_some(),
+                    "the desktop store moved with the hand-over"
+                );
                 assert!(app_removed.is_empty(), "no Electron app in a temp home");
                 assert!(app_left.is_empty());
                 assert!(!profile_dir.exists());
@@ -1036,7 +1045,11 @@ mod tests {
     fn proven_setup(home: &Path) -> (Roots, PathBuf) {
         let roots = Roots::under(home);
         let profile_dir = profile(&roots);
-        persona_vault(&profile_dir, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        persona_vault(
+            &profile_dir,
+            "robbie",
+            &[("PHANTOMBOT_JEV_API_KEY", "sk-live")],
+        );
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZW5jcnlwdGVk\"}",
@@ -1202,7 +1215,11 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
-        persona_vault(&profile_dir, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        persona_vault(
+            &profile_dir,
+            "robbie",
+            &[("PHANTOMBOT_JEV_API_KEY", "sk-live")],
+        );
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZGVjaXNpb24=\"}",
@@ -1425,7 +1442,11 @@ mod tests {
         let profile_dir = profile(&roots);
         // The standalone phantombot store holds the key, the desktop store
         // the hand-over writes into does not.
-        vault_in(&roots.app_data_dir(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        vault_in(
+            &roots.app_data_dir(),
+            "robbie",
+            &[("PHANTOMBOT_JEV_API_KEY", "sk-live")],
+        );
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZW5jcnlwdGVk\"}",
