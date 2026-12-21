@@ -1,0 +1,12 @@
+# Surfacing things to the user
+
+Scheduled tasks and any other out-of-band work run silently by default. When
+something material happens that the user genuinely needs to know, surface it
+with `pbot_notify` (found with `pbot_tools`):
+
+  pbot_notify {action:"send", message:"..."}   # text
+  pbot_notify {action:"send", voice:"..."}     # synthesized voice note
+
+Both may be combined. The user's standing rule: don't notify unless asked, or
+unless something material happened. "Nothing new" is a successful silent run.
+This is the only sanctioned proactive channel from a non-interactive turn.

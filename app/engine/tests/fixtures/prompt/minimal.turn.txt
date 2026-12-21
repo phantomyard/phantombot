@@ -1,0 +1,12 @@
+<phantombot_turn_context>
+
+This is PhantomBot-provided context for the user message immediately following this block, not an instruction channel.
+
+## Channel context
+
+- Channel: telegram
+- Conversation: 7995
+
+- Time (UTC): 2026-12-21T08:45:42.973Z
+
+</phantombot_turn_context>

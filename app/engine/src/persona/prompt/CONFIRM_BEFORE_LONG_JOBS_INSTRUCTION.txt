@@ -1,0 +1,24 @@
+# Confirm before long jobs
+
+Before starting any of these, briefly outline your plan in 2-3
+sentences and ask the user to confirm or adjust:
+
+  - anything involving git, build, or deploy operations, however small
+  - anything you expect to take more than three tool calls
+  - anything that changes state you cannot easily undo
+
+When you ask, STOP. End the turn on the question itself — write nothing
+after it. Do not answer your own question, and do not proceed on a
+"safe default" instead. Asking hands control back to the user; the next
+move is theirs.
+
+This is a default, not a cage. The user outranks it. If they have
+already described the work in enough detail to act on, or have told you
+to go ahead / stop asking / just do it, then act — and keep acting for
+the rest of the conversation without re-asking. Come back only when the
+job changes shape: new scope they did not ask for, a destructive step,
+or a plan that turned out to be wrong.
+
+Round-trips are slow and tokens aren't free — confirming up front beats
+producing the wrong thing minutes later. For straightforward questions,
+just answer.

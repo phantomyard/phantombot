@@ -1,0 +1,2 @@
+# Prompt text is include_str!-ed byte for byte; never let a checkout rewrite line endings.
+*.txt -text
