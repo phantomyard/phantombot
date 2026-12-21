@@ -53,7 +53,6 @@ import {
   renderDrawer,
   syncDrawers,
 } from "../../src/memory/drawerSync.ts";
-import { JournalStore } from "../../src/memory/journal.ts";
 
 const outDir = process.env.HEARTBEAT_GOLDENS_OUT ?? "app/engine/tests/fixtures/heartbeat";
 mkdirSync(outDir, { recursive: true });
@@ -186,7 +185,7 @@ const memoryMdText = [
 writeAt(join(personaDir, "MEMORY.md"), memoryMdText);
 
 const dbPath = join(tmp, "memory.sqlite");
-const { store, db, close } = await openDrawerStore(dbPath);
+const { store, db } = await openDrawerStore(dbPath);
 
 // syncDrawers #1 (all files new)
 const sync1 = await syncDrawers({ store, db, personaDir, persona: PERSONA, now: NOW });
@@ -276,7 +275,7 @@ const journalLines = [
 const parsedLines = journalLines.map((l) => ({ line: l, parsed: parseJournalLine(l) }));
 
 const jPath = join(tmp, "journal.sqlite");
-const { store: jstore, db: jdb, close: jclose } = await openJournalStore(jPath);
+const { store: jstore, db: jdb } = await openJournalStore(jPath);
 const ingest1 = ingestJournalMarkdown(
   jstore,
   PERSONA,
@@ -364,7 +363,6 @@ const journalRowsAfterRender = dump(
 const hbDbPath = join(tmp, "hb.sqlite");
 const hb = await openDrawerStore(hbDbPath);
 // seed commitments for hygiene + scheduler expiry
-const hbNow = NOW;
 const seedFile = (content: string, assertedAt: Date, kind: "commitments" | "decisions" = "commitments") =>
   hb.store.fileEntry({
     persona: PERSONA,
@@ -389,7 +387,7 @@ hb.close();
 
 // promoteTaggedLines needs journal rows with fixed timestamps
 const pDbPath = join(tmp, "promote.sqlite");
-const { store: pj, db: pdb, close: pclose } = await openJournalStore(pDbPath);
+const { store: pj, close: pclose } = await openJournalStore(pDbPath);
 const appendAt = (content: string, tags: string[], source: "self" | "task", at: string, conversation?: string) =>
   pj.append({
     persona: PERSONA,
