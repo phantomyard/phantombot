@@ -1,5 +1,6 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
+    group_control::{classify, persist_control},
     inbox_filter,
     ingress::{Inbound, Ingress},
     relay_catchup::{PullReport, RelayCatchUp, POLL_INTERVAL},
@@ -11,6 +12,7 @@ use nostr::{Keys, Timestamp};
 use std::{
     collections::HashSet,
     future::{poll_fn, Future},
+    path::Path,
     pin::pin,
     task::Poll,
     time::Duration,
@@ -183,6 +185,36 @@ impl RelayTransport {
         result
     }
 
+    /// Route push and catch-up through the same control handler before turn delivery.
+    /// The owner resolves principal eligibility for the authenticated sender.
+    pub async fn run_channel(
+        self,
+        shutdown: impl Future<Output = ()>,
+        persona_dir: &Path,
+        own_key: &str,
+        mut is_principal: impl AsyncFnMut(&str) -> Result<bool, Error>,
+        mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+        report: impl FnMut(TransportStep),
+    ) -> Result<(), Error> {
+        self.run(
+            shutdown,
+            async |inbound| {
+                if let Inbound::Message { rumor, live } = &inbound {
+                    if let Some(control) = classify(rumor, *live, rumor.pubkey == own_key) {
+                        if control.membership.is_some() && is_principal(&rumor.pubkey).await? {
+                            persist_control(persona_dir, control, Some(&rumor.pubkey), own_key)
+                                .map_err(|_| Error::Io)?;
+                        }
+                        return Ok(());
+                    }
+                }
+                sink(inbound).await
+            },
+            report,
+        )
+        .await
+    }
+
     fn live_at(&self, at: Instant) -> bool {
         self.backlog_drained_at.is_some_and(|drained| at >= drained)
             || at.saturating_duration_since(self.started) >= LIVE_FALLBACK
@@ -274,6 +306,80 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            });
+    }
+
+    #[test]
+    fn channel_persists_live_deletion_without_enqueuing_a_turn() {
+        use super::super::crypto::wrap_nip17;
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::{json, Value};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let recipient = Keys::generate();
+                let own_key = recipient.public_key().to_hex();
+                let principal = Keys::generate();
+                let principal_key = principal.public_key().to_hex();
+                let (events, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    r#"{"type":"group_delete","groupId":"room"}"#,
+                    vec![vec!["group".into(), "room".into()], vec!["control".into()]],
+                    20_017,
+                )
+                .unwrap();
+                let transport =
+                    RelayTransport::start(recipient, vec![relay.clone()], vec![relay], 0).unwrap();
+                let peer = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(socket.next().await.unwrap().unwrap().is_text());
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", events[0]]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(message)) = socket.next().await {
+                        if message.is_close() {
+                            break;
+                        }
+                    }
+                });
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("phantomchat-groups.json");
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let run = transport.run_channel(
+                    async { shutdown.await.unwrap() },
+                    dir.path(),
+                    &own_key,
+                    async |sender| Ok(sender == principal_key),
+                    async |_| panic!("group deletion reached the turn sink"),
+                    |step| {
+                        if let TransportStep::Read { result, .. } = step {
+                            result.unwrap();
+                            if path.exists() {
+                                stop.take().unwrap().send(()).unwrap();
+                            }
+                        }
+                    },
+                );
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    run.await.unwrap();
+                    peer.await.unwrap();
+                })
+                .await
+                .unwrap();
+                let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(state["group:room"]["left"], true);
+                assert_eq!(state["group:room"]["deletedAt"], 20_017);
             });
     }
 
