@@ -301,20 +301,31 @@ impl RelayTransport {
         siblings: &HashSet<PublicKey>,
         observed_members: &[PublicKey],
     ) -> Result<Option<GroupRoster>, Error> {
-        let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
-        let members = match membership {
-            Some(state) if state.left => return Ok(None),
-            Some(state) if state.roster.is_some() || state.seen.is_some() => state
-                .live_members()
-                .iter()
-                .filter_map(|key| PublicKey::from_hex(key).ok())
-                .collect(),
-            _ => observed_members.to_vec(),
+        let load_members = || {
+            let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
+            Ok(match membership {
+                Some(state) if state.left => None,
+                Some(state) if state.roster.is_some() || state.seen.is_some() => Some(
+                    state
+                        .live_members()
+                        .iter()
+                        .filter_map(|key| PublicKey::from_hex(key).ok())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => Some(observed_members.to_vec()),
+            })
+        };
+        let Some(members) = load_members()? else {
+            return Ok(None);
         };
         let profiles = self
             .catchup
             .profiles(members.iter().copied().filter(|key| *key != own_key))
             .await;
+        // A concurrent membership update can invalidate the profile lookup.
+        if load_members()?.as_ref() != Some(&members) {
+            return Ok(None);
+        }
         Ok(Some(GroupRoster::from_profiles(
             self_name,
             configured_names,
