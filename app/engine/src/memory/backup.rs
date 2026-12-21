@@ -63,6 +63,7 @@ fn random_uuid() -> String {
     )
 }
 
+#[derive(Debug)]
 pub struct SnapshotLock {
     path: PathBuf,
     token: String,
@@ -352,7 +353,7 @@ pub fn backup_memory_db(input: BackupInput<'_>) -> std::io::Result<BackupResult>
                 ok: false,
                 detail: "missing".into(),
             },
-        };
+        });
     }
     let integrity = check_integrity(input.db_path);
     if !integrity.ok {
