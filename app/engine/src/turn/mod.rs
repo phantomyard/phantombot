@@ -3,7 +3,10 @@
 //! src/harnesses/{types,payload,buildChain}.ts and src/lib/harnessReconcile.ts.
 
 pub mod alert;
+pub mod argv_files;
+pub mod body_guard;
 pub mod chain;
+pub mod claude;
 pub mod harness;
 pub mod killer;
 pub mod payload;
