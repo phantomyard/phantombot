@@ -86,19 +86,115 @@ impl Value {
     }
 }
 
+/// citty's `splitByCase`: split on `-`, `_`, `/`, `.` and on camelCase
+/// word boundaries, keeping acronym runs together, like the original.
+fn split_by_case(input: &str) -> Vec<String> {
+    const SPLITTERS: [char; 4] = ['-', '_', '/', '.'];
+    let mut parts: Vec<String> = Vec::new();
+    let mut buff = String::new();
+    let mut previous_upper: Option<bool> = None;
+    let mut previous_splitter = false;
+    for ch in input.chars() {
+        let is_splitter = SPLITTERS.contains(&ch);
+        if is_splitter {
+            parts.push(std::mem::take(&mut buff));
+            previous_upper = None;
+            previous_splitter = true;
+            continue;
+        }
+        // citty's isUppercase: digits are "undefined" (neither upper nor lower).
+        let is_upper: Option<bool> = if ch.is_ascii_digit() {
+            None
+        } else {
+            Some(ch != ch.to_lowercase().next().unwrap_or(ch))
+        };
+        if !previous_splitter {
+            if previous_upper == Some(false) && is_upper == Some(true) {
+                parts.push(std::mem::take(&mut buff));
+                buff.push(ch);
+                previous_upper = is_upper;
+                previous_splitter = false;
+                continue;
+            }
+            if previous_upper == Some(true) && is_upper == Some(false) && buff.chars().count() > 1 {
+                let mut chars: Vec<char> = buff.chars().collect();
+                let last = chars.pop().unwrap();
+                parts.push(chars.into_iter().collect());
+                buff = String::new();
+                buff.push(last);
+                buff.push(ch);
+                previous_upper = is_upper;
+                previous_splitter = false;
+                continue;
+            }
+        }
+        buff.push(ch);
+        previous_upper = is_upper;
+        previous_splitter = false;
+    }
+    parts.push(buff);
+    parts
+}
+
+/// citty's `camelCase` (`lowerFirst(pascalCase(str))`).
+fn camel_case(input: &str) -> String {
+    let joined: String = split_by_case(input)
+        .iter()
+        .map(|p| {
+            let mut c = p.chars();
+            match c.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    let mut c = joined.chars();
+    match c.next() {
+        Some(first) => first.to_lowercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// citty's `kebabCase`.
+fn kebab_case(input: &str) -> String {
+    split_by_case(input)
+        .iter()
+        .map(|p| p.to_lowercase())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// The values parsed for a leaf command, addressed by argument name.
+#[derive(Debug)]
 pub struct Parsed {
     values: Vec<(String, Value)>,
 }
 
 impl Parsed {
+    /// citty reads `args[prop] ?? args[camelCase(prop)] ?? args[kebabCase(prop)]`,
+    /// so a definition written `allowEmpty` also finds the `--allow-empty` key.
     fn raw(&self, name: &str) -> Option<&Value> {
-        self.values.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+        let exact = self.values.iter().find(|(k, _)| k == name);
+        if let Some((_, v)) = exact {
+            return Some(v);
+        }
+        for alt in [camel_case(name), kebab_case(name)] {
+            if let Some((_, v)) = self.values.iter().find(|(k, _)| *k == alt) {
+                return Some(v);
+            }
+        }
+        None
     }
 
     /// JavaScript truthiness of the value (`args.x ? ...`).
     pub fn truthy(&self, name: &str) -> bool {
         self.raw(name).map(Value::truthy).unwrap_or(false)
+    }
+
+    /// JavaScript `args.x === true`: a repeated flag parses as a list, which
+    /// is truthy but not `=== true`.
+    pub fn is_true(&self, name: &str) -> bool {
+        matches!(self.raw(name), Some(Value::Bool(true)))
     }
 
     /// JavaScript `String(args.x)`; `None` when the argument is undefined.
@@ -374,8 +470,13 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
                     d.name.to_uppercase()
                 ));
             }
-        } else if d.required && !values.iter().any(|(k, _)| k == d.name) {
-            return Err(format!("Missing required argument: --{}", d.name));
+        } else if d.required {
+            let found = values
+                .iter()
+                .any(|(k, _)| k == d.name || *k == camel_case(d.name) || *k == kebab_case(d.name));
+            if !found {
+                return Err(format!("Missing required argument: --{}", d.name));
+            }
         }
     }
     Ok(Parsed { values })
