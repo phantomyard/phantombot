@@ -1,0 +1,519 @@
+{
+  "dailyFiles": {
+    "2026-12-20": "# 2026-12-20\n- [lesson] from a file · 11:11Z\n- [lesson] from a file · 11:11Z\n",
+    "2026-12-17": "# 2026-12-17\n- something else entirely\n"
+  },
+  "seedRender": [
+    {
+      "date": "2026-12-18",
+      "content": "held row for 2026-12-18",
+      "tags": [
+        "decision"
+      ],
+      "source": "self",
+      "at": "2026-12-18T06:30:00.000Z"
+    },
+    {
+      "date": "2026-12-17",
+      "content": "held row for 2026-12-17",
+      "tags": [
+        "decision"
+      ],
+      "source": "self",
+      "at": "2026-12-17T06:30:00.000Z"
+    },
+    {
+      "date": "2026-12-16",
+      "content": "held row for 2026-12-16",
+      "tags": [
+        "decision"
+      ],
+      "source": "self",
+      "at": "2026-12-16T06:30:00.000Z"
+    }
+  ],
+  "lines": [
+    {
+      "line": "# 2026-12-21"
+    },
+    {
+      "line": ""
+    },
+    {
+      "line": "- [decision] shipped the port · 09:05Z",
+      "parsed": {
+        "content": "shipped the port",
+        "tags": [
+          "decision"
+        ],
+        "minutes": 545,
+        "source": "self"
+      }
+    },
+    {
+      "line": "- [lesson,commitment] two tags · 23:59Z",
+      "parsed": {
+        "content": "two tags",
+        "tags": [
+          "lesson",
+          "commitment"
+        ],
+        "minutes": 1439,
+        "source": "self"
+      }
+    },
+    {
+      "line": "- - [norm] doubled dash",
+      "parsed": {
+        "content": "- [norm] doubled dash",
+        "tags": [],
+        "source": "self"
+      }
+    },
+    {
+      "line": "* [person] star bullet · 07:18Z",
+      "parsed": {
+        "content": "star bullet",
+        "tags": [
+          "person"
+        ],
+        "minutes": 438,
+        "source": "self"
+      }
+    },
+    {
+      "line": "- [decision] [lesson] stacked markers",
+      "parsed": {
+        "content": "stacked markers",
+        "tags": [
+          "decision",
+          "lesson"
+        ],
+        "source": "self"
+      }
+    },
+    {
+      "line": "- task 577: [commitment] fires 2026-12-22 · 08:00Z",
+      "parsed": {
+        "content": "task 577: [commitment] fires 2026-12-22",
+        "tags": [],
+        "minutes": 480,
+        "source": "task"
+      }
+    },
+    {
+      "line": "- plain line",
+      "parsed": {
+        "content": "plain line",
+        "tags": [],
+        "source": "self"
+      }
+    },
+    {
+      "line": "---"
+    },
+    {
+      "line": "not a bullet marker: [decision] x",
+      "parsed": {
+        "content": "not a bullet marker: [decision] x",
+        "tags": [],
+        "source": "self"
+      }
+    },
+    {
+      "line": "- [decision]"
+    },
+    {
+      "line": "- [decision] empty after stamp · 10:00Z",
+      "parsed": {
+        "content": "empty after stamp",
+        "tags": [
+          "decision"
+        ],
+        "minutes": 600,
+        "source": "self"
+      }
+    },
+    {
+      "line": "- \t leading tab · 01:02Z",
+      "parsed": {
+        "content": "leading tab",
+        "tags": [],
+        "minutes": 62,
+        "source": "self"
+      }
+    }
+  ],
+  "ingest": {
+    "first": {
+      "date": "2026-12-21",
+      "parsed": 10,
+      "inserted": 10,
+      "merged": 0
+    },
+    "again": {
+      "date": "2026-12-21",
+      "parsed": 10,
+      "inserted": 0,
+      "merged": 10
+    }
+  },
+  "absorb": {
+    "absorbed": {
+      "date": "2026-12-20",
+      "parsed": 2,
+      "inserted": 1,
+      "merged": 1
+    },
+    "absorbedAgain": {
+      "date": "2026-12-20",
+      "parsed": 2,
+      "inserted": 0,
+      "merged": 2
+    }
+  },
+  "rowsAfterIngest": [
+    {
+      "id": "b9703f37a9e207ec",
+      "persona": "p",
+      "date": "2026-12-20",
+      "content": "from a file",
+      "content_norm": "from a file",
+      "tags": "lesson",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-20T11:11:00.000Z"
+    },
+    {
+      "id": "2ec84ad9313af67e",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "not a bullet marker: [decision] x",
+      "content_norm": "not a bullet marker: [decision] x",
+      "tags": "",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T00:00:00.000Z"
+    },
+    {
+      "id": "a9db34d89c0986ef",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "stacked markers",
+      "content_norm": "stacked markers",
+      "tags": "decision,lesson",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T00:00:00.000Z"
+    },
+    {
+      "id": "aa6ccbe7c08453bf",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "- [norm] doubled dash",
+      "content_norm": "- [norm] doubled dash",
+      "tags": "",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T00:00:00.000Z"
+    },
+    {
+      "id": "f0c82958f1d4c677",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "plain line",
+      "content_norm": "plain line",
+      "tags": "",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T00:00:00.000Z"
+    },
+    {
+      "id": "78db9cee9e8b9a40",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "leading tab",
+      "content_norm": "leading tab",
+      "tags": "",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T01:02:00.000Z"
+    },
+    {
+      "id": "bf0448173e52e87a",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "star bullet",
+      "content_norm": "star bullet",
+      "tags": "person",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T07:18:00.000Z"
+    },
+    {
+      "id": "c44ebd4f16aa06c4",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "task 577: [commitment] fires 2026-12-22",
+      "content_norm": "task 577: [commitment] fires 2026-12-22",
+      "tags": "",
+      "source": "task",
+      "conversation": null,
+      "created_at": "2026-12-21T08:00:00.000Z"
+    },
+    {
+      "id": "fb81768b4720449e",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "shipped the port",
+      "content_norm": "shipped the port",
+      "tags": "decision",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T09:05:00.000Z"
+    },
+    {
+      "id": "cc9017c368ffe6cb",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "empty after stamp",
+      "content_norm": "empty after stamp",
+      "tags": "decision",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T10:00:00.000Z"
+    },
+    {
+      "id": "3f4daf98ef3716ee",
+      "persona": "p",
+      "date": "2026-12-21",
+      "content": "two tags",
+      "content_norm": "two tags",
+      "tags": "commitment,lesson",
+      "source": "self",
+      "conversation": null,
+      "created_at": "2026-12-21T23:59:00.000Z"
+    }
+  ],
+  "openDayNote": [
+    {
+      "path": "memory/2026-12-21.md",
+      "title": "Journal 2026-12-21",
+      "virtual": 1,
+      "body": "# 2026-12-21\n- not a bullet marker: [decision] x · 00:00Z\n- [decision,lesson] stacked markers · 00:00Z\n- - [norm] doubled dash · 00:00Z\n- plain line · 00:00Z\n- leading tab · 01:02Z\n- [person] star bullet · 07:18Z\n- task 577: [commitment] fires 2026-12-22 · 08:00Z\n- [decision] shipped the port · 09:05Z\n- [decision] empty after stamp · 10:00Z\n- [commitment,lesson] two tags · 23:59Z\n"
+    }
+  ],
+  "render": {
+    "firstPass": {
+      "rendered": [
+        "2026-12-18",
+        "2026-12-20"
+      ],
+      "failed": [],
+      "pruned": [],
+      "backlogDays": 0
+    },
+    "first": {
+      "rendered": [
+        "2026-12-16"
+      ],
+      "failed": [],
+      "pruned": [
+        "2026-12-18"
+      ],
+      "backlogDays": 1
+    },
+    "second": {
+      "rendered": [
+        "2026-12-17"
+      ],
+      "failed": [],
+      "pruned": [],
+      "backlogDays": 0
+    },
+    "days": [
+      {
+        "persona": "p",
+        "date": "2026-12-16",
+        "rendered_at": "2026-12-21T14:00:00.000Z",
+        "fingerprint": "d11f247c5112de433ee3cc6da0264bd7",
+        "entry_count": 1,
+        "pruned_at": null
+      },
+      {
+        "persona": "p",
+        "date": "2026-12-17",
+        "rendered_at": "2026-12-21T14:00:00.000Z",
+        "fingerprint": "22c6c6369381a7e2e6f52b87c0825c7d",
+        "entry_count": 2,
+        "pruned_at": null
+      },
+      {
+        "persona": "p",
+        "date": "2026-12-18",
+        "rendered_at": "2026-12-20T01:00:00.000Z",
+        "fingerprint": "eaf455ea0e41921638d874c6fa493303",
+        "entry_count": 1,
+        "pruned_at": "2026-12-21T14:00:00.000Z"
+      },
+      {
+        "persona": "p",
+        "date": "2026-12-20",
+        "rendered_at": "2026-12-21T01:00:00.000Z",
+        "fingerprint": "05b07cd0a1476c9354da1bda6a30ee5e",
+        "entry_count": 1,
+        "pruned_at": null
+      }
+    ],
+    "files": {
+      "2026-12-16": "# 2026-12-16\n- [decision] held row for 2026-12-16 · 06:30Z\n",
+      "2026-12-17": "# 2026-12-17\n- something else entirely · 00:00Z\n- [decision] held row for 2026-12-17 · 06:30Z\n",
+      "2026-12-18": "# 2026-12-18\n- [decision] held row for 2026-12-18 · 06:30Z\n",
+      "2026-12-19": null,
+      "2026-12-20": "# 2026-12-20\n- [lesson] from a file · 11:11Z\n",
+      "2026-12-21": null
+    },
+    "rowsAfter": [
+      {
+        "id": "cf6f93ad851dd2eb",
+        "persona": "p",
+        "date": "2026-12-16",
+        "content": "held row for 2026-12-16",
+        "tags": "decision",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-16T06:30:00.000Z"
+      },
+      {
+        "id": "d030bf1090874a3f",
+        "persona": "p",
+        "date": "2026-12-17",
+        "content": "something else entirely",
+        "tags": "",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-17T00:00:00.000Z"
+      },
+      {
+        "id": "4fad4997078419a4",
+        "persona": "p",
+        "date": "2026-12-17",
+        "content": "held row for 2026-12-17",
+        "tags": "decision",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-17T06:30:00.000Z"
+      },
+      {
+        "id": "b9703f37a9e207ec",
+        "persona": "p",
+        "date": "2026-12-20",
+        "content": "from a file",
+        "tags": "lesson",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-20T11:11:00.000Z"
+      },
+      {
+        "id": "2ec84ad9313af67e",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "not a bullet marker: [decision] x",
+        "tags": "",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T00:00:00.000Z"
+      },
+      {
+        "id": "a9db34d89c0986ef",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "stacked markers",
+        "tags": "decision,lesson",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T00:00:00.000Z"
+      },
+      {
+        "id": "aa6ccbe7c08453bf",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "- [norm] doubled dash",
+        "tags": "",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T00:00:00.000Z"
+      },
+      {
+        "id": "f0c82958f1d4c677",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "plain line",
+        "tags": "",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T00:00:00.000Z"
+      },
+      {
+        "id": "78db9cee9e8b9a40",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "leading tab",
+        "tags": "",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T01:02:00.000Z"
+      },
+      {
+        "id": "bf0448173e52e87a",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "star bullet",
+        "tags": "person",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T07:18:00.000Z"
+      },
+      {
+        "id": "c44ebd4f16aa06c4",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "task 577: [commitment] fires 2026-12-22",
+        "tags": "",
+        "source": "task",
+        "conversation": null,
+        "created_at": "2026-12-21T08:00:00.000Z"
+      },
+      {
+        "id": "fb81768b4720449e",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "shipped the port",
+        "tags": "decision",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T09:05:00.000Z"
+      },
+      {
+        "id": "cc9017c368ffe6cb",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "empty after stamp",
+        "tags": "decision",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T10:00:00.000Z"
+      },
+      {
+        "id": "3f4daf98ef3716ee",
+        "persona": "p",
+        "date": "2026-12-21",
+        "content": "two tags",
+        "tags": "commitment,lesson",
+        "source": "self",
+        "conversation": null,
+        "created_at": "2026-12-21T23:59:00.000Z"
+      }
+    ]
+  }
+}
