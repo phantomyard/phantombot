@@ -259,5 +259,50 @@ export const workspaceSuite: Suite = {
         { env: { PHANTOMBOT_WORKSPACE_LOCK_DIR: "elsewhere" }, cwd: "ws", args: () => ["workspace", "status"] },
       ],
     },
+    {
+      name: "help prints the command tree and each subcommand's usage",
+      steps: [
+        { args: () => ["workspace", "--help"] },
+        { args: () => ["workspace", "-h"] },
+        { args: () => ["workspace", "lock", "--help"] },
+        { args: () => ["workspace", "unlock", "--help"] },
+        { args: () => ["workspace", "status", "--help"] },
+        { args: () => ["workspace", "-h", "lock"] },
+      ],
+    },
+    {
+      name: "usage errors exit 1 with the usage text and the error message",
+      steps: [
+        { args: () => ["workspace", "lock"] },
+        { args: () => ["workspace", "unlock"] },
+        { args: () => ["workspace", "bogus"] },
+        { args: () => ["workspace"] },
+      ],
+    },
+    {
+      name: "parser corner cases: --, --no- overwrite, unknown flags",
+      setup: (c) => {
+        c.seedTurn("t-1", "running");
+        c.seedLock("a", { turn_id: "t-1" });
+      },
+      steps: [
+        { args: (c) => ["workspace", "status", "--", c.ws("a")] },
+        { args: (c) => ["workspace", "lock", c.ws("b"), "--purpose", "a", "--no-purpose"] },
+        { args: (c) => ["workspace", "lock", c.ws("c"), "--purpose", "a", "--bogus", "x"] },
+        { args: (c) => ["workspace", "lock", c.ws("rel"), "--purpose=a", "--purpose=b"] },
+        { args: (c) => ["workspace", "unlock", c.ws("a"), "--force", "--no-force"] },
+        { args: (c) => ["workspace", "unlock", c.ws("a"), "--no-force", "--force"] },
+        { args: () => ["workspace", "status"] },
+      ],
+    },
+    {
+      name: "a boolean flag's word value is number-coerced into a positional (JS String(number))",
+      steps: [
+        { args: () => ["workspace", "unlock", "--force", "1e21"] },
+        { args: () => ["workspace", "unlock", "--force", "1e-7"] },
+        { args: () => ["workspace", "unlock", "--force", "123456789012345678901"] },
+        { args: () => ["workspace", "unlock", "--force", "007"] },
+      ],
+    },
   ],
 };

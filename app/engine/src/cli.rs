@@ -130,6 +130,16 @@ fn put(values: &mut Vec<(String, Value)>, name: &str, value: Value) {
     }
 }
 
+/// mri's `out[key] = false` for `--no-x`: a direct assignment, replacing any
+/// earlier value (and any earlier list of values), not a merge.
+fn set(values: &mut Vec<(String, Value)>, name: &str, value: Value) {
+    if let Some((_, old)) = values.iter_mut().find(|(k, _)| k == name) {
+        *old = value;
+    } else {
+        values.push((name.to_string(), value));
+    }
+}
+
 /// JavaScript `String(+s)` for the numeric case; `None` when `+s` is not a
 /// finite number (so mri keeps the original string).
 fn js_finite_number(s: &str) -> Option<f64> {
@@ -157,8 +167,10 @@ fn js_finite_number(s: &str) -> Option<f64> {
     }
 }
 
-/// JavaScript `String(number)` for the values a command line can produce
-/// (integers, decimals and the common exponent forms).
+/// JavaScript `String(number)`: the ECMAScript Number::toString form, with
+/// its exponent boundaries (plain from 1e-6 up to just below 1e21,
+/// otherwise `d[.ddd]e[+-]d`). The shortest round-trip digits come from
+/// Rust's LowerExp formatting; only the notation is JS's.
 fn js_number_string(n: f64) -> String {
     if n.is_nan() {
         return "NaN".into();
@@ -173,31 +185,53 @@ fn js_number_string(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
     }
-    if n.fract() == 0.0 && n.abs() < 1e21 {
-        return format!("{n:.0}");
+    let neg = n < 0.0;
+    let repr = format!("{:e}", n.abs());
+    let (mantissa, exp) = repr
+        .split_once('e')
+        .expect("LowerExp always has an exponent");
+    let exp: i32 = exp.parse().expect("LowerExp exponent is an integer");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let point = exp + 1;
+    let mut out = String::new();
+    if neg {
+        out.push('-');
     }
-    let s = n.to_string();
-    if let Some((mantissa, exp)) = s.split_once('e') {
-        if !exp.starts_with('-') {
-            return format!("{mantissa}e+{}", exp.trim_start_matches('+'));
+    if k <= point && point <= 21 {
+        out.push_str(&digits);
+        for _ in 0..(point - k) {
+            out.push('0');
         }
-        return format!("{mantissa}e{exp}");
+    } else if 0 < point && point <= 21 {
+        out.push_str(&digits[..point as usize]);
+        out.push('.');
+        out.push_str(&digits[point as usize..]);
+    } else if -6 < point && point <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-point) {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    } else {
+        out.push_str(&digits[..1]);
+        if k > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        let e = point - 1;
+        if e >= 0 {
+            out.push('+');
+        }
+        out.push_str(&e.to_string());
     }
-    s
+    out
 }
 
 enum Raw {
     Bool(bool),
     Str(String),
-}
-
-impl Raw {
-    fn truthy(&self) -> bool {
-        match self {
-            Raw::Bool(b) => *b,
-            Raw::Str(s) => !s.is_empty(),
-        }
-    }
 }
 
 fn to_val(
@@ -274,7 +308,8 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
             positionals.push(Value::Str(arg.to_string()));
         } else if arg[dashes..].starts_with("no-") {
             let name = &arg[dashes + 3..];
-            put(&mut values, name, Value::Bool(false));
+            // mri: `out[name] = false`, a direct assignment.
+            set(&mut values, name, Value::Bool(false));
         } else {
             let bytes = arg.as_bytes();
             let mut idx = dashes + 1;
@@ -303,13 +338,15 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
             } else {
                 let chars: Vec<char> = name.chars().collect();
                 for (ci, ch) in chars.iter().enumerate() {
-                    let v = if ci + 1 < chars.len() || val.truthy() {
+                    // mri: `idx + 1 < arr.length || val` — every character but
+                    // the last of a short-flag group gets the literal `true`.
+                    let v = if ci + 1 < chars.len() {
+                        Raw::Bool(true)
+                    } else {
                         match &val {
                             Raw::Bool(b) => Raw::Bool(*b),
                             Raw::Str(s) => Raw::Str(s.clone()),
                         }
-                    } else {
-                        Raw::Str(String::new())
                     };
                     to_val(
                         &mut values,
@@ -563,9 +600,9 @@ const CI_PROVIDERS: &[(&str, bool)] = &[
     ("CODESANDBOX_HOST", false),
     ("STACKBLITZ", true),
     ("STORMKIT", true),
-    ("CLOUDSPHERE_APP_ID", true),
+    ("CLEAVR", true),
     ("ZEABUR", true),
-    ("RAILWAY", true),
+    ("CODESPHERE_APP_ID", true),
     ("RAILWAY_PROJECT_ID", true),
     ("RAILWAY_SERVICE_ID", true),
     ("DENO_DEPLOYMENT_ID", true),
@@ -580,15 +617,19 @@ const CI_PROVIDERS: &[(&str, bool)] = &[
 /// The log-level suppression consola applies under NODE_ENV=test (and the
 /// TypeScript source's test-only lock-off) is not mirrored: a built binary
 /// never runs in that mode, so no contract case can observe it.
-fn basic_reporter() -> bool {
-    let mut provider_ci = false;
+/// The provider probe is consola's `b()`: the first entry whose environment
+/// variable is TRUTHY (`process.env[s]`, so an empty value does not match).
+fn provider_ci() -> bool {
     for (var, is_ci) in CI_PROVIDERS {
-        if env_present(var) {
-            provider_ci = *is_ci;
-            break;
+        if env_truthy(var) {
+            return *is_ci;
         }
     }
-    let t = env_truthy("CI") || provider_ci;
+    false
+}
+
+fn basic_reporter() -> bool {
+    let t = env_truthy("CI") || provider_ci();
     let r = std::env::var("NODE_ENV")
         .map(|v| v == "test")
         .unwrap_or(false)
@@ -745,4 +786,117 @@ pub fn run_command(cmd: &'static CommandDef, argv: &[String], parent: Option<Par
         return 0;
     }
     run_cmd(cmd, argv, parent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_ARGS: &[ArgDef] = &[
+        ArgDef {
+            name: "path",
+            kind: ArgKind::Positional,
+            required: false,
+            description: "Path",
+        },
+        ArgDef {
+            name: "force",
+            kind: ArgKind::Boolean,
+            required: false,
+            description: "Force",
+        },
+        ArgDef {
+            name: "purpose",
+            kind: ArgKind::String,
+            required: false,
+            description: "Purpose",
+        },
+        ArgDef {
+            name: "a",
+            kind: ArgKind::Boolean,
+            required: false,
+            description: "Short boolean",
+        },
+    ];
+
+    fn a(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// `--no-x` is a direct assignment (`out[key] = false`), so it replaces
+    /// an earlier value instead of pairing with it in a list.
+    #[test]
+    fn no_flag_overwrites_the_earlier_value() {
+        // Boolean: --force --no-force reads false (JS `args.force` false).
+        let p = parse_args(&a(&["/w", "--force", "--no-force"]), TEST_ARGS).unwrap();
+        assert_eq!(p.text("path").as_deref(), Some("/w"));
+        assert!(!p.truthy("force"));
+        assert_eq!(p.text("force").as_deref(), Some("false"));
+        // ... and the reverse order pairs the two: [false, true], truthy.
+        let p = parse_args(&a(&["/w", "--no-force", "--force"]), TEST_ARGS).unwrap();
+        assert!(p.truthy("force"));
+        assert_eq!(p.text("force").as_deref(), Some("false,true"));
+        // A --no- after a repeated flag replaces the whole list.
+        let p = parse_args(&a(&["--force", "--force", "--no-force"]), TEST_ARGS).unwrap();
+        assert!(!p.truthy("force"));
+        assert_eq!(p.text("force").as_deref(), Some("false"));
+        // String: --purpose a --no-purpose reads false, which the TS
+        // `args.purpose ? ...` check treats as absent (not "a,false").
+        let p = parse_args(&a(&["/w", "--purpose", "a", "--no-purpose"]), TEST_ARGS).unwrap();
+        assert!(!p.truthy("purpose"));
+        assert_eq!(p.truthy_text("purpose"), None);
+        // Its reverse order pairs them: [false, "a"] (verified with citty).
+        let p = parse_args(&a(&["/w", "--no-purpose", "--purpose", "a"]), TEST_ARGS).unwrap();
+        assert_eq!(p.truthy_text("purpose").as_deref(), Some("false,a"));
+    }
+
+    /// In a short-flag group every character but the last gets the literal
+    /// boolean `true`; only the last one takes the value.
+    #[test]
+    fn short_flag_group_only_binds_the_value_to_the_last_character() {
+        // `-ab value`: `a` (declared boolean) is true and `value` is not
+        // pushed into the positionals.
+        let p = parse_args(&a(&["-ab", "value"]), TEST_ARGS).unwrap();
+        assert_eq!(p.text("a").as_deref(), Some("true"));
+        assert_eq!(p.truthy_text("b").as_deref(), Some("value"));
+        // `-a value`: the single flag is the last character, so it takes the
+        // word value — a boolean option turns it into a positional.
+        let p = parse_args(&a(&["-a", "value"]), TEST_ARGS).unwrap();
+        assert_eq!(p.text("a").as_deref(), Some("true"));
+        // A bare short flag is the last (only) character with no value:
+        // literal true, and nothing becomes a positional.
+        let p = parse_args(&a(&["-a"]), TEST_ARGS).unwrap();
+        assert_eq!(p.text("a").as_deref(), Some("true"));
+        assert_eq!(p.text("path"), None);
+        // A group with nothing after it: both characters literal true and
+        // no positional.
+        let p = parse_args(&a(&["-ab"]), TEST_ARGS).unwrap();
+        assert_eq!(p.text("a").as_deref(), Some("true"));
+        assert!(p.truthy_text("b").as_deref() == Some("true"));
+        assert_eq!(p.text("path"), None);
+    }
+
+    #[test]
+    fn number_string_follows_javascript() {
+        let cases: &[(f64, &str)] = &[
+            (1e21, "1e+21"),
+            (1e-7, "1e-7"),
+            (1e-6, "0.000001"),
+            (123456789012345678901.0, "123456789012345680000"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (-1e21, "-1e+21"),
+            (100.0, "100"),
+            (0.00012345678901234567, "0.00012345678901234567"),
+            (1e20, "100000000000000000000"),
+            (1.23e21, "1.23e+21"),
+            (12345678901234567890.0, "12345678901234567000"),
+            (7.0, "7"),
+            (-0.0, "0"),
+        ];
+        for (n, want) in cases {
+            assert_eq!(js_number_string(*n), *want, "String({n:?})");
+        }
+    }
 }

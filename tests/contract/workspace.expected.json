@@ -535,5 +535,148 @@
       "workspaces": [],
       "turns": []
     }
+  },
+  "help prints the command tree and each subcommand's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE phantombot workspace lock|unlock|status\n\nCOMMANDS\n\n    lock    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  unlock    Release a working copy this turn claimed.                                                                                                    \n  status    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse phantombot workspace <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE phantombot workspace lock|unlock|status\n\nCOMMANDS\n\n    lock    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  unlock    Release a working copy this turn claimed.                                                                                                    \n  status    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse phantombot workspace <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking. (workspace lock)\n\nUSAGE workspace lock [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Working copy to claim (e.g. /tmp/phantombot-inspect)    \n\nOPTIONS\n\n  --purpose    What you're doing in there, shown to the other turn.\n  --persona    Persona making the claim.                           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Release a working copy this turn claimed. (workspace unlock)\n\nUSAGE workspace unlock [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Working copy to release    \n\nOPTIONS\n\n  --force    Release even if another turn holds it. For clearing a lock by hand; not for normal use.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show live workspace claims. With a path, show just that one. (workspace status)\n\nUSAGE workspace status [OPTIONS] [PATH]\n\nARGUMENTS\n\n  PATH    Optional working copy to query    \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking. (workspace lock)\n\nUSAGE workspace lock [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Working copy to claim (e.g. /tmp/phantombot-inspect)    \n\nOPTIONS\n\n  --purpose    What you're doing in there, shown to the other turn.\n  --persona    Persona making the claim.                           \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [],
+      "turns": []
+    }
+  },
+  "usage errors exit 1 with the usage text and the error message": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking. (workspace lock)\n\nUSAGE workspace lock [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Working copy to claim (e.g. /tmp/phantombot-inspect)    \n\nOPTIONS\n\n  --purpose    What you're doing in there, shown to the other turn.\n  --persona    Persona making the claim.                           \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: PATH\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Release a working copy this turn claimed. (workspace unlock)\n\nUSAGE workspace unlock [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Working copy to release    \n\nOPTIONS\n\n  --force    Release even if another turn holds it. For clearing a lock by hand; not for normal use.\n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: PATH\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE phantombot workspace lock|unlock|status\n\nCOMMANDS\n\n    lock    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  unlock    Release a working copy this turn claimed.                                                                                                    \n  status    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse phantombot workspace <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE phantombot workspace lock|unlock|status\n\nCOMMANDS\n\n    lock    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  unlock    Release a working copy this turn claimed.                                                                                                    \n  status    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse phantombot workspace <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      }
+    ],
+    "files": {
+      "workspaces": [],
+      "turns": []
+    }
+  },
+  "parser corner cases: --, --no- overwrite, unknown flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/a held by phantomchat:dm:seed since <TIME>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/b\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/c\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "locked <HOME>/ws/rel\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refusing to unlock <HOME>/ws/a: it is held by phantomchat:dm:seed since <TIME> (use --force to override)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "unlocked <HOME>/ws/a\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "<HOME>/ws/b\tdefault\t(unknown)\t<TIME>\n<HOME>/ws/c\tdefault\t(unknown)\t<TIME>\ta\n<HOME>/ws/rel\tdefault\t(unknown)\t<TIME>\ta,b\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "workspaces": [
+        "lock:b.json {\"workspace\":\"<HOME>/ws/b\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"pid_start\":\"<START>\"}",
+        "lock:c.json {\"workspace\":\"<HOME>/ws/c\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"purpose\":\"a\",\"pid_start\":\"<START>\"}",
+        "lock:rel.json {\"workspace\":\"<HOME>/ws/rel\",\"persona\":\"default\",\"conversation\":\"(unknown)\",\"pid\":\"<PID>\",\"acquired_at\":\"<TIME>\",\"purpose\":\"a,b\",\"pid_start\":\"<START>\"}"
+      ],
+      "turns": [
+        "t-1.json {\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":\"<PID>\",\"pid_start\":\"<START>\",\"started_at\":\"<TIME>\"}"
+      ]
+    }
+  },
+  "a boolean flag's word value is number-coerced into a positional (JS String(number))": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: release guard unavailable\",\"workspace\":\"<HOME>/1e+21\",\"error\":\"<ERROR>\"}\ncould not remove the lock for 1e+21 — the lock directory is unwritable; the claim expires on its own when the holding turn ends\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: release guard unavailable\",\"workspace\":\"<HOME>/1e-7\",\"error\":\"<ERROR>\"}\ncould not remove the lock for 1e-7 — the lock directory is unwritable; the claim expires on its own when the holding turn ends\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: release guard unavailable\",\"workspace\":\"<HOME>/123456789012345680000\",\"error\":\"<ERROR>\"}\ncould not remove the lock for 123456789012345680000 — the lock directory is unwritable; the claim expires on its own when the holding turn ends\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"debug\",\"msg\":\"workspaceLock: release guard unavailable\",\"workspace\":\"<HOME>/7\",\"error\":\"<ERROR>\"}\ncould not remove the lock for 7 — the lock directory is unwritable; the claim expires on its own when the holding turn ends\n"
+      }
+    ],
+    "files": {
+      "workspaces": [],
+      "turns": []
+    }
   }
 }
