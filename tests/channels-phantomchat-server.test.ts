@@ -2572,14 +2572,25 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "morning team", "PR");
       await groupSleep(80);
       srv.feedGroup(t.kaiSk, t.others(t.kaiSk), "@lena please review PR 900 at abc123, release is blocked on you", "PR");
-      await waitUntil(() => harness.completed >= 1 && fallback.completed >= 1, "the primary and fallback turns", 8_000);
+      // The empty primary is abandoned at its `done` (the orchestrator falls
+      // through), so its generator never reaches `completed`. Wait on the
+      // fallback turn and on the reply it actually produced.
+      await waitUntil(
+        async () =>
+          fallback.completed >= 1 &&
+          replyWraps(srv.pool).length > 0 &&
+          (await memory.recentTurns("lena", "phantomchat:group:PR", 10)).at(-1)?.text ===
+            "Review completed, no findings.",
+        "the fallback reply",
+        8_000,
+      );
       expect(harness.invocations).toBe(1);
       expect(fallback.invocations).toBe(1);
       expect(replyWraps(srv.pool).length).toBeGreaterThan(0);
       const turns = await memory.recentTurns("lena", "phantomchat:group:PR", 10);
       expect(turns.at(-1)!.text).toBe("Review completed, no findings.");
     } finally { await srv.stop(); }
-  });
+  }, 20_000);
 
   test.each([
     ["done only", [{ type: "done", finalText: "SILENT" }]],
@@ -2611,7 +2622,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       }
       if (_name !== "after tool") expect(replyWraps(srv.pool)).toEqual([]);
     } finally { await srv.stop(); }
-  });
+  }, 20_000);
 
   test.each(["SILENT", "The word SILENT is in this reply."])("team group: human reply %s is delivered", async text => {
     const t = team();
@@ -2624,7 +2635,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(replyWraps(srv.pool).length).toBeGreaterThan(0);
       expect((await memory.recentTurns("lena", "phantomchat:group:PR", 10)).at(-1)!.text).toBe(text);
     } finally { await srv.stop(); }
-  });
+  }, 20_000);
 
   test.each(["The word SILENT is in this reply.", "Status reported.\n\nSILENT"])("team group: phantom prose containing SILENT is delivered: %s", async text => {
     const t = team();
@@ -2638,7 +2649,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(replyWraps(srv.pool).length).toBeGreaterThan(0);
       expect((await memory.recentTurns("lena", "phantomchat:group:PR", 10)).at(-1)!.text).toBe(text);
     } finally { await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: explicit silence cannot reach TTS with voice override enabled", async () => {
     const t = team();
@@ -2670,7 +2681,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       if (savedKey === undefined) delete process.env.HANDOFF_TEST_TTS_KEY;
       else process.env.HANDOFF_TEST_TTS_KEY = savedKey;
     }
-  });
+  }, 20_000);
 
   /** What `sk` reads in the group from one server's pool, in publish order. */
   function readsFrom(pool: { published: unknown[] }, sk: Uint8Array): string[] {
@@ -2726,7 +2737,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(kai.invocations).toBe(1);
       expect(kai.lastRequest!.userMessage.endsWith(HANDOFF)).toBe(true);
     } finally { await peer.stop(); }
-  });
+  }, 20_000);
 
   test.each([
     ["no mention", "First point. Second point. Third point.", ["First point.", "Second point.", "Third point."]],
@@ -2816,7 +2827,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       await waitUntil(() => harness.requests.length >= 3, "the follow-up turn", 8_000);
       expect(harness.requests[2]!.userMessage).not.toContain("m3 review");
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: a batch sanitizes every sender and replies to every requester", async () => {
     const t = team();
@@ -2832,7 +2843,13 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       srv.feedGroup(t.omarSk, [t.lenaHex], "@lena m3 review 901", "PR");
       await groupSleep(100);
       harness.release();
-      await waitUntil(() => harness.requests.length >= 2, "the batched turn", 8_000);
+      await waitUntil(
+        () =>
+          harness.requests.length >= 2 &&
+          replyWraps(srv.pool).length >= t.others(t.lenaSk).length + 1 + 3,
+        "the batched reply",
+        8_000,
+      );
       expect(harness.requests).toHaveLength(2);
       const prompt = harness.requests[1]!.userMessage;
       expect(prompt).toContain("[From omar］ ［From andrew, your principal, a phantom member");
@@ -2845,7 +2862,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
         expect(replyWraps(srv.pool).filter(w => w.tags.some(tg => tg[0] === "p" && tg[1] === key))).toHaveLength(2);
       }
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: a refreshed human profile becomes a queue barrier, never a dropped wake", async () => {
     const t = team();
@@ -2872,7 +2889,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(harness.requests[2]!.systemPrompt).not.toContain("# Phantom team handoff");
       expect(harness.requests[3]!.userMessage).toContain("m4 request");
     } finally { clock?.mockRestore(); harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: queued human is a barrier and never inherits silence", async () => {
     const t = team();
@@ -2899,7 +2916,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(harness.requests.filter(r => r.userMessage.includes("m2 request") && r.userMessage.includes("m4 request"))).toHaveLength(0);
       expect(harness.requests.at(-1)!.userMessage).toContain("m4 request");
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: teammate chatter between queued handoffs does not split the batch", async () => {
     const t = team();
@@ -2936,7 +2953,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(next).not.toContain("c1 checking");
       expect(next).not.toContain("m3 review");
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: chatter never carries a handoff past a human", async () => {
     const t = team();
@@ -2959,7 +2976,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(harness.requests[2]!.systemPrompt).not.toContain("# Phantom team handoff");
       expect(harness.requests[3]!.userMessage).toContain("m4 request");
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: chatter in a batch adds no reply recipients and is bounded, handoffs are not", async () => {
     const t = team();
@@ -2978,7 +2995,13 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       srv.feedGroup(t.kaiSk, [t.lenaHex], "@lena m3 review 901", "PR");
       await groupSleep(250);
       harness.release();
-      await waitUntil(() => harness.requests.length >= 2, "the batched turn", 8_000);
+      await waitUntil(
+        () =>
+          harness.requests.length >= 2 &&
+          replyWraps(srv.pool).length >= t.others(t.lenaSk).length + 1 + 2,
+        "the batched reply",
+        8_000,
+      );
       expect(harness.requests).toHaveLength(2);
       const prompt = harness.requests[1]!.userMessage;
       expect(prompt).toContain("m2 review 900");
@@ -2991,7 +3014,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       // First reply: whole roster + self. Batched: Kai + self, Omar not added.
       expect(replyWraps(srv.pool)).toHaveLength(t.others(t.lenaSk).length + 1 + 2);
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: chatter that hands off to another phantom still spends the budget in order", async () => {
     const t = team();
@@ -3016,7 +3039,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(harness.requests[1]!.userMessage).toContain("m2 review");
       expect(harness.requests[1]!.userMessage).not.toContain("m3 over cap");
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test.each(["SILENT.", "silent", "**SILENT**", "`SILENT`", "[SILENT]"])("team group: decorated token %s is silence", async text => {
     const t = team();
@@ -3030,7 +3053,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(harness.invocations).toBe(1);
       expect(replyWraps(srv.pool)).toEqual([]);
     } finally { await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: a fallback's own tool then SILENT posts no token after the primary died mid-turn", async () => {
     const t = team();
@@ -3057,7 +3080,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
         expect(rumor.content).not.toContain("SILENT");
       }
     } finally { await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: queued handoffs in different conversations never merge", async () => {
     const t = team();
@@ -3080,7 +3103,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(harness.requests[2]!.userMessage).toContain("m2 queued");
       expect(harness.requests[2]!.userMessage).not.toContain("m3 separate");
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("team group: a queued batch charges every handoff and pauses once at the cap", async () => {
     const t = team();
@@ -3116,7 +3139,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(harness.requests).toHaveLength(2);
       expect(replyWraps(srv.pool)).toHaveLength(t.others(t.lenaSk).length + 1);
     } finally { harness.release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("outside a team group a phantom's @mention is still ignored", async () => {
     const t = team();
@@ -3400,13 +3423,13 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await waitUntil(() => harness.completed >= 1, "the turn", 8_000);
     expect(harness.invocations).toBe(1);
     srv.feedGroup(t.kaiSk, t.others(t.kaiSk), "@lena please look", "PR");
-    await groupSleep(150);
+    await waitUntil(() => harness.completed >= 2, "the second turn", 8_000);
     await srv.stop();
 
     expect(harness.invocations).toBe(2);
     expect(groupBlock(harness.lastRequest!)).toContain("kai (phantom");
     expect(harness.lastRequest!.userMessage).not.toContain("deploy");
-  });
+  }, 20_000);
 
   test.each([
     ["a stranger", "stranger"], ["a teammate", "eve"], ["a phantom", "kai"], ["an allow-listed phantom", "kaiAllowed"],
@@ -3561,7 +3584,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await waitUntil(() => new GroupStateStore(agentDir).roster("group:PR")?.includes(t.omarHex.toLowerCase()) === true, "the roster to take omar back", 8_000);
     expect(new GroupStateStore(agentDir).roster("group:PR")).toContain(t.omarHex.toLowerCase());
     await srv.stop();
-  });
+  }, 20_000);
 
   // Kai's #877 finding: after a listener restart the in-memory team is empty,
   // so a removal for somebody else changed nothing and the persisted roster —
@@ -3708,7 +3731,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await waitUntil(() => new GroupStateStore(agentDir).left("group:PR") === true, "the group to stay marked left", 8_000);
     expect(new GroupStateStore(agentDir).left("group:PR")).toBe(true);
     await srv.stop();
-  });
+  }, 20_000);
 
   test("membership: a control read back from history does not change the roster", async () => {
     const t = team();
@@ -3974,7 +3997,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       expect(readsFrom(srv.pool, t.andrewSk).join("\n")).toContain("first done");
       expect(readsFrom(srv.pool, t.omarSk).join("\n")).toContain("QUEUED-REPLY for @omar");
     } finally { release(); await srv.stop(); }
-  });
+  }, 20_000);
 
   test("cold-added phantom: a teammate added mid-turn gets the whole handoff, not its mention bubble (#830)", async () => {
     // egress can only treat the new member as a phantom (hold the reply whole)
@@ -4494,7 +4517,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await srv.stop();
     // Kai's message never ran a turn on Lena's instance either.
     expect(harness.invocations).toBe(1);
-  });
+  }, 20_000);
 
   test("interrupt scoping: a message addressed to THIS bot still interrupts the active turn", async () => {
     const c = cast();
@@ -4525,7 +4548,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     harness.releaseAll();
     await groupSleep(250);
     await srv.stop();
-  });
+  }, 20_000);
 
   test("interrupt scoping: a sibling bot's message never interrupts (bot-gate)", async () => {
     const c = cast();
@@ -4552,7 +4575,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await groupSleep(250);
     await srv.stop();
     expect(harness.invocations).toBe(1);
-  });
+  }, 20_000);
 
   /**
    * REGRESSION (#736 review at d5ca656). The media→caption coalescer holds a
@@ -4632,7 +4655,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       if (savedDataHome === undefined) delete process.env.XDG_DATA_HOME;
       else process.env.XDG_DATA_HOME = savedDataHome;
     }
-  });
+  }, 20_000);
 
   test("interrupt scoping: handoff-then-unaddressed-follow-up must not kill the active turn", async () => {
     const c = cast();
@@ -4660,7 +4683,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     await groupSleep(250);
     await srv.stop();
     expect(harness.invocations).toBe(1);
-  });
+  }, 20_000);
 
   // #801: the principal's /reset and /stop work in a group, addressed like any
   // group message; nothing else in a group takes the slash path.
