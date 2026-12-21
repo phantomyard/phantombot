@@ -1,0 +1,39 @@
+ phantombot v<VERSION> ▸ alice ▸ mcp
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+   server            transport auth      status
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+ No MCP servers registered. `phantombot mcp help` walks through adding one.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ⇅ ↑↓ Move ◉ t Test ▶ a Test all ✗ d Delete ← esc Back

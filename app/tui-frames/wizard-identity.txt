@@ -1,0 +1,39 @@
+ phantombot v<VERSION> ▸ configure ▸ value
+
+ One-Line Identity
+ The defining core sentence that shapes who this phantom is. It opens every conversation as "You
+ are carol, ___" and guides how it thinks, writes, and solves problems.
+
+ ╭────────────────────────────────────────────────────────────────────────╮
+ │  ✦ Examples                                                            │
+ │  ▸ a senior software engineer who cares about correctness and testing  │
+ │  ▸ a patient tutor who explains complex technical concepts simply      │
+ │  ▸ a concise editor who eliminates ambiguity and wasted words          │
+ ╰────────────────────────────────────────────────────────────────────────╯
+
+ Leave the default, or edit it to fit. You can change this anytime in Configure.
+ You are carol, ___
+
+ › a helpful, no-nonsense assistant▌
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ✓ ↵ Save ← esc Back

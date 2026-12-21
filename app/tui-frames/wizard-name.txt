@@ -1,0 +1,39 @@
+ phantombot v<VERSION> ▸ configure ▸ value
+
+ Persona Name
+ This is the name your phantom will be called — in chat conversations, in the phantoms list, and on
+  disk. Choose something memorable and easy to type.
+
+ ╭────────────────────────────────╮
+ │  ✦ Examples                    │
+ │  lena · study-buddy · ops-bot  │
+ ╰────────────────────────────────╯
+
+ Lowercase letters, digits, hyphens (-), or underscores (_), starting with a letter or digit.
+
+ › ▌
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ✓ ↵ Save ← esc Back

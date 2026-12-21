@@ -1,0 +1,39 @@
+ phantombot v<VERSION> ▸ confirm                                                       irreversible
+
+ Remove bob from this host?
+
+ bob's directory moves to personas-archive/; its engine auth is cleared
+
+ The phantom goes quiet on this host: its persona directory is archived (timestamped, restorable
+ later via persona --import), its per-persona engine credential store (pi-native/personas/bob) is
+ removed so a persona re-created under this name starts clean, and the daemon restarts without it.
+ Its channels and heartbeat timers stop with it.
+ The service restarts as part of this.
+
+ type bob to confirm: ▌
+
+   Yes, apply it
+ ▸ No, leave it as it is
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ⇅ ↑↓ Select → ↵ Continue ← esc Back
