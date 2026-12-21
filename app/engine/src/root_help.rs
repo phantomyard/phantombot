@@ -188,16 +188,26 @@ pub fn is_known_command(name: &str) -> bool {
         .any(|group| group.commands.contains(&name))
 }
 
+/// Commands the entrypoint dispatches before citty runs (src/cliMain.ts):
+/// the `_complete` tab-completion backend and the `__*` entrypoints (`__pi`,
+/// `__body_guard`, `__browser`, `__browser_probe`, `__sandbox_run`,
+/// `__sandbox_exec`, `__security_mcp`). None are in HELP_GROUPS and the
+/// TypeScript engine owns them until their areas are ported, so the root
+/// hands them over instead of calling them unknown commands.
+pub fn is_entrypoint_command(name: &str) -> bool {
+    name == "_complete" || name.starts_with("__")
+}
+
 /// Root `--help` / `-h`: citty renders the root surface when `--help` or
-/// `-h` is in argv and no known subcommand is named. A named command
-/// (`--help workspace`, `workspace --help`) gets its own usage from that
-/// command's branch instead.
+/// `-h` is in argv and no known subcommand (nor a pre-citty entrypoint
+/// command) is named. A named command (`--help workspace`,
+/// `workspace --help`) gets its own usage from that command's branch instead.
 pub fn requested(args: &[String]) -> bool {
     let wants_help = args.iter().any(|a| a == "--help" || a == "-h");
     wants_help
         && !args
             .iter()
-            .any(|a| !a.starts_with('-') && is_known_command(a))
+            .any(|a| !a.starts_with('-') && (is_known_command(a) || is_entrypoint_command(a)))
 }
 
 /// What the root invocation is, as citty's `runMain` resolves it before any
@@ -237,8 +247,10 @@ pub fn classify(args: &[String], interactive: bool) -> Option<RootInvocation> {
     }
     let positional = args.iter().find(|a| !a.starts_with('-'));
     match positional {
-        // A known command gets its own branch (or TypeScript, until R9).
-        Some(name) if is_known_command(name) => None,
+        // A known command gets its own branch (or TypeScript, until R9), and
+        // a pre-citty entrypoint command belongs to the TypeScript engine
+        // (src/cliMain.ts) — never an unknown root command.
+        Some(name) if is_known_command(name) || is_entrypoint_command(name) => None,
         Some(name) => Some(RootInvocation::Unknown(name.clone())),
         None if args.is_empty() && interactive => None,
         None => Some(RootInvocation::NoCommand),
@@ -515,6 +527,29 @@ mod tests {
         // No help flag at all.
         assert!(!requested(&argv(&["workspace"])));
         assert!(!requested(&argv(&[])));
+        // Entrypoint commands are not root commands, even with --help.
+        assert!(!requested(&argv(&["__pi", "--help"])));
+        assert!(!requested(&argv(&["_complete", "--", "--help"])));
+    }
+
+    #[test]
+    fn pre_citty_entrypoint_commands_are_never_unknown_root_commands() {
+        assert!(is_entrypoint_command("_complete"));
+        for name in [
+            "__pi",
+            "__body_guard",
+            "__browser",
+            "__browser_probe",
+            "__sandbox_run",
+            "__sandbox_exec",
+            "__security_mcp",
+        ] {
+            assert!(is_entrypoint_command(name), "{name}");
+            assert_eq!(classify(&argv(&[name]), false), None, "{name}");
+        }
+        assert_eq!(classify(&argv(&["_complete", "--", "foo"]), false), None);
+        assert!(!is_entrypoint_command("workspace"));
+        assert!(!is_entrypoint_command("_other"));
     }
 
     #[test]
