@@ -93,7 +93,10 @@ impl Ingress {
                             && tag.get(1).is_some_and(|value| !value.is_empty())
                     });
                     if from_self && (live || !is_group) {
-                        self.wraps.remember(id);
+                        // A live group echo can still be needed by historical catch-up.
+                        if !is_group {
+                            self.wraps.remember(id);
+                        }
                         return Ok(());
                     }
                     if !self.rumors.ids.contains(&rumor.id) {
@@ -171,7 +174,7 @@ mod tests {
                     .unwrap();
                 let mut seen = false;
                 ingress
-                    .ingest(group.wraps[1].clone(), false, |message| {
+                    .ingest(group.wraps[0].clone(), false, |message| {
                         seen = matches!(message, Inbound::Message { live: false, .. });
                         async { Ok::<_, ()>(()) }
                     })
