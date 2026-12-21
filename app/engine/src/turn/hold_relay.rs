@@ -68,25 +68,38 @@ fn slice_utf16(s: &str, cap: usize) -> String {
     s[..end].to_string()
 }
 
+/// JS `\s+` collapse: [\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]
+/// — not U+0085, which Rust's `\s` includes.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
 /// `s.replace(/\s+/g, " ")` then JS `trim()`.
 fn collapse_ws(s: &str) -> String {
-    let is_ws = |c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}' || c == '\u{85}';
     let mut out = String::with_capacity(s.len());
-    let mut pending_space = false;
+    let mut in_ws = false;
     for c in s.chars() {
-        if is_ws(c) {
-            if !out.is_empty() {
-                pending_space = true;
-            }
-        } else {
-            if pending_space {
+        if is_js_space(c) {
+            if !in_ws {
                 out.push(' ');
-                pending_space = false;
             }
+            in_ws = true;
+        } else {
+            in_ws = false;
             out.push(c);
         }
     }
-    out
+    crate::js::trim(&out).to_string()
 }
 
 fn parse_line(line: &str) -> Option<HoldNotice> {
@@ -315,6 +328,25 @@ mod tests {
         assert_eq!(read_hold_notices(Some(d), 1000).len(), 1);
         assert!(read_hold_notices(None, 0).is_empty());
         assert!(!publish_hold_notice(None, "judge", 1, "x", 0));
+    }
+
+    #[test]
+    fn collapse_ws_matches_js_space_set() {
+        // U+0085 (NEL) is Rust whitespace but not JS \s: kept verbatim, not a separator.
+        assert_eq!(collapse_ws("a\u{85}b"), "a\u{85}b");
+        assert_eq!(collapse_ws(" \u{85}x "), "\u{85}x");
+        // FEFF is JS \s, not Rust whitespace.
+        assert_eq!(collapse_ws(" a\u{feff}b "), "a b");
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_str().unwrap();
+        assert!(publish_hold_notice(
+            Some(d),
+            "judge",
+            1,
+            "  a\u{85}b\u{a0} \u{feff}",
+            10
+        ));
+        assert_eq!(read_hold_notices(Some(d), 0)[0].text, "a\u{85}b");
     }
 
     #[test]
