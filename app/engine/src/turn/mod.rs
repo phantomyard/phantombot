@@ -17,6 +17,7 @@ pub mod fallback;
 pub mod harness;
 pub mod killer;
 pub mod nightly;
+pub mod nightly_commitment_review;
 pub mod nightly_compact;
 pub mod orchestrator;
 pub mod payload;
