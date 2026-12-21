@@ -19,21 +19,9 @@ pub fn persist_control(
     }
 
     let path = persona_dir.join(GROUP_STATE_FILE);
-    let mut groups: BTreeMap<String, Value> = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(error) => return Err(error),
-    };
-    let key = format!("group:{}", control.group_id);
-    let legacy_key = format!("phantomchat:{key}");
-    let mut state: GroupMembership = groups
-        .get(&key)
-        .or_else(|| groups.get(&legacy_key))
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(io::Error::other)?
-        .unwrap_or_default();
+    let mut groups = read_groups(&path)?;
+    let (key, legacy_key) = group_keys(control.group_id);
+    let mut state = stored_membership(&groups, &key, &legacy_key)?.unwrap_or_default();
     let before = serde_json::to_value(&state).map_err(io::Error::other)?;
     state.apply(control, principal, own_key);
     let after = serde_json::to_value(state).map_err(io::Error::other)?;
@@ -48,6 +36,41 @@ pub fn persist_control(
     pending.as_file().sync_all()?;
     pending.persist(path)?;
     Ok(())
+}
+
+/// Read the same membership snapshot and key precedence used by control writes.
+pub fn load_membership(persona_dir: &Path, group_id: &str) -> io::Result<Option<GroupMembership>> {
+    let groups = read_groups(&persona_dir.join(GROUP_STATE_FILE))?;
+    let (key, legacy_key) = group_keys(group_id);
+    stored_membership(&groups, &key, &legacy_key)
+}
+
+fn read_groups(path: &Path) -> io::Result<BTreeMap<String, Value>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn group_keys(group_id: &str) -> (String, String) {
+    let key = format!("group:{group_id}");
+    let legacy_key = format!("phantomchat:{key}");
+    (key, legacy_key)
+}
+
+fn stored_membership(
+    groups: &BTreeMap<String, Value>,
+    key: &str,
+    legacy_key: &str,
+) -> io::Result<Option<GroupMembership>> {
+    groups
+        .get(key)
+        .or_else(|| groups.get(legacy_key))
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(io::Error::other)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -217,6 +240,9 @@ mod tests {
             r#"{"phantomchat:group:target":{"seen":["self","owner"],"name":"Target"},"group:other":{"turns":2}}"#,
         )
         .unwrap();
+        let legacy = load_membership(dir.path(), "target").unwrap().unwrap();
+        assert_eq!(legacy.live_members(), ["self", "owner"]);
+        assert!(load_membership(dir.path(), "unknown").unwrap().is_none());
         persist_control(
             dir.path(),
             GroupControl {
@@ -228,6 +254,9 @@ mod tests {
             "self",
         )
         .unwrap();
+        let removed = load_membership(dir.path(), "target").unwrap().unwrap();
+        assert!(removed.left);
+        assert!(removed.live_members().is_empty());
         let groups: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(
             groups,
