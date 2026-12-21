@@ -389,6 +389,112 @@ pub fn sibling_notice(siblings: &[Value]) -> Option<String> {
     )
 }
 
+// ---------------------------------------------------------------------------
+// #391 deferral: is the principal mid-conversation with this persona?
+// `interactiveActivity` / `shouldDeferWake` (src/lib/turnRegistry.ts).
+// ---------------------------------------------------------------------------
+
+/// `INTERACTIVE_COOLDOWN_MS`: how long after a clean interactive finish a
+/// scheduled wake still defers.
+#[allow(dead_code)]
+pub const INTERACTIVE_COOLDOWN_MS: f64 = 3.0 * 60.0 * 1000.0;
+/// `MAX_DEFERRAL_MS`: the starvation ceiling — past it a wake runs anyway.
+#[allow(dead_code)]
+pub const MAX_DEFERRAL_MS: f64 = 15.0 * 60.0 * 1000.0;
+const INTERACTIVE_ORIGINS: [&str; 1] = ["channel"];
+
+#[allow(dead_code)]
+pub struct InteractiveActivity {
+    pub in_flight: bool,
+    pub recent: bool,
+    pub record: Option<Value>,
+}
+
+/// `interactiveActivity`: an interactive (channel) turn for `persona` running
+/// right now, or one that finished cleanly within the cooldown. A crashed
+/// entry (no `finished_at`, owner gone) earns no cooldown.
+#[allow(dead_code)]
+pub fn interactive_activity(
+    persona: &str,
+    dir: Option<&Path>,
+    now: Option<f64>,
+) -> InteractiveActivity {
+    let now = now.unwrap_or_else(js::now_ms);
+    let snap = read(dir.unwrap_or(&default_dir()), now);
+    let mine = |r: &Value| {
+        r.get("persona").and_then(Value::as_str) == Some(persona)
+            && r.get("origin")
+                .and_then(Value::as_str)
+                .is_some_and(|o| INTERACTIVE_ORIGINS.contains(&o))
+    };
+    if let Some(live) = snap.running.iter().find(|r| mine(r)) {
+        return InteractiveActivity {
+            in_flight: true,
+            recent: false,
+            record: Some(live.clone()),
+        };
+    }
+    let cooling = snap.recent.iter().find(|r| {
+        if !mine(r) {
+            return false;
+        }
+        let Some(finished) = r.get("finished_at").and_then(Value::as_str) else {
+            return false;
+        };
+        match js::date_parse(Some(&Value::String(finished.into()))) {
+            Some(stamp) => now - stamp <= INTERACTIVE_COOLDOWN_MS,
+            None => false,
+        }
+    });
+    if let Some(rec) = cooling {
+        return InteractiveActivity {
+            in_flight: false,
+            recent: true,
+            record: Some(rec.clone()),
+        };
+    }
+    InteractiveActivity {
+        in_flight: false,
+        recent: false,
+        record: None,
+    }
+}
+
+/// `shouldDeferWake`: hold a due task wake back while the principal is
+/// mid-conversation, up to [`MAX_DEFERRAL_MS`] past `due_at`.
+#[allow(dead_code)]
+pub struct DeferVerdict {
+    pub defer: bool,
+    pub reason: Option<&'static str>,
+}
+
+#[allow(dead_code)]
+pub fn should_defer_wake(persona: &str, due_at: f64, dir: Option<&Path>, now: f64) -> DeferVerdict {
+    if now - due_at >= MAX_DEFERRAL_MS {
+        return DeferVerdict {
+            defer: false,
+            reason: None,
+        };
+    }
+    let activity = interactive_activity(persona, dir, Some(now));
+    if activity.in_flight {
+        return DeferVerdict {
+            defer: true,
+            reason: Some("interactive turn in flight"),
+        };
+    }
+    if activity.recent {
+        return DeferVerdict {
+            defer: true,
+            reason: Some("interactive turn within cooldown"),
+        };
+    }
+    DeferVerdict {
+        defer: false,
+        reason: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +574,51 @@ mod tests {
         ])
         .unwrap();
         assert!(n2.contains("Another turns are running"));
+    }
+
+    #[test]
+    fn interactive_activity_defers_in_flight_and_recent_clean_finish_only() {
+        let dir = tmp_dir("defer");
+        let now = 5_000_000.0;
+        // No turns at all: nothing to defer to.
+        assert!(!should_defer_wake("omar", now, Some(&dir), now).defer);
+
+        // A live interactive turn defers until MAX_DEFERRAL_MS past due_at.
+        let live = register("omar", "cli:default", "channel", Some(&dir), Some(now));
+        let v = should_defer_wake("omar", now - 60_000.0, Some(&dir), now);
+        assert!(v.defer);
+        assert_eq!(v.reason, Some("interactive turn in flight"));
+        // Starvation ceiling: overdue past MAX_DEFERRAL_MS runs anyway.
+        let old = should_defer_wake("omar", now - MAX_DEFERRAL_MS - 1.0, Some(&dir), now);
+        assert!(!old.defer);
+        // Another persona's turn never defers mine.
+        assert!(!should_defer_wake("kai", now - 60_000.0, Some(&dir), now).defer);
+        live.release_at(None, now - 10_000.0);
+
+        // A clean finish within the cooldown still defers...
+        let v = should_defer_wake("omar", now - 60_000.0, Some(&dir), now);
+        assert!(v.defer);
+        assert_eq!(v.reason, Some("interactive turn within cooldown"));
+        // ...but not past it.
+        assert!(
+            !should_defer_wake(
+                "omar",
+                now - 60_000.0,
+                Some(&dir),
+                now + INTERACTIVE_COOLDOWN_MS + 1.0
+            )
+            .defer
+        );
+
+        // A crashed turn (no finished_at, owner gone) earns no cooldown.
+        let dead = serde_json::json!({
+            "id": "crashed", "persona": "omar", "conversation": "cli:default",
+            "origin": "channel", "pid": 999_999_999_i64, "pid_start": "x",
+            "started_at": js::iso(now - 1000.0)
+        });
+        std::fs::write(dir.join("crashed.json"), dead.to_string()).unwrap();
+        let _ = std::fs::remove_file(dir.join(format!("{}.json", live.id)));
+        assert!(!should_defer_wake("omar", now - 60_000.0, Some(&dir), now).defer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
