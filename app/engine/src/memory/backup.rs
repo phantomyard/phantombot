@@ -87,9 +87,15 @@ impl SnapshotLock {
     }
 }
 
-/// `acquireSnapshotLock`: `create_new` is the atomic primitive; returns None
-/// if the lock stayed held for `wait_ms`.
-pub fn acquire_snapshot_lock(db_path: &Path, wait_ms: i64) -> Option<SnapshotLock> {
+/// `acquireSnapshotLock`: `create_new` is the atomic primitive; returns
+/// `Ok(None)` if the lock stayed held for `wait_ms`. Any error other than
+/// `EEXIST` propagates, as TypeScript's `open(..., "wx")` throws it — an
+/// unwritable backup directory must not read as "another snapshot is in
+/// flight".
+pub fn acquire_snapshot_lock(
+    db_path: &Path,
+    wait_ms: i64,
+) -> std::io::Result<Option<SnapshotLock>> {
     let path = lock_path(db_path);
     let deadline = (js::now_ms() as i64) + wait_ms;
     loop {
@@ -97,9 +103,9 @@ pub fn acquire_snapshot_lock(db_path: &Path, wait_ms: i64) -> Option<SnapshotLoc
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
                 let line = format!("{token} {}\n", js::iso(js::now_ms()));
-                let _ = f.write_all(line.as_bytes());
-                let _ = f.flush();
-                return Some(SnapshotLock { path, token });
+                f.write_all(line.as_bytes())?;
+                f.flush()?;
+                return Ok(Some(SnapshotLock { path, token }));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 match mtime_ms(&path) {
@@ -120,11 +126,11 @@ pub fn acquire_snapshot_lock(db_path: &Path, wait_ms: i64) -> Option<SnapshotLoc
                     None => continue,
                 }
                 if (js::now_ms() as i64) >= deadline {
-                    return None;
+                    return Ok(None);
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(_) => return None,
+            Err(e) => return Err(e),
         }
     }
 }
@@ -327,11 +333,17 @@ pub struct BackupInput<'a> {
 }
 
 /// `backupMemoryDb`: take a verified snapshot and rotate old ones out.
-pub fn backup_memory_db(input: BackupInput<'_>) -> BackupResult {
+///
+/// `Err` mirrors the cases where TypeScript's `backupMemoryDb` rejects: the
+/// backup directory cannot be created (`mkdir` throws) or the snapshot lock
+/// cannot be opened for a reason other than "already held". A caller that can
+/// hand the command back to TypeScript (the CLI) does so; nobody turns an
+/// unwritable directory into "another snapshot is already in flight".
+pub fn backup_memory_db(input: BackupInput<'_>) -> std::io::Result<BackupResult> {
     let now_ms = input.now_ms;
     let keep = input.keep.unwrap_or(DEFAULT_KEEP);
     if !input.db_path.exists() {
-        return BackupResult {
+        return Ok(BackupResult {
             status: BackupStatus::Skipped,
             path: None,
             bytes: None,
@@ -351,30 +363,32 @@ pub fn backup_memory_db(input: BackupInput<'_>) -> BackupResult {
                 ("detail", json!(integrity.detail)),
             ],
         );
-        return BackupResult {
+        return Ok(BackupResult {
             status: BackupStatus::Refused,
             path: None,
             bytes: None,
             pruned: vec![],
             integrity,
-        };
+        });
     }
     let dir = backup_dir(input.db_path);
-    let _ = fs::create_dir_all(&dir);
+    // TypeScript `mkdir(dir, { recursive: true })` throws; swallowing the
+    // error turned an unwritable backup directory into a skipped snapshot.
+    fs::create_dir_all(&dir)?;
     let Some(lock) =
-        acquire_snapshot_lock(input.db_path, input.lock_wait_ms.unwrap_or(LOCK_WAIT_MS))
+        acquire_snapshot_lock(input.db_path, input.lock_wait_ms.unwrap_or(LOCK_WAIT_MS))?
     else {
         crate::log::info(
             "dbBackup: another snapshot is in flight — skipping",
             &[("db", json!(input.db_path.display().to_string()))],
         );
-        return BackupResult {
+        return Ok(BackupResult {
             status: BackupStatus::Fresh,
             path: None,
             bytes: None,
             pruned: vec![],
             integrity,
-        };
+        });
     };
     let outcome = (|| -> BackupResult {
         if let Some(coalesce) = input.coalesce_ms {
@@ -464,7 +478,7 @@ pub fn backup_memory_db(input: BackupInput<'_>) -> BackupResult {
         }
     })();
     lock.release();
-    outcome
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -588,13 +602,17 @@ pub fn backup_command(rest: &[String]) -> Option<i32> {
         let n: f64 = v.parse().ok()?;
         (n.is_finite() && n > 0.0).then(|| n.floor() as usize)
     });
+    // TS `backupMemoryDb` throws here (unwritable backup dir, lock open
+    // failure): hand the command to TypeScript so the operator sees the same
+    // failure instead of a success line that took nothing.
     let r = backup_memory_db(BackupInput {
         db_path: &db_path,
         keep,
         now_ms: js::now_ms() as i64,
         coalesce_ms: None,
         lock_wait_ms: None,
-    });
+    })
+    .ok()?;
     match r.status {
         BackupStatus::Taken => {
             let pruned = if r.pruned.is_empty() {
@@ -701,7 +719,8 @@ mod tests {
             now_ms: 1_000,
             coalesce_ms: None,
             lock_wait_ms: Some(10),
-        });
+        })
+        .unwrap();
         assert_eq!(r.status, BackupStatus::Skipped);
         assert_eq!(r.integrity.detail, "missing");
 
@@ -713,7 +732,8 @@ mod tests {
             now_ms: 1_000,
             coalesce_ms: None,
             lock_wait_ms: Some(10),
-        });
+        })
+        .unwrap();
         assert_eq!(r.status, BackupStatus::Refused);
         assert!(!r.integrity.ok);
         assert!(!backup_dir(&bad).exists() || list_restore_points(&bad).is_empty());
@@ -732,7 +752,8 @@ mod tests {
                 now_ms: base + i * 1000,
                 coalesce_ms: None,
                 lock_wait_ms: Some(100),
-            });
+            })
+            .unwrap();
             assert_eq!(r.status, BackupStatus::Taken, "run {i}");
             assert_eq!(r.pruned.len(), if i == 2 { 1 } else { 0 });
             assert!(r.bytes.unwrap() > 0);
@@ -749,7 +770,8 @@ mod tests {
             now_ms: base + 3000,
             coalesce_ms: Some(SNAPSHOT_COALESCE_MS),
             lock_wait_ms: Some(100),
-        });
+        })
+        .unwrap();
         assert_eq!(r.status, BackupStatus::Fresh);
         assert_eq!(r.bytes, Some(points[0].bytes));
         assert_eq!(list_restore_points(&db).len(), 2);
@@ -775,14 +797,47 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = seeded_db(tmp.path());
         std::fs::create_dir_all(backup_dir(&db)).unwrap();
-        let held = acquire_snapshot_lock(&db, 100).unwrap();
+        let held = acquire_snapshot_lock(&db, 100).unwrap().unwrap();
         // A second caller gives up after the wait while the first holds it.
-        assert!(acquire_snapshot_lock(&db, 150).is_none());
+        assert!(acquire_snapshot_lock(&db, 150).unwrap().is_none());
         held.release();
-        let got = acquire_snapshot_lock(&db, 100).unwrap();
+        let got = acquire_snapshot_lock(&db, 100).unwrap().unwrap();
         got.release();
         assert_eq!(stamp_now(0), "19700101T000000Z");
         assert_eq!(stamp_now(base_ms()), "20261221T151000Z");
+    }
+
+    /// Omar on #882: an unwritable backup directory must not read as
+    /// "another snapshot is already in flight".
+    #[test]
+    fn unwritable_backup_dir_is_an_error_not_a_skip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = seeded_db(tmp.path());
+        // `backups` exists as a regular FILE: create_dir_all fails (ENOTDIR /
+        // EEXIST), which TypeScript's mkdir throws on.
+        std::fs::write(backup_dir(&db), b"not a directory").unwrap();
+        let err = backup_memory_db(BackupInput {
+            db_path: &db,
+            keep: None,
+            now_ms: 1_000,
+            coalesce_ms: None,
+            lock_wait_ms: Some(10),
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+
+    /// A lock open failure that is NOT `EEXIST` propagates out of
+    /// `acquire_snapshot_lock` instead of returning None, which the caller
+    /// would print as "already in flight".
+    #[test]
+    fn lock_open_failure_propagates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = seeded_db(tmp.path());
+        // No `backups/` dir at all: open(O_CREAT) fails with ENOENT, where the
+        // port used to swallow it as `Err(_) => return None`.
+        let err = acquire_snapshot_lock(&db, 10).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 
     fn base_ms() -> i64 {
