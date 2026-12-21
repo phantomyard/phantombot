@@ -36,7 +36,7 @@ const LAUNCHER_NAME: &str = "phantomyard-ai.com";
 #[cfg(windows)]
 const BIN_DIR: &str = "bin";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AliasState {
     /// The alias did not exist and now points at the binary.
     Created,
