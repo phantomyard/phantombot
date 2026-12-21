@@ -1,0 +1,276 @@
+//! R1 shared interface: the typed `Config` (src/config.ts `Config`).
+//!
+//! Field names mirror the TS interface in snake_case. Sections the turn
+//! engine reads (timeouts, harnesses, durable facts, decision model, paths)
+//! are typed; the rest stay `serde_json::Value` until their owning area
+//! (R5 channels/voice, R7 update) types them. `load` / `load_for_persona`
+//! are the R1 loader port (loadConfig + applyPersonaLayer); until that lands
+//! they return `MemError`, so R3 can build against the signatures now.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::memory::api::{MemError, Result};
+
+/// `PiRoutingConfig` (src/lib/piRouting.ts).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PiRouting {
+    pub provider: Option<String>,
+    pub base_url: Option<String>,
+    pub primary_model: Option<String>,
+    pub image_model: Option<String>,
+    pub coding_model: Option<String>,
+    pub use_local_config: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HarnessInstance {
+    /// `PiEngineType | "pi"`.
+    pub kind: String,
+    pub bin: String,
+    pub routing: Option<PiRouting>,
+    pub max_old_space_mb: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaudeHarness {
+    pub bin: String,
+    pub model: String,
+    pub fallback_model: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PiHarness {
+    pub bin: String,
+    pub max_payload_bytes: Option<u64>,
+    pub max_old_space_mb: Option<u64>,
+    pub routing: Option<PiRouting>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodexHarness {
+    pub bin: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Harnesses {
+    pub chain: Vec<String>,
+    /// persona -> its own chain.
+    pub personas: Option<BTreeMap<String, Vec<String>>>,
+    pub own_bins: Option<Vec<String>>,
+    pub instances: Option<BTreeMap<String, HarnessInstance>>,
+    pub claude: ClaudeHarness,
+    pub pi: PiHarness,
+    pub codex: Option<CodexHarness>,
+}
+
+/// `FactSourceTier`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FactSourceTier {
+    pub weight: f64,
+    pub half_life_days: f64,
+    pub max_age_days: f64,
+}
+
+/// `FactSourceTiers` keyed by FactSource.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FactSourceTiers {
+    pub principal: FactSourceTier,
+    pub self_observed: FactSourceTier,
+    pub other: FactSourceTier,
+    pub unverified: FactSourceTier,
+}
+
+/// `DEFAULT_FACT_TIERS`.
+pub const DEFAULT_FACT_TIERS: FactSourceTiers = FactSourceTiers {
+    principal: FactSourceTier {
+        weight: 1.0,
+        half_life_days: 180.0,
+        max_age_days: 365.0,
+    },
+    self_observed: FactSourceTier {
+        weight: 0.6,
+        half_life_days: 30.0,
+        max_age_days: 90.0,
+    },
+    other: FactSourceTier {
+        weight: 0.3,
+        half_life_days: 7.0,
+        max_age_days: 30.0,
+    },
+    unverified: FactSourceTier {
+        weight: 0.3,
+        half_life_days: 14.0,
+        max_age_days: 60.0,
+    },
+};
+
+/// `DurableFactsSettings`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DurableFacts {
+    pub enabled: bool,
+    pub max_injected: usize,
+    pub min_confidence: f64,
+    pub max_extract_per_turn: usize,
+    pub tiers: FactSourceTiers,
+    pub inject_floor: f64,
+    pub debug: bool,
+    pub lease_ms: u64,
+}
+
+/// `LEASE_COMMIT_MARGIN_MS`.
+pub const LEASE_COMMIT_MARGIN_MS: u64 = 300_000;
+
+/// `DEFAULT_DURABLE_FACTS`.
+pub const DEFAULT_DURABLE_FACTS: DurableFacts = DurableFacts {
+    enabled: true,
+    max_injected: 8,
+    min_confidence: 0.5,
+    max_extract_per_turn: 4,
+    tiers: DEFAULT_FACT_TIERS,
+    inject_floor: 0.05,
+    debug: false,
+    lease_ms: 3_900_000,
+};
+
+/// `DecisionModelConsumerSettings`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecisionConsumer {
+    pub enabled: bool,
+    pub timeout_ms: u64,
+}
+
+/// `DecisionModelJudgeSettings`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecisionJudge {
+    pub enabled: bool,
+    pub timeout_ms: u64,
+    pub threshold: f64,
+}
+
+/// `DecisionModelSettings` (`config.jev`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionModel {
+    /// "typesafe" | "openrouter".
+    pub provider: String,
+    pub stated_provider: Option<String>,
+    pub model: String,
+    pub base_url: Option<String>,
+    pub key_env: String,
+    pub api_key: Option<String>,
+    pub judge: DecisionJudge,
+    pub router: DecisionConsumer,
+}
+
+/// `config.tick`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Tick {
+    pub max_concurrent_wakes: Option<usize>,
+    pub wake_timeout_ms: Option<u64>,
+}
+
+/// `Config` (src/config.ts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub default_persona: String,
+    pub autostart_personas: Option<Vec<String>>,
+    /// persona -> "login" | "boot".
+    pub autostart_modes: Option<BTreeMap<String, String>>,
+    pub persona_layer: Option<String>,
+    pub harness_idle_timeout_ms: u64,
+    pub harness_hard_timeout_ms: u64,
+    pub harness_soft_timeout_ms: Option<u64>,
+    pub harness_nudge_cap: Option<u32>,
+    pub harness_tool_timeout_ms: Option<u64>,
+    pub harness_thinking_timeout_ms: Option<u64>,
+    pub harness_startup_timeout_ms: u64,
+    pub personas_dir: PathBuf,
+    pub memory_db_path: PathBuf,
+    pub config_path: PathBuf,
+    pub harnesses: Harnesses,
+    /// R5 types this (telegram accounts, stated flags).
+    pub channels: serde_json::Value,
+    pub telegram_streaming: Option<serde_json::Value>,
+    pub prompt_cache: Option<serde_json::Value>,
+    pub tick: Option<Tick>,
+    pub chattiness: Option<bool>,
+    /// "stable" | "preview" (top-level `update_channel`).
+    pub update_channel: Option<String>,
+    pub vault_agent_env: Option<Vec<String>>,
+    /// Resolved by `memory::config::resolve` for search; raw here.
+    pub embeddings: serde_json::Value,
+    pub retrieval: Option<serde_json::Value>,
+    pub durable_facts: Option<DurableFacts>,
+    /// R5 types this (`VoiceConfig`).
+    pub voice: serde_json::Value,
+    pub jev: Option<DecisionModel>,
+    pub p2p: Option<serde_json::Value>,
+}
+
+impl Config {
+    /// `config.durableFacts ?? DEFAULT_DURABLE_FACTS`.
+    pub fn durable_facts_or_default(&self) -> DurableFacts {
+        self.durable_facts.unwrap_or(DEFAULT_DURABLE_FACTS)
+    }
+
+    /// `harnessChainIds(config, persona)` (buildChain.ts): the persona's own
+    /// `harnesses.personas` chain when NON-EMPTY, else the host chain. An empty
+    /// override (`chain = []`) falls back — it must never yield zero harnesses.
+    pub fn chain_for(&self, persona: &str) -> &[String] {
+        pick_chain(
+            self.harnesses.personas.as_ref(),
+            persona,
+            &self.harnesses.chain,
+        )
+    }
+}
+
+fn pick_chain<'a>(
+    personas: Option<&'a BTreeMap<String, Vec<String>>>,
+    persona: &str,
+    host: &'a [String],
+) -> &'a [String] {
+    personas
+        .and_then(|p| p.get(persona))
+        .filter(|c| !c.is_empty())
+        .map(Vec::as_slice)
+        .unwrap_or(host)
+}
+
+/// `loadConfig(persona?)`. R1 port pending.
+pub fn load(_persona: Option<&str>) -> Result<Config> {
+    Err(MemError("config::load not ported yet (R1)".into()))
+}
+
+/// `loadConfigForPersona`: host config with the persona layer deep-merged
+/// over it (`applyPersonaLayer`). R1 port pending.
+pub fn load_for_persona(_persona: &str) -> Result<Config> {
+    Err(MemError(
+        "config::load_for_persona not ported yet (R1)".into(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn chain_for_matches_harness_chain_ids() {
+        let host = v(&["claude", "pi"]);
+        let mut map = BTreeMap::new();
+        map.insert("kai".to_string(), v(&["pi"]));
+        map.insert("empty".to_string(), Vec::new());
+        // non-empty override wins
+        assert_eq!(pick_chain(Some(&map), "kai", &host), &v(&["pi"])[..]);
+        // empty override falls back to host (was: zero harnesses)
+        assert_eq!(pick_chain(Some(&map), "empty", &host), &host[..]);
+        // no entry / no table -> host
+        assert_eq!(pick_chain(Some(&map), "lena", &host), &host[..]);
+        assert_eq!(pick_chain(None, "kai", &host), &host[..]);
+    }
+}
