@@ -502,3 +502,33 @@ fn transport_deduplicates_between_reader_and_catchup() {
     });
     worker.join().unwrap();
 }
+
+#[test]
+fn profile_lookup_uses_latest_parseable_metadata() {
+    let (url, listener) = listener();
+    let author = keys();
+    let pubkey = author.public_key();
+    let events =
+        [(1, r#"{"bot":true}"#), (3, "{"), (2, r#"{"bot":false}"#)].map(|(at, content)| {
+            EventBuilder::new(Kind::Metadata, content)
+                .custom_created_at(Timestamp::from_secs(at))
+                .sign_with_keys(&author)
+                .unwrap()
+        });
+    let server = thread::spawn(move || {
+        let mut socket = peer(&listener);
+        let req = read(&mut socket);
+        assert_eq!(req[2]["kinds"], json!([0]));
+        assert_eq!(req[2]["authors"], json!([pubkey.to_hex()]));
+        for event in events {
+            send(&mut socket, json!(["EVENT", req[1], event]));
+        }
+        send(&mut socket, json!(["EOSE", req[1]]));
+    });
+    let pull = catchup(vec![url], 1000);
+    assert_eq!(
+        runtime().block_on(pull.profile_bot_flag(pubkey)),
+        Some(false)
+    );
+    server.join().unwrap();
+}

@@ -1,7 +1,7 @@
 //! Bounded one-shot pulls on the full read set. Push and pull must share the
 //! caller's id/rumor deduplicating ingestion sink. No store or turn dispatch here.
 use super::relay_session::{Error, Incoming, RelaySession};
-use nostr::{Event, EventId, Filter, Keys, RelayUrl};
+use nostr::{Event, EventId, Filter, Keys, Kind, PublicKey, RelayUrl};
 use std::{collections::BTreeSet, time::Duration};
 use tokio::{sync::mpsc, task::JoinSet, time::Instant};
 
@@ -68,6 +68,30 @@ impl RelayCatchUp {
             last_success: None,
             closed: false,
         })
+    }
+
+    /// Resolve the latest parseable kind-0 bot flag across the read relays.
+    /// Keep observations received before the deadline, even if a relay stalls.
+    pub async fn profile_bot_flag(&self, author: PublicKey) -> Option<bool> {
+        if self.closed {
+            return None;
+        }
+        let mut latest = None;
+        let filter = Filter::new().kind(Kind::Metadata).author(author);
+        let mut observe = async |event: Event| {
+            if let Ok(profile) = serde_json::from_str::<serde_json::Value>(&event.content) {
+                if profile.is_object() && latest.is_none_or(|(at, _)| event.created_at > at) {
+                    latest = Some((event.created_at, profile["bot"].as_bool() == Some(true)));
+                }
+            }
+            Ok(())
+        };
+        let _ = tokio::time::timeout(
+            self.timeout,
+            pull(&self.relays, &self.keys, filter, &mut observe, MAX_EVENTS),
+        )
+        .await;
+        latest.map(|(_, bot)| bot)
     }
 
     pub fn last_success(&self) -> Option<u64> {
