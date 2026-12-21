@@ -31,6 +31,7 @@ pub mod pi;
 pub mod proc;
 pub mod prompt_cache;
 pub mod prompt_safe;
+pub mod recovery;
 pub mod replay;
 pub mod resume;
 pub mod runner;
