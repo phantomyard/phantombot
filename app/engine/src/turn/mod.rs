@@ -1,0 +1,32 @@
+//! R3 turn engine (#861): the harness contract, the chain, and (later in R3)
+//! the orchestrator that runs a turn through them. Ported from
+//! src/harnesses/{types,payload,buildChain}.ts and src/lib/harnessReconcile.ts.
+
+pub mod alert;
+pub mod argv_files;
+pub mod body_guard;
+pub mod chain;
+pub mod chain_complete;
+pub mod claude;
+pub mod codex;
+pub mod cooldown;
+pub mod cooldown_persist;
+pub mod durable_facts;
+pub mod env;
+pub mod fallback;
+pub mod harness;
+pub mod killer;
+pub mod nightly;
+pub mod nightly_commitment_review;
+pub mod nightly_compact;
+pub mod nightly_driver;
+pub mod orchestrator;
+pub mod payload;
+pub mod pi;
+pub mod proc;
+pub mod prompt_cache;
+pub mod replay;
+pub mod resume;
+pub mod runner;
+pub mod soft_deadline;
+pub mod tool_note;

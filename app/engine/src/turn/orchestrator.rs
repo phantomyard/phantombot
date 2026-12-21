@@ -1,0 +1,1660 @@
+//! The single-turn coordinator (src/orchestrator/turn.ts: runTurn /
+//! runTurnBody). R3 of #861.
+//!
+//! Given a user message, a persona, a harness chain and memory stores:
+//!   1. Loads the persona files and recent history.
+//!   2. Holds an untrusted turn (no threat screen exists before R4 — fail
+//!      closed, exactly as runTurn does with no screener).
+//!   3. Builds the system prompt (stable + overlays; the prompt-cache split
+//!      lands with the prompt-cache port).
+//!   4. Runs the harness chain via [`run_with_fallback`], streaming chunks
+//!      out to the caller; the soft-deadline nudge loop (#639) re-runs the
+//!      chain with a wrap-up message and the interrupted pair in epoch turns.
+//!   5. Persists the user turn + the assistant turn on success, or the user
+//!      turn + a recovery marker on terminal failure.
+//!
+//! The whole turn is registered in the turn registry (#391) for its life and
+//! released with its outcome, and an in-flight sibling turn adds its notice
+//! to the prompt.
+//!
+//! Known deferrals until later R3/R4 commits (recorded on PR #866):
+//!   - the threat screen itself (R4) — untrusted turns hold here;
+//!   - sandbox / security session (R4);
+//!   - prompt-cache epochs (promptCache.ts, R3 follow-up);
+//!   - scratch workspace, post-turn digests, tool-call audit and
+//!     harness-failure sinks, workspace-lock notice overlay;
+//!   - chunk-by-chunk streaming: the iterator is collected (the fallback
+//!     layer already returns a Vec).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::Value;
+
+use super::fallback::{run_with_fallback, RunWithFallbackOptions};
+use super::harness::{
+    AbortSignal, EpochTurn, Harness, HarnessChunk, HarnessError, HarnessRequest, HistoryRole,
+    HistoryTurn, KillCause, ToolsMode,
+};
+use super::prompt_cache::{
+    self, prompt_cache_security_fingerprint, report_prompt_cache_error, PreparePromptCacheInput,
+    PromptCacheEpochPlan, PromptCacheErrorPhase, PromptCacheReason,
+};
+use crate::config::{PromptCacheSettings, DEFAULT_PROMPT_CACHE};
+use crate::log;
+use crate::memory::api::{
+    AppendTurn, Drawers, FactSource, Journal, MemError, Role, TurnIndex, TurnOrigin, TurnStore,
+};
+use crate::persona;
+use crate::persona::prompt::{
+    self, build_stable_system_prompt, build_system_prompt, build_turn_context, ChannelContext,
+    Runtime, TurnMemory, ANSWER_LENGTH_INSTRUCTION, CONFIRM_BEFORE_LONG_JOBS_INSTRUCTION,
+    PRE_TOOL_NARRATION_INSTRUCTION, REPLY_LANGUAGE_INSTRUCTION,
+};
+use crate::registry::{self, OutcomeStatus, TurnOutcome};
+
+/// Default prior turns loaded into a turn's history.
+pub const DEFAULT_HISTORY_LIMIT: usize = 30;
+
+/// Soft wall-clock deadline (issue #639): 3000s — below the classic 3600s
+/// hard cap.
+pub const DEFAULT_SOFT_TIMEOUT_MS: u64 = 3_000_000;
+
+/// Max soft interrupts (nudge passes) per turn.
+pub const DEFAULT_NUDGE_CAP: u32 = 2;
+
+/// Maximum UTF-8 bytes of canonical conversation history sent to a harness.
+pub const DEFAULT_HISTORY_MAX_BYTES: usize = 128_000;
+
+const FAILURE_REASON_MAX_CHARS: usize = 500;
+
+/// `src/channels/core/interrupted.ts` INTERRUPTED_MARKER.
+pub const INTERRUPTED_MARKER: &str = "[interrupted before reply]";
+
+/// Conversation-key prefixes that name a channel; anything else is local.
+const CHANNELS: &[&str] = &["phantomchat", "telegram", "acp", "tick", "system"];
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn utf16_slice(s: &str, start: usize) -> String {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let start = start.min(units.len());
+    String::from_utf16_lossy(&units[start..])
+}
+
+/// `isSilenceToken` (src/lib/silence.ts).
+pub fn is_silence_token(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r#"(?i)^[\[("'`*_]*silent[.!\])"'`*_]*$"#).unwrap());
+    re.is_match(crate::js::trim(text))
+}
+
+/// `isNightlyConversation`.
+pub fn is_nightly_conversation(conversation: &str) -> bool {
+    crate::turn::nightly::is_nightly_conversation(conversation)
+}
+
+/// `failureReasonForHistory`: whitespace collapsed, trimmed, UTF-16 slice to
+/// 500 units, never empty.
+pub fn failure_reason_for_history(error: &str) -> String {
+    let collapsed = error
+        .split(|c: char| c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = crate::js::trim(&collapsed);
+    let out = crate::tasks::format::utf16_prefix(trimmed, FAILURE_REASON_MAX_CHARS);
+    if out.is_empty() {
+        "unknown harness failure".to_string()
+    } else {
+        out
+    }
+}
+
+/// `channelOf`: `conversation.split(":", 1)[0]` if it names a known channel,
+/// else `"cli"`.
+pub fn channel_of(conversation: &str) -> &str {
+    let head = conversation.split(':').next().unwrap_or("");
+    if CHANNELS.contains(&head) {
+        head
+    } else {
+        "cli"
+    }
+}
+
+/// The bounded history `boundHistoryByBytes` computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedHistory {
+    pub history: Vec<HistoryTurn>,
+    pub loaded_bytes: usize,
+    pub included_bytes: usize,
+}
+
+/// `boundHistoryByBytes`: keep newest turns within the byte budget; stop at
+/// the first older turn that does not fit.
+pub fn bound_history_by_bytes(
+    history: &[(HistoryRole, String)],
+    max_bytes: usize,
+) -> BoundedHistory {
+    let sizes: Vec<usize> = history.iter().map(|(_, t)| t.len()).collect();
+    let loaded_bytes: usize = sizes.iter().sum();
+    let mut included_bytes = 0usize;
+    let mut first = history.len();
+    for i in (0..history.len()).rev() {
+        let size = sizes[i];
+        if included_bytes + size > max_bytes {
+            break;
+        }
+        included_bytes += size;
+        first = i;
+    }
+    BoundedHistory {
+        history: history[first..]
+            .iter()
+            .map(|(role, text)| HistoryTurn {
+                role: *role,
+                text: text.clone(),
+            })
+            .collect(),
+        loaded_bytes,
+        included_bytes,
+    }
+}
+
+/// `TurnInput.replyAudience`: who sees the reply. Omitted = silent (fail
+/// closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReplyAudience {
+    Private,
+    Shared,
+    #[default]
+    Silent,
+}
+
+/// Turn-time auto-retrieval hook.
+pub type RetrieveFn<'a> = dyn Fn(&str, Option<&AbortSignal>) -> Option<String> + 'a;
+/// Per-turn durable-fact pull hook.
+pub type PullFactsFn<'a> = dyn Fn(Option<&AbortSignal>) -> Option<String> + 'a;
+/// Zero-argument post-persist hook.
+pub type HookFn<'a> = dyn Fn() + 'a;
+
+/// The turn coordinator's errors: anything thrown by `runTurn` that is not a
+/// harness chunk.
+#[derive(Debug)]
+pub enum TurnError {
+    Persona(persona::LoadError),
+    Memory(MemError),
+}
+
+impl From<MemError> for TurnError {
+    fn from(e: MemError) -> Self {
+        TurnError::Memory(e)
+    }
+}
+
+/// `TurnInput`: one turn's constants, stores and hooks.
+pub struct TurnInput<'a> {
+    /// Persona name — memory scoping and log clarity.
+    pub persona: &'a str,
+    /// Conversation key, e.g. "cli:default", "telegram:42".
+    pub conversation: &'a str,
+    /// The new user message.
+    pub user_message: &'a str,
+    /// Lines the channel adds to the turn's channel context (never stored).
+    pub channel_detail: Option<String>,
+    /// Persona directory (BOOT.md / SOUL.md / IDENTITY.md live here).
+    pub agent_dir: &'a Path,
+    /// cwd for harness subprocesses (REQUIRED — no default, see #387).
+    pub working_dir: &'a Path,
+    /// Harness chain in priority order; first that succeeds wins.
+    pub harnesses: &'a [Arc<dyn Harness>],
+    /// Open memory store; runTurn appends to it on success.
+    pub memory: &'a dyn TurnStore,
+    /// Daily-journal recall (#410); None = no journal block.
+    pub journal: Option<&'a dyn Journal>,
+    /// Standing memory (#758); None = no standing-memory block.
+    pub drawers: Option<&'a dyn Drawers>,
+    /// Turn-index retrieval and indexing; None = neither.
+    pub turn_index: Option<&'a dyn TurnIndex>,
+    /// Kill subprocess after this long with no chunk on stdout.
+    pub idle_timeout_ms: u64,
+    /// Hard wall-clock ceiling regardless of activity.
+    pub hard_timeout_ms: Option<u64>,
+    /// Soft wall-clock deadline (#639), default DEFAULT_SOFT_TIMEOUT_MS when a
+    /// hard cap is set. 0 disables.
+    pub soft_timeout_ms: Option<u64>,
+    /// Max soft interrupts per turn. Default DEFAULT_NUDGE_CAP.
+    pub nudge_cap: Option<u32>,
+    /// Absolute wall-clock deadline (epoch ms) for the whole chain (#631).
+    pub chain_deadline_ms: Option<u64>,
+    /// Per-tool wall-clock ceiling while idle watching is suspended.
+    pub tool_timeout_ms: Option<u64>,
+    /// Max time model-only activity may keep the turn alive.
+    pub thinking_timeout_ms: Option<u64>,
+    /// Kill subprocess if it emits no output within this long.
+    pub startup_timeout_ms: Option<u64>,
+    /// Number of prior turns to load. Default 30.
+    pub history_limit: Option<usize>,
+    /// Skip loading prior turns AND skip persisting this one.
+    pub no_history: bool,
+    /// Prompt-cache epoch settings (`config.promptCache`); None = disabled.
+    pub prompt_cache: Option<PromptCacheSettings>,
+    /// Extra text appended to the system prompt.
+    pub system_prompt_suffix: Option<String>,
+    /// Run with zero MCP servers (background callers).
+    pub mcp_none: bool,
+    /// Restrict the harness's built-in tool surface.
+    pub tools_mode: Option<ToolsMode>,
+    /// Append PRE_TOOL_NARRATION_INSTRUCTION (streaming channels).
+    pub tool_narration: bool,
+    /// External abort signal (e.g. /stop).
+    pub signal: Option<AbortSignal>,
+    /// True when an authenticated allowed principal issued this turn.
+    pub trusted: bool,
+    /// Suppress daily-journal injection (the nightly sweep).
+    pub skip_daily_recall: bool,
+    /// Override for the USER-turn durable-fact provenance tier.
+    pub user_source: Option<FactSource>,
+    /// Override for the ASSISTANT-turn durable-fact provenance tier.
+    pub assistant_source: Option<FactSource>,
+    /// ORIGIN axis (default channel).
+    pub origin: Option<TurnOrigin>,
+    /// AUDIENCE axis (default silent — fail closed).
+    pub reply_audience: ReplyAudience,
+    /// Interpret a bare SILENT final segment as silence.
+    pub explicit_silence: bool,
+    /// Turn-time auto-retrieval hook.
+    pub retrieve: Option<&'a RetrieveFn<'a>>,
+    /// Per-turn durable-fact pull hook (PURE SQL).
+    pub pull_facts: Option<&'a PullFactsFn<'a>>,
+    /// Post-persist durable-fact extraction hook (see deferral notes).
+    pub extract_facts: Option<&'a HookFn<'a>>,
+    /// Post-persist conversation-turn indexing hook.
+    pub index_turns: Option<&'a HookFn<'a>>,
+    /// Registry directory override (tests / isolation).
+    pub registry_dir: Option<PathBuf>,
+    /// Clock seam (tests); defaults to wall clock.
+    pub now_ms: Option<&'a dyn Fn() -> f64>,
+}
+
+impl<'a> TurnInput<'a> {
+    /// A turn with the TypeScript defaults filled in; set fields afterwards.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        persona: &'a str,
+        conversation: &'a str,
+        user_message: &'a str,
+        agent_dir: &'a Path,
+        working_dir: &'a Path,
+        harnesses: &'a [Arc<dyn Harness>],
+        memory: &'a dyn TurnStore,
+        idle_timeout_ms: u64,
+    ) -> Self {
+        TurnInput {
+            persona,
+            conversation,
+            user_message,
+            channel_detail: None,
+            agent_dir,
+            working_dir,
+            harnesses,
+            memory,
+            journal: None,
+            drawers: None,
+            turn_index: None,
+            idle_timeout_ms,
+            hard_timeout_ms: None,
+            soft_timeout_ms: None,
+            nudge_cap: None,
+            chain_deadline_ms: None,
+            tool_timeout_ms: None,
+            thinking_timeout_ms: None,
+            startup_timeout_ms: None,
+            history_limit: None,
+            no_history: false,
+            prompt_cache: None,
+            system_prompt_suffix: None,
+            mcp_none: false,
+            tools_mode: None,
+            tool_narration: false,
+            signal: None,
+            trusted: false,
+            skip_daily_recall: false,
+            user_source: None,
+            assistant_source: None,
+            origin: None,
+            reply_audience: ReplyAudience::Silent,
+            explicit_silence: false,
+            retrieve: None,
+            pull_facts: None,
+            extract_facts: None,
+            index_turns: None,
+            registry_dir: None,
+            now_ms: None,
+        }
+    }
+
+    fn now(&self) -> f64 {
+        match self.now_ms {
+            Some(f) => f(),
+            None => crate::js::now_ms(),
+        }
+    }
+}
+
+/// `runTurn`: register the turn for its duration, run the body, release with
+/// the outcome, and return the chunk stream.
+pub fn run_turn(input: &TurnInput) -> Result<Vec<HarnessChunk>, TurnError> {
+    let origin = input.origin.unwrap_or(TurnOrigin::Channel);
+    let handle = registry::register(
+        input.persona,
+        input.conversation,
+        origin.as_str(),
+        input.registry_dir.as_deref(),
+        Some(input.now()),
+    );
+    let mut outcome = TurnOutcome::failed("turn ended without a completion marker");
+    let result = run_turn_body(input, &handle.id);
+
+    match &result {
+        Ok(chunks) => {
+            let mut last: Option<TurnOutcome> = None;
+            for chunk in chunks {
+                match chunk {
+                    HarnessChunk::Error(err) => {
+                        let mut o = TurnOutcome::failed(err.error.clone());
+                        o.exit_code = err.exit_code;
+                        o.signal_code = err.signal_code.clone();
+                        o.stderr_tail = err.stderr_tail.clone();
+                        last = Some(o);
+                    }
+                    HarnessChunk::Done { .. } => last = Some(TurnOutcome::succeeded()),
+                    _ => {}
+                }
+            }
+            if let Some(o) = last {
+                outcome = o;
+            }
+        }
+        Err(TurnError::Persona(_)) => {
+            outcome = TurnOutcome::failed("persona load failed");
+        }
+        Err(TurnError::Memory(e)) => {
+            outcome = TurnOutcome::failed(e.0.clone());
+        }
+    }
+    if outcome.status == OutcomeStatus::Failed
+        && input.signal.as_ref().is_some_and(|s| s.is_aborted())
+    {
+        outcome = TurnOutcome::cancelled();
+    }
+    handle.release(Some(&outcome));
+    result
+}
+
+fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, TurnError> {
+    let origin = input.origin.unwrap_or(TurnOrigin::Channel);
+    let now = input.now();
+    let cache_settings = input.prompt_cache.unwrap_or(DEFAULT_PROMPT_CACHE);
+    let cache_friendly = input.prompt_cache.is_some_and(|s| s.enabled);
+    // Persona entry is lifecycle bookkeeping, not cache preparation. It must
+    // run for cache-disabled and no-history turns so A -> B -> A cannot revive
+    // A's disposable epoch after B was served without a cache plan.
+    let persona_changed = prompt_cache::epochs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .observe_persona(input.persona, input.conversation);
+    let persona_files = persona::load(input.agent_dir).map_err(TurnError::Persona)?;
+
+    // History: newest N after the reset watermark, oldest first, bounded by
+    // UTF-8 bytes.
+    let loaded: Vec<(HistoryRole, String)> = if input.no_history {
+        vec![]
+    } else {
+        input
+            .memory
+            .recent_turns(
+                input.persona,
+                input.conversation,
+                input.history_limit.unwrap_or(DEFAULT_HISTORY_LIMIT),
+            )?
+            .into_iter()
+            .map(|(role, text)| {
+                let role = match role {
+                    Role::User => HistoryRole::User,
+                    Role::Assistant => HistoryRole::Assistant,
+                };
+                (role, text)
+            })
+            .collect()
+    };
+    let bounded = bound_history_by_bytes(&loaded, DEFAULT_HISTORY_MAX_BYTES);
+    let history = bounded.history;
+    log::debug(
+        "turn: history byte budget",
+        &[
+            ("turnId", Value::String(turn_id.into())),
+            ("loadedBytes", Value::from(bounded.loaded_bytes as u64)),
+            ("includedBytes", Value::from(bounded.included_bytes as u64)),
+            ("loadedTurns", Value::from(loaded.len() as u64)),
+            ("includedTurns", Value::from(history.len() as u64)),
+        ],
+    );
+    if history.len() < loaded.len() {
+        log::info(
+            "turn: history truncated to byte budget",
+            &[
+                ("turnId", Value::String(turn_id.into())),
+                (
+                    "droppedTurns",
+                    Value::from((loaded.len() - history.len()) as u64),
+                ),
+            ],
+        );
+    }
+
+    // Threat screen: R4 adds the judge. Before then an untrusted turn holds
+    // (fail closed, exactly as runTurn with no screener does).
+    if !input.trusted {
+        // A held untrusted request never reaches prompt-cache preparation, so
+        // invalidate the prior disposable epoch at the actual hold boundary.
+        // Best-effort: cache bookkeeping cannot turn a correctly held request
+        // into a failed one.
+        prompt_cache::epochs()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate(
+                cache_settings,
+                input.persona,
+                input.conversation,
+                PromptCacheReason::ThreatHold,
+            );
+        let held = "🔒 I couldn't run my safety check on that request, so I've paused it. Nothing was done.";
+        let mut meta = serde_json::Map::new();
+        meta.insert("screenedHold".into(), Value::Bool(true));
+        return Ok(vec![
+            HarnessChunk::Text(held.to_string()),
+            HarnessChunk::Done {
+                final_text: held.to_string(),
+                final_segment: None,
+                meta,
+            },
+        ]);
+    }
+
+    // Security policy / sandbox session: R4 (boundedSecurity). Until then no
+    // policy is active, matching a config with the sandbox disabled.
+
+    // Instinct layer: retrieved context.
+    let mut retrieved_memory: Option<String> = None;
+    if let Some(retrieve) = input.retrieve {
+        retrieved_memory = retrieve(input.user_message, input.signal.as_ref());
+    }
+
+    // Durable facts: a pure SQL pull.
+    let mut durable_facts: Option<String> = None;
+    if let Some(pull) = input.pull_facts {
+        durable_facts = pull(input.signal.as_ref());
+    }
+
+    // Daily journal (#410): today always, yesterday when its sweep did not
+    // finish. Not a caller hook — the memory system's own read path. Errors
+    // degrade to no block.
+    let mut daily_recall: Option<String> = None;
+    if !input.skip_daily_recall && !is_nightly_conversation(input.conversation) {
+        if let Some(journal) = input.journal {
+            if let Ok(block) = journal.daily_recall(input.persona, input.agent_dir, now_std(now)) {
+                if !crate::js::trim(block.as_deref().unwrap_or("")).is_empty() {
+                    daily_recall = block;
+                }
+            }
+        }
+    }
+
+    // Standing memory (#758): the ranked drawers on every turn that gets the
+    // daily journal.
+    let mut standing_memory: Option<String> = None;
+    if !input.skip_daily_recall
+        && !is_nightly_conversation(input.conversation)
+        && input.drawers.is_some()
+    {
+        if let Some(drawers) = input.drawers {
+            if let Ok(block) = drawers.standing_memory(
+                input.persona,
+                Some(input.user_message),
+                crate::memory::drawers::STANDING_MEMORY_CAP_BYTES,
+                now_std(now),
+            ) {
+                if !crate::js::trim(block.as_deref().unwrap_or("")).is_empty() {
+                    standing_memory = block;
+                }
+            }
+        }
+    }
+
+    let channel_ctx = ChannelContext {
+        channel: channel_of(input.conversation).to_string(),
+        conversation_id: input.conversation.to_string(),
+        sender_name: None,
+        detail: input.channel_detail.clone(),
+        timestamp_ms: now,
+        trusted: input.trusted,
+    };
+    let mem = TurnMemory {
+        retrieved_memory,
+        durable_facts,
+        daily_recall,
+        scratch: None,
+        standing_memory,
+    };
+    let runtime = Runtime {
+        version: crate::version::VERSION,
+        platform: prompt::current_platform(),
+    };
+    let mut base_system_prompt: String;
+    let mut turn_context: Option<String>;
+    if cache_friendly {
+        base_system_prompt = build_stable_system_prompt(&persona_files, &channel_ctx, &runtime);
+        turn_context = Some(build_turn_context(&mem, &channel_ctx));
+    } else {
+        base_system_prompt = build_system_prompt(&persona_files, &channel_ctx, &mem, &runtime);
+        turn_context = None;
+    }
+
+    // Channel-layer overlays in append order.
+    let mut overlays: Vec<String> = Vec::new();
+    if let Some(suffix) = &input.system_prompt_suffix {
+        overlays.push(suffix.clone());
+    }
+    let a_human_reads =
+        origin == TurnOrigin::Channel && input.reply_audience != ReplyAudience::Silent;
+    let can_ask_the_user = input.trusted && a_human_reads;
+    if can_ask_the_user {
+        overlays.push(CONFIRM_BEFORE_LONG_JOBS_INSTRUCTION.to_string());
+    }
+    if a_human_reads {
+        overlays.push(ANSWER_LENGTH_INSTRUCTION.to_string());
+    }
+    let siblings = registry::sibling_turns(
+        input.persona,
+        Some(turn_id),
+        input.registry_dir.as_deref(),
+        Some(now),
+    );
+    if let Some(notice) = registry::sibling_notice(&siblings) {
+        overlays.push(notice);
+        log::info(
+            "turn: sibling turn in flight",
+            &[
+                ("persona", Value::String(input.persona.into())),
+                ("conversation", Value::String(input.conversation.into())),
+                (
+                    "siblings",
+                    Value::Array(
+                        siblings
+                            .iter()
+                            .filter_map(|s| s.get("conversation").cloned())
+                            .collect(),
+                    ),
+                ),
+            ],
+        );
+        // Workspace-lock overlay (#405) lands with workspaceLockNotice.
+    }
+    if input.tool_narration {
+        overlays.push(PRE_TOOL_NARRATION_INSTRUCTION.to_string());
+    }
+    overlays.push(REPLY_LANGUAGE_INSTRUCTION.to_string());
+    let mut system_prompt = if overlays.is_empty() {
+        base_system_prompt
+    } else {
+        format!("{}\n\n{}", base_system_prompt, overlays.join("\n\n"))
+    };
+
+    // Prompt-cache epochs (issue #504): cache-friendly layout + bounded
+    // append-only epochs. Every failure degrades to the feature-off path.
+    let empty_tools: [String; 0] = [];
+    let tools_grant: Option<&[String]> = match &input.tools_mode {
+        None => None,
+        Some(ToolsMode::None) => Some(&empty_tools[..]),
+        Some(ToolsMode::Allow(list)) => Some(list.as_slice()),
+    };
+    let security_fingerprint = prompt_cache_security_fingerprint(
+        input.trusted,
+        if input.trusted {
+            "trusted"
+        } else {
+            "unscreened"
+        },
+        if input.mcp_none { "none" } else { "default" },
+        tools_grant,
+    );
+    let mut epoch_plan: Option<PromptCacheEpochPlan> = None;
+    if cache_friendly {
+        let attempt = {
+            let mut guard = prompt_cache::epochs()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prompt_cache_input = PreparePromptCacheInput {
+                settings: cache_settings,
+                persona: input.persona,
+                conversation: input.conversation,
+                system_prompt: &system_prompt,
+                history: &history,
+                trusted: input.trusted,
+                security_fingerprint: Some(security_fingerprint.as_str()),
+                history_limit: Some(input.history_limit.unwrap_or(DEFAULT_HISTORY_LIMIT)),
+                turn_context: turn_context.as_deref(),
+                user_message: input.user_message,
+            };
+            if input.no_history {
+                guard.bypass(&prompt_cache_input, PromptCacheReason::NoHistory);
+                Ok(None)
+            } else {
+                guard.prepare(&prompt_cache_input, Some(persona_changed))
+            }
+        };
+        match attempt {
+            Ok(plan) => epoch_plan = plan,
+            Err(_) => {
+                prompt_cache::epochs()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .discard(input.persona, input.conversation);
+                report_prompt_cache_error(
+                    input.persona,
+                    input.conversation,
+                    PromptCacheErrorPhase::Discard,
+                );
+                report_prompt_cache_error(
+                    input.persona,
+                    input.conversation,
+                    PromptCacheErrorPhase::Prepare,
+                );
+                // A cache failure must make this request indistinguishable
+                // from the feature-off path.
+                base_system_prompt =
+                    build_system_prompt(&persona_files, &channel_ctx, &mem, &runtime);
+                turn_context = None;
+                system_prompt = if overlays.is_empty() {
+                    base_system_prompt
+                } else {
+                    format!("{}\n\n{}", base_system_prompt, overlays.join("\n\n"))
+                };
+            }
+        }
+    }
+
+    // Soft deadline (#639): on only when a hard cap is set; with a chain
+    // deadline the configured value passes through and the fallback fits it
+    // per attempt (#668). 0 disables.
+    let effective_soft_timeout_ms: Option<u64> = match input.hard_timeout_ms {
+        Some(hard) => {
+            let soft = input.soft_timeout_ms.unwrap_or(DEFAULT_SOFT_TIMEOUT_MS);
+            if soft == 0 {
+                None
+            } else if input.chain_deadline_ms.is_some() || soft < hard {
+                Some(soft)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    let pass_loop_started_at = now;
+    let nudge_cap = input.nudge_cap.unwrap_or(DEFAULT_NUDGE_CAP);
+
+    let mut final_text = String::new();
+    let mut last_tool_at: usize = 0;
+    let mut succeeded = false;
+    let mut terminal_error: Option<HarnessError>;
+    let mut nudge_pairs: Vec<EpochTurn> = Vec::new();
+    let mut soft_tool_calls: Option<Vec<String>> = None;
+    let mut pass_user_message = input.user_message.to_string();
+    let mut out: Vec<HarnessChunk> = Vec::new();
+
+    loop {
+        let soft_armed =
+            effective_soft_timeout_ms.is_some() && (nudge_pairs.len() as u32) < nudge_cap;
+        let pass_prefix = final_text.clone();
+        let pass_remainder = utf16_slice(&final_text, last_tool_at);
+        terminal_error = None;
+        let mut pass_epoch_turns: Vec<EpochTurn> = epoch_plan
+            .as_ref()
+            .map(|p| p.epoch_turns.clone())
+            .unwrap_or_default();
+        pass_epoch_turns.extend(nudge_pairs.iter().cloned());
+        let pass_history: Vec<HistoryTurn> = epoch_plan
+            .as_ref()
+            .map(|p| p.base_history.clone())
+            .unwrap_or_else(|| history.clone());
+        let req = HarnessRequest {
+            system_prompt: system_prompt.clone(),
+            turn_context: turn_context.clone(),
+            epoch_turns: pass_epoch_turns,
+            user_message: pass_user_message.clone(),
+            history: pass_history,
+            persona: Some(input.persona.to_string()),
+            conversation: Some(input.conversation.to_string()),
+            turn_id: Some(turn_id.to_string()),
+            working_dir: Some(input.working_dir.to_path_buf()),
+            tmp_base_dir: Some(input.agent_dir.join("tmp")),
+            scratch_dir: None,
+            trusted: input.trusted,
+            idle_timeout_ms: input.idle_timeout_ms,
+            hard_timeout_ms: input.hard_timeout_ms,
+            soft_timeout_ms: if soft_armed {
+                effective_soft_timeout_ms
+            } else {
+                None
+            },
+            tool_timeout_ms: input.tool_timeout_ms,
+            thinking_timeout_ms: input.thinking_timeout_ms,
+            startup_timeout_ms: input.startup_timeout_ms,
+            signal: input.signal.clone(),
+            tools_mode: input.tools_mode.clone(),
+            mcp_none: input.mcp_none,
+            security_session: None,
+        };
+        let opts = RunWithFallbackOptions {
+            chain_deadline_ms: input.chain_deadline_ms.map(|v| v as i64),
+            now_ms: None,
+            ..Default::default()
+        };
+        let chunks = run_with_fallback(input.harnesses, &req, &opts);
+        for chunk in chunks {
+            match &chunk {
+                HarnessChunk::Error(err) => {
+                    if err.kill_cause == Some(KillCause::Soft) {
+                        // Internal bookkeeping (#639): never surfaced to the
+                        // consumer; the pass loop decides what happens next.
+                        terminal_error = Some(err.clone());
+                        soft_tool_calls = Some(err.tool_calls_so_far.clone());
+                        continue;
+                    }
+                    terminal_error = Some(err.clone());
+                }
+                HarnessChunk::Text(text) => final_text.push_str(text),
+                HarnessChunk::Progress { tool: Some(_), .. } => {
+                    last_tool_at = utf16_len(&final_text);
+                }
+                HarnessChunk::Done {
+                    final_text: done_text,
+                    final_segment,
+                    meta,
+                } => {
+                    let stitched = format!("{pass_prefix}{done_text}");
+                    let tail = match final_segment {
+                        Some(s) => s.clone(),
+                        None => format!("{pass_remainder}{done_text}"),
+                    };
+                    let silent = input.explicit_silence && is_silence_token(&tail);
+                    final_text = if silent {
+                        "[Completed without a reply.]".to_string()
+                    } else {
+                        stitched.clone()
+                    };
+                    succeeded = true;
+                    let mut meta = meta.clone();
+                    if silent {
+                        meta.insert("silentReply".into(), Value::Bool(true));
+                        out.push(HarnessChunk::Done {
+                            final_text: String::new(),
+                            final_segment: None,
+                            meta,
+                        });
+                    } else if !pass_prefix.is_empty() {
+                        out.push(HarnessChunk::Done {
+                            final_text: stitched,
+                            final_segment: final_segment.clone(),
+                            meta,
+                        });
+                    } else {
+                        out.push(chunk.clone());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            out.push(chunk);
+        }
+
+        let soft_fired =
+            terminal_error.as_ref().and_then(|e| e.kill_cause) == Some(KillCause::Soft);
+        if !soft_fired {
+            break;
+        }
+        let aborted = input.signal.as_ref().is_some_and(|s| s.is_aborted());
+        if soft_armed && !aborted {
+            let after = utf16_slice(&final_text, utf16_len(&pass_prefix));
+            let trimmed = crate::js::trim(&after);
+            let assistant_message = if !trimmed.is_empty() {
+                format!("{trimmed}\n\n{INTERRUPTED_MARKER}")
+            } else {
+                INTERRUPTED_MARKER.to_string()
+            };
+            nudge_pairs.push(EpochTurn {
+                turn_context: String::new(),
+                user_message: pass_user_message.clone(),
+                assistant_message,
+            });
+            let nudge_number = nudge_pairs.len() as u32;
+            let final_warning = nudge_number >= nudge_cap;
+            let lasted_ms: f64 = if input.chain_deadline_ms.is_some() {
+                input.now() - pass_loop_started_at
+            } else {
+                effective_soft_timeout_ms.unwrap_or(0) as f64
+            };
+            // Math.round(x / 1000)
+            let secs = (lasted_ms / 1000.0 + 0.5).floor();
+            pass_user_message = format!(
+                "Your turn has lasted {secs}s — that's too long for one turn. Wrap up and deliver your reply now.{}",
+                if final_warning {
+                    " This is the final wrap-up window: after it the turn is terminated and undelivered."
+                } else {
+                    ""
+                }
+            );
+            if let Some(calls) = &soft_tool_calls {
+                if !calls.is_empty() {
+                    let listed: Vec<String> = calls
+                        .iter()
+                        .take(20)
+                        .map(|c| {
+                            if utf16_len(c) > 80 {
+                                format!("{}…", utf16_slice(c, 80))
+                            } else {
+                                c.clone()
+                            }
+                        })
+                        .collect();
+                    pass_user_message.push_str(&format!(
+                        "\n\n[phantombot] Before the interrupt, your previous attempt had already started these tool calls, most recent last: {}{}. Each may or may not have applied — its result was lost with the interrupted process. VERIFY current state before redoing any of them; do not blindly re-run writes, sends, commits or deletions.",
+                        listed.join("; "),
+                        if calls.len() > 20 { " (list capped at 20)" } else { "" }
+                    ));
+                }
+            }
+            log::warn(
+                "turn: soft deadline — issuing wrap-up nudge",
+                &[
+                    ("persona", Value::String(input.persona.into())),
+                    ("conversation", Value::String(input.conversation.into())),
+                    ("nudge", Value::from(nudge_number)),
+                    ("of", Value::from(nudge_cap)),
+                    (
+                        "softTimeoutMs",
+                        Value::from(effective_soft_timeout_ms.unwrap_or(0)),
+                    ),
+                    (
+                        "partialChars",
+                        Value::from(final_text.len().saturating_sub(pass_prefix.len()) as u64),
+                    ),
+                ],
+            );
+            continue;
+        }
+        // A soft kill with no nudge budget left is surfaced like any terminal
+        // error.
+        if let Some(err) = &terminal_error {
+            out.push(HarnessChunk::Error(err.clone()));
+        }
+        break;
+    }
+
+    // Success persistence: user turn + assistant turn. Failure persistence:
+    // user turn + recovery marker so the request is not forgotten.
+    if succeeded && !input.no_history {
+        let user_source = input.user_source.unwrap_or(if input.trusted {
+            FactSource::Principal
+        } else {
+            FactSource::Other
+        });
+        let assistant_source = input.assistant_source.unwrap_or(FactSource::Unverified);
+        let user_turn = AppendTurn {
+            persona: input.persona.to_string(),
+            conversation: input.conversation.to_string(),
+            role: Role::User,
+            text: input.user_message.to_string(),
+            source: Some(user_source),
+            origin: Some(origin),
+            embeddable: None,
+        };
+        let assistant_turn = AppendTurn {
+            persona: input.persona.to_string(),
+            conversation: input.conversation.to_string(),
+            role: Role::Assistant,
+            text: final_text.clone(),
+            source: Some(assistant_source),
+            origin: Some(origin),
+            embeddable: None,
+        };
+        input.memory.append_turn_pair(&user_turn, &assistant_turn)?;
+
+        // Purge-after-ruling on a trusted success. Best-effort.
+        if input.trusted {
+            let _ = input
+                .memory
+                .purge_quarantined(input.persona, input.conversation);
+        }
+        if let Some(index) = input.index_turns {
+            index();
+        }
+        // Durable-fact extraction (WRITE half): deferred to the R3 durable-fact
+        // commit — invoked inline here until the out-of-band runner lands.
+        if let Some(extract) = input.extract_facts {
+            extract();
+        }
+    }
+
+    if !succeeded && !input.no_history {
+        let aborted = input.signal.as_ref().is_some_and(|s| s.is_aborted());
+        if let Some(err) = &terminal_error {
+            if !aborted
+                && err.kill_cause != Some(KillCause::Aborted)
+                && !err.error.contains("host shutting down")
+            {
+                let reason = failure_reason_for_history(&err.error);
+                let user_source = input.user_source.unwrap_or(if input.trusted {
+                    FactSource::Principal
+                } else {
+                    FactSource::Other
+                });
+                let assistant_source = input.assistant_source.unwrap_or(FactSource::Unverified);
+                let user_turn = AppendTurn {
+                    persona: input.persona.to_string(),
+                    conversation: input.conversation.to_string(),
+                    role: Role::User,
+                    text: input.user_message.to_string(),
+                    source: Some(user_source),
+                    origin: Some(origin),
+                    embeddable: None,
+                };
+                let assistant_turn = AppendTurn {
+                    persona: input.persona.to_string(),
+                    conversation: input.conversation.to_string(),
+                    role: Role::Assistant,
+                    text: format!(
+                        "[Turn failed before a reply completed: {reason}. Verify what, if anything, was completed before retrying this request.]"
+                    ),
+                    source: Some(assistant_source),
+                    origin: Some(origin),
+                    embeddable: None,
+                };
+                input.memory.append_turn_pair(&user_turn, &assistant_turn)?;
+            }
+        }
+    }
+
+    if let Some(plan) = &epoch_plan {
+        let succeeded_turn = succeeded && !input.no_history;
+        let mut guard = prompt_cache::epochs()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if succeeded_turn {
+            guard.complete(plan, &final_text);
+        } else {
+            guard.fail(plan);
+        }
+    }
+
+    Ok(out)
+}
+
+fn now_std(ms: f64) -> std::time::SystemTime {
+    if ms >= 0.0 {
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64)
+    } else {
+        std::time::UNIX_EPOCH - std::time::Duration::from_millis((-ms) as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::store::{open as open_memory, SqliteMemoryStore};
+    use crate::turn::harness::ChunkStream;
+    use crate::turn::tool_note::ToolCallDetail;
+    use std::sync::Mutex;
+    use tempfile::TempDir;
+
+    type Script = Box<dyn Fn(HarnessRequest) -> Vec<HarnessChunk> + Send + Sync>;
+
+    struct MockHarness {
+        id: String,
+        calls: Mutex<Vec<HarnessRequest>>,
+        script: Script,
+    }
+
+    impl MockHarness {
+        fn new(
+            id: &str,
+            script: impl Fn(HarnessRequest) -> Vec<HarnessChunk> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                id: id.to_string(),
+                calls: Mutex::new(Vec::new()),
+                script: Box::new(script),
+            })
+        }
+        fn call_count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+        fn last_request(&self) -> HarnessRequest {
+            self.calls.lock().unwrap().last().unwrap().clone()
+        }
+    }
+
+    impl Harness for MockHarness {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn invoke(&self, req: HarnessRequest) -> ChunkStream {
+            self.calls.lock().unwrap().push(req);
+            let chunks = (self.script)(self.calls.lock().unwrap().last().unwrap().clone());
+            Box::new(chunks.into_iter())
+        }
+    }
+
+    fn done(text: &str) -> Vec<HarnessChunk> {
+        vec![
+            HarnessChunk::Text(text.to_string()),
+            HarnessChunk::Done {
+                final_text: text.to_string(),
+                final_segment: None,
+                meta: serde_json::Map::new(),
+            },
+        ]
+    }
+
+    struct Fixture {
+        dir: TempDir,
+        agent_dir: PathBuf,
+        registry_dir: PathBuf,
+        store: SqliteMemoryStore,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(agent_dir.join("SOUL.md"), "soul text").unwrap();
+        let registry_dir = dir.path().join("turns");
+        let store = open_memory(&dir.path().join("memory.sqlite")).unwrap();
+        Fixture {
+            dir,
+            agent_dir,
+            registry_dir,
+            store,
+        }
+    }
+
+    fn run<'a>(
+        fx: &'a Fixture,
+        harnesses: &'a [Arc<dyn Harness>],
+        user_message: &'a str,
+    ) -> Result<Vec<HarnessChunk>, TurnError> {
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            user_message,
+            &fx.agent_dir,
+            fx.dir.path(),
+            harnesses,
+            &fx.store,
+            60_000,
+        );
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&input)
+    }
+
+    #[test]
+    fn trusted_turn_persists_pair_and_prompt_overlays() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-trusted", |_| done("hello back"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi there",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let chunks = run_turn(&input).unwrap();
+
+        assert_eq!(
+            chunks.last(),
+            Some(&HarnessChunk::Done {
+                final_text: "hello back".into(),
+                final_segment: None,
+                meta: serde_json::Map::new(),
+            })
+        );
+        let req = h.last_request();
+        assert!(req.system_prompt.contains("# Identity\n\nsoul text"));
+        assert!(req
+            .system_prompt
+            .contains(CONFIRM_BEFORE_LONG_JOBS_INSTRUCTION));
+        assert!(req.system_prompt.contains(ANSWER_LENGTH_INSTRUCTION));
+        assert!(req.system_prompt.ends_with(REPLY_LANGUAGE_INSTRUCTION));
+        assert!(!req
+            .system_prompt
+            .contains(prompt::SANDBOXED_TURN_INSTRUCTION));
+        assert_eq!(req.user_message, "hi there");
+        assert_eq!(req.turn_id.as_deref().map(|s| !s.is_empty()), Some(true));
+        assert!(req.trusted);
+
+        // Persisted pair: user principal, assistant unverified, origin channel.
+        let turns = fx.store.recent_turns("omar", "cli:default", 10).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0], (Role::User, "hi there".to_string()));
+        assert_eq!(turns[1], (Role::Assistant, "hello back".to_string()));
+
+        // Registry released as succeeded.
+        let snap = registry::read(&fx.registry_dir, 1_700_000_010_000.0);
+        assert!(snap.running.is_empty());
+        assert_eq!(snap.recent.len(), 1);
+        assert_eq!(snap.recent[0]["status"].as_str(), Some("succeeded"));
+        assert_eq!(snap.recent[0]["origin"].as_str(), Some("channel"));
+    }
+
+    #[test]
+    fn prompt_cache_enabled_sends_stable_prompt_and_epoch_turns() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-prompt-cache", |req| {
+            if req.epoch_turns.is_empty() {
+                done("reply one")
+            } else {
+                done("reply two")
+            }
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let settings = PromptCacheSettings {
+            enabled: true,
+            max_epoch_bytes: 100_000,
+        };
+        let conversation = "cli:prompt-cache-wiring";
+
+        let mut first = TurnInput::new(
+            "omar",
+            conversation,
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        first.trusted = true;
+        first.prompt_cache = Some(settings);
+        first.registry_dir = Some(fx.registry_dir.clone());
+        first.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&first).unwrap();
+        let req1 = h.last_request();
+        assert!(req1
+            .turn_context
+            .as_deref()
+            .unwrap()
+            .contains("<phantombot_turn_context>"));
+        assert!(req1
+            .turn_context
+            .as_deref()
+            .unwrap()
+            .contains("## Channel context"));
+        assert!(!req1.system_prompt.contains("- Time (UTC):"));
+        assert!(req1.epoch_turns.is_empty());
+
+        // Second turn: the epoch's base history (empty) plus one epoch turn.
+        let mut second = TurnInput::new(
+            "omar",
+            conversation,
+            "again",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        second.trusted = true;
+        second.prompt_cache = Some(settings);
+        second.registry_dir = Some(fx.registry_dir.clone());
+        second.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&second).unwrap();
+        let req2 = h.last_request();
+        assert!(req2.history.is_empty());
+        assert_eq!(req2.epoch_turns.len(), 1);
+        assert_eq!(req2.epoch_turns[0].user_message, "hi");
+        assert_eq!(req2.epoch_turns[0].assistant_message, "reply one");
+        assert_eq!(req2.user_message, "again");
+        // Dynamic history still persisted by the memory store.
+        let turns = fx.store.recent_turns("omar", conversation, 10).unwrap();
+        assert_eq!(turns.len(), 4);
+
+        prompt_cache::epochs()
+            .lock()
+            .unwrap()
+            .discard("omar", conversation);
+    }
+
+    #[test]
+    fn untrusted_turn_holds_without_running_a_harness() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-untrusted", |_| done("never"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let chunks = run(&fx, &chain, "do something").unwrap();
+        assert_eq!(h.call_count(), 0);
+        assert!(matches!(
+            &chunks[0],
+            HarnessChunk::Text(t) if t.contains("paused it")
+        ));
+        assert!(matches!(
+            chunks.last(),
+            Some(HarnessChunk::Done { meta, .. }) if meta.get("screenedHold") == Some(&Value::Bool(true))
+        ));
+        assert!(fx
+            .store
+            .recent_turns("omar", "cli:default", 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn bound_history_keeps_newest_within_budget() {
+        let history = vec![
+            (HistoryRole::User, "aaaa".to_string()),
+            (HistoryRole::Assistant, "bbbb".to_string()),
+            (HistoryRole::User, "cccc".to_string()),
+        ];
+        let b = bound_history_by_bytes(&history, 8);
+        assert_eq!(b.loaded_bytes, 12);
+        assert_eq!(b.included_bytes, 8);
+        assert_eq!(b.history.len(), 2);
+        assert_eq!(b.history[0].text, "bbbb");
+        assert_eq!(b.history[1].text, "cccc");
+        let none = bound_history_by_bytes(&history, 3);
+        assert!(none.history.is_empty());
+        assert_eq!(none.included_bytes, 0);
+    }
+
+    #[test]
+    fn soft_deadline_nudges_stitches_and_lists_started_tools() {
+        let fx = fixture();
+        let call = std::sync::atomic::AtomicUsize::new(0);
+        let h = MockHarness::new("mock-claude-soft", move |_| {
+            let n = call.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                vec![
+                    HarnessChunk::Text("part".into()),
+                    HarnessChunk::Progress {
+                        note: "running".into(),
+                        tool: Some(ToolCallDetail {
+                            title: "bash: rm -rf build".into(),
+                            ..Default::default()
+                        }),
+                    },
+                    HarnessChunk::Error(HarnessError {
+                        error: "soft deadline".into(),
+                        recoverable: false,
+                        kill_cause: Some(KillCause::Soft),
+                        ..Default::default()
+                    }),
+                ]
+            } else {
+                vec![
+                    HarnessChunk::Text("tail".into()),
+                    HarnessChunk::Done {
+                        final_text: "tail".into(),
+                        final_segment: None,
+                        meta: serde_json::Map::new(),
+                    },
+                ]
+            }
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "long job",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.hard_timeout_ms = Some(3_600_000);
+        input.soft_timeout_ms = Some(3_000_000);
+        input.nudge_cap = Some(2);
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let chunks = run_turn(&input).unwrap();
+
+        assert_eq!(h.call_count(), 2);
+        let req = h.last_request();
+        assert!(req.user_message.starts_with("Your turn has lasted 3000s"));
+        assert!(req.user_message.contains("bash: rm -rf build"));
+        assert!(req.user_message.contains("VERIFY current state"));
+        assert_eq!(req.epoch_turns.len(), 1);
+        assert_eq!(req.epoch_turns[0].user_message, "long job");
+        assert!(req.epoch_turns[0]
+            .assistant_message
+            .ends_with(INTERRUPTED_MARKER));
+        assert!(req.epoch_turns[0].assistant_message.starts_with("part"));
+        // Soft errors are internal: never surfaced; the stitched done is.
+        assert!(!chunks.iter().any(|c| matches!(c, HarnessChunk::Error(_))));
+        assert_eq!(
+            chunks.last(),
+            Some(&HarnessChunk::Done {
+                final_text: "parttail".into(),
+                final_segment: None,
+                meta: serde_json::Map::new(),
+            })
+        );
+        let turns = fx.store.recent_turns("omar", "cli:default", 10).unwrap();
+        assert_eq!(turns[1].1, "parttail");
+    }
+
+    #[test]
+    fn exhausted_nudge_budget_surfaces_soft_error_and_writes_failure_marker() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-exhaust", |_| {
+            vec![HarnessChunk::Error(HarnessError {
+                error: "soft deadline".into(),
+                recoverable: false,
+                kill_cause: Some(KillCause::Soft),
+                ..Default::default()
+            })]
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "still stuck",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.hard_timeout_ms = Some(3_600_000);
+        input.soft_timeout_ms = Some(3_000_000);
+        input.nudge_cap = Some(1);
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let chunks = run_turn(&input).unwrap();
+        assert_eq!(h.call_count(), 2);
+        assert!(matches!(
+            chunks.last(),
+            Some(HarnessChunk::Error(e)) if e.kill_cause == Some(KillCause::Soft)
+        ));
+        let turns = fx.store.recent_turns("omar", "cli:default", 10).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert!(turns[1]
+            .1
+            .starts_with("[Turn failed before a reply completed: soft deadline."));
+        let snap = registry::read(&fx.registry_dir, 1_700_000_010_000.0);
+        assert_eq!(snap.recent[0]["status"].as_str(), Some("failed"));
+    }
+
+    #[test]
+    fn terminal_error_writes_recovery_marker_with_clean_reason() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-terminal", |_| {
+            vec![HarnessChunk::Error(HarnessError {
+                error: "auth failed\n   please login".into(),
+                recoverable: false,
+                ..Default::default()
+            })]
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "do the thing",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let chunks = run_turn(&input).unwrap();
+        assert!(matches!(chunks.last(), Some(HarnessChunk::Error(_))));
+        let turns = fx.store.recent_turns("omar", "cli:default", 10).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(
+            turns[1].1,
+            "[Turn failed before a reply completed: auth failed please login. Verify what, if anything, was completed before retrying this request.]"
+        );
+    }
+
+    #[test]
+    fn explicit_silence_maps_to_silent_reply_and_marker() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-silent", |_| done("SILENT."));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "phantomchat:group:abc",
+            "react to this",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.origin = Some(TurnOrigin::Channel);
+        input.explicit_silence = true;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let chunks = run_turn(&input).unwrap();
+        match chunks.last() {
+            Some(HarnessChunk::Done {
+                final_text, meta, ..
+            }) => {
+                assert_eq!(final_text, "");
+                assert_eq!(meta.get("silentReply"), Some(&Value::Bool(true)));
+            }
+            other => panic!("unexpected last chunk: {other:?}"),
+        }
+        let turns = fx
+            .store
+            .recent_turns("omar", "phantomchat:group:abc", 10)
+            .unwrap();
+        assert_eq!(turns[1].1, "[Completed without a reply.]");
+    }
+
+    #[test]
+    fn retrieve_pull_facts_and_sibling_overlay_reach_the_prompt() {
+        let fx = fixture();
+        // A live sibling turn already registered.
+        let sibling = registry::register(
+            "omar",
+            "telegram:1",
+            "channel",
+            Some(&fx.registry_dir),
+            Some(1_699_999_999_000.0),
+        );
+        let h = MockHarness::new("mock-claude-hooks", |_| done("ok"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let retrieve = |_q: &str, _s: Option<&AbortSignal>| Some("recalled fact".to_string());
+        let pull = |_s: Option<&AbortSignal>| Some("- fact: likes rust".to_string());
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "question?",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.retrieve = Some(&retrieve);
+        input.pull_facts = Some(&pull);
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&input).unwrap();
+        let req = h.last_request();
+        assert!(req
+            .system_prompt
+            .contains("# Retrieved context for this turn\n\nrecalled fact"));
+        assert!(req
+            .system_prompt
+            .contains("# Durable facts\n\n- fact: likes rust"));
+        assert!(req.system_prompt.contains("# Concurrent turn in progress"));
+        assert!(req.system_prompt.contains("`telegram:1`"));
+        sibling.release(None);
+    }
+
+    #[test]
+    fn no_history_skips_load_and_persist() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-nohist", |_| done("answer"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "q",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.no_history = true;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&input).unwrap();
+        assert!(fx
+            .store
+            .recent_turns("omar", "cli:default", 10)
+            .unwrap()
+            .is_empty());
+        assert!(h.last_request().history.is_empty());
+    }
+
+    #[test]
+    fn missing_persona_throws_and_releases_registry_as_failed() {
+        let fx = fixture();
+        let empty = fx.dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let h = MockHarness::new("mock-claude-missing", |_| done("x"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "q",
+            &empty,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        assert!(matches!(run_turn(&input), Err(TurnError::Persona(_))));
+        assert_eq!(h.call_count(), 0);
+        let snap = registry::read(&fx.registry_dir, 1_700_000_010_000.0);
+        assert_eq!(snap.recent[0]["status"].as_str(), Some("failed"));
+    }
+
+    #[test]
+    fn progress_with_tool_sets_last_tool_at_for_final_segment() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-toolat", |_| {
+            vec![
+                HarnessChunk::Text("thinking".into()),
+                HarnessChunk::Progress {
+                    note: "running".into(),
+                    tool: Some(ToolCallDetail {
+                        title: "bash".into(),
+                        ..Default::default()
+                    }),
+                },
+                HarnessChunk::Done {
+                    final_text: "thinkingafter tool".into(),
+                    final_segment: None,
+                    meta: serde_json::Map::new(),
+                },
+            ]
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "q",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.explicit_silence = true;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let chunks = run_turn(&input).unwrap();
+        // "thinking" was before the last tool call; the tail after it is
+        // "after tool"? No: the harness sends the whole finalText in Done.
+        // final_segment is None, so the tail = passRemainder + done text.
+        assert!(matches!(chunks.last(), Some(HarnessChunk::Done { .. })));
+        let turns = fx.store.recent_turns("omar", "cli:default", 10).unwrap();
+        // Text before the tool is not silenced (whole done has no tool split
+        // for a single-pass turn: passRemainder is "" because lastToolAt was
+        // set from finalText at the progress point).
+        assert_eq!(turns[1].1, "thinkingafter tool");
+    }
+
+    #[test]
+    fn helpers_match_ecmascript_behaviour() {
+        assert_eq!(channel_of("cli:default"), "cli");
+        assert_eq!(channel_of("telegram:42"), "telegram");
+        assert_eq!(channel_of("phantomchat:group:abc"), "phantomchat");
+        assert_eq!(channel_of("tick:1362"), "tick");
+        assert_eq!(channel_of("weird:thing"), "cli");
+        assert_eq!(channel_of("noseparator"), "cli");
+
+        assert!(is_silence_token("SILENT"));
+        assert!(is_silence_token("  **silent.** "));
+        assert!(is_silence_token("(silent!)"));
+        assert!(!is_silence_token("silent because reasons"));
+        assert!(!is_silence_token(""));
+
+        assert_eq!(
+            failure_reason_for_history("   \n "),
+            "unknown harness failure"
+        );
+        assert_eq!(failure_reason_for_history("a\n\tb"), "a b");
+        let long = "x".repeat(600);
+        assert_eq!(
+            failure_reason_for_history(&long).encode_utf16().count(),
+            500
+        );
+        assert!(is_nightly_conversation("system:nightly:2026-12-21"));
+        assert!(!is_nightly_conversation("system:other"));
+    }
+}

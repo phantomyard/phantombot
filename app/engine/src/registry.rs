@@ -94,5 +94,379 @@ pub fn read(dir: &std::path::Path, now: f64) -> Snapshot {
             snap.recent.push(record);
         }
     }
+    // TS readRegistry sorts both lists newest-first (started_at).
+    let newest_first = |a: &Value, b: &Value| {
+        let ta = js::date_parse(a.get("started_at")).unwrap_or(f64::NAN);
+        let tb = js::date_parse(b.get("started_at")).unwrap_or(f64::NAN);
+        // NaN sorts as 0 in JS `NaN ? NaN : NaN` comparisons -> keep stable order.
+        let (ta, tb) = (
+            if ta.is_nan() { 0.0 } else { ta },
+            if tb.is_nan() { 0.0 } else { tb },
+        );
+        tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+    };
+    snap.running.sort_by(newest_first);
+    snap.recent.sort_by(newest_first);
     snap
+}
+
+// ---------------------------------------------------------------------------
+// Write side: register a turn, release it, and the sibling notice the turn
+// orchestrator injects (#391). `registerTurn` / `siblingTurns` /
+// `siblingNotice`.
+// ---------------------------------------------------------------------------
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// `TurnOutcome.status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeStatus {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl OutcomeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutcomeStatus::Succeeded => "succeeded",
+            OutcomeStatus::Failed => "failed",
+            OutcomeStatus::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// `TurnOutcome`: how the turn ended, written on release.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnOutcome {
+    pub status: OutcomeStatus,
+    pub error: Option<String>,
+    pub exit_code: Option<i32>,
+    pub signal_code: Option<String>,
+    pub stderr_tail: Vec<String>,
+}
+
+impl TurnOutcome {
+    pub fn succeeded() -> Self {
+        TurnOutcome {
+            status: OutcomeStatus::Succeeded,
+            error: None,
+            exit_code: None,
+            signal_code: None,
+            stderr_tail: vec![],
+        }
+    }
+    pub fn failed(error: impl Into<String>) -> Self {
+        TurnOutcome {
+            status: OutcomeStatus::Failed,
+            error: Some(error.into()),
+            exit_code: None,
+            signal_code: None,
+            stderr_tail: vec![],
+        }
+    }
+    pub fn cancelled() -> Self {
+        TurnOutcome {
+            status: OutcomeStatus::Cancelled,
+            error: None,
+            exit_code: None,
+            signal_code: None,
+            stderr_tail: vec![],
+        }
+    }
+}
+
+/// JS `\s` (ECMAScript whitespace: every Unicode space except U+0085, plus
+/// U+FEFF), matching `js::trim`.
+fn is_js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
+/// `error.replace(/\s+/g, " ").trim().slice(0, max)` in UTF-16 units.
+fn clean_error(error: &str, max: usize) -> String {
+    let collapsed: String = {
+        let mut out = String::with_capacity(error.len());
+        let mut in_space = false;
+        for c in error.chars() {
+            if is_js_space(c) {
+                if !in_space {
+                    out.push(' ');
+                    in_space = true;
+                }
+            } else {
+                out.push(c);
+                in_space = false;
+            }
+        }
+        out
+    };
+    let trimmed = js::trim(&collapsed);
+    crate::tasks::format::utf16_prefix(trimmed, max)
+}
+
+/// `writeRecord`: tmp+rename so a concurrent reader never sees half a file.
+fn write_record(dir: &Path, record: &Value) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        crate::log::debug(
+            "turnRegistry: register failed",
+            &[("error", Value::String(e.to_string()))],
+        );
+        return;
+    }
+    let id = record.get("id").and_then(Value::as_str).unwrap_or_default();
+    let final_path = dir.join(format!("{id}.json"));
+    let tmp_path = dir.join(format!("{id}.json.{}.tmp", std::process::id()));
+    if let Ok(body) = serde_json::to_string(record) {
+        if std::fs::write(&tmp_path, body).is_ok()
+            && std::fs::rename(&tmp_path, &final_path).is_ok()
+        {
+            return;
+        }
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    crate::log::debug(
+        "turnRegistry: register failed",
+        &[("error", Value::String("write failed".into()))],
+    );
+}
+
+/// `TurnHandle`: the id plus an idempotent `release`.
+pub struct TurnHandle {
+    pub id: String,
+    dir: Option<PathBuf>,
+    record: Value,
+    released: AtomicBool,
+}
+
+impl TurnHandle {
+    /// `release()`: mark the turn finished. Idempotent, never throws.
+    pub fn release(&self, outcome: Option<&TurnOutcome>) {
+        self.release_at(outcome, js::now_ms());
+    }
+
+    /// `release()` with an injected clock (tests).
+    pub fn release_at(&self, outcome: Option<&TurnOutcome>, now_ms: f64) {
+        if self.released.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(dir) = self.dir.as_deref() else {
+            return;
+        };
+        let mut next = self.record.clone();
+        if let Some(obj) = next.as_object_mut() {
+            obj.insert("finished_at".into(), Value::String(js::iso(now_ms)));
+            if let Some(o) = outcome {
+                obj.insert("status".into(), Value::String(o.status.as_str().into()));
+                if let Some(err) = &o.error {
+                    obj.insert("error".into(), Value::String(clean_error(err, 1_000)));
+                }
+                if let Some(code) = o.exit_code {
+                    obj.insert("exit_code".into(), Value::from(code));
+                }
+                if let Some(sig) = &o.signal_code {
+                    obj.insert("signal".into(), Value::String(sig.clone()));
+                }
+                if !o.stderr_tail.is_empty() {
+                    let start = o.stderr_tail.len().saturating_sub(20);
+                    obj.insert(
+                        "stderr_tail".into(),
+                        Value::Array(
+                            o.stderr_tail[start..]
+                                .iter()
+                                .cloned()
+                                .map(Value::String)
+                                .collect(),
+                        ),
+                    );
+                }
+            }
+        }
+        write_record(dir, &next);
+    }
+}
+
+/// `registerTurn`. `dir` defaults to [`default_dir`]; `now_ms` defaults to
+/// wall clock. Never fails: a registry failure degrades to no visibility.
+///
+/// The id is always minted (the orchestrator needs one even when the
+/// registry is off, as in TypeScript).
+pub fn register(
+    persona: &str,
+    conversation: &str,
+    origin: &str,
+    dir: Option<&Path>,
+    now_ms: Option<f64>,
+) -> TurnHandle {
+    let id = crate::memory::store::random_uuid();
+    if !enabled() {
+        return TurnHandle {
+            id,
+            dir: None,
+            record: Value::Null,
+            released: AtomicBool::new(false),
+        };
+    }
+    let dir = dir.map(Path::to_path_buf).unwrap_or_else(default_dir);
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), Value::String(id.clone()));
+    obj.insert("persona".into(), Value::String(persona.into()));
+    obj.insert("conversation".into(), Value::String(conversation.into()));
+    obj.insert("origin".into(), Value::String(origin.into()));
+    obj.insert("pid".into(), Value::from(std::process::id() as i64));
+    if let Some(token) = liveness::self_start_token() {
+        obj.insert("pid_start".into(), Value::String(token));
+    }
+    obj.insert(
+        "started_at".into(),
+        Value::String(js::iso(now_ms.unwrap_or_else(js::now_ms))),
+    );
+    let record = Value::Object(obj);
+    write_record(&dir, &record);
+    TurnHandle {
+        id,
+        dir: Some(dir),
+        record,
+        released: AtomicBool::new(false),
+    }
+}
+
+/// `siblingTurns`: running turns for `persona`, excluding `self_id`.
+pub fn sibling_turns(
+    persona: &str,
+    self_id: Option<&str>,
+    dir: Option<&Path>,
+    now: Option<f64>,
+) -> Vec<Value> {
+    let dir = dir.map(Path::to_path_buf).unwrap_or_else(default_dir);
+    let snap = read(&dir, now.unwrap_or_else(js::now_ms));
+    snap.running
+        .into_iter()
+        .filter(|r| {
+            r.get("persona").and_then(Value::as_str) == Some(persona)
+                && r.get("id").and_then(Value::as_str) != self_id
+        })
+        .collect()
+}
+
+/// `siblingNotice`: the behavioural hint injected into the prompt while a
+/// sibling turn is in flight. None when there is none.
+pub fn sibling_notice(siblings: &[Value]) -> Option<String> {
+    if siblings.is_empty() {
+        return None;
+    }
+    let list = siblings
+        .iter()
+        .map(|s| {
+            let conversation = s.get("conversation").and_then(Value::as_str).unwrap_or("");
+            let started = s.get("started_at").and_then(Value::as_str).unwrap_or("");
+            format!("`{conversation}` (started {started})")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let plural = if siblings.len() == 1 {
+        "turn is"
+    } else {
+        "turns are"
+    };
+    Some(
+        [
+            "# Concurrent turn in progress",
+            "",
+            &format!("Another {plural} running for this persona right now: {list}."),
+            "You cannot see its context and it cannot see yours, so you may both be",
+            "working the same thing — the same git checkout, the same PR or issue, the",
+            "same file — without either of you noticing.",
+            "",
+            "Before you take any action that CHANGES SHARED STATE (a commit, a push, a",
+            "PR comment or review, a merge, an external message, an edit to a file",
+            "outside this persona's own memory), assume the sibling may have already",
+            "done it. Check the current state first and verify its work rather than",
+            "racing it. A duplicate comment to a contributor is worse than a late one.",
+            "Read-only work needs no such care — carry on.",
+        ]
+        .join("\n"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "pbot-registry-{tag}-{}-{}",
+            std::process::id(),
+            crate::memory::store::random_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn register_then_release_writes_outcome() {
+        let dir = tmp_dir("rel");
+        let started = 1_000_000.0;
+        let h = register("omar", "cli:default", "channel", Some(&dir), Some(started));
+        let live = read(&dir, started + 10.0);
+        assert_eq!(live.running.len(), 1);
+        assert_eq!(live.running[0]["id"].as_str(), Some(h.id.as_str()));
+        assert_eq!(live.running[0]["origin"].as_str(), Some("channel"));
+
+        let mut outcome = TurnOutcome::failed("  boom\n\toops  ");
+        outcome.exit_code = Some(2);
+        outcome.signal_code = Some("SIGKILL".into());
+        outcome.stderr_tail = (0..25).map(|i| format!("line {i}")).collect();
+        h.release_at(Some(&outcome), started + 20.0);
+        // Idempotent: a second release does not move finished_at.
+        h.release_at(Some(&TurnOutcome::succeeded()), started + 30.0);
+
+        let after = read(&dir, started + 40.0);
+        assert!(after.running.is_empty());
+        assert_eq!(after.recent.len(), 1);
+        let r = &after.recent[0];
+        assert_eq!(r["status"].as_str(), Some("failed"));
+        assert_eq!(r["error"].as_str(), Some("boom oops"));
+        assert_eq!(r["exit_code"].as_i64(), Some(2));
+        assert_eq!(r["signal"].as_str(), Some("SIGKILL"));
+        assert_eq!(r["stderr_tail"].as_array().unwrap().len(), 20);
+        assert_eq!(
+            r["finished_at"].as_str(),
+            Some(js::iso(started + 20.0).as_str())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sibling_turns_excludes_self_and_other_personas() {
+        let dir = tmp_dir("sib");
+        let now = 2_000_000.0;
+        let mine = register("omar", "cli:default", "channel", Some(&dir), Some(now));
+        let _other_turn = register("omar", "telegram:1", "channel", Some(&dir), Some(now + 1.0));
+        let _other_persona = register("kai", "cli:default", "channel", Some(&dir), Some(now + 2.0));
+        let sibs = sibling_turns("omar", Some(&mine.id), Some(&dir), Some(now + 5.0));
+        assert_eq!(sibs.len(), 1);
+        assert_eq!(sibs[0]["conversation"].as_str(), Some("telegram:1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sibling_notice_is_none_when_empty_and_names_conversations() {
+        assert!(sibling_notice(&[]).is_none());
+        let one = serde_json::json!({
+            "id": "a", "conversation": "cli:default", "started_at": "2026-12-21T16:00:00.000Z"
+        });
+        let n = sibling_notice(&[one]).unwrap();
+        assert!(n.starts_with("# Concurrent turn in progress\n\nAnother turn is running for this persona right now: `cli:default` (started 2026-12-21T16:00:00.000Z)."));
+        let two = serde_json::json!({
+            "id": "b", "conversation": "telegram:1", "started_at": "2026-12-21T16:00:01.000Z"
+        });
+        let n2 = sibling_notice(&[
+            serde_json::json!({"conversation":"cli:default","started_at":"x"}),
+            two,
+        ])
+        .unwrap();
+        assert!(n2.contains("Another turns are running"));
+    }
 }

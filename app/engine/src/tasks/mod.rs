@@ -19,7 +19,7 @@
 //! ([`crate::localtime`]).
 
 mod add;
-mod format;
+pub(crate) mod format;
 mod store;
 
 use crate::memory::config;

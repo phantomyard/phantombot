@@ -32,6 +32,7 @@ pub mod persona;
 pub mod registry;
 pub mod schedule;
 pub mod tasks;
+pub mod turn;
 pub mod tz;
 pub mod vault;
 pub mod version;

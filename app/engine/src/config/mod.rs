@@ -170,6 +170,26 @@ pub struct Tick {
     pub wake_timeout_ms: Option<u64>,
 }
 
+/// `config.promptCache` (src/config.ts `PromptCacheSettings`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PromptCacheSettings {
+    /// Enable cache-friendly serialization order and bounded append-only epochs.
+    pub enabled: bool,
+    /// Maximum rendered UTF-8 bytes retained in one disposable epoch.
+    pub max_epoch_bytes: usize,
+}
+
+impl Default for PromptCacheSettings {
+    fn default() -> Self {
+        DEFAULT_PROMPT_CACHE
+    }
+}
+
+pub const DEFAULT_PROMPT_CACHE: PromptCacheSettings = PromptCacheSettings {
+    enabled: false,
+    max_epoch_bytes: 80_000,
+};
+
 /// `Config` (src/config.ts).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -212,6 +232,29 @@ impl Config {
     /// `config.durableFacts ?? DEFAULT_DURABLE_FACTS`.
     pub fn durable_facts_or_default(&self) -> DurableFacts {
         self.durable_facts.unwrap_or(DEFAULT_DURABLE_FACTS)
+    }
+
+    /// `config.promptCache ?? DEFAULT_PROMPT_CACHE`. Accepts the config-file
+    /// spelling (`max_epoch_bytes`) and the `Config` spelling (`maxEpochBytes`).
+    pub fn prompt_cache_or_default(&self) -> PromptCacheSettings {
+        let Some(v) = &self.prompt_cache else {
+            return DEFAULT_PROMPT_CACHE;
+        };
+        let enabled = v
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(DEFAULT_PROMPT_CACHE.enabled);
+        let max_epoch_bytes = v
+            .get("maxEpochBytes")
+            .or_else(|| v.get("max_epoch_bytes"))
+            .and_then(serde_json::Value::as_u64)
+            .filter(|n| *n > 0)
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_PROMPT_CACHE.max_epoch_bytes);
+        PromptCacheSettings {
+            enabled,
+            max_epoch_bytes,
+        }
     }
 
     /// `harnessChainIds(config, persona)` (buildChain.ts): the persona's own
