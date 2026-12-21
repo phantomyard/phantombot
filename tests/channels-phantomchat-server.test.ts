@@ -3601,6 +3601,60 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     expect(new GroupStateStore(agentDir).roster("group:PR")).toContain(t.omarHex.toLowerCase());
   });
 
+  // Kai's #877 ordering finding: a removal must not move the roster's own
+  // stamp. With `rosterAt` advanced by the first removal, a second removal
+  // (arriving out of order, but still AFTER the last full list) looked stale
+  // and left a revoked member on the recipient list a bound post encrypts to.
+  test("membership: out-of-order removals across a restart both drop their member", async () => {
+    const t = team();
+    const seeded = [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex].map((h) => h.toLowerCase());
+    new GroupStateStore(agentDir).setRoster("group:PR", seeded, Date.now() - 120_000);
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    // Cold listener (a restart): the NEWER removal arrives first (Omar, 100s
+    // ago), then the OLDER one (Kai, 110s ago) — both after the 120s-ago list.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }, 100_000));
+    await groupSleep(120);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.kaiHex,
+    }, 110_000));
+    await groupSleep(120);
+    await srv.stop();
+    const stored = new GroupStateStore(agentDir).roster("group:PR");
+    expect(stored).not.toContain(t.omarHex.toLowerCase());
+    expect(stored).not.toContain(t.kaiHex.toLowerCase());
+    expect(stored).toContain(t.andrewHex.toLowerCase());
+    expect(stored).toContain(t.lenaHex.toLowerCase());
+  });
+
+  test("membership: out-of-order removals on a warm listener persist per member", async () => {
+    const t = team();
+    const harness = new ScriptedHarness("fake", [{ type: "done", finalText: "ok" }]);
+    const srv = makeGroupServer({
+      botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness,
+    });
+    srv.feedGroup(t.andrewSk, [t.lenaHex, t.kaiHex, t.omarHex], "morning", "PR");
+    await groupSleep(200);
+    // The newer removal (Omar) is seen first; the older one (Kai, still after
+    // the principal's list) arrives a moment later.
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.omarHex,
+    }));
+    await groupSleep(200);
+    srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
+      type: "group_remove_member", targetPubkey: t.kaiHex,
+    }, 250));
+    await groupSleep(120);
+    await srv.stop();
+    const stored = new GroupStateStore(agentDir).roster("group:PR");
+    expect(stored).not.toContain(t.omarHex.toLowerCase());
+    expect(stored).not.toContain(t.kaiHex.toLowerCase());
+  });
+
   // Lena's #877 finding: an admin delete broadcasts a `group_delete` control,
   // which the listener dropped, so a group-bound loop kept firing into a
   // deleted group. Deleting must end the team AND mark the group left, and a

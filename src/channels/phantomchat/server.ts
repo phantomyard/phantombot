@@ -455,6 +455,12 @@ export async function runPhantomchatServer(
     for (const [hex, removedAt] of o.removedAt) {
       if (removedAt >= when) members.delete(hex);
     }
+    // The same rule across a restart: the in-memory ordering above is gone,
+    // but per-member removal times persist with the roster alongside the
+    // full list's own stamp.
+    for (const [hex, removedAt] of Object.entries(groupState.removals(conversationId) ?? {})) {
+      if (removedAt >= when) members.delete(hex);
+    }
     if (at !== undefined) o.listAt = at;
     teamRosters.set(conversationId, members);
     // Persist the CURRENT roster, not just the last-shown snapshot: a
@@ -533,7 +539,15 @@ export async function runPhantomchatServer(
       const roster = teamRosters.get(msg.conversationId);
       if (roster) {
         roster.delete(removed);
-        persistRoster(msg.conversationId, [...roster], change.at);
+        // The removal's own time is kept PER MEMBER, not as the roster's
+        // stamp: advancing rosterAt here would make an earlier removal of
+        // ANOTHER member look stale across a restart, keeping a revoked
+        // recipient. Only a full list moves rosterAt.
+        if (groupState.roster(msg.conversationId)) {
+          groupState.applyRemoval(msg.conversationId, removed, change.at);
+        } else {
+          groupState.setRoster(msg.conversationId, [...roster]);
+        }
         return;
       }
       // A COLD listener (a restart, or the group never messaged us in this
@@ -541,14 +555,8 @@ export async function runPhantomchatServer(
       // the recipient list a bound loop post encrypts to: a removal for
       // somebody else must drop them from it, or the removed member keeps
       // receiving the loop's cards until a full list arrives.
-      const stored = groupState.roster(msg.conversationId);
-      if (!stored) return;
-      const stamp = groupState.rosterAt(msg.conversationId);
-      if (stamp !== undefined && change.at < stamp) return;
-      const next = stored.filter((h) => h.toLowerCase() !== removed);
-      if (next.length !== stored.length) {
-        groupState.setRoster(msg.conversationId, next, change.at);
-      }
+      if (!groupState.roster(msg.conversationId)) return;
+      groupState.applyRemoval(msg.conversationId, removed, change.at);
     }
   };
 

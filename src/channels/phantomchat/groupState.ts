@@ -27,11 +27,18 @@ interface GroupState {
    *  A group-bound task's outbound post encrypts to this list, so a member
    *  added or removed between turns gets (or stops getting) the loop cards. */
   roster?: string[];
-  /** Source-event time of `roster` in unix MILLISECONDS (the listener's
-   *  `rumorInstant`), when it came stamped: an older membership control never
-   *  overrides a newer roster, across a listener restart too (the in-memory
-   *  ordering is gone by then). */
+  /** Source-event time of the last FULL member list in unix MILLISECONDS (the
+   *  listener's `rumorInstant`), when it came stamped: an older full list never
+   *  overrides a newer one, across a listener restart too (the in-memory
+   *  ordering is gone by then). A per-member removal NEVER moves this — see
+   *  `removedAt`. */
   rosterAt?: number;
+  /** Per-member removal times (member hex -> unix MILLISECONDS), kept apart
+   *  from `rosterAt`: one member's removal must not make an earlier removal of
+   *  another member look older than the list and be ignored, leaving a revoked
+   *  member on the recipient list a group-bound post encrypts to. A removal
+   *  older than `rosterAt` is superseded by that full list. */
+  removedAt?: Record<string, number>;
   /** The conversation's class, from the principal's `group_create`. */
   kind?: GroupKind;
   /** Turns this phantom has taken here (counted from this feature on). */
@@ -60,6 +67,15 @@ export function groupStateKey(conversationId: string): string {
     : conversationId;
 }
 
+const sameTimes = (
+  a: Record<string, number> | undefined,
+  b: Record<string, number> | undefined,
+): boolean => {
+  const ka = Object.keys(a ?? {});
+  const kb = Object.keys(b ?? {});
+  return ka.length === kb.length && ka.every((k) => a?.[k] === b?.[k]);
+};
+
 export class GroupStateStore {
   private readonly groups = new Map<string, GroupState>();
   private readonly path: string;
@@ -83,6 +99,15 @@ export class GroupStateStore {
             : {}),
           ...(typeof r.rosterAt === "number" && Number.isFinite(r.rosterAt)
             ? { rosterAt: r.rosterAt }
+            : {}),
+          ...(r.removedAt && typeof r.removedAt === "object"
+            ? {
+                removedAt: Object.fromEntries(
+                  Object.entries(r.removedAt as Record<string, unknown>)
+                    .filter(([, v]) => typeof v === "number" && Number.isFinite(v))
+                    .map(([h, v]) => [h.toLowerCase(), v as number]),
+                ),
+              }
             : {}),
           ...(r.kind === "session" || r.kind === "group" ? { kind: r.kind } : {}),
           ...(Number.isInteger(r.turns) && (r.turns as number) > 0 ? { turns: r.turns as number } : {}),
@@ -117,16 +142,61 @@ export class GroupStateStore {
     return this.groups.get(groupStateKey(conversationId))?.rosterAt;
   }
 
+  /** Per-member removal times recorded for a group (member hex -> unix ms). */
+  removals(conversationId: string): Record<string, number> | undefined {
+    return this.groups.get(groupStateKey(conversationId))?.removedAt;
+  }
+
+  /** Record one member's removal at `at` (unix ms) and drop them from the
+   *  stored roster. The time is kept PER MEMBER, never as the roster's own
+   *  stamp: `rosterAt` is the last FULL list's time, so an out-of-order (but
+   *  still post-list) removal of a second member still wins. A removal older
+   *  than that full list is superseded by it and ignored. Returns true when
+   *  the stored roster changed. */
+  applyRemoval(conversationId: string, memberHex: string, at: number): boolean {
+    const key = groupStateKey(conversationId);
+    const prev = this.groups.get(key);
+    if (!prev?.roster) return false;
+    if (prev.rosterAt !== undefined && at < prev.rosterAt) return false;
+    const hex = memberHex.toLowerCase();
+    if (at <= (prev.removedAt?.[hex] ?? -Infinity)) return false;
+    const removedAt = { ...(prev.removedAt ?? {}), [hex]: at };
+    const roster = prev.roster.filter((h) => h.toLowerCase() !== hex);
+    if (roster.length === prev.roster.length) {
+      // Not on the list (already out), but keep the time so an older full list
+      // arriving later cannot put them back.
+      this.put(key, { ...prev, removedAt });
+      return false;
+    }
+    this.put(key, { ...prev, roster, removedAt });
+    return true;
+  }
+
   /** Record the current member list, independent of what a turn was shown.
-   *  `at` is the source-event time of the list (a control's own time, or a
-   *  principal message's); an unstamped list clears the stamp. Ordering is
-   *  the caller's call — see the server's persistRoster. */
+   *  `at` is the source-event time of the FULL list (a control's own time, or
+   *  a principal message's); an unstamped list clears the stamp. Per-member
+   *  removals older than `at` are superseded and dropped. Ordering is the
+   *  caller's call — see the server's persistRoster. */
   setRoster(conversationId: string, members: string[], at?: number): void {
     const key = groupStateKey(conversationId);
     const prev = this.groups.get(key);
-    if (prev?.roster && sameSet(prev.roster, members) && prev.rosterAt === at) return;
-    const { rosterAt: _drop, ...rest } = prev ?? {};
-    this.put(key, { ...rest, roster: [...members], ...(at !== undefined ? { rosterAt: at } : {}) });
+    const kept = prev?.removedAt
+      ? Object.fromEntries(
+          Object.entries(prev.removedAt).filter(([, t]) => at === undefined || t >= at),
+        )
+      : undefined;
+    const removedAt = kept && Object.keys(kept).length > 0 ? kept : undefined;
+    if (
+      prev?.roster && sameSet(prev.roster, members) && prev.rosterAt === at &&
+      sameTimes(prev.removedAt, removedAt)
+    ) return;
+    const { rosterAt: _drop, removedAt: _dropRemoved, ...rest } = prev ?? {};
+    this.put(key, {
+      ...rest,
+      roster: [...members],
+      ...(at !== undefined ? { rosterAt: at } : {}),
+      ...(removedAt ? { removedAt } : {}),
+    });
   }
 
   kind(conversationId: string): GroupKind | undefined {
