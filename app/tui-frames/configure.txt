@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ alice                                                          ⚠ not ready
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+       setting         description                                                            state
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+ ▸   ⏻ Autostart       start with the machine: off, at login, or at boot                      login
+     ★ Default         the host default; owns /update and /restart                              yes
+     ⇅ Release Channel host update ring; stable lags, preview tracks main                    stable
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+     ◐ Identity        the persona files that define who this phantom is               ✓ configured
+     ◉ Brain           which model and harness power this phantom                       ✗ not found
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+     ◎ Chat Channels   the chat surfaces this phantom answers on                           optional
+     ◆ Memory          the long-term memory database                                      ✓ healthy
+     ◈ Voice           spoken replies, text-to-speech                                      optional
+     ◍ Decision Model  recommended typed-decision model for the judge and brain-swap       optional
+                       router
+     ⬡ MCP Servers     external tool servers this phantom can call                         optional
+
+
+
+
+
+
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+ STATUS
+ ✓ phantom       alice · v<VERSION>
+ ✓ channel       stable
+ ✓ chain         claude
+ ✓ models        claude: opus
+ ✓ memory        okf active (local keyword + link-graph)
+ ✓ voice         none
+ ✓ dreaming      OK (nothing pending)
+
+ ⇅ ↑↓ Move ✎ ↵ Edit ← esc Back
+

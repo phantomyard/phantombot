@@ -1,0 +1,2066 @@
+{
+ "now": "2026-12-21T06:00:00.000Z",
+ "ops": [
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 0: rust kospel deye café 日本",
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "weight": 1,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 0: rust kospel deye café 日本",
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "weight": 1,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 0: rust kospel deye café 日本",
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "weight": 1,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-11-03T21:07:12.000Z",
+   "weight": 0.5,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-11-03T21:07:12.000Z",
+   "weight": 0.5,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-11-03T21:07:12.000Z",
+   "weight": 0.5,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 2: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-09-17T12:14:24.000Z",
+   "weight": 2,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 2: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-09-17T12:14:24.000Z",
+   "weight": 2,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 2: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-09-17T12:14:24.000Z",
+   "weight": 2,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 3: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-08-02T06:00:00.000Z",
+   "weight": 0,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 3: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-08-02T06:00:00.000Z",
+   "weight": 0,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 3: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-08-02T06:00:00.000Z",
+   "weight": 0,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 4: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-06-15T21:07:12.000Z",
+   "weight": 1.25,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 4: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-06-15T21:07:12.000Z",
+   "weight": 1.25,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 4: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-06-15T21:07:12.000Z",
+   "weight": 1.25,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 5: rust kospel deye café 日本",
+   "assertedAt": "2026-04-29T12:14:24.000Z",
+   "weight": 1,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 5: rust kospel deye café 日本",
+   "assertedAt": "2026-04-29T12:14:24.000Z",
+   "weight": 1,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 5: rust kospel deye café 日本",
+   "assertedAt": "2026-04-29T12:14:24.000Z",
+   "weight": 1,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 6: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-03-14T06:00:00.000Z",
+   "weight": 0.5,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 6: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-03-14T06:00:00.000Z",
+   "weight": 0.5,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 6: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-03-14T06:00:00.000Z",
+   "weight": 0.5,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 7: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-01-25T21:07:12.000Z",
+   "weight": 2,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 7: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-01-25T21:07:12.000Z",
+   "weight": 2,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 7: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-01-25T21:07:12.000Z",
+   "weight": 2,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 8: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-12-09T12:14:24.000Z",
+   "weight": 0,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 8: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-12-09T12:14:24.000Z",
+   "weight": 0,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 8: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-12-09T12:14:24.000Z",
+   "weight": 0,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 9: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-10-24T06:00:00.000Z",
+   "weight": 1.25,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 9: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-10-24T06:00:00.000Z",
+   "weight": 1.25,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 9: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-10-24T06:00:00.000Z",
+   "weight": 1.25,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 10: rust kospel deye café 日本",
+   "assertedAt": "2025-09-06T21:07:12.000Z",
+   "weight": 1,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 10: rust kospel deye café 日本",
+   "assertedAt": "2025-09-06T21:07:12.000Z",
+   "weight": 1,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 10: rust kospel deye café 日本",
+   "assertedAt": "2025-09-06T21:07:12.000Z",
+   "weight": 1,
+   "source": "other"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 11: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-07-21T12:14:24.000Z",
+   "weight": 0.5,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 11: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-07-21T12:14:24.000Z",
+   "weight": 0.5,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 11: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-07-21T12:14:24.000Z",
+   "weight": 0.5,
+   "source": "unverified"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 12: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-06-05T06:00:00.000Z",
+   "weight": 2,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 12: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-06-05T06:00:00.000Z",
+   "weight": 2,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 12: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-06-05T06:00:00.000Z",
+   "weight": 2,
+   "source": "self"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-04-18T21:07:12.000Z",
+   "weight": 0,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-04-18T21:07:12.000Z",
+   "weight": 0,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2025-04-18T21:07:12.000Z",
+   "weight": 0,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "# not a heading\n  line two  \r\n\tthree",
+   "assertedAt": "2026-12-19T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "## escaped?\u0007 bell and ​ zero-width",
+   "assertedAt": "2026-12-20T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 3: RUST kospel deye café 日本  rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本.",
+   "assertedAt": "2026-12-20T06:00:00.000Z",
+   "weight": 0.1
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "Lessons entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2024-07-04T06:00:00.000Z",
+   "weight": 3,
+   "source": "principal"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "Old norm to be replaced",
+   "assertedAt": "2026-12-16T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "norms",
+   "content": "New norm replacing the old one",
+   "assertedAt": "2026-12-20T06:00:00.000Z",
+   "supersedes": "09cbc954c6aa3411"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person who names a norm id",
+   "assertedAt": "2026-12-20T06:00:00.000Z",
+   "supersedes": "175db66adeb88961"
+  },
+  {
+   "op": "sweep",
+   "persona": "p",
+   "now": "2026-12-21T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "assertedAt": "2026-12-20T18:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Renew the passport before the trip to Honduras",
+   "assertedAt": "2026-12-21T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Ship the drawers port as a pull request into rust",
+   "assertedAt": "2026-12-18T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Call the Kospel installer about the boiler thermostat",
+   "assertedAt": "2026-12-11T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Pay the Hartleys invoice for website hosting",
+   "assertedAt": "2026-11-11T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Rotate the Bitbucket token and update the vault",
+   "assertedAt": "2026-09-22T06:00:00.000Z",
+   "weight": 2
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Book the dentist implant crown appointment",
+   "assertedAt": "2026-06-04T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Review Omar's harness runner pull request carefully",
+   "assertedAt": "2026-12-20T06:00:00.000Z"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Old forgotten obligation from last year about passport photos",
+   "assertedAt": "2025-11-16T06:00:00.000Z"
+  },
+  {
+   "op": "setStatus",
+   "id": "60a536ac1d2b46b0",
+   "status": "discharged"
+  },
+  {
+   "op": "setStatus",
+   "id": "85f45241e8ce0787",
+   "status": "expired"
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 0 likes tea",
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "weight": 1
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 1 likes coffee",
+   "assertedAt": "2026-02-24T06:00:00.000Z",
+   "weight": 2
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 2 likes Größe",
+   "assertedAt": "2025-04-30T06:00:00.000Z",
+   "weight": 0.5
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 3 likes 日本",
+   "assertedAt": "2024-07-04T06:00:00.000Z",
+   "weight": 1
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 4 likes rust",
+   "assertedAt": "2023-09-08T06:00:00.000Z",
+   "weight": 3
+  },
+  {
+   "op": "file",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 5 likes x",
+   "assertedAt": "2022-11-12T06:00:00.000Z",
+   "weight": 0
+  },
+  {
+   "op": "file",
+   "persona": "q",
+   "kind": "commitments",
+   "content": "Other persona commitment about the passport trip",
+   "assertedAt": "2026-12-21T06:00:00.000Z"
+  },
+  {
+   "op": "reviewed",
+   "persona": "p",
+   "ids": [
+    "6edf3d57ef3baaf7",
+    "14925ee028274413"
+   ],
+   "now": "2026-12-20T06:00:00.000Z"
+  }
+ ],
+ "results": [
+  {
+   "id": "175db66adeb88961",
+   "inserted": true
+  },
+  {
+   "id": "5c277e8cf5455d1e",
+   "inserted": true
+  },
+  {
+   "id": "d9a075270c078788",
+   "inserted": true
+  },
+  {
+   "id": "88e1af7475c88a10",
+   "inserted": true
+  },
+  {
+   "id": "3572a836f461cbdf",
+   "inserted": true
+  },
+  {
+   "id": "6a5e894eb4debd46",
+   "inserted": true
+  },
+  {
+   "id": "20a4f9e60b4abacd",
+   "inserted": true
+  },
+  {
+   "id": "b47e12eb6c41cb02",
+   "inserted": true
+  },
+  {
+   "id": "d99918ce653a630e",
+   "inserted": true
+  },
+  {
+   "id": "ba9d387c40e11f3c",
+   "inserted": true
+  },
+  {
+   "id": "d5fa533c54415ead",
+   "inserted": true
+  },
+  {
+   "id": "606fe3dfb68950d5",
+   "inserted": true
+  },
+  {
+   "id": "d4bf97fde3aa934d",
+   "inserted": true
+  },
+  {
+   "id": "962beebe2074325e",
+   "inserted": true
+  },
+  {
+   "id": "5b2821afc04a332c",
+   "inserted": true
+  },
+  {
+   "id": "eaddb7e2011e5f8e",
+   "inserted": true
+  },
+  {
+   "id": "a6458637a4efe74f",
+   "inserted": true
+  },
+  {
+   "id": "9989e58ad565a4d6",
+   "inserted": true
+  },
+  {
+   "id": "0e1b449fb934f903",
+   "inserted": true
+  },
+  {
+   "id": "6258d1f721ab1d37",
+   "inserted": true
+  },
+  {
+   "id": "30a03e26a435bc7f",
+   "inserted": true
+  },
+  {
+   "id": "32b6522d58488914",
+   "inserted": true
+  },
+  {
+   "id": "6daeb7532186b4e4",
+   "inserted": true
+  },
+  {
+   "id": "6e2f1c8e975720c2",
+   "inserted": true
+  },
+  {
+   "id": "d0ff9396a090db5a",
+   "inserted": true
+  },
+  {
+   "id": "6cbaf137b948c4fa",
+   "inserted": true
+  },
+  {
+   "id": "d0e2ba0a7ac99641",
+   "inserted": true
+  },
+  {
+   "id": "eab81f3c63dd0aa8",
+   "inserted": true
+  },
+  {
+   "id": "22a0ac3d1f8ec79f",
+   "inserted": true
+  },
+  {
+   "id": "a6e07790485c4d30",
+   "inserted": true
+  },
+  {
+   "id": "aa5bd8df9e3c83cf",
+   "inserted": true
+  },
+  {
+   "id": "9ade3758be18cc00",
+   "inserted": true
+  },
+  {
+   "id": "60a26e17a8ec4434",
+   "inserted": true
+  },
+  {
+   "id": "5b30613a640a7b79",
+   "inserted": true
+  },
+  {
+   "id": "cd76217e1c25fcd7",
+   "inserted": true
+  },
+  {
+   "id": "d7ed0bd7407e6594",
+   "inserted": true
+  },
+  {
+   "id": "dc5d5003523d946c",
+   "inserted": true
+  },
+  {
+   "id": "b92f906afa7f84d1",
+   "inserted": true
+  },
+  {
+   "id": "e7aaa5d28fa96d0e",
+   "inserted": true
+  },
+  {
+   "id": "540d8597884d5787",
+   "inserted": true
+  },
+  {
+   "id": "fca49c52333e6fac",
+   "inserted": true
+  },
+  {
+   "id": "5ac0fb63fc330f51",
+   "inserted": true
+  },
+  {
+   "id": "bad5cae874947540",
+   "inserted": true
+  },
+  {
+   "id": "c2d18361c4fc2071",
+   "inserted": true
+  },
+  {
+   "id": "606fe3dfb68950d5",
+   "inserted": false
+  },
+  {
+   "id": "6a5e894eb4debd46",
+   "inserted": false
+  },
+  {
+   "id": "09cbc954c6aa3411",
+   "inserted": true
+  },
+  {
+   "id": "c8bd5648a68a8125",
+   "inserted": true
+  },
+  {
+   "id": "806f8b0eeee10725",
+   "inserted": true
+  },
+  [
+   "d5fa533c54415ead",
+   "6cbaf137b948c4fa",
+   "cd76217e1c25fcd7",
+   "fca49c52333e6fac",
+   "606fe3dfb68950d5",
+   "30a03e26a435bc7f",
+   "d0e2ba0a7ac99641",
+   "a6e07790485c4d30",
+   "60a26e17a8ec4434",
+   "d7ed0bd7407e6594",
+   "e7aaa5d28fa96d0e",
+   "5ac0fb63fc330f51",
+   "ba9d387c40e11f3c",
+   "d0ff9396a090db5a",
+   "540d8597884d5787"
+  ],
+  {
+   "id": "fca49c52333e6fac",
+   "inserted": false
+  },
+  {
+   "id": "6edf3d57ef3baaf7",
+   "inserted": true
+  },
+  {
+   "id": "9ee6fdc995b0b02b",
+   "inserted": true
+  },
+  {
+   "id": "e4c5ecd108c89324",
+   "inserted": true
+  },
+  {
+   "id": "60a536ac1d2b46b0",
+   "inserted": true
+  },
+  {
+   "id": "e291a7953579d17c",
+   "inserted": true
+  },
+  {
+   "id": "85f45241e8ce0787",
+   "inserted": true
+  },
+  {
+   "id": "19a17b59732d487f",
+   "inserted": true
+  },
+  {
+   "id": "14925ee028274413",
+   "inserted": true
+  },
+  "discharged",
+  "expired",
+  {
+   "id": "5b594d3ed78732ca",
+   "inserted": true
+  },
+  {
+   "id": "055b5547cef93508",
+   "inserted": true
+  },
+  {
+   "id": "540bbbfbc7005516",
+   "inserted": true
+  },
+  {
+   "id": "2021a73f7c6ae2f9",
+   "inserted": true
+  },
+  {
+   "id": "ff329632a5f785db",
+   "inserted": true
+  },
+  {
+   "id": "9659ee325557721b",
+   "inserted": true
+  },
+  {
+   "id": "201cccd94e7d4606",
+   "inserted": true
+  },
+  null
+ ],
+ "errors": [
+  "drawer entry cannot supersede itself (id e64e95c1d24bbc13, persona p, kind norms)",
+  "drawer commitments cannot be 'dormant' (allowed: active, superseded, discharged, expired)"
+ ],
+ "rows": [
+  {
+   "id": "14925ee028274413",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Old forgotten obligation from last year about passport photos",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-11-16T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-11-16T06:00:00.000Z"
+  },
+  {
+   "id": "85f45241e8ce0787",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Book the dentist implant crown appointment",
+   "weight": 1,
+   "status": "expired",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-06-04T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-06-04T06:00:00.000Z"
+  },
+  {
+   "id": "e291a7953579d17c",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Rotate the Bitbucket token and update the vault",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-09-22T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-09-22T06:00:00.000Z"
+  },
+  {
+   "id": "60a536ac1d2b46b0",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Pay the Hartleys invoice for website hosting",
+   "weight": 1,
+   "status": "discharged",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-11-11T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-11-11T06:00:00.000Z"
+  },
+  {
+   "id": "e4c5ecd108c89324",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Call the Kospel installer about the boiler thermostat",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-11T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-11T06:00:00.000Z"
+  },
+  {
+   "id": "9ee6fdc995b0b02b",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Ship the drawers port as a pull request into rust",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-18T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-18T06:00:00.000Z"
+  },
+  {
+   "id": "19a17b59732d487f",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Review Omar's harness runner pull request carefully",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-20T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-20T06:00:00.000Z"
+  },
+  {
+   "id": "6edf3d57ef3baaf7",
+   "persona": "p",
+   "kind": "commitments",
+   "content": "Renew the passport before the trip to Honduras",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-21T06:00:00.000Z"
+  },
+  {
+   "id": "fca49c52333e6fac",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2025-04-18T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-12-20T18:00:00.000Z"
+  },
+  {
+   "id": "b92f906afa7f84d1",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 12: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-06-05T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-06-05T06:00:00.000Z"
+  },
+  {
+   "id": "cd76217e1c25fcd7",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 11: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2025-07-21T12:14:24.000Z",
+   "lastReaffirmedAt": "2025-07-21T12:14:24.000Z"
+  },
+  {
+   "id": "9ade3758be18cc00",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 10: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2025-09-06T21:07:12.000Z",
+   "lastReaffirmedAt": "2025-09-06T21:07:12.000Z"
+  },
+  {
+   "id": "22a0ac3d1f8ec79f",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 9: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 1.25,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2025-10-24T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-10-24T06:00:00.000Z"
+  },
+  {
+   "id": "6cbaf137b948c4fa",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 8: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-12-09T12:14:24.000Z",
+   "lastReaffirmedAt": "2025-12-09T12:14:24.000Z"
+  },
+  {
+   "id": "6daeb7532186b4e4",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 7: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2026-01-25T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-01-25T21:07:12.000Z"
+  },
+  {
+   "id": "6258d1f721ab1d37",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 6: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "active",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2026-03-14T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-03-14T06:00:00.000Z"
+  },
+  {
+   "id": "a6458637a4efe74f",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 5: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2026-04-29T12:14:24.000Z",
+   "lastReaffirmedAt": "2026-04-29T12:14:24.000Z"
+  },
+  {
+   "id": "962beebe2074325e",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 4: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 1.25,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-06-15T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-06-15T21:07:12.000Z"
+  },
+  {
+   "id": "d5fa533c54415ead",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 3: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2026-08-02T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-08-02T06:00:00.000Z"
+  },
+  {
+   "id": "b47e12eb6c41cb02",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 2: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2026-09-17T12:14:24.000Z",
+   "lastReaffirmedAt": "2026-09-17T12:14:24.000Z"
+  },
+  {
+   "id": "3572a836f461cbdf",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2026-11-03T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-11-03T21:07:12.000Z"
+  },
+  {
+   "id": "c2d18361c4fc2071",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "## escaped?\u0007 bell and ​ zero-width",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-20T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-20T06:00:00.000Z"
+  },
+  {
+   "id": "5c277e8cf5455d1e",
+   "persona": "p",
+   "kind": "decisions",
+   "content": "decisions entry 0: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-21T06:00:00.000Z"
+  },
+  {
+   "id": "5ac0fb63fc330f51",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2025-04-18T21:07:12.000Z",
+   "lastReaffirmedAt": "2025-04-18T21:07:12.000Z"
+  },
+  {
+   "id": "e7aaa5d28fa96d0e",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 12: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-06-05T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-06-05T06:00:00.000Z"
+  },
+  {
+   "id": "d7ed0bd7407e6594",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 11: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2025-07-21T12:14:24.000Z",
+   "lastReaffirmedAt": "2025-07-21T12:14:24.000Z"
+  },
+  {
+   "id": "60a26e17a8ec4434",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 10: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2025-09-06T21:07:12.000Z",
+   "lastReaffirmedAt": "2025-09-06T21:07:12.000Z"
+  },
+  {
+   "id": "a6e07790485c4d30",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 9: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 1.25,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2025-10-24T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-10-24T06:00:00.000Z"
+  },
+  {
+   "id": "d0e2ba0a7ac99641",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 8: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-12-09T12:14:24.000Z",
+   "lastReaffirmedAt": "2025-12-09T12:14:24.000Z"
+  },
+  {
+   "id": "6e2f1c8e975720c2",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 7: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2026-01-25T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-01-25T21:07:12.000Z"
+  },
+  {
+   "id": "30a03e26a435bc7f",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 6: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2026-03-14T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-03-14T06:00:00.000Z"
+  },
+  {
+   "id": "9989e58ad565a4d6",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 5: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2026-04-29T12:14:24.000Z",
+   "lastReaffirmedAt": "2026-04-29T12:14:24.000Z"
+  },
+  {
+   "id": "5b2821afc04a332c",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 4: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 1.25,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-06-15T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-06-15T21:07:12.000Z"
+  },
+  {
+   "id": "606fe3dfb68950d5",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 3: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.1,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2026-08-02T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-20T06:00:00.000Z"
+  },
+  {
+   "id": "d99918ce653a630e",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 2: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2026-09-17T12:14:24.000Z",
+   "lastReaffirmedAt": "2026-09-17T12:14:24.000Z"
+  },
+  {
+   "id": "6a5e894eb4debd46",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 3,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2026-11-03T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-11-03T21:07:12.000Z"
+  },
+  {
+   "id": "d9a075270c078788",
+   "persona": "p",
+   "kind": "lessons",
+   "content": "lessons entry 0: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-21T06:00:00.000Z"
+  },
+  {
+   "id": "540d8597884d5787",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2025-04-18T21:07:12.000Z",
+   "lastReaffirmedAt": "2025-04-18T21:07:12.000Z"
+  },
+  {
+   "id": "dc5d5003523d946c",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 12: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-06-05T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-06-05T06:00:00.000Z"
+  },
+  {
+   "id": "5b30613a640a7b79",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 11: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "active",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2025-07-21T12:14:24.000Z",
+   "lastReaffirmedAt": "2025-07-21T12:14:24.000Z"
+  },
+  {
+   "id": "aa5bd8df9e3c83cf",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 10: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2025-09-06T21:07:12.000Z",
+   "lastReaffirmedAt": "2025-09-06T21:07:12.000Z"
+  },
+  {
+   "id": "eab81f3c63dd0aa8",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 9: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 1.25,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2025-10-24T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-10-24T06:00:00.000Z"
+  },
+  {
+   "id": "d0ff9396a090db5a",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 8: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-12-09T12:14:24.000Z",
+   "lastReaffirmedAt": "2025-12-09T12:14:24.000Z"
+  },
+  {
+   "id": "32b6522d58488914",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 7: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2026-01-25T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-01-25T21:07:12.000Z"
+  },
+  {
+   "id": "0e1b449fb934f903",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 6: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "active",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2026-03-14T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-03-14T06:00:00.000Z"
+  },
+  {
+   "id": "eaddb7e2011e5f8e",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 5: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2026-04-29T12:14:24.000Z",
+   "lastReaffirmedAt": "2026-04-29T12:14:24.000Z"
+  },
+  {
+   "id": "d4bf97fde3aa934d",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 4: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 1.25,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-06-15T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-06-15T21:07:12.000Z"
+  },
+  {
+   "id": "ba9d387c40e11f3c",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 3: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0,
+   "status": "dormant",
+   "supersedes": null,
+   "source": "unverified",
+   "origin": null,
+   "assertedAt": "2026-08-02T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-08-02T06:00:00.000Z"
+  },
+  {
+   "id": "20a4f9e60b4abacd",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 2: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "other",
+   "origin": null,
+   "assertedAt": "2026-09-17T12:14:24.000Z",
+   "lastReaffirmedAt": "2026-09-17T12:14:24.000Z"
+  },
+  {
+   "id": "88e1af7475c88a10",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+   "weight": 0.5,
+   "status": "active",
+   "supersedes": null,
+   "source": "principal",
+   "origin": null,
+   "assertedAt": "2026-11-03T21:07:12.000Z",
+   "lastReaffirmedAt": "2026-11-03T21:07:12.000Z"
+  },
+  {
+   "id": "09cbc954c6aa3411",
+   "persona": "p",
+   "kind": "norms",
+   "content": "Old norm to be replaced",
+   "weight": 1,
+   "status": "superseded",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-16T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-16T06:00:00.000Z"
+  },
+  {
+   "id": "bad5cae874947540",
+   "persona": "p",
+   "kind": "norms",
+   "content": "# not a heading\n  line two  \r\n\tthree",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-19T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-19T06:00:00.000Z"
+  },
+  {
+   "id": "c8bd5648a68a8125",
+   "persona": "p",
+   "kind": "norms",
+   "content": "New norm replacing the old one",
+   "weight": 1,
+   "status": "active",
+   "supersedes": "09cbc954c6aa3411",
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-20T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-20T06:00:00.000Z"
+  },
+  {
+   "id": "175db66adeb88961",
+   "persona": "p",
+   "kind": "norms",
+   "content": "norms entry 0: rust kospel deye café 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-21T06:00:00.000Z"
+  },
+  {
+   "id": "9659ee325557721b",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 5 likes x",
+   "weight": 0,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2022-11-12T06:00:00.000Z",
+   "lastReaffirmedAt": "2022-11-12T06:00:00.000Z"
+  },
+  {
+   "id": "ff329632a5f785db",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 4 likes rust",
+   "weight": 3,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2023-09-08T06:00:00.000Z",
+   "lastReaffirmedAt": "2023-09-08T06:00:00.000Z"
+  },
+  {
+   "id": "2021a73f7c6ae2f9",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 3 likes 日本",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2024-07-04T06:00:00.000Z",
+   "lastReaffirmedAt": "2024-07-04T06:00:00.000Z"
+  },
+  {
+   "id": "540bbbfbc7005516",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 2 likes Größe",
+   "weight": 0.5,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2025-04-30T06:00:00.000Z",
+   "lastReaffirmedAt": "2025-04-30T06:00:00.000Z"
+  },
+  {
+   "id": "055b5547cef93508",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 1 likes coffee",
+   "weight": 2,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-02-24T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-02-24T06:00:00.000Z"
+  },
+  {
+   "id": "806f8b0eeee10725",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person who names a norm id",
+   "weight": 1,
+   "status": "active",
+   "supersedes": "175db66adeb88961",
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-20T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-20T06:00:00.000Z"
+  },
+  {
+   "id": "5b594d3ed78732ca",
+   "persona": "p",
+   "kind": "people",
+   "content": "Person 0 likes tea",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-21T06:00:00.000Z"
+  }
+ ],
+ "rowsQ": [
+  {
+   "id": "201cccd94e7d4606",
+   "persona": "q",
+   "kind": "commitments",
+   "content": "Other persona commitment about the passport trip",
+   "weight": 1,
+   "status": "active",
+   "supersedes": null,
+   "source": "self",
+   "origin": null,
+   "assertedAt": "2026-12-21T06:00:00.000Z",
+   "lastReaffirmedAt": "2026-12-21T06:00:00.000Z"
+  }
+ ],
+ "scores": [
+  0.00009688727123829339,
+  0.009843133202303695,
+  0.25,
+  0.3968502629920499,
+  0.7937005259840998,
+  0.9330329915368074,
+  0.9771599684342459,
+  1,
+  0,
+  0.2279306221395542,
+  0.06809377219357547,
+  0.1634400361430504,
+  0.2451825305927346,
+  0,
+  0.5625942320246691,
+  0.16879374327102376,
+  0.4034140772874541,
+  0.6051765936927489,
+  0,
+  1.3886342560572555,
+  0.41662846999113845,
+  0.9961565872205752,
+  1,
+  0,
+  0.07694652583405726,
+  0.025129051017163125,
+  0.0660750764813241,
+  0.10858736092518259,
+  0,
+  0.2983856375690306,
+  0.09807301223709383,
+  0.25622799222698533,
+  0.42108345465102337,
+  0.09942404238175473,
+  1.1570891309568343,
+  2.28186351241825,
+  1,
+  0,
+  0.6852937908553726,
+  0.18705497558137846,
+  0.40932397282169997,
+  0.5598157513780243,
+  0,
+  1.0700041842956802,
+  0.29268024165789114,
+  0.6391103633159623,
+  0.8740852527810701,
+  0,
+  1.6706833911061811,
+  0.4569851462446812,
+  0.9905497699000321,
+  0.9962091367899787,
+  0.9981027686515946,
+  1,
+  0,
+  3,
+  1,
+  0.5,
+  2,
+  1,
+  1
+ ],
+ "ranked": {
+  "people": [
+   {
+    "id": "ff329632a5f785db",
+    "score": 3
+   },
+   {
+    "id": "055b5547cef93508",
+    "score": 2
+   },
+   {
+    "id": "5b594d3ed78732ca",
+    "score": 1
+   },
+   {
+    "id": "806f8b0eeee10725",
+    "score": 1
+   },
+   {
+    "id": "2021a73f7c6ae2f9",
+    "score": 1
+   },
+   {
+    "id": "540bbbfbc7005516",
+    "score": 0.5
+   },
+   {
+    "id": "9659ee325557721b",
+    "score": 0
+   }
+  ],
+  "decisions": [
+   {
+    "id": "b47e12eb6c41cb02",
+    "score": 1.3886342560572555
+   },
+   {
+    "id": "5c277e8cf5455d1e",
+    "score": 1
+   },
+   {
+    "id": "c2d18361c4fc2071",
+    "score": 0.9961565872205752
+   },
+   {
+    "id": "962beebe2074325e",
+    "score": 0.6051765936927489
+   },
+   {
+    "id": "6daeb7532186b4e4",
+    "score": 0.5625942320246691
+   },
+   {
+    "id": "3572a836f461cbdf",
+    "score": 0.41662846999113845
+   },
+   {
+    "id": "a6458637a4efe74f",
+    "score": 0.4034140772874541
+   },
+   {
+    "id": "22a0ac3d1f8ec79f",
+    "score": 0.2451825305927346
+   },
+   {
+    "id": "b92f906afa7f84d1",
+    "score": 0.2279306221395542
+   },
+   {
+    "id": "6258d1f721ab1d37",
+    "score": 0.16879374327102376
+   },
+   {
+    "id": "9ade3758be18cc00",
+    "score": 0.1634400361430504
+   }
+  ],
+  "lessons": [
+   {
+    "id": "6a5e894eb4debd46",
+    "score": 2.28186351241825
+   },
+   {
+    "id": "d99918ce653a630e",
+    "score": 1.1570891309568343
+   },
+   {
+    "id": "d9a075270c078788",
+    "score": 1
+   },
+   {
+    "id": "5b2821afc04a332c",
+    "score": 0.42108345465102337
+   },
+   {
+    "id": "6e2f1c8e975720c2",
+    "score": 0.2983856375690306
+   },
+   {
+    "id": "9989e58ad565a4d6",
+    "score": 0.25622799222698533
+   }
+  ],
+  "commitments": [
+   {
+    "id": "6edf3d57ef3baaf7",
+    "score": 1
+   },
+   {
+    "id": "19a17b59732d487f",
+    "score": 0.9771599684342459
+   },
+   {
+    "id": "9ee6fdc995b0b02b",
+    "score": 0.9330329915368074
+   },
+   {
+    "id": "e4c5ecd108c89324",
+    "score": 0.7937005259840998
+   },
+   {
+    "id": "e291a7953579d17c",
+    "score": 0.25
+   },
+   {
+    "id": "14925ee028274413",
+    "score": 0.00009688727123829339
+   }
+  ],
+  "norms": [
+   {
+    "id": "20a4f9e60b4abacd",
+    "score": 1.6706833911061811
+   },
+   {
+    "id": "32b6522d58488914",
+    "score": 1.0700041842956802
+   },
+   {
+    "id": "175db66adeb88961",
+    "score": 1
+   },
+   {
+    "id": "c8bd5648a68a8125",
+    "score": 0.9981027686515946
+   },
+   {
+    "id": "bad5cae874947540",
+    "score": 0.9962091367899787
+   },
+   {
+    "id": "d4bf97fde3aa934d",
+    "score": 0.8740852527810701
+   },
+   {
+    "id": "dc5d5003523d946c",
+    "score": 0.6852937908553726
+   },
+   {
+    "id": "eaddb7e2011e5f8e",
+    "score": 0.6391103633159623
+   },
+   {
+    "id": "eab81f3c63dd0aa8",
+    "score": 0.5598157513780243
+   },
+   {
+    "id": "88e1af7475c88a10",
+    "score": 0.4569851462446812
+   },
+   {
+    "id": "aa5bd8df9e3c83cf",
+    "score": 0.40932397282169997
+   },
+   {
+    "id": "0e1b449fb934f903",
+    "score": 0.29268024165789114
+   },
+   {
+    "id": "5b30613a640a7b79",
+    "score": 0.18705497558137846
+   }
+  ]
+ },
+ "rankedLater": {
+  "people": [
+   "ff329632a5f785db",
+   "055b5547cef93508",
+   "5b594d3ed78732ca",
+   "806f8b0eeee10725",
+   "2021a73f7c6ae2f9"
+  ],
+  "decisions": [
+   "b47e12eb6c41cb02",
+   "5c277e8cf5455d1e",
+   "c2d18361c4fc2071",
+   "962beebe2074325e"
+  ],
+  "lessons": [
+   "6a5e894eb4debd46"
+  ],
+  "commitments": [
+   "6edf3d57ef3baaf7",
+   "19a17b59732d487f",
+   "9ee6fdc995b0b02b",
+   "e4c5ecd108c89324",
+   "e291a7953579d17c"
+  ],
+  "norms": [
+   "20a4f9e60b4abacd",
+   "32b6522d58488914",
+   "175db66adeb88961",
+   "c8bd5648a68a8125",
+   "bad5cae874947540"
+  ]
+ },
+ "review": [
+  {
+   "fraction": 0,
+   "ids": []
+  },
+  {
+   "fraction": 0.1,
+   "ids": [
+    "e291a7953579d17c"
+   ]
+  },
+  {
+   "fraction": 0.5,
+   "ids": [
+    "e291a7953579d17c",
+    "e4c5ecd108c89324",
+    "9ee6fdc995b0b02b"
+   ]
+  },
+  {
+   "fraction": 1,
+   "ids": [
+    "e291a7953579d17c",
+    "e4c5ecd108c89324",
+    "9ee6fdc995b0b02b",
+    "19a17b59732d487f",
+    "14925ee028274413",
+    "6edf3d57ef3baaf7"
+   ]
+  },
+  {
+   "fraction": 7,
+   "ids": [
+    "e291a7953579d17c",
+    "e4c5ecd108c89324",
+    "9ee6fdc995b0b02b",
+    "19a17b59732d487f",
+    "14925ee028274413",
+    "6edf3d57ef3baaf7"
+   ]
+  }
+ ],
+ "resolve": [
+  {
+   "kind": "norms",
+   "id": "09cbc954c6aa3411",
+   "live": "c8bd5648a68a8125"
+  },
+  {
+   "kind": "people",
+   "id": "09cbc954c6aa3411",
+   "live": null
+  },
+  {
+   "kind": "norms",
+   "id": "0000000000000000",
+   "live": null
+  },
+  {
+   "kind": "commitments",
+   "id": "6edf3d57ef3baaf7",
+   "live": "6edf3d57ef3baaf7"
+  }
+ ],
+ "rendered": [
+  "- [14925ee028274413] Old forgotten obligation from last year about passport photos",
+  "- [85f45241e8ce0787] Book the dentist implant crown appointment",
+  "- [e291a7953579d17c] Rotate the Bitbucket token and update the vault",
+  "- [60a536ac1d2b46b0] Pay the Hartleys invoice for website hosting",
+  "- [e4c5ecd108c89324] Call the Kospel installer about the boiler thermostat",
+  "- [9ee6fdc995b0b02b] Ship the drawers port as a pull request into rust",
+  "- [19a17b59732d487f] Review Omar's harness runner pull request carefully",
+  "- [6edf3d57ef3baaf7] Renew the passport before the trip to Honduras",
+  "- norms entry 13: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 12: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 11: rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 10: rust kospel deye café 日本",
+  "- norms entry 9: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 8: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 7: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 6: rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 5: rust kospel deye café 日本",
+  "- norms entry 4: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 3: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 2: rust kospel deye café 日本 rust kospel deye café 日本 rust kospel deye café 日本",
+  "- norms entry 1: rust kospel deye café 日本 rust kospel deye café 日本",
+  "- Old norm to be replaced",
+  "- # not a heading line two three",
+  "- New norm replacing the old one",
+  "- norms entry 0: rust kospel deye café 日本"
+ ],
+ "ids": [
+  {
+   "persona": "p",
+   "kind": "norms",
+   "content": "Hello World.",
+   "id": "ee73496bc5c7ebce"
+  },
+  {
+   "persona": "robbie",
+   "kind": "commitments",
+   "content": "  \"Quoted\"  ",
+   "id": "1ca1f717452a080d"
+  },
+  {
+   "persona": "p",
+   "kind": "people",
+   "content": "日本 Größe!",
+   "id": "acb38c4ed5f389ef"
+  }
+ ]
+}

@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ alice                                   channel: stable · autostart: login
+
+  you   09:30
+   what is on the plan today?
+
+  alice   09:30
+   Three reviews waiting: #858, #859 and the plan PR.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+  ›
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+ ➤ ↵ Send ➤ Alt+↵ Line ▶ / Cmds ↕ ↑↓ Scroll ⚙ ctrl+s Settings ✖ ctrl+q Quit
+

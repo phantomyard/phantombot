@@ -3109,6 +3109,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "hkdf",
+ "icu_normalizer",
  "libc",
  "nostr",
  "rand 0.9.5",

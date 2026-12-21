@@ -12,6 +12,7 @@
 //! TypeScript engine, for comparing the two or backing out of a port.
 
 pub mod channels;
+pub mod config;
 pub mod js;
 pub mod liveness;
 pub mod localtime;
@@ -19,6 +20,7 @@ pub mod log;
 pub mod memdb;
 pub mod memory;
 pub mod paths;
+pub mod persona;
 pub mod registry;
 pub mod tasks;
 pub mod vault;

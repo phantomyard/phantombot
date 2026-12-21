@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ system ▸ overview                                         sampled <TIME>
+
+ SERVICES                                                              cross-platform runtime state
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+ process           state         detail                       last        next       recent
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+ daemon            ⚠ failed      listener service stopped     —           —          —
+ heartbeat         — unavailable no fire marker               —           —          ▁
+ tick              — unavailable no fire marker               —           —          —
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+ Unavailable metrics never block the terminal. Failed and delayed services remain visible until
+ their runtime markers recover.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ⏎ tab Logs ← esc Back
+

@@ -1,0 +1,1483 @@
+{
+  "space": "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+  "chunks": [
+    {
+      "text": "",
+      "maxChars": 10,
+      "chunks": [
+        ""
+      ]
+    },
+    {
+      "text": "short",
+      "maxChars": 10,
+      "chunks": [
+        "short"
+      ]
+    },
+    {
+      "text": "exactly ten",
+      "maxChars": 10,
+      "chunks": [
+        "exactly te",
+        "n"
+      ]
+    },
+    {
+      "text": "exactly 10",
+      "maxChars": 10,
+      "chunks": [
+        "exactly 10"
+      ]
+    },
+    {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "maxChars": 10,
+      "chunks": [
+        "aaaaaaaaaa",
+        "aaaaaaaaaa",
+        "aaaaaaaaaa"
+      ]
+    },
+    {
+      "text": "aaaa\nbbbb\ncccc\ndddd\n",
+      "maxChars": 10,
+      "chunks": [
+        "aaaa\nbbbb\n",
+        "cccc\ndddd\n"
+      ]
+    },
+    {
+      "text": "aaaa\n\nbbbb\ncccc\n\n",
+      "maxChars": 10,
+      "chunks": [
+        "aaaa\n\n",
+        "bbbb\ncccc\n",
+        "\n"
+      ]
+    },
+    {
+      "text": "aaaaa\n\nbbbbb\n\nccccc",
+      "maxChars": 8,
+      "chunks": [
+        "aaaaa\n\n",
+        "bbbbb\n\n",
+        "ccccc"
+      ]
+    },
+    {
+      "text": "line\nline\nline\nline\nline",
+      "maxChars": 6,
+      "chunks": [
+        "line\n",
+        "line\n",
+        "line\n",
+        "line\n",
+        "line"
+      ]
+    },
+    {
+      "text": "\n\n\n\n\n\n\n\n\n\n",
+      "maxChars": 4,
+      "chunks": [
+        "\n\n\n\n",
+        "\n\n\n\n",
+        "\n\n"
+      ]
+    },
+    {
+      "text": "0123456789\n0123456789\n0123456789",
+      "maxChars": 10,
+      "chunks": [
+        "0123456789",
+        "\n012345678",
+        "9\n01234567",
+        "89"
+      ]
+    },
+    {
+      "text": "01234567890123456789",
+      "maxChars": 5,
+      "chunks": [
+        "01234",
+        "56789",
+        "01234",
+        "56789"
+      ]
+    },
+    {
+      "text": "😀😀😀😀😀😀",
+      "maxChars": 4,
+      "chunks": [
+        "😀😀",
+        "😀😀",
+        "😀😀"
+      ]
+    },
+    {
+      "text": "a😀b😀c😀d😀e😀f",
+      "maxChars": 3,
+      "chunks": [
+        "a😀",
+        "b😀",
+        "c😀",
+        "d😀",
+        "e😀",
+        "f"
+      ]
+    },
+    {
+      "text": "xxxxx\r\nyyyyy\r\n",
+      "maxChars": 7,
+      "chunks": [
+        "xxxxx\r\n",
+        "yyyyy\r\n"
+      ]
+    },
+    {
+      "text": "éééééééééééééééééééé",
+      "maxChars": 7,
+      "chunks": [
+        "ééééééé",
+        "ééééééé",
+        "éééééé"
+      ]
+    },
+    {
+      "text": "para one\n\npara two\n\npara three",
+      "maxChars": 12,
+      "chunks": [
+        "para one\n\n",
+        "para two\n\n",
+        "para three"
+      ]
+    },
+    {
+      "text": "word word word word word word word word word word word word word word word word word word word word ",
+      "maxChars": 17,
+      "chunks": [
+        "word word word wo",
+        "rd word word word",
+        " word word word w",
+        "ord word word wor",
+        "d word word word ",
+        "word word word "
+      ]
+    },
+    {
+      "text": "abcdefghij\n",
+      "maxChars": 10,
+      "chunks": [
+        "abcdefghij",
+        "\n"
+      ]
+    },
+    {
+      "text": "abcdefghij\n\n",
+      "maxChars": 10,
+      "chunks": [
+        "abcdefghij",
+        "\n\n"
+      ]
+    },
+    {
+      "text": "abcdefghij",
+      "maxChars": 1,
+      "chunks": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j"
+      ]
+    },
+    {
+      "text": "abc",
+      "maxChars": 0,
+      "error": "chunkText: maxChars must be a positive finite number"
+    },
+    {
+      "text": "abc",
+      "maxChars": -5,
+      "error": "chunkText: maxChars must be a positive finite number"
+    },
+    {
+      "text": "abc",
+      "maxChars": 2.7,
+      "chunks": [
+        "ab",
+        "c"
+      ]
+    }
+  ],
+  "shas": [
+    {
+      "s": "",
+      "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "s": "a",
+      "sha": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+    },
+    {
+      "s": "é",
+      "sha": "4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c"
+    },
+    {
+      "s": "😀",
+      "sha": "f0443a342c5ef54783a111b51ba56c938e474c32324d90c3a60c9c8e3a37e2d9"
+    },
+    {
+      "s": "hello world",
+      "sha": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    },
+    {
+      "s": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "sha": "09ecb6ebc8bcefc733f6f2ec44f791abeed6a99edf0cc31519637898aebd52d8"
+    }
+  ],
+  "ops": [
+    {
+      "op": "write",
+      "path": "kb/a.md",
+      "content": "---\ntitle: A\ntype: concept\n---\nbody of a\n",
+      "mtimeMs": 1700000000000
+    },
+    {
+      "op": "write",
+      "path": "kb/b.md",
+      "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "mtimeMs": 1700000001000
+    },
+    {
+      "op": "write",
+      "path": "memory/2026-12-20.md",
+      "content": "rendered day\n",
+      "mtimeMs": 1700000002000
+    },
+    {
+      "op": "refresh"
+    },
+    {
+      "op": "write",
+      "path": "kb/gone.md",
+      "content": "deleted after refresh\n",
+      "mtimeMs": 1700000003000
+    },
+    {
+      "op": "refresh"
+    },
+    {
+      "op": "delete",
+      "path": "kb/gone.md"
+    },
+    {
+      "op": "upsertVirtual",
+      "path": "memory/2026-12-21.md",
+      "title": "2026-12-21",
+      "body": "today's virtual body"
+    },
+    {
+      "op": "upsertTurn",
+      "turn": {
+        "id": 1,
+        "persona": "p",
+        "conversation": "telegram:1",
+        "role": "user",
+        "text": "first turn about Vesuvius",
+        "createdAt": "2026-12-20T10:01:00.000Z",
+        "source": "principal",
+        "origin": "channel"
+      }
+    },
+    {
+      "op": "upsertTurn",
+      "turn": {
+        "id": 2,
+        "persona": "p",
+        "conversation": "telegram:1",
+        "role": "assistant",
+        "text": "second turn",
+        "createdAt": "2026-12-20T10:02:00.000Z",
+        "source": "unverified",
+        "origin": "channel"
+      },
+      "vec": [
+        1,
+        2,
+        3
+      ],
+      "sha": "keep"
+    },
+    {
+      "op": "embedJob",
+      "maxChunkChars": 10,
+      "embedder": "ok"
+    },
+    {
+      "op": "embedJob",
+      "maxChunkChars": 10,
+      "embedder": "ok"
+    },
+    {
+      "op": "embedJob",
+      "maxChunkChars": 10,
+      "embedder": "ok",
+      "force": true
+    },
+    {
+      "op": "upsertEmbedding",
+      "path": "kb/a.md",
+      "chunk": 7,
+      "vec": [
+        9,
+        9,
+        9
+      ],
+      "sha": "stale"
+    },
+    {
+      "op": "embedJob",
+      "maxChunkChars": 1000,
+      "embedder": "ok"
+    },
+    {
+      "op": "write",
+      "path": "kb/c.md",
+      "content": "FAILME please\n",
+      "mtimeMs": 1700000004000
+    },
+    {
+      "op": "refresh"
+    },
+    {
+      "op": "embedJob",
+      "maxChunkChars": 10,
+      "embedder": "text"
+    },
+    {
+      "op": "turnEmbedJob",
+      "embedder": "ok"
+    },
+    {
+      "op": "turnEmbedJob",
+      "embedder": "fail"
+    },
+    {
+      "op": "turnEmbedJob",
+      "embedder": "text"
+    },
+    {
+      "op": "preflight",
+      "maxChunkChars": 10,
+      "embedder": "ok"
+    },
+    {
+      "op": "preflight",
+      "maxChunkChars": 10,
+      "embedder": "fail"
+    }
+  ],
+  "steps": [
+    {
+      "result": null,
+      "tables": {
+        "note_embeddings": [],
+        "turn_embeddings": []
+      }
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": {
+        "path": "turns/p/telegram%3A1/1",
+        "rendered": "[user 2026-12-20T10:01:00.000Z]\nfirst turn about Vesuvius"
+      },
+      "tables": null
+    },
+    {
+      "result": {
+        "path": "turns/p/telegram%3A1/2",
+        "rendered": "[assistant 2026-12-20T10:02:00.000Z]\nsecond turn"
+      },
+      "tables": {
+        "note_embeddings": [],
+        "turn_embeddings": [
+          [
+            "turns/p/telegram%3A1/2",
+            "0000803F0000004000004040",
+            "keep",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ]
+      }
+    },
+    {
+      "result": {
+        "totalFiles": 5,
+        "totalChunks": 12,
+        "embeddedChunks": 12,
+        "skippedChunks": 0,
+        "failedChunks": 0,
+        "totalNotes": 5,
+        "embedded": 12,
+        "skipped": 0,
+        "failed": 0,
+        "errors": [],
+        "progress": [
+          {
+            "done": 1,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 2,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 3,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 4,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 5,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 6,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 7,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 8,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 9,
+            "total": 10,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 10,
+            "total": 10,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 11,
+            "total": 12,
+            "path": "memory/2026-12-21.md"
+          },
+          {
+            "done": 12,
+            "total": 12,
+            "path": "memory/2026-12-21.md"
+          }
+        ]
+      },
+      "tables": {
+        "note_embeddings": [
+          [
+            "kb/a.md",
+            0,
+            "000020410000803F000020C0",
+            "1421eca10dc895c68f8d9a503ebb29ef52f32369a7fc339a93a1dc57e9df1e1f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            1,
+            "000020410000803F000020C0",
+            "27b35227050770d0565743aaec3deaa1dd66c1684bbe7ce226a596d6ab9bf51c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            2,
+            "0000E0400000803F000020C0",
+            "4495698a72828b5551597975c51adb0806abc8fe0bb49c9011bda555f4d9f09e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            3,
+            "000020410000803F000020C0",
+            "c6e32736008f58001348433d89a2fdefffc1938587b49b5c302e0daf9496fcc5",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            4,
+            "000080400000803F000020C0",
+            "9853c18caf6b7d844fe9516d15caf9a4455a2aaab56e5a7f47647e4af87e2dee",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            0,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            1,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            2,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            0,
+            "000020410000803F000020C0",
+            "32940b01df828e9f4f6865eff2224dd30217536e049a01104f4f31c245fecdda",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            1,
+            "000040400000803F000020C0",
+            "515f97e456a05d05061517d9eade92bbb2df9cbf2cf75f28c204a67cafd3510f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            0,
+            "000020410000803F000020C0",
+            "b842fcdcb43cc9f483fc99a755c30542525acf4207b751a98ed7cdded12c499c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            1,
+            "000020410000803F000020C0",
+            "4f4ee85b4e19ba92bdb76382606421d5c31594c60835feda56aaf001321b644e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ],
+        "turn_embeddings": [
+          [
+            "turns/p/telegram%3A1/2",
+            "0000803F0000004000004040",
+            "keep",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ]
+      }
+    },
+    {
+      "result": {
+        "totalFiles": 5,
+        "totalChunks": 12,
+        "embeddedChunks": 0,
+        "skippedChunks": 12,
+        "failedChunks": 0,
+        "totalNotes": 5,
+        "embedded": 0,
+        "skipped": 12,
+        "failed": 0,
+        "errors": [],
+        "progress": [
+          {
+            "done": 1,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 2,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 3,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 4,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 5,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 6,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 7,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 8,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 9,
+            "total": 10,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 10,
+            "total": 10,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 11,
+            "total": 12,
+            "path": "memory/2026-12-21.md"
+          },
+          {
+            "done": 12,
+            "total": 12,
+            "path": "memory/2026-12-21.md"
+          }
+        ]
+      },
+      "tables": null
+    },
+    {
+      "result": {
+        "totalFiles": 5,
+        "totalChunks": 12,
+        "embeddedChunks": 12,
+        "skippedChunks": 0,
+        "failedChunks": 0,
+        "totalNotes": 5,
+        "embedded": 12,
+        "skipped": 0,
+        "failed": 0,
+        "errors": [],
+        "progress": [
+          {
+            "done": 1,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 2,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 3,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 4,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 5,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 6,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 7,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 8,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 9,
+            "total": 10,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 10,
+            "total": 10,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 11,
+            "total": 12,
+            "path": "memory/2026-12-21.md"
+          },
+          {
+            "done": 12,
+            "total": 12,
+            "path": "memory/2026-12-21.md"
+          }
+        ]
+      },
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": {
+        "note_embeddings": [
+          [
+            "kb/a.md",
+            0,
+            "000020410000803F000020C0",
+            "1421eca10dc895c68f8d9a503ebb29ef52f32369a7fc339a93a1dc57e9df1e1f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            1,
+            "000020410000803F000020C0",
+            "27b35227050770d0565743aaec3deaa1dd66c1684bbe7ce226a596d6ab9bf51c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            2,
+            "0000E0400000803F000020C0",
+            "4495698a72828b5551597975c51adb0806abc8fe0bb49c9011bda555f4d9f09e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            3,
+            "000020410000803F000020C0",
+            "c6e32736008f58001348433d89a2fdefffc1938587b49b5c302e0daf9496fcc5",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            4,
+            "000080400000803F000020C0",
+            "9853c18caf6b7d844fe9516d15caf9a4455a2aaab56e5a7f47647e4af87e2dee",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            7,
+            "000010410000104100001041",
+            "stale",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            0,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            1,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            2,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            0,
+            "000020410000803F000020C0",
+            "32940b01df828e9f4f6865eff2224dd30217536e049a01104f4f31c245fecdda",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            1,
+            "000040400000803F000020C0",
+            "515f97e456a05d05061517d9eade92bbb2df9cbf2cf75f28c204a67cafd3510f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            0,
+            "000020410000803F000020C0",
+            "b842fcdcb43cc9f483fc99a755c30542525acf4207b751a98ed7cdded12c499c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            1,
+            "000020410000803F000020C0",
+            "4f4ee85b4e19ba92bdb76382606421d5c31594c60835feda56aaf001321b644e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ],
+        "turn_embeddings": [
+          [
+            "turns/p/telegram%3A1/2",
+            "0000803F0000004000004040",
+            "keep",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ]
+      }
+    },
+    {
+      "result": {
+        "totalFiles": 5,
+        "totalChunks": 4,
+        "embeddedChunks": 4,
+        "skippedChunks": 0,
+        "failedChunks": 0,
+        "totalNotes": 5,
+        "embedded": 4,
+        "skipped": 0,
+        "failed": 0,
+        "errors": [],
+        "progress": [
+          {
+            "done": 1,
+            "total": 1,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 2,
+            "total": 2,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 3,
+            "total": 3,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 4,
+            "total": 4,
+            "path": "memory/2026-12-21.md"
+          }
+        ]
+      },
+      "tables": {
+        "note_embeddings": [
+          [
+            "kb/a.md",
+            0,
+            "000024420000803F000020C0",
+            "ef9d2f48fbe059e1e0cb42b66d7d2813a84a3790eb2fda825644547f2fb6e994",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            0,
+            "0000F0410000803F000020C0",
+            "666a596df2cf2181e69835c4f812f7c6117ecbe5136a3a6be2a07ef4aaccd343",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            0,
+            "000050410000803F000020C0",
+            "7a30bff74451e877087031868e554d17fca14f400458da5bd1b92a13e90fd72d",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            0,
+            "0000A0410000803F000020C0",
+            "20b82f571bdc0741d722a67df8af1f0a8204ed4e60c23a95bae5588a4a243fe9",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ],
+        "turn_embeddings": [
+          [
+            "turns/p/telegram%3A1/2",
+            "0000803F0000004000004040",
+            "keep",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ]
+      }
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": null,
+      "tables": null
+    },
+    {
+      "result": {
+        "totalFiles": 5,
+        "totalChunks": 14,
+        "embeddedChunks": 13,
+        "skippedChunks": 0,
+        "failedChunks": 1,
+        "totalNotes": 5,
+        "embedded": 13,
+        "skipped": 0,
+        "failed": 1,
+        "errors": [
+          {
+            "path": "kb/c.md",
+            "chunkIdx": 0,
+            "error": "provider down"
+          }
+        ],
+        "progress": [
+          {
+            "done": 1,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 2,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 3,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 4,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 5,
+            "total": 5,
+            "path": "kb/a.md"
+          },
+          {
+            "done": 6,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 7,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 8,
+            "total": 8,
+            "path": "kb/b.md"
+          },
+          {
+            "done": 9,
+            "total": 10,
+            "path": "kb/c.md"
+          },
+          {
+            "done": 10,
+            "total": 10,
+            "path": "kb/c.md"
+          },
+          {
+            "done": 11,
+            "total": 12,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 12,
+            "total": 12,
+            "path": "memory/2026-12-20.md"
+          },
+          {
+            "done": 13,
+            "total": 14,
+            "path": "memory/2026-12-21.md"
+          },
+          {
+            "done": 14,
+            "total": 14,
+            "path": "memory/2026-12-21.md"
+          }
+        ]
+      },
+      "tables": {
+        "note_embeddings": [
+          [
+            "kb/a.md",
+            0,
+            "000020410000803F000020C0",
+            "1421eca10dc895c68f8d9a503ebb29ef52f32369a7fc339a93a1dc57e9df1e1f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            1,
+            "000020410000803F000020C0",
+            "27b35227050770d0565743aaec3deaa1dd66c1684bbe7ce226a596d6ab9bf51c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            2,
+            "0000E0400000803F000020C0",
+            "4495698a72828b5551597975c51adb0806abc8fe0bb49c9011bda555f4d9f09e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            3,
+            "000020410000803F000020C0",
+            "c6e32736008f58001348433d89a2fdefffc1938587b49b5c302e0daf9496fcc5",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            4,
+            "000080400000803F000020C0",
+            "9853c18caf6b7d844fe9516d15caf9a4455a2aaab56e5a7f47647e4af87e2dee",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            0,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            1,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            2,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/c.md",
+            1,
+            "000080400000803F000020C0",
+            "e60f539f1388f1f2ea1e0f231d299e6e6e1d545023100df493de544c4680fb97",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            0,
+            "000020410000803F000020C0",
+            "32940b01df828e9f4f6865eff2224dd30217536e049a01104f4f31c245fecdda",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            1,
+            "000040400000803F000020C0",
+            "515f97e456a05d05061517d9eade92bbb2df9cbf2cf75f28c204a67cafd3510f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            0,
+            "000020410000803F000020C0",
+            "b842fcdcb43cc9f483fc99a755c30542525acf4207b751a98ed7cdded12c499c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            1,
+            "000020410000803F000020C0",
+            "4f4ee85b4e19ba92bdb76382606421d5c31594c60835feda56aaf001321b644e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ],
+        "turn_embeddings": [
+          [
+            "turns/p/telegram%3A1/2",
+            "0000803F0000004000004040",
+            "keep",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ]
+      }
+    },
+    {
+      "result": {
+        "totalTurns": 2,
+        "embedded": 2,
+        "failed": 0,
+        "errors": [],
+        "progress": [
+          {
+            "done": 1,
+            "total": 1,
+            "path": "turns/p/telegram%3A1/1"
+          },
+          {
+            "done": 2,
+            "total": 2,
+            "path": "turns/p/telegram%3A1/2"
+          }
+        ]
+      },
+      "tables": {
+        "note_embeddings": [
+          [
+            "kb/a.md",
+            0,
+            "000020410000803F000020C0",
+            "1421eca10dc895c68f8d9a503ebb29ef52f32369a7fc339a93a1dc57e9df1e1f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            1,
+            "000020410000803F000020C0",
+            "27b35227050770d0565743aaec3deaa1dd66c1684bbe7ce226a596d6ab9bf51c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            2,
+            "0000E0400000803F000020C0",
+            "4495698a72828b5551597975c51adb0806abc8fe0bb49c9011bda555f4d9f09e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            3,
+            "000020410000803F000020C0",
+            "c6e32736008f58001348433d89a2fdefffc1938587b49b5c302e0daf9496fcc5",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/a.md",
+            4,
+            "000080400000803F000020C0",
+            "9853c18caf6b7d844fe9516d15caf9a4455a2aaab56e5a7f47647e4af87e2dee",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            0,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            1,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/b.md",
+            2,
+            "000020410000803F000020C0",
+            "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "kb/c.md",
+            1,
+            "000080400000803F000020C0",
+            "e60f539f1388f1f2ea1e0f231d299e6e6e1d545023100df493de544c4680fb97",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            0,
+            "000020410000803F000020C0",
+            "32940b01df828e9f4f6865eff2224dd30217536e049a01104f4f31c245fecdda",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-20.md",
+            1,
+            "000040400000803F000020C0",
+            "515f97e456a05d05061517d9eade92bbb2df9cbf2cf75f28c204a67cafd3510f",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            0,
+            "000020410000803F000020C0",
+            "b842fcdcb43cc9f483fc99a755c30542525acf4207b751a98ed7cdded12c499c",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "memory/2026-12-21.md",
+            1,
+            "000020410000803F000020C0",
+            "4f4ee85b4e19ba92bdb76382606421d5c31594c60835feda56aaf001321b644e",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ],
+        "turn_embeddings": [
+          [
+            "turns/p/telegram%3A1/1",
+            "000064420000803F000020C0",
+            "3f83e448fd565cb8d623ce4477369cee1493f2f3cc2e14da16a41978d3744f0d",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ],
+          [
+            "turns/p/telegram%3A1/2",
+            "000040420000803F000020C0",
+            "f85eee6b31d76d89c154ac0bbfa20be0a7b248834a3b930867ebec31abc004df",
+            "v1:d4e89b9c410638ef697cae151ccac0e9f77d163140c8c8bb86e6b92aa56d4e48",
+            "<now>"
+          ]
+        ]
+      }
+    },
+    {
+      "result": {
+        "totalTurns": 2,
+        "embedded": 0,
+        "failed": 2,
+        "errors": [
+          {
+            "path": "turns/p/telegram%3A1/1",
+            "error": "provider down"
+          },
+          {
+            "path": "turns/p/telegram%3A1/2",
+            "error": "provider down"
+          }
+        ],
+        "progress": []
+      },
+      "tables": null
+    },
+    {
+      "result": {
+        "totalTurns": 2,
+        "embedded": 2,
+        "failed": 0,
+        "errors": [],
+        "progress": [
+          {
+            "done": 1,
+            "total": 1,
+            "path": "turns/p/telegram%3A1/1"
+          },
+          {
+            "done": 2,
+            "total": 2,
+            "path": "turns/p/telegram%3A1/2"
+          }
+        ]
+      },
+      "tables": null
+    },
+    {
+      "result": {
+        "ok": true,
+        "path": "kb/a.md"
+      },
+      "tables": null
+    },
+    {
+      "result": {
+        "ok": false,
+        "path": "kb/a.md",
+        "error": "provider down"
+      },
+      "tables": null
+    }
+  ],
+  "preflightCases": [
+    {
+      "name": "no notes, one turn",
+      "notes": [],
+      "indexed": [],
+      "turn": {
+        "id": 1,
+        "persona": "p",
+        "conversation": "telegram:1",
+        "role": "user",
+        "text": "a turn to probe",
+        "createdAt": "2026-12-20T10:01:00.000Z",
+        "source": "principal",
+        "origin": "channel"
+      },
+      "embedder": "ok",
+      "result": {
+        "ok": true,
+        "path": "turns/p/telegram%3A1/1"
+      }
+    },
+    {
+      "name": "no notes, one turn, failing",
+      "notes": [],
+      "indexed": [],
+      "turn": {
+        "id": 1,
+        "persona": "p",
+        "conversation": "telegram:1",
+        "role": "user",
+        "text": "a turn to probe",
+        "createdAt": "2026-12-20T10:01:00.000Z",
+        "source": "principal",
+        "origin": "channel"
+      },
+      "embedder": "fail",
+      "result": {
+        "ok": false,
+        "path": "turns/p/telegram%3A1/1",
+        "error": "provider down"
+      }
+    },
+    {
+      "name": "nothing at all",
+      "notes": [],
+      "indexed": [],
+      "embedder": "ok",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "name": "disk note only",
+      "notes": [
+        "kb/disk.md"
+      ],
+      "indexed": [],
+      "embedder": "ok",
+      "result": {
+        "ok": true,
+        "path": "kb/disk.md"
+      }
+    },
+    {
+      "name": "indexed note only",
+      "notes": [
+        "kb/idx.md"
+      ],
+      "indexed": [
+        "kb/idx.md"
+      ],
+      "embedder": "fail",
+      "result": {
+        "ok": false,
+        "path": "kb/idx.md",
+        "error": "provider down"
+      }
+    }
+  ]
+}

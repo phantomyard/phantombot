@@ -28,7 +28,7 @@
 import type { Database } from "bun:sqlite";
 
 /** Bump on ANY change to the tables or indexes below. */
-export const MEMORY_DB_SCHEMA_VERSION = 1;
+export const MEMORY_DB_SCHEMA_VERSION = 2;
 
 // ---- turns, durable facts, conversation resets (store.ts) ----
 
@@ -475,7 +475,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_by      TEXT NOT NULL DEFAULT '',
   command         TEXT,
   command_secrets TEXT NOT NULL DEFAULT '[]',
-  claim           TEXT
+  claim           TEXT,
+  trusted         INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS task_runs (
@@ -515,6 +516,10 @@ const TASK_MIGRATIONS: string[] = [
   // tick from double-firing a one-off once the tick lock stops covering
   // the run itself.
   `ALTER TABLE tasks ADD COLUMN claim TEXT`,
+  // v5 -> v6 (schema stamp 2): owner-trusted agent tasks. 1 = the wake runs
+  // as a TRUSTED turn (no threat judge, no sandbox). Only a trusted turn or
+  // the owner's own CLI can set it; see cli/task.ts#trustedAddRefusal.
+  `ALTER TABLE tasks ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /**

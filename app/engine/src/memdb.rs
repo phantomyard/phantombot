@@ -12,7 +12,7 @@
 use rusqlite::Connection;
 
 /// Must equal `MEMORY_DB_SCHEMA_VERSION` in src/memory/dbSchema.ts.
-pub const MEMORY_DB_SCHEMA_VERSION: i64 = 1;
+pub const MEMORY_DB_SCHEMA_VERSION: i64 = 2;
 
 /// The file's stamp; 0 when no build has stamped it.
 pub fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {

@@ -1,0 +1,475 @@
+{
+  "okf": [
+    {
+      "raw": "",
+      "doc": {
+        "title": "",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "",
+        "links": []
+      }
+    },
+    {
+      "raw": "plain body, no frontmatter",
+      "doc": {
+        "title": "",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "plain body, no frontmatter",
+        "links": []
+      }
+    },
+    {
+      "raw": "﻿bom body\n# Heading One\n",
+      "doc": {
+        "title": "Heading One",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [
+          "Heading One"
+        ],
+        "body": "bom body\n# Heading One\n",
+        "links": []
+      }
+    },
+    {
+      "raw": "---\ntitle: My Concept\ntype: Concept\ndescription: what it is\ntags: [infra, \"#DNS\", networking, Infra]\naliases:\n  - name resolution\n  - DNS\n  - dns\n---\n# Ignored H1\nbody [[DNS Runbook]] and [[kb/x|shown]] and [a](../ops/ns) [b](https://x.y) [c](#top) [d](x.md#sec \"T\")\n",
+      "doc": {
+        "title": "My Concept",
+        "type": "Concept",
+        "description": "what it is",
+        "tags": [
+          "infra",
+          "dns",
+          "networking",
+          "infra"
+        ],
+        "aliases": [
+          "name resolution",
+          "DNS"
+        ],
+        "headings": [
+          "Ignored H1"
+        ],
+        "body": "# Ignored H1\nbody [[DNS Runbook]] and [[kb/x|shown]] and [a](../ops/ns) [b](https://x.y) [c](#top) [d](x.md#sec \"T\")\n",
+        "links": [
+          {
+            "target": "DNS Runbook",
+            "kind": "wiki"
+          },
+          {
+            "target": "kb/x",
+            "kind": "wiki"
+          },
+          {
+            "target": "../ops/ns",
+            "kind": "md"
+          },
+          {
+            "target": "x.md",
+            "kind": "md"
+          }
+        ]
+      }
+    },
+    {
+      "raw": "﻿---\r\ntitle: 'quoted'\r\ntag: one, two ,  three\r\nalias: solo\r\n---\r\nSetext Title\r\n============\r\nbody\r\n",
+      "doc": {
+        "title": "quoted",
+        "type": "",
+        "description": "",
+        "tags": [
+          "one",
+          "two",
+          "three"
+        ],
+        "aliases": [
+          "solo"
+        ],
+        "headings": [
+          "Setext Title"
+        ],
+        "body": "Setext Title\r\n============\r\nbody\r\n",
+        "links": []
+      }
+    },
+    {
+      "raw": "---\nname: from name\nsummary: from summary\ntype: troubleshooting\n# comment: no\nbad line\nTAGS: Upper\nempty_list:\nnested:\n  key: v\n---\n## Two ##  \nText\n---\nNot setext? \n-\n- dash line\n---\n",
+      "doc": {
+        "title": "from name",
+        "type": "troubleshooting",
+        "description": "from summary",
+        "tags": [
+          "upper"
+        ],
+        "aliases": [],
+        "headings": [
+          "Two",
+          "Text",
+          "Not setext?"
+        ],
+        "body": "## Two ##  \nText\n---\nNot setext? \n-\n- dash line\n---\n",
+        "links": []
+      }
+    },
+    {
+      "raw": "---\ntype: atomic_note\ntitle:\n---\n# First\n### Third ###\n#NoSpace\n####### seven\n",
+      "doc": {
+        "title": "First",
+        "type": "atomic_note",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [
+          "First",
+          "Third"
+        ],
+        "body": "# First\n### Third ###\n#NoSpace\n####### seven\n",
+        "links": []
+      }
+    },
+    {
+      "raw": "---\ntype:   Model Research  \ntitle: [a, b]\n---\nlinks [x]( spaced target ) [y](Mailto:me) [[ ]] [[Same]] [[same]] [z](same) [w](Same)\n",
+      "doc": {
+        "title": "a b",
+        "type": "Model Research",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "links [x]( spaced target ) [y](Mailto:me) [[ ]] [[Same]] [[same]] [z](same) [w](Same)\n",
+        "links": [
+          {
+            "target": "Same",
+            "kind": "wiki"
+          },
+          {
+            "target": "spaced target",
+            "kind": "md"
+          },
+          {
+            "target": "same",
+            "kind": "md"
+          }
+        ]
+      }
+    },
+    {
+      "raw": "---\ntype: unknownthing\n---\n line sep para\nTitle \n---\n",
+      "doc": {
+        "title": "Title",
+        "type": "unknownthing",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [
+          "Title"
+        ],
+        "body": " line sep para\nTitle \n---\n",
+        "links": []
+      }
+    },
+    {
+      "raw": "---\ntitle: no close\nbody",
+      "doc": {
+        "title": "",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "---\ntitle: no close\nbody",
+        "links": []
+      }
+    },
+    {
+      "raw": "---\n---\nempty frontmatter",
+      "doc": {
+        "title": "",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "---\n---\nempty frontmatter",
+        "links": []
+      }
+    },
+    {
+      "raw": "---\ntitle: x\n---",
+      "doc": {
+        "title": "x",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "",
+        "links": []
+      }
+    },
+    {
+      "raw": "---  \ntitle: trailing ws fence\n---\t\nbody",
+      "doc": {
+        "title": "trailing ws fence",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "body",
+        "links": []
+      }
+    },
+    {
+      "raw": "Heading\n===\n- not\n---\n",
+      "doc": {
+        "title": "Heading",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [
+          "Heading"
+        ],
+        "body": "Heading\n===\n- not\n---\n",
+        "links": []
+      }
+    },
+    {
+      "raw": "[[a|b|c]] [[ multi\nline ]] [q](a b \"title\" more) [r](tel:123) [s](FTP:x) [t](./rel/path)",
+      "doc": {
+        "title": "",
+        "type": "",
+        "description": "",
+        "tags": [],
+        "aliases": [],
+        "headings": [],
+        "body": "[[a|b|c]] [[ multi\nline ]] [q](a b \"title\" more) [r](tel:123) [s](FTP:x) [t](./rel/path)",
+        "links": [
+          {
+            "target": "a",
+            "kind": "wiki"
+          },
+          {
+            "target": "multi\nline",
+            "kind": "wiki"
+          },
+          {
+            "target": "a b",
+            "kind": "md"
+          },
+          {
+            "target": "./rel/path",
+            "kind": "md"
+          }
+        ]
+      }
+    }
+  ],
+  "types": [
+    {
+      "raw": "",
+      "indexed": ""
+    },
+    {
+      "raw": " Concept ",
+      "indexed": "concept"
+    },
+    {
+      "raw": "atomic_note",
+      "indexed": "concept atomic-note"
+    },
+    {
+      "raw": "Atomic Note",
+      "indexed": "concept atomic-note"
+    },
+    {
+      "raw": "MOC",
+      "indexed": "index moc"
+    },
+    {
+      "raw": "foo bar",
+      "indexed": "foo-bar"
+    },
+    {
+      "raw": "runbook",
+      "indexed": "runbook"
+    },
+    {
+      "raw": "Incident",
+      "indexed": "postmortem incident"
+    },
+    {
+      "raw": "infra\tstructure",
+      "indexed": "infra-structure"
+    },
+    {
+      "raw": "people",
+      "indexed": "person people"
+    }
+  ],
+  "links": [
+    {
+      "src": "kb/infra/dns.md",
+      "target": "../ops/ns",
+      "resolved": "kb/ops/ns.md"
+    },
+    {
+      "src": "kb/infra/dns.md",
+      "target": "x.MD",
+      "resolved": "kb/infra/x.MD"
+    },
+    {
+      "src": "kb/a.md",
+      "target": "../../escape",
+      "resolved": null
+    },
+    {
+      "src": "kb/a.md",
+      "target": "./b",
+      "resolved": "kb/b.md"
+    },
+    {
+      "src": "kb/a.md",
+      "target": "sub/",
+      "resolved": "kb/sub/.md"
+    },
+    {
+      "src": "top.md",
+      "target": "y",
+      "resolved": "y.md"
+    },
+    {
+      "src": "kb/a.md",
+      "target": "http://x",
+      "resolved": null
+    },
+    {
+      "src": "kb/a.md",
+      "target": "/abs",
+      "resolved": null
+    },
+    {
+      "src": "kb\\win\\a.md",
+      "target": "..\\b",
+      "resolved": "kb/b.md"
+    },
+    {
+      "src": "kb/a.md",
+      "target": "c//d/./e",
+      "resolved": "kb/c/d/e.md"
+    },
+    {
+      "src": "kb/a.md",
+      "target": "..foo",
+      "resolved": "kb/..foo.md"
+    },
+    {
+      "src": "top.md",
+      "target": "..foo",
+      "resolved": null
+    },
+    {
+      "src": "top.md",
+      "target": "./..bar/x",
+      "resolved": null
+    },
+    {
+      "src": "kb/a.md",
+      "target": "Svn+ssh://h",
+      "resolved": null
+    }
+  ],
+  "audiences": [
+    {
+      "conversation": "phantomchat:group:abc",
+      "classified": "multi-party",
+      "turn": "multi-party"
+    },
+    {
+      "conversation": "telegram:-100123",
+      "classified": "multi-party",
+      "turn": "multi-party"
+    },
+    {
+      "conversation": "telegram:7995070089",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "telegram:12:topic:3",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "telegram:x",
+      "classified": null,
+      "turn": "private"
+    },
+    {
+      "conversation": "phantomchat:DEADbeef",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "phantomchat:xyz",
+      "classified": null,
+      "turn": "private"
+    },
+    {
+      "conversation": "cli",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "cli:tui",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "acp:1",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "acpx",
+      "classified": null,
+      "turn": "private"
+    },
+    {
+      "conversation": "tick:5",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "system:heartbeat",
+      "classified": "private",
+      "turn": "private"
+    },
+    {
+      "conversation": "app:user1",
+      "classified": null,
+      "turn": "private"
+    },
+    {
+      "conversation": "weird",
+      "classified": null,
+      "turn": "private"
+    },
+    {
+      "conversation": "",
+      "classified": null,
+      "turn": "private"
+    }
+  ]
+}

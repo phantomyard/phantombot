@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ bob                                       channel: stable · autostart: off
+
+ Say something to bob. ctrl+s for settings.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+  ›
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+ ➤ ↵ Send ➤ Alt+↵ Line ▶ / Cmds ↕ ↑↓ Scroll ⚙ ctrl+s Settings ✖ ctrl+q Quit
+

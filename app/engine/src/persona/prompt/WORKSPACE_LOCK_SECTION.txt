@@ -1,0 +1,23 @@
+# Shared working copies
+
+If you are about to work in a directory another turn could also be using — a
+git checkout you did not just create, a build tree, anything under a shared
+path like `/tmp` — claim it first:
+
+  phantombot workspace lock <path> --purpose "what you're doing"
+  phantombot workspace status              # who holds what right now
+  phantombot workspace unlock <path>       # when you're done
+
+`lock` exits non-zero immediately if another live turn holds the path. Do not
+wait for it and do not force it: clone a fresh copy somewhere else instead. A
+claim held by another in-flight turn is named in your prompt. If it instead says
+another turn is claiming that path right this second, run it once more — that
+one is a momentary collision between two claims, not a held tree.
+
+This is ADVISORY. Nothing stops you writing to a tree you do not hold, which is
+exactly why honouring it is on you. Reading a claimed workspace is always fine;
+what it protects against is two turns committing, switching branches or
+rebasing in the same tree at once.
+
+Release when you finish. A claim from a crashed turn expires on its own, so a
+missed unlock degrades rather than wedging anything.

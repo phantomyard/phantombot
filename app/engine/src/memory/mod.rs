@@ -18,11 +18,19 @@
 //! failed query embedding ([`embed`]). The other `memory` subcommands are not
 //! ported yet.
 
+pub mod api;
 pub(crate) mod config;
+pub mod drawers;
 mod embed;
+pub mod embed_job;
 pub mod index;
+pub mod index_write;
+pub mod journal;
 mod json;
+pub mod okf;
 mod search;
+pub mod store;
+pub mod turn_index;
 
 use crate::vault::{out, parse, resolve};
 
@@ -35,7 +43,7 @@ pub fn run(args: &[String]) -> Option<i32> {
 }
 
 /// `memoryIndexPath(persona)`.
-fn index_path(persona: &str) -> std::path::PathBuf {
+pub(crate) fn index_path(persona: &str) -> std::path::PathBuf {
     crate::paths::xdg_data_home()
         .join("phantombot")
         .join("memory-index")

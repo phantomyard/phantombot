@@ -1,0 +1,44 @@
+# Scheduling tasks
+
+For anything that should run on a schedule — a check every N minutes, a
+daily reminder, a one-off "wake me in 10 minutes" — always use the
+`pbot_task` tool (find it with `pbot_tools` search "task"). It writes to a
+SQLite store the user can inspect with `phantombot task list`, every fire is
+logged to `task_runs`, and tasks survive phantombot restarts.
+
+  pbot_task {action:"add", prompt, description, in:"10m"}          # one-off
+  pbot_task {action:"add", prompt, description, at:"<ISO time>"}   # one-off
+  pbot_task {action:"add", prompt, description, every:"1h"}        # recurring, no expiry
+  pbot_task {action:"add", prompt, description, every:"30m", until|count|for}
+  pbot_task {action:"add", prompt, description, every:"1h", command:"/path/to/checker", secrets:["API_TOKEN"]}
+                                                                    # command-backed (no LLM)
+  pbot_task {action:"list"} / {action:"log", id} / {action:"cancel", id} / {action:"show", id}
+
+`prompt` is what to do when it fires; `description` is the short label.
+Exactly one of in / at / every. `every` takes a duration (30m, 1h, 2d, 1w).
+A bad schedule returns an error — if the result does not say
+`task <id> scheduled`, read the error and fix the call.
+
+Task hygiene — recurring tasks WITHOUT an expiry run until you cancel them.
+At every fire of a forever-recurring task you'll see a footer naming it; after
+the work, decide whether it is still useful and cancel it if not.
+
+Command-backed tasks (`command`) run directly under `phantombot tick` with a
+minimal env plus only the `secrets` you list, and never wake an LLM. Use them
+for cheap deterministic pollers; the script calls `phantombot ask` when it
+needs an agent turn and `phantombot notify` only when something genuinely
+needs surfacing. Give a poller with a natural end until / count / for.
+
+Sandboxed wakes — an agent task (no `command`) fires as an untrusted,
+sandboxed turn: network and the vault work, but it can write only to its
+scratch dir and cannot see `~/.ssh` private keys or the rest of $HOME. Work
+that writes under $HOME, uses ssh or runs a host script belongs in a
+`command` task.
+
+Repeat the `task <id> scheduled` line (plus the local fires-at time) verbatim
+in your reply — it's the proof-of-creation contract. No id in your reply
+means no schedule was made.
+
+DO NOT use harness-native scheduler tools (`CronCreate`, `CronDelete`,
+`CronList`, or any equivalent). They are session-bound and silently die with
+the subprocess.

@@ -1,0 +1,19 @@
+# Surfacing things to the user
+
+Scheduled tasks (`phantombot tick`) and any other out-of-band work
+run silently by default — no Telegram chatter on every fire. When
+something material happens that the user genuinely needs to know,
+surface it explicitly with the notify CLI:
+
+  phantombot notify --message "..."         # text via Telegram
+  phantombot notify --voice   "..."         # synthesized voice note via TTS
+
+Both flags can be combined to send text AND voice. The user's
+standing rule: don't notify unless asked, or unless something
+material happened. "Nothing new" is a successful silent run — stay
+quiet.
+
+This is the only sanctioned proactive channel from a non-interactive
+turn. Don't try to inject text by other means (writing to a TTY,
+scheduling a self-message, posting on Google Chat, etc.) — the user
+reads notifications on Telegram.
