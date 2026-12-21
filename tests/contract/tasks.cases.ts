@@ -225,6 +225,8 @@ function dbSnapshot(c: Ctx): string[] {
 }
 
 const AMS = { TZ: "Europe/Amsterdam" };
+/** Plain output everywhere: consola colors on Windows by default. */
+const PLAIN = { ...AMS, NO_COLOR: "1" };
 const MAC = process.platform === "darwin";
 /** On macOS every local time is TypeScript's (app/engine/src/localtime.rs). */
 const macHandsOver = (cs: Suite["cases"]): Suite["cases"] => (MAC ? cs.map((c) => (c.unixOnly ? { ...c, fallback: true } : c)) : cs);
@@ -475,20 +477,28 @@ export const tasksSuite: Suite = {
     {
       name: "help and subcommand help",
       steps: [
-        step(["--help"]),
-        step(["-h"]),
-        step(["add", "--help"]),
-        step(["list", "-h"]),
-        step(["show", "--help"]),
-        step(["cancel", "--help"]),
-        step(["log", "--help"]),
-        step(["selftest", "--help"]),
+        step(["--help"], PLAIN),
+        step(["-h"], PLAIN),
+        step(["add", "--help"], PLAIN),
+        step(["list", "-h"], PLAIN),
+        step(["show", "--help"], PLAIN),
+        step(["cancel", "--help"], PLAIN),
+        step(["log", "--help"], PLAIN),
+        step(["selftest", "--help"], PLAIN),
+        step(["add", "--help"], { FORCE_COLOR: "1" }),
       ],
     },
     {
       name: "usage errors",
       setup: prime,
-      steps: [step(["show"]), step(["add"]), step(["add", "only a prompt"]), step(["bogus"]), step(["show", "-1"])],
+      steps: [
+        step(["show"], PLAIN),
+        step(["add"], PLAIN),
+        step(["add", "only a prompt"], PLAIN),
+        step(["bogus"], PLAIN),
+        step(["show", "-1"], PLAIN),
+        step(["show"], { FORCE_COLOR: "1" }),
+      ],
     },
     {
       name: "parser corner cases: extra positionals, --all=, repeated and unknown flags",
