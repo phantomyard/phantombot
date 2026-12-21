@@ -1,0 +1,18 @@
+[package]
+name = "phantomyard-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The contract runner in Rust (app/PLAN.md R7): the suites and their recorded
+# expectations as data files, so they outlive the TypeScript engine. Not
+# shipped — a test tool, like phantomyard-native.
+[[bin]]
+name = "phantomyard-contract"
+path = "src/main.rs"
+
+[dependencies]
+# preserve_order: a log line's keys stay in the order the engine wrote them,
+# which is the order the recorded expectations carry.
+serde_json = { version = "1", features = ["preserve_order"] }
