@@ -82,12 +82,8 @@ pub struct HarnessRequest {
     pub security_session: Option<serde_json::Value>,
 }
 
-/// `ToolCallDetail` (toolNote.ts): ACP kind + clickable locations.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ToolCallDetail {
-    pub kind: String,
-    pub locations: Vec<String>,
-}
+/// `ToolCallDetail` (toolNote.ts): title + ACP kind + clickable locations.
+pub use crate::turn::tool_note::ToolCallDetail;
 
 /// Why the kill coordinator killed the subprocess (`killCause`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -9,3 +9,4 @@ pub mod killer;
 pub mod payload;
 pub mod replay;
 pub mod runner;
+pub mod tool_note;
