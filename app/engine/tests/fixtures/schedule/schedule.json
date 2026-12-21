@@ -1,0 +1,426 @@
+{
+  "tz": "Europe/Amsterdam",
+  "duration": [
+    {
+      "raw": "30s",
+      "ok": true,
+      "ms": 30000,
+      "label": "30s"
+    },
+    {
+      "raw": "10m",
+      "ok": true,
+      "ms": 600000,
+      "label": "10m"
+    },
+    {
+      "raw": "5h",
+      "ok": true,
+      "ms": 18000000,
+      "label": "5h"
+    },
+    {
+      "raw": "2d",
+      "ok": true,
+      "ms": 172800000,
+      "label": "2d"
+    },
+    {
+      "raw": "1w",
+      "ok": true,
+      "ms": 604800000,
+      "label": "1w"
+    },
+    {
+      "raw": "10M",
+      "ok": true,
+      "ms": 600000,
+      "label": "10M"
+    },
+    {
+      "raw": " 10m ",
+      "ok": true,
+      "ms": 600000,
+      "label": "10m"
+    },
+    {
+      "raw": "1m",
+      "ok": true,
+      "ms": 60000,
+      "label": "1m"
+    },
+    {
+      "raw": "0m",
+      "ok": false,
+      "error": "duration must be positive: \"0m\""
+    },
+    {
+      "raw": "0s",
+      "ok": false,
+      "error": "duration must be positive: \"0s\""
+    },
+    {
+      "raw": "not a duration",
+      "ok": false,
+      "error": "invalid duration \"not a duration\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "10",
+      "ok": false,
+      "error": "invalid duration \"10\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "m10",
+      "ok": false,
+      "error": "invalid duration \"m10\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "10 m",
+      "ok": true,
+      "ms": 600000,
+      "label": "10 m"
+    },
+    {
+      "raw": "10x",
+      "ok": false,
+      "error": "invalid duration \"10x\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "-5m",
+      "ok": false,
+      "error": "invalid duration \"-5m\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "1.5h",
+      "ok": false,
+      "error": "invalid duration \"1.5h\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "",
+      "ok": false,
+      "error": "invalid duration \"\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "  ",
+      "ok": false,
+      "error": "invalid duration \"  \" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "100000w",
+      "ok": true,
+      "ms": 60480000000000,
+      "label": "100000w"
+    }
+  ],
+  "every": [
+    {
+      "raw": "30s",
+      "ok": false,
+      "error": "--every 30s is too frequent — minimum is 1m (60s)"
+    },
+    {
+      "raw": "1m",
+      "ok": true,
+      "cron": "*/1 * * * *"
+    },
+    {
+      "raw": "5m",
+      "ok": true,
+      "cron": "*/5 * * * *"
+    },
+    {
+      "raw": "30m",
+      "ok": true,
+      "cron": "*/30 * * * *"
+    },
+    {
+      "raw": "59m",
+      "ok": true,
+      "cron": "*/59 * * * *"
+    },
+    {
+      "raw": "1h",
+      "ok": true,
+      "cron": "0 */1 * * *"
+    },
+    {
+      "raw": "2h",
+      "ok": true,
+      "cron": "0 */2 * * *"
+    },
+    {
+      "raw": "6h",
+      "ok": true,
+      "cron": "0 */6 * * *"
+    },
+    {
+      "raw": "24h",
+      "ok": true,
+      "cron": "0 0 */1 * *"
+    },
+    {
+      "raw": "23h",
+      "ok": true,
+      "cron": "0 */23 * * *"
+    },
+    {
+      "raw": "1d",
+      "ok": true,
+      "cron": "0 0 */1 * *"
+    },
+    {
+      "raw": "2d",
+      "ok": true,
+      "cron": "0 0 */2 * *"
+    },
+    {
+      "raw": "14d",
+      "ok": false,
+      "error": "--every 14d drifts at month boundaries — use \"1w\" (every Sunday) or schedule a one-off with --at"
+    },
+    {
+      "raw": "6d",
+      "ok": true,
+      "cron": "0 0 */6 * *"
+    },
+    {
+      "raw": "7d",
+      "ok": true,
+      "cron": "0 0 * * 0"
+    },
+    {
+      "raw": "1w",
+      "ok": true,
+      "cron": "0 0 * * 0"
+    },
+    {
+      "raw": "2w",
+      "ok": false,
+      "error": "--every 2w drifts at month boundaries — use \"1w\" (every Sunday) or schedule a one-off with --at"
+    },
+    {
+      "raw": "3w",
+      "ok": false,
+      "error": "--every 3w drifts at month boundaries — use \"1w\" (every Sunday) or schedule a one-off with --at"
+    },
+    {
+      "raw": "0m",
+      "ok": false,
+      "error": "invalid --every \"0m\": duration must be positive: \"0m\""
+    },
+    {
+      "raw": "bad",
+      "ok": false,
+      "error": "invalid --every \"bad\": invalid duration \"bad\" — use format like 10m, 5h, 2d, 1w"
+    },
+    {
+      "raw": "90s",
+      "ok": true,
+      "cron": "*/1 * * * *"
+    },
+    {
+      "raw": "45m",
+      "ok": true,
+      "cron": "*/45 * * * *"
+    },
+    {
+      "raw": "13h",
+      "ok": true,
+      "cron": "0 */13 * * *"
+    },
+    {
+      "raw": "30d",
+      "ok": false,
+      "error": "--every 30d drifts at month boundaries — use \"1w\" (every Sunday) or schedule a one-off with --at"
+    },
+    {
+      "raw": "8d",
+      "ok": true,
+      "cron": "0 0 * * 0"
+    },
+    {
+      "raw": "15d",
+      "ok": false,
+      "error": "--every 15d drifts at month boundaries — use \"1w\" (every Sunday) or schedule a one-off with --at"
+    }
+  ],
+  "at": [
+    {
+      "raw": "2026-05-07T09:00:00Z",
+      "ok": true,
+      "ms": 1778144400000,
+      "iso": "2026-05-07T09:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07T09:00:00+02:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07T09:00:00-05:00",
+      "ok": true,
+      "ms": 1778162400000,
+      "iso": "2026-05-07T14:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07T09:00:00.5Z",
+      "ok": true,
+      "ms": 1778144400500,
+      "iso": "2026-05-07T09:00:00.500Z"
+    },
+    {
+      "raw": "2026-05-07T09:00:00.123Z",
+      "ok": true,
+      "ms": 1778144400123,
+      "iso": "2026-05-07T09:00:00.123Z"
+    },
+    {
+      "raw": "2026-05-07T09:00:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07T09:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07 09:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07 09:00:30",
+      "ok": true,
+      "ms": 1778137230000,
+      "iso": "2026-05-07T07:00:30.000Z"
+    },
+    {
+      "raw": "2026-05-07 09:00 +02:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07 09:00+02:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07",
+      "ok": true,
+      "ms": 1778112000000,
+      "iso": "2026-05-07T00:00:00.000Z"
+    },
+    {
+      "raw": "2026-12-31T23:59:59Z",
+      "ok": true,
+      "ms": 1798761599000,
+      "iso": "2026-12-31T23:59:59.000Z"
+    },
+    {
+      "raw": "2026-01-01T00:00:00Z",
+      "ok": true,
+      "ms": 1767225600000,
+      "iso": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "raw": "2026-03-29 02:30",
+      "ok": true,
+      "ms": 1774747800000,
+      "iso": "2026-03-29T01:30:00.000Z"
+    },
+    {
+      "raw": "2026-03-29 02:00",
+      "ok": true,
+      "ms": 1774746000000,
+      "iso": "2026-03-29T01:00:00.000Z"
+    },
+    {
+      "raw": "2026-03-29 03:00",
+      "ok": true,
+      "ms": 1774746000000,
+      "iso": "2026-03-29T01:00:00.000Z"
+    },
+    {
+      "raw": "2026-10-25 02:30",
+      "ok": true,
+      "ms": 1792888200000,
+      "iso": "2026-10-25T00:30:00.000Z"
+    },
+    {
+      "raw": "2026-10-25 02:00",
+      "ok": true,
+      "ms": 1792886400000,
+      "iso": "2026-10-25T00:00:00.000Z"
+    },
+    {
+      "raw": "2026-10-25 03:00",
+      "ok": true,
+      "ms": 1792893600000,
+      "iso": "2026-10-25T02:00:00.000Z"
+    },
+    {
+      "raw": "2026-07-01 12:00",
+      "ok": true,
+      "ms": 1782900000000,
+      "iso": "2026-07-01T10:00:00.000Z"
+    },
+    {
+      "raw": "2026-01-15 12:00",
+      "ok": true,
+      "ms": 1768474800000,
+      "iso": "2026-01-15T11:00:00.000Z"
+    },
+    {
+      "raw": "whenever",
+      "ok": false,
+      "error": "cannot parse \"whenever\" as a date — use ISO 8601 like \"2026-05-07T09:00:00Z\" or \"2026-05-07 09:00\""
+    },
+    {
+      "raw": "2026-02-30T00:00:00Z",
+      "ok": true,
+      "ms": 1772409600000,
+      "iso": "2026-03-02T00:00:00.000Z"
+    },
+    {
+      "raw": "2026-13-01T00:00:00Z",
+      "ok": false,
+      "error": "cannot parse \"2026-13-01T00:00:00Z\" as a date — use ISO 8601 like \"2026-05-07T09:00:00Z\" or \"2026-05-07 09:00\""
+    },
+    {
+      "raw": "2026-05-07T25:00:00Z",
+      "ok": false,
+      "error": "cannot parse \"2026-05-07T25:00:00Z\" as a date — use ISO 8601 like \"2026-05-07T09:00:00Z\" or \"2026-05-07 09:00\""
+    },
+    {
+      "raw": "May 7, 2026 09:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026/05/07 09:00",
+      "ok": true,
+      "ms": 1778137200000,
+      "iso": "2026-05-07T07:00:00.000Z"
+    },
+    {
+      "raw": "2026-5-7",
+      "ok": true,
+      "ms": 1778104800000,
+      "iso": "2026-05-06T22:00:00.000Z"
+    },
+    {
+      "raw": "2026-05-07T09:00:00.123456Z",
+      "ok": true,
+      "ms": 1778144400123,
+      "iso": "2026-05-07T09:00:00.123Z"
+    }
+  ]
+}
