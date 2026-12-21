@@ -105,14 +105,10 @@ pub fn native_api_key_name_for(config: &Config, id: &str) -> Option<String> {
 
 /// `harnessChainIds`: the persona's own chain when non-empty, else the host's.
 pub fn harness_chain_ids<'a>(config: &'a Config, persona: Option<&str>) -> &'a [String] {
-    if let Some(p) = persona {
-        if let Some(own) = config.harnesses.personas.as_ref().and_then(|m| m.get(p)) {
-            if !own.is_empty() {
-                return own;
-            }
-        }
+    match persona {
+        Some(p) => config.chain_for(p),
+        None => &config.harnesses.chain,
     }
-    &config.harnesses.chain
 }
 
 /// The Jev brain-swap router threaded into a pi harness (issue #597).
