@@ -14,6 +14,7 @@
 //! profile, the clean environment and the secret/context filters. The Linux
 //! launcher (Landlock + seccomp) and the process runner follow.
 
+pub mod broker;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]

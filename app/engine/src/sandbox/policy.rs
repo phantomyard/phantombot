@@ -331,6 +331,111 @@ pub fn same_json(a: &Value, b: &Value) -> bool {
     a == b
 }
 
+/// `JSON.stringify(policy)` — the exact shape [`validate_policy`] reads back,
+/// so a policy can be re-validated after it has been parsed into Rust types.
+impl SecurityPolicy {
+    pub fn to_value(&self) -> Value {
+        Value::Object(
+            [
+                ("version".to_string(), Value::from(self.version)),
+                ("enabled".to_string(), Value::Bool(self.enabled)),
+                (
+                    "grants".to_string(),
+                    Value::Array(self.grants.iter().map(grant_to_value).collect()),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+pub fn grant_to_value(g: &NetworkGrant) -> Value {
+    let mut m = Map::new();
+    match g {
+        NetworkGrant::NpmRegistry { id, expires_at } => {
+            m.insert("id".into(), Value::from(id.as_str()));
+            m.insert("kind".into(), Value::from("npm-registry"));
+            m.insert("expiresAt".into(), Value::from(*expires_at));
+        }
+        NetworkGrant::GithubTeamReview {
+            id,
+            repository,
+            reviewer_login,
+            requester_logins,
+            expires_at,
+        } => {
+            m.insert("id".into(), Value::from(id.as_str()));
+            m.insert("kind".into(), Value::from("github-team-review"));
+            m.insert("repository".into(), Value::from(repository.as_str()));
+            m.insert("reviewerLogin".into(), Value::from(reviewer_login.as_str()));
+            m.insert(
+                "requesterLogins".into(),
+                Value::Array(
+                    requester_logins
+                        .iter()
+                        .map(|s| Value::from(s.as_str()))
+                        .collect(),
+                ),
+            );
+            m.insert("expiresAt".into(), Value::from(*expires_at));
+        }
+        NetworkGrant::GithubReview {
+            id,
+            repository,
+            pull_request,
+            expires_at,
+        } => {
+            m.insert("id".into(), Value::from(id.as_str()));
+            m.insert("kind".into(), Value::from("github-review"));
+            m.insert("repository".into(), Value::from(repository.as_str()));
+            m.insert("pullRequest".into(), Value::from(*pull_request));
+            m.insert("expiresAt".into(), Value::from(*expires_at));
+        }
+        NetworkGrant::Http {
+            id,
+            url,
+            method,
+            credential,
+            expires_at,
+        } => {
+            m.insert("id".into(), Value::from(id.as_str()));
+            m.insert("kind".into(), Value::from("http"));
+            m.insert("url".into(), Value::from(url.as_str()));
+            m.insert("method".into(), Value::from(method.as_str()));
+            if let Some(c) = credential {
+                m.insert("credential".into(), Value::from(c.as_str()));
+            }
+            m.insert("expiresAt".into(), Value::from(*expires_at));
+        }
+        NetworkGrant::Mcp {
+            id,
+            server,
+            tool,
+            arguments,
+            expires_at,
+        } => {
+            m.insert("id".into(), Value::from(id.as_str()));
+            m.insert("kind".into(), Value::from("mcp"));
+            m.insert("server".into(), Value::from(server.as_str()));
+            m.insert("tool".into(), Value::from(tool.as_str()));
+            m.insert("arguments".into(), Value::Object(arguments.clone()));
+            m.insert("expiresAt".into(), Value::from(*expires_at));
+        }
+    }
+    Value::Object(m)
+}
+
+/// `publicGrant`: the grant as any caller may see it — the credential NAME is
+/// owner policy and stays out of descriptors handed to the sandbox.
+pub fn public_grant(g: &NetworkGrant) -> Value {
+    let mut v = grant_to_value(g);
+    if let Some(m) = v.as_object_mut() {
+        m.remove("credential");
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
