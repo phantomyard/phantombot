@@ -216,29 +216,28 @@ fn json_str(s: &str) -> String {
 
 fn render_entry(entry: &DecisionModelConsumerHealth) -> String {
     let mut fields: Vec<String> = vec![
-        format!("      \"calls\": {}", entry.calls),
-        format!("      \"fallbacks\": {}", entry.fallbacks),
+        format!("    \"calls\": {}", entry.calls),
+        format!("    \"fallbacks\": {}", entry.fallbacks),
         format!(
-            "      \"window_started_at\": {}",
+            "    \"window_started_at\": {}",
             json_str(&entry.window_started_at)
+        ),
+        format!(
+            "    \"consecutive_fallbacks\": {}",
+            entry.consecutive_fallbacks
         ),
     ];
     if let Some(v) = &entry.last_ok_at {
-        fields.push(format!("      \"last_ok_at\": {}", json_str(v)));
+        fields.push(format!("    \"last_ok_at\": {}", json_str(v)));
     }
     if let Some(v) = &entry.last_fallback_at {
-        fields.push(format!("      \"last_fallback_at\": {}", json_str(v)));
+        fields.push(format!("    \"last_fallback_at\": {}", json_str(v)));
     }
     if let Some(v) = &entry.last_error {
-        fields.push(format!("      \"last_error\": {}", json_str(v)));
+        fields.push(format!("    \"last_error\": {}", json_str(v)));
     }
-    fields.push(format!(
-        "      \"consecutive_fallbacks\": {}",
-        entry.consecutive_fallbacks
-    ));
-    format!("{{\n{}\n    }}", fields.join(",\n"))
+    format!("{{\n{}\n  }}", fields.join(",\n"))
 }
-
 /// Render `JSON.stringify(state, null, 2) + "\n"`.
 fn render_state(state: &DecisionModelHealthState) -> String {
     let mut fields: Vec<String> = Vec::new();
@@ -284,7 +283,9 @@ fn write_outcome(
         entry.fallbacks += 1;
         entry.last_fallback_at = Some(now_iso);
         entry.consecutive_fallbacks += 1;
-        if let Some(err) = input.error {
+        // TS guards `if (input.error)`: an empty error string is falsy and
+        // leaves the previous last_error untouched.
+        if let Some(err) = input.error.filter(|e| !e.is_empty()) {
             // JS `String.prototype.slice(0, 300)` counts UTF-16 code units.
             entry.last_error = Some(slice_utf16(err, 300));
         }
@@ -621,5 +622,63 @@ mod tests {
         );
         let judge = load_decision_model_health(&dir).judge.unwrap();
         assert_eq!(judge.last_error.unwrap().len(), 300);
+    }
+
+    #[test]
+    fn empty_error_string_keeps_the_previous_last_error() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("robbie");
+        fs::create_dir_all(&dir).unwrap();
+        rec(
+            Some(root.path()),
+            Some("robbie"),
+            DecisionModelConsumerId::Judge,
+            false,
+            Some("429 rate limited"),
+            T0,
+        );
+        rec(
+            Some(root.path()),
+            Some("robbie"),
+            DecisionModelConsumerId::Judge,
+            false,
+            Some(""),
+            T0 + 1000.0,
+        );
+        let judge = load_decision_model_health(&dir).judge.unwrap();
+        assert_eq!(judge.fallbacks, 2);
+        assert_eq!(judge.last_error.as_deref(), Some("429 rate limited"));
+    }
+
+    #[test]
+    fn writes_json_stringify_state_null_2_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("robbie");
+        fs::create_dir_all(&dir).unwrap();
+        rec(
+            Some(root.path()),
+            Some("robbie"),
+            DecisionModelConsumerId::Judge,
+            false,
+            Some("429 rate limited"),
+            T0,
+        );
+        rec(
+            Some(root.path()),
+            Some("robbie"),
+            DecisionModelConsumerId::Router,
+            true,
+            None,
+            T0 + 1000.0,
+        );
+        let s0 = js::iso(T0);
+        let s1 = js::iso(T0 + 1000.0);
+        let expected = format!(
+            "{{\n  \"judge\": {{\n    \"calls\": 1,\n    \"fallbacks\": 1,\n    \"window_started_at\": {s0},\n    \"consecutive_fallbacks\": 1,\n    \"last_fallback_at\": {s0},\n    \"last_error\": \"429 rate limited\"\n  }},\n  \"router\": {{\n    \"calls\": 1,\n    \"fallbacks\": 0,\n    \"window_started_at\": {s1},\n    \"consecutive_fallbacks\": 0,\n    \"last_ok_at\": {s1}\n  }}\n}}\n",
+            s0 = json_str(&s0),
+            s1 = json_str(&s1),
+        );
+        let text = fs::read_to_string(decision_model_health_path(&dir)).unwrap();
+        assert_eq!(text, expected);
     }
 }
