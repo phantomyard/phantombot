@@ -92,9 +92,14 @@ impl GroupRoster {
         if let Some(sender_name) = phantom_sender_name {
             return state.phantom_message(text, sender_name, &self.names, self_name);
         }
-        let wake = state.human_message(text, &self.names, self_name);
+        let wake = if self.other_bot {
+            state.human_message(text, &self.names, self_name)
+        } else {
+            state.solo_human_message(self_name);
+            true
+        };
         HandoffDecision {
-            wake: !self.other_bot || wake,
+            wake,
             pause_notice: None,
         }
     }
@@ -146,6 +151,10 @@ fn live_addressing_keeps_human_thread_across_phantom_handoff() {
     let mut state = GroupAddressing::default();
     assert!(
         solo.address_live_message(&mut state, "hello", "Kai", None)
+            .wake
+    );
+    assert!(
+        team.address_live_message(&mut state, "and this?", "Kai", None)
             .wake
     );
     assert!(

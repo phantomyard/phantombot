@@ -221,6 +221,11 @@ pub struct GroupAddressing {
 }
 
 impl GroupAddressing {
+    pub fn solo_human_message(&mut self, self_name: &str) {
+        self.handoffs.human_message();
+        self.last_addressed = vec![self_name.to_owned()];
+    }
+
     pub fn human_message(&mut self, text: &str, roster: &[String], self_name: &str) -> bool {
         self.handoffs.human_message();
         let matched = match_persona_names(text, roster);
