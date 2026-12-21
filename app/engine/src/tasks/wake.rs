@@ -135,7 +135,7 @@ pub fn task_cancellation(
     crate::sandbox::session::TaskCancellation {
         id,
         persona: persona.clone(),
-        cancel: Box::new(move || {
+        cancel: std::sync::Arc::new(move || {
             let store = crate::tasks::store::open_write(&path)
                 .ok_or_else(|| "task store unavailable".to_string())?;
             let Some(Some(task)) = store.get(id) else {
@@ -239,6 +239,7 @@ fn turn_error_message(e: &TurnError) -> String {
         TurnError::Persona(crate::persona::LoadError::NotFound) => "persona not found".into(),
         TurnError::Persona(crate::persona::LoadError::Io(io)) => io.to_string(),
         TurnError::Memory(m) => m.0.clone(),
+        TurnError::Security(msg) => msg.clone(),
     }
 }
 
@@ -329,7 +330,9 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     );
 
     let system_task = is_system_task(&task);
-    let owner_trusted = task.trusted && task.command.is_none();
+    // TS `task.trusted && !task.command`: JS truthiness — an absent or empty
+    // string is no command (a whitespace-only one is still a command).
+    let owner_trusted = task.trusted && task.command.as_deref().is_none_or(|c| c.is_empty());
     let started_at = match input.now_ms {
         Some(f) => f(),
         None => crate::js::now_ms(),
@@ -724,6 +727,13 @@ mod tests {
         let agent_dir = dir.join("personas/omar");
         std::fs::create_dir_all(&agent_dir).unwrap();
         std::fs::write(agent_dir.join("SOUL.md"), "soul").unwrap();
+        // testEnvIsolation: the mock harnesses keep the sandbox off by
+        // default; the bounded-security tests restore the real policy.
+        std::fs::write(
+            agent_dir.join("security-policy.json"),
+            r#"{"version":1,"enabled":false,"grants":[]}"#,
+        )
+        .unwrap();
         let registry_dir = dir.join("turns");
         std::fs::create_dir_all(&registry_dir).unwrap();
         let db = dir.join("memory.sqlite");

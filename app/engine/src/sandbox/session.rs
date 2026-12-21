@@ -152,10 +152,11 @@ pub trait SessionHost: Send + Sync {
 }
 
 /// The task this turn may cancel through the session, if any.
+#[derive(Clone)]
 pub struct TaskCancellation {
     pub id: i64,
     pub persona: String,
-    pub cancel: Box<dyn Fn() -> Result<Value, String> + Send + Sync>,
+    pub cancel: Arc<dyn Fn() -> Result<Value, String> + Send + Sync>,
 }
 
 pub struct SecuritySessionOptions {
@@ -1079,7 +1080,7 @@ mod tests {
             task_cancellation: Some(TaskCancellation {
                 id: 42,
                 persona: "omar".to_string(),
-                cancel: Box::new(|| Ok(json!({ "cancelled": true }))),
+                cancel: Arc::new(|| Ok(json!({ "cancelled": true }))),
             }),
             conversation: None,
             turn_id: None,
