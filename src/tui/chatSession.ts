@@ -66,6 +66,7 @@ import {
 } from "../orchestrator/durableFacts.ts";
 import { TranscriptStore } from "./transcriptStore.ts";
 import { createTurnRunner, type TurnStore } from "./turnRunner.ts";
+import { usefulToolActivityLine } from "../lib/toolActivity.ts";
 
 /**
  * Conversation key for the terminal. One per persona, stable across restarts,
@@ -79,7 +80,7 @@ export function tuiConversationKey(persona: string): string {
 export interface ChatToolCall {
   title: string;
   startedAt: number;
-  /** Filled in when the next chunk arrives — a call has no explicit end event. */
+  /** Filled in when the call ends (next step, reply text, or end of turn). */
   durationMs?: number;
 }
 
@@ -329,7 +330,22 @@ export async function openChat(input: OpenChatInput): Promise<ChatSession> {
       };
       return;
     }
-    const tools: ChatToolCall[] = [];
+    // The tool call in flight on this turn. Only a call with a useful
+    // description becomes a TUI step (src/lib/toolActivity.ts): a bare "tool"
+    // is not worth a row. `index` counts the emitted steps only, so the
+    // runner's index always addresses the k-th tool entry it drew.
+    let openTool: { index: number; startedAt: number } | undefined;
+    let nextToolIndex = 0;
+    const closeOpenTool = (now: number): ChatEvent | undefined => {
+      if (!openTool) return undefined;
+      const done: ChatEvent = {
+        type: "tool-done",
+        index: openTool.index,
+        ms: now - openTool.startedAt,
+      };
+      openTool = undefined;
+      return done;
+    };
     let final = "";
     // True once runTurn reported completion, which is also when it wrote the
     // turn to history. An abort that lands after that must not write a second,
@@ -413,19 +429,35 @@ export async function openChat(input: OpenChatInput): Promise<ChatSession> {
         signal: controller.signal,
       })) {
         if (chunk.type === "text") {
+          // The model is writing its reply, so any tool it called has ended:
+          // close it here rather than stretching its duration to the next
+          // chunk (the 3s visibility gate reads that duration).
+          const closed = closeOpenTool(Date.now());
+          if (closed) yield closed;
           final += chunk.text;
           yield { type: "text", text: chunk.text };
         } else if (chunk.type === "progress") {
           const now = Date.now();
           if (activeTurn) activeTurn.lastProgressNote = chunk.note;
-          const last = tools[tools.length - 1];
-          if (last && last.durationMs === undefined) {
-            last.durationMs = now - last.startedAt;
-            yield { type: "tool-done", index: tools.length - 1, ms: last.durationMs };
+          // Tool-less progress (raw non-JSON stdout lines) is not a tool
+          // call: no TUI step for it.
+          if (chunk.tool) {
+            const closed = closeOpenTool(now);
+            if (closed) yield closed;
+            const line = usefulToolActivityLine(chunk.tool);
+            if (line !== undefined) {
+              const index = nextToolIndex++;
+              openTool = { index, startedAt: now };
+              // A nameless call's note is the bare "tool": show the useful
+              // derived description as the row title instead of dropping it.
+              yield { type: "tool", index, title: chunk.note === "tool" ? line : chunk.note };
+            }
           }
-          tools.push({ title: chunk.note, startedAt: now });
-          yield { type: "tool", index: tools.length - 1, title: chunk.note };
         } else if (chunk.type === "replay") {
+          // Model-written reasoning after a quiet window: the tool phase is
+          // over, so close the in-flight tool first.
+          const closed = closeOpenTool(Date.now());
+          if (closed) yield closed;
           // Narration-decay liveness (issue #551). A dedicated kind — it is
           // NOT a tool boundary: the in-flight tool row stays open with its
           // real duration, no tool row is appended, and the note only rides
@@ -435,15 +467,8 @@ export async function openChat(input: OpenChatInput): Promise<ChatSession> {
         } else if (chunk.type === "heartbeat") {
           yield { type: "thinking" };
         } else if (chunk.type === "done") {
-          const last = tools[tools.length - 1];
-          if (last && last.durationMs === undefined) {
-            last.durationMs = Date.now() - last.startedAt;
-            yield {
-              type: "tool-done",
-              index: tools.length - 1,
-              ms: last.durationMs,
-            };
-          }
+          const closed = closeOpenTool(Date.now());
+          if (closed) yield closed;
           final = chunk.finalText;
           completed = true;
           yield { type: "done", text: chunk.finalText };
@@ -451,6 +476,8 @@ export async function openChat(input: OpenChatInput): Promise<ChatSession> {
           // A stop is not a failure: the harness's "aborted" error chunk
           // would otherwise paint a red error under a turn the user ended.
           if (controller.signal.aborted) continue;
+          const closed = closeOpenTool(Date.now());
+          if (closed) yield closed;
           // Surface EVERY error chunk that gets this far, `recoverable` or not.
           //
           // The flag describes what the ORCHESTRATOR may do about it, not

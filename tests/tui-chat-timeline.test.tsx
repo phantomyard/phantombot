@@ -114,7 +114,8 @@ describe("the ordered timeline on screen", () => {
   const events: ChatEvent[] = [
     { type: "text", text: "Looking now" },
     { type: "tool", index: 0, title: "Bash(ls)" },
-    { type: "tool-done", index: 0, ms: 1500 },
+    // Over the 3s visibility threshold: the row is drawn.
+    { type: "tool-done", index: 0, ms: 4200 },
     { type: "text", text: "Found it" },
     // What the engine's terminal `done` carries: the concatenation of the
     // streamed text chunks, i.e. exactly what the timeline already holds.
@@ -134,5 +135,17 @@ describe("the ordered timeline on screen", () => {
   test("a finished tool call shows its duration on the timeline", async () => {
     const frame = await turnFrame(events, "Found it");
     expect(frame).toMatch(/\u203a Bash\(ls\)[^\n]*\d+[sm]/);
+  });
+
+  test("a quick tool call never appears on the timeline", async () => {
+    const quick: ChatEvent[] = [
+      { type: "text", text: "Looking now" },
+      { type: "tool", index: 0, title: "Bash(ls)" },
+      { type: "tool-done", index: 0, ms: 900 },
+      { type: "text", text: "Found it" },
+      { type: "done", text: "Looking nowFound it" },
+    ];
+    const frame = await turnFrame(quick, "Found it");
+    expect(frame).not.toContain("Bash(ls)");
   });
 });

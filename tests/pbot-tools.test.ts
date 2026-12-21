@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { runMemoryCapture, runMemorySearch } from "../src/cli/memory.ts";
 import { runTaskAdd } from "../src/cli/task.ts";
 import { redactSecretValues, runVaultExec, runVaultGet, runVaultSet } from "../src/cli/vault.ts";
-import { pbotMemory, pbotTask, pbotVault, PBOT_TOOLS, type PbotContext } from "../src/pbot/tools.ts";
+import { pbotGroup, pbotMemory, pbotTask, pbotVault, PBOT_TOOLS, type PbotContext } from "../src/pbot/tools.ts";
 import { rmrf } from "./fixtures/rmrf.ts";
 
 let root: string;
@@ -262,6 +262,147 @@ describe("vault exec timeout kills the whole command tree", () => {
     },
     15_000,
   );
+});
+
+describe("pbot_task group binding — the typed path for a group loop", () => {
+  const GROUP = "phantomchat:group:abc123";
+  const groupCtx = (persona = "viatool") =>
+    ctx(persona, { PHANTOMBOT_TRUSTED: "1", PHANTOMBOT_CONVERSATION: GROUP });
+
+  test("group + replace are forwarded and the binding is persisted", async () => {
+    const first = await pbotTask.run(
+      {
+        action: "add",
+        prompt: "do the next step",
+        description: "group loop via tool",
+        every: "10m",
+        trusted: true,
+        group: GROUP,
+      },
+      groupCtx(),
+    );
+    expect(first.isError).toBeUndefined();
+    expect(first.text).toMatch(/task \d+ scheduled/);
+
+    const db = new Database(process.env.PHANTOMBOT_MEMORY_DB!, { readonly: true });
+    let row: { id: number; deliver_to: string | null; trusted: number };
+    try {
+      row = db
+        .query("SELECT id, deliver_to, trusted FROM tasks WHERE description = 'group loop via tool'")
+        .get() as typeof row;
+    } finally {
+      db.close();
+    }
+    expect(row.deliver_to).toBe(GROUP);
+    expect(row.trusted).toBe(1);
+
+    // A second loop for the same group is refused, naming the live one.
+    const dup = await pbotTask.run(
+      {
+        action: "add",
+        prompt: "another",
+        description: "second loop",
+        every: "10m",
+        trusted: true,
+        group: GROUP,
+      },
+      groupCtx(),
+    );
+    expect(dup.isError).toBe(true);
+    expect(dup.text).toContain("already bound");
+
+    // replace:true cancels the live one and takes over.
+    const replaced = await pbotTask.run(
+      {
+        action: "add",
+        prompt: "another",
+        description: "second loop",
+        every: "10m",
+        trusted: true,
+        group: GROUP,
+        replace: true,
+      },
+      groupCtx(),
+    );
+    expect(replaced.isError).toBeUndefined();
+    expect(replaced.text).toContain(`cancelled task ${row.id}`);
+    expect(replaced.text).toMatch(/task \d+ scheduled/);
+  });
+
+  test("the $PHANTOMBOT_CONVERSATION placeholder resolves to this turn's group", async () => {
+    const r = await pbotTask.run(
+      {
+        action: "add",
+        prompt: "step",
+        description: "placeholder group loop",
+        every: "10m",
+        trusted: true,
+        group: "$PHANTOMBOT_CONVERSATION",
+        // The earlier test leaves a loop bound to this group.
+        replace: true,
+      },
+      groupCtx(),
+    );
+    expect(r.isError).toBeUndefined();
+    const db = new Database(process.env.PHANTOMBOT_MEMORY_DB!, { readonly: true });
+    try {
+      const row = db
+        .query("SELECT deliver_to FROM tasks WHERE description = 'placeholder group loop'")
+        .get() as { deliver_to: string | null };
+      expect(row.deliver_to).toBe(GROUP);
+    } finally {
+      db.close();
+    }
+    // With no conversation in the env it is an error, never a silent unbind.
+    const noConv = await pbotTask.run(
+      {
+        action: "add",
+        prompt: "step",
+        description: "placeholder no conv",
+        every: "10m",
+        trusted: true,
+        group: "$PHANTOMBOT_CONVERSATION",
+      },
+      { ...ctx("viatool", { PHANTOMBOT_TRUSTED: "1" }), env: { ...ctx("viatool").env, PHANTOMBOT_CONVERSATION: "" } },
+    );
+    expect(noConv.isError).toBe(true);
+    expect(noConv.text).toContain("PHANTOMBOT_CONVERSATION");
+  });
+
+  test("group is refused outside a trusted turn, like the CLI flag", async () => {
+    const r = await pbotTask.run(
+      {
+        action: "add",
+        prompt: "step",
+        description: "untrusted group loop",
+        every: "10m",
+        group: GROUP,
+      },
+      ctx("viatool", { PHANTOMBOT_TRUSTED: "" }),
+    );
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("--group refused");
+  });
+});
+
+describe("pbot_group post — the typed `group post`", () => {
+  test("a trusted post reaches the shared post path (no channel → its error)", async () => {
+    const r = await pbotGroup.run(
+      { action: "post", message: "status: on track" },
+      ctx("viatool", { PHANTOMBOT_TRUSTED: "1", PHANTOMBOT_CONVERSATION: "phantomchat:group:abc123" }),
+    );
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("has no PhantomChat channel");
+  });
+
+  test("a sandboxed turn may not post", async () => {
+    const r = await pbotGroup.run(
+      { action: "post", message: "status: on track" },
+      ctx("viatool", { PHANTOMBOT_SECURITY_SESSION: "s", PHANTOMBOT_TRUSTED: "" }),
+    );
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("refused");
+  });
 });
 
 describe("pbot_task add — parity with `phantombot task add`", () => {

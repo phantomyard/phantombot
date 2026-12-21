@@ -1564,7 +1564,7 @@ export async function runDoctor(input: RunDoctorInput = {}): Promise<number> {
       }
       if (orphans.length > 0 && repair) {
         for (const o of orphans) {
-          taskStore.deactivateOrphaned(
+          taskStore.deactivateWithReason(
             o.id,
             `orphaned: persona dir missing — deactivated by doctor --fix (#632)`,
           );

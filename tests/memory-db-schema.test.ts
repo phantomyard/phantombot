@@ -29,6 +29,7 @@ import { shape } from "./helpers/sqliteShape.ts";
 const SHAPES: Record<number, string> = {
   1: "cc98a69aea2170535717d40ff2f305605f17be881f72905c2ddeaab6bcb746c4",
   2: "05497cfadef2d6f6d4f363d5b3f52ec8a28695084b9fb73eba55978f2b0b62b7",
+  3: "565f3ebd4f0d41660425a3c7e57f00c114c110531784fa123ceaf1cca003f5d1",
 };
 
 /**

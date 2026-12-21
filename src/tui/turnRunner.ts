@@ -30,6 +30,7 @@ import type {
   ChatMessagePart,
 } from "./chatSession.ts";
 import type { TranscriptStore } from "./transcriptStore.ts";
+import { TOOL_STEP_MIN_MS } from "../lib/toolActivity.ts";
 
 /** Live state of the session-owned turn, read by the screen each render. */
 export interface TurnState {
@@ -108,6 +109,12 @@ export interface TurnRunner {
   abortTurn(reason: string): void;
 }
 
+/** Test seams for the turn runner. */
+export interface TurnRunnerOptions {
+  /** How long a tool step must run before it is drawn. Default TOOL_STEP_MIN_MS. */
+  toolMinMs?: number;
+}
+
 /**
  * Build the session-owned turn lifecycle over a `send` primitive and the
  * transcript it writes to.
@@ -115,7 +122,9 @@ export interface TurnRunner {
 export function createTurnRunner(
   send: TurnSend,
   transcript: TranscriptStore,
+  options: TurnRunnerOptions = {},
 ): TurnRunner {
+  const toolMinMs = options.toolMinMs ?? TOOL_STEP_MIN_MS;
   const turn = new TurnStore();
   /** The controller of the turn in flight — what ^c aborts. */
   let abortController: AbortController | null = null;
@@ -146,6 +155,85 @@ export function createTurnRunner(
     transcript.append({ role: "user", text, at: Date.now() }, slot);
     const patch = (fn: (m: ChatMessage) => ChatMessage) => {
       slot = transcript.patch(slot, fn);
+    };
+    // Only a tool call that has been running for `toolMinMs` is drawn: most
+    // calls are over in a few hundred ms and only flashed a row. `pending`
+    // holds the call(s) still being timed; `shown` remembers where each drawn
+    // call landed so its duration can be filled in when it finishes.
+    const pendingTools = new Map<
+      number,
+      { title: string; startedAt: number; timer: ReturnType<typeof setTimeout> }
+    >();
+    const shownTools = new Map<number, { toolsIndex: number; partIndex: number }>();
+    /** Draw a tool step now (it has run long enough) and map its event index. */
+    const showTool = (
+      index: number,
+      title: string,
+      startedAt: number,
+      durationMs?: number,
+    ): void => {
+      const held = pendingTools.get(index);
+      if (held) {
+        clearTimeout(held.timer);
+        pendingTools.delete(index);
+      }
+      if (shownTools.has(index)) return;
+      turn.setActivity(title.split("\n")[0] || "working");
+      let toolsIndex = -1;
+      let partIndex = -1;
+      patch((m) => {
+        const tools = [...(m.tools ?? [])];
+        tools.push({
+          title,
+          startedAt,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        });
+        toolsIndex = tools.length - 1;
+        const parts = [...(m.parts ?? [])];
+        parts.push({
+          kind: "tool",
+          title,
+          startedAt,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        });
+        partIndex = parts.length - 1;
+        return { ...m, tools, parts };
+      });
+      shownTools.set(index, { toolsIndex, partIndex });
+    };
+    /** A tool step ended: draw it if it ran long enough, else drop it. */
+    const finishTool = (index: number, ms: number): void => {
+      const held = pendingTools.get(index);
+      if (held) {
+        if (ms >= toolMinMs) showTool(index, held.title, held.startedAt, ms);
+        else {
+          clearTimeout(held.timer);
+          pendingTools.delete(index);
+        }
+        return;
+      }
+      const at = shownTools.get(index);
+      if (!at) return;
+      patch((m) => {
+        const tools = [...(m.tools ?? [])];
+        if (tools[at.toolsIndex]) {
+          tools[at.toolsIndex] = { ...tools[at.toolsIndex]!, durationMs: ms };
+        }
+        const parts = [...(m.parts ?? [])];
+        const part = parts[at.partIndex];
+        if (part?.kind === "tool") parts[at.partIndex] = { ...part, durationMs: ms };
+        return { ...m, tools, parts };
+      });
+    };
+    /** The turn is over: stop timers and draw anything that ran long enough. */
+    const settleHeldTools = (): void => {
+      const now = Date.now();
+      for (const [index, held] of [...pendingTools]) {
+        clearTimeout(held.timer);
+        pendingTools.delete(index);
+        const ms = now - held.startedAt;
+        if (ms >= toolMinMs) showTool(index, held.title, held.startedAt, ms);
+      }
     };
     try {
       for await (const event of send(text, controller.signal)) {
@@ -183,43 +271,21 @@ export function createTurnRunner(
               : firstLine,
           );
         } else if (event.type === "tool") {
-          turn.setActivity(event.title.split("\n")[0] ?? "working");
+          // Held until it has run `toolMinMs` (often the call is over before
+          // that and never shows). The old immediate draw put a "tool" row on
+          // screen for a 200ms read.
           const startedAt = Date.now();
-          patch((m) => ({
-            ...m,
-            tools: [
-              ...(m.tools ?? []),
-              { title: event.title, startedAt },
-            ],
-            parts: [
-              ...(m.parts ?? []),
-              { kind: "tool", title: event.title, startedAt },
-            ],
-          }));
+          const index = event.index;
+          const title = event.title;
+          const timer = setTimeout(() => {
+            if (!pendingTools.has(index)) return;
+            showTool(index, title, startedAt);
+          }, toolMinMs);
+          pendingTools.set(index, { title, startedAt, timer });
         } else if (event.type === "tool-done") {
-          patch((m) => {
-            const tools = [...(m.tools ?? [])];
-            if (tools[event.index]) {
-              tools[event.index] = {
-                ...tools[event.index]!,
-                durationMs: event.ms,
-              };
-            }
-            // `event.index` addresses the k-th TOOL call, not the k-th part
-            // — find the k-th tool entry of the timeline.
-            const parts = [...(m.parts ?? [])];
-            let k = -1;
-            for (let i = 0; i < parts.length; i++) {
-              const part = parts[i]!;
-              if (part.kind !== "tool") continue;
-              if (++k === event.index) {
-                parts[i] = { ...part, durationMs: event.ms };
-                break;
-              }
-            }
-            return { ...m, tools, parts };
-          });
+          finishTool(event.index, event.ms);
         } else if (event.type === "done") {
+          settleHeldTools();
           patch((m) => {
             const parts = m.parts ?? [];
             const streamed = parts
@@ -274,6 +340,7 @@ export function createTurnRunner(
           : m,
       );
     } finally {
+      settleHeldTools();
       turn.idle();
       if (abortController === controller) abortController = null;
     }

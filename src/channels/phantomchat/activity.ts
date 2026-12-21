@@ -21,20 +21,40 @@
  * (last MAX_LINES lines + counters), so a dropped event is healed by the next
  * one and order does not matter beyond `seq`.
  *
- * WHAT IT MAY SAY. Tool lines are built HERE, never from the tool's raw
- * arguments: a command line or a URL can hold a secret. A line is the short
- * description the model wrote for the call (redacted, clipped to 60), else a
- * fixed phrasebook line for a known command (`Checking a PR`), else the
- * kind plus the program name (`Running gh`) or a file's basename. Vault runs
- * never show the model's text or the secret names. Note
- * lines are text the model wrote before a tool, the same text that used to go
- * out as a narration bubble, clipped and passed through redactForLog.
+ * WHAT IT MAY SAY. Tool lines are built in src/lib/toolActivity.ts, shared
+ * with the TUI, never from the tool's raw arguments: a command line or a URL
+ * can hold a secret. A line is the short description the model wrote for the
+ * call (redacted, clipped to 60), else a fixed phrasebook line for a known
+ * command (`Checking a PR`), else the kind plus the program name (`Running
+ * gh`) or a file's basename. Vault runs never show the model's text or the
+ * secret names. Note lines are text the model wrote before a tool, the same
+ * text that used to go out as a narration bubble, clipped and passed through
+ * redactForLog.
+ *
+ * WHAT IT SHOWS. Only a step with a useful description (not "Running a
+ * command"/"Using a tool") and only once it has been running
+ * TOOL_STEP_MIN_MS, so quick calls never flash in the bubble.
  *
  * Full contract: docs/how-to/phantomchat-activity.md.
  */
 
 import { redactForLog } from "../../lib/redact.ts";
+import {
+  TOOL_STEP_MIN_MS,
+  clip,
+  collapse,
+  usefulToolActivityLine,
+} from "../../lib/toolActivity.ts";
 import type { ToolCallDetail } from "../../harnesses/toolNote.ts";
+
+export {
+  MAX_DESCRIPTION_CHARS,
+  TOOL_STEP_MIN_MS,
+  friendlyToolName,
+  safeDescription,
+  toolActivityLine,
+  usefulToolActivityLine,
+} from "../../lib/toolActivity.ts";
 
 /** The capability an app advertises to say it can draw the activity bubble. */
 export const ACTIVITY_CAP = "activity:1";
@@ -104,94 +124,21 @@ export interface ActivityPayload {
   ms: number;
 }
 
-const clip = (s: string, n: number): string =>
-  s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s;
-
-const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
-
-/** Keep a name readable and harmless: letters, digits and a little punctuation. */
-const tidyName = (s: string): string =>
-  clip(collapse(s.replace(/[_]+/g, " ").replace(/[^\p{L}\p{N} .:-]/gu, "")), 40);
-
-/** "mcp__phantombot__pbot_memory" → "memory"; "mcp__github__create_pr" → "github create pr". */
-export function friendlyToolName(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const parts = raw.split("__").filter(Boolean);
-  if (parts[0] === "mcp" && parts.length >= 3) {
-    const server = parts[1]!;
-    const tool = parts.slice(2).join(" ").replace(/^pbot_/, "");
-    const name = server === "phantombot" ? tool : `${server} ${tool}`;
-    return tidyName(name) || undefined;
-  }
-  return tidyName(raw.replace(/^pbot_/, "")) || undefined;
-}
-
-const basename = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
-
-/** Longest model-written step description shown, in characters. */
-export const MAX_DESCRIPTION_CHARS = 60;
-
-/**
- * The model's own description of a call, made safe to show: redacted,
- * stripped of control and markup characters, clipped. Empty when nothing
- * readable is left.
- */
-export function safeDescription(raw: string | undefined): string {
-  if (!raw) return "";
-  const text = collapse(
-    redactForLog(raw)
-      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-      .replace(/[`<>*_~|\\]/g, ""),
-  ).replace(/[.\s]+$/, "");
-  return clip(text, MAX_DESCRIPTION_CHARS);
-}
-
-/**
- * The line for one tool call. In order of preference: the short description
- * the model wrote for the call (redacted and clipped), then the fixed
- * phrasebook line for a known command, then a line from the kind plus the
- * program name or a file basename. Never reads the title or
- * any argument: a command line or a URL can hold a secret.
- */
-export function toolActivityLine(tool: ToolCallDetail): string {
-  const vault = friendlyToolName(tool.name) === "vault";
-  const described = vault ? "" : safeDescription(tool.description);
-  if (described) return described;
-  const file = tool.locations?.[0]?.path ? tidyName(basename(tool.locations[0].path)) : "";
-  const program = tool.program ? tidyName(tool.program) : "";
-  if (vault && tool.kind === "execute") {
-    return program ? `Running ${program} with vault secrets` : "Running with vault secrets";
-  }
-  switch (tool.kind) {
-    case "execute":
-      // A phrasebook line is a fixed string from toolNote's table, never
-      // command text, so it is shown as-is (tidied like any name).
-      if (tool.phrase) return tidyName(tool.phrase) || `Running ${program}`;
-      return program ? `Running ${program}` : "Running a command";
-    case "read":
-      return file ? `Reading ${file}` : "Reading a file";
-    case "edit":
-      return file ? `Editing ${file}` : "Editing a file";
-    case "delete":
-      return file ? `Deleting ${file}` : "Deleting a file";
-    case "move":
-      return file ? `Moving ${file}` : "Moving a file";
-    case "search":
-      return "Searching";
-    case "fetch":
-      return "Fetching from the web";
-    default: {
-      const name = friendlyToolName(tool.name);
-      return name ? `Using ${name}` : "Using a tool";
-    }
-  }
-}
-
 const DECISION_RE = /^(?:◆\s*)?decided\s*[:\-–—]\s*/i;
+
+/** A tool call in flight: waiting to see whether it runs long enough to show. */
+interface PendingTool {
+  /** The line to show once it has run TOOL_STEP_MIN_MS; undefined = never. */
+  line: string | undefined;
+  startedAt: number;
+  /** Already moved into `lines` (it is still running). */
+  shown: boolean;
+}
 
 /**
  * A turn's activity: lines, counters and a dirty flag the sender reads. Pure
- * state, no I/O, so it is tested without a transport.
+ * state, no I/O (all times are arguments), so it is tested without a
+ * transport.
  */
 export class ActivityFeed {
   private readonly lines: ActivityLine[] = [];
@@ -200,17 +147,55 @@ export class ActivityFeed {
   private seq = 0;
   private dirty = false;
   private finished = false;
+  private pending: PendingTool | undefined;
 
   constructor(
     readonly id: string,
     private readonly startedAt: number = Date.now(),
+    private readonly now: () => number = Date.now,
   ) {}
 
-  /** A tool call started. */
-  tool(detail: ToolCallDetail): void {
+  /**
+   * A tool call started. Only its line is recorded here; it becomes a
+   * visible line once it has run TOOL_STEP_MIN_MS (see snapshot).
+   */
+  tool(detail: ToolCallDetail, now: number = this.now()): void {
     if (this.finished) return;
     this.steps++;
-    this.push("tool", toolActivityLine(detail));
+    this.endTool(now);
+    this.pending = { line: usefulToolActivityLine(detail), startedAt: now, shown: false };
+  }
+
+  /** The tool call in flight ended (model replying / next step). */
+  toolDone(now: number = this.now()): void {
+    if (this.finished) return;
+    this.endTool(now);
+  }
+
+  /** Has the in-flight tool run long enough to be worth showing? */
+  private showablePending(now: number): boolean {
+    const p = this.pending;
+    return p !== undefined && !p.shown && p.line !== undefined &&
+      now - p.startedAt >= TOOL_STEP_MIN_MS;
+  }
+
+  /** Finish the in-flight tool: show it only if it ran long enough. */
+  private endTool(now: number): void {
+    const p = this.pending;
+    if (!p) return;
+    if (!p.shown && p.line !== undefined && now - p.startedAt >= TOOL_STEP_MIN_MS) {
+      this.push("tool", p.line);
+    }
+    this.pending = undefined;
+  }
+
+  /** Promote an in-flight tool that has now run long enough to show. */
+  private revealPending(now: number): void {
+    const p = this.pending;
+    if (!p || p.shown || p.line === undefined) return;
+    if (now - p.startedAt < TOOL_STEP_MIN_MS) return;
+    this.push("tool", p.line);
+    p.shown = true;
   }
 
   /**
@@ -237,17 +222,21 @@ export class ActivityFeed {
 
   /** Nothing happened worth an event since the last snapshot? */
   get isDirty(): boolean {
-    return this.dirty;
+    return this.dirty || this.showablePending(this.now());
   }
 
   /** Did anything happen at all? (A turn with no tool needs no bubble.) */
   get isEmpty(): boolean {
-    return this.lines.length === 0;
+    return this.lines.length === 0 && !this.showablePending(this.now());
   }
 
   /** The state to send now; clears the dirty flag. `done` ends the turn. */
-  snapshot(done = false, now = Date.now()): ActivityPayload {
-    if (done) this.finished = true;
+  snapshot(done = false, now = this.now()): ActivityPayload {
+    this.revealPending(now);
+    if (done) {
+      this.endTool(now);
+      this.finished = true;
+    }
     this.dirty = false;
     this.seq++;
     return {
