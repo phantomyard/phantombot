@@ -1,0 +1,147 @@
+{
+  "mcp command help prints the tree and every subcommand's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Connect this persona to MCP servers; the agent manages them, not a config file. (phantombot mcp v0.1.0-dev)\n\nUSAGE phantombot mcp help|add|list|describe|status|search|call|login|remove|proxy\n\nCOMMANDS\n\n      help    Full guide: the three auth methods and the zero-config-file setup flow (for agents).                 \n       add    Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery.\n      list    List registered servers (never prints secret values).                                                \n  describe    Show one server's tools + schemas (connects to it).                                                  \n    status    Check whether server(s) are reachable + authenticated.                                               \n    search    Lazy tool discovery across registered servers.                                                       \n      call    Invoke a tool on a server.                                                                           \n     login    Run the OAuth login flow for an oauth-auth server.                                                   \n    remove    Unregister a server (optionally purge its vault secrets).                                            \n     proxy    Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses).                       \n\nUse phantombot mcp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Connect this persona to MCP servers; the agent manages them, not a config file. (phantombot mcp v0.1.0-dev)\n\nUSAGE phantombot mcp help|add|list|describe|status|search|call|login|remove|proxy\n\nCOMMANDS\n\n      help    Full guide: the three auth methods and the zero-config-file setup flow (for agents).                 \n       add    Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery.\n      list    List registered servers (never prints secret values).                                                \n  describe    Show one server's tools + schemas (connects to it).                                                  \n    status    Check whether server(s) are reachable + authenticated.                                               \n    search    Lazy tool discovery across registered servers.                                                       \n      call    Invoke a tool on a server.                                                                           \n     login    Run the OAuth login flow for an oauth-auth server.                                                   \n    remove    Unregister a server (optionally purge its vault secrets).                                            \n     proxy    Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses).                       \n\nUse phantombot mcp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery. (mcp add)\n\nUSAGE mcp add [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id (lowercase, e.g. 'github').    \n\nOPTIONS\n\n        --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.                            \n          --stdio    Local stdio server.                                                                                         \n           --http    Remote http server.                                                                                         \n        --command    stdio: command to spawn (e.g. npx).                                                                         \n           --args    stdio: comma-separated argv (e.g. '-y,some-mcp').                                                           \n            --url    http: the MCP endpoint URL.                                                                                 \n     --env-secret    env auth: 'VAR' or 'VAR=VAULT_KEY' (repeat via comma). Injects the vault secret into the stdio child.       \n      --value-ref    header auth: vault key holding the bearer token.                                                            \n         --header    header auth: header name (default Authorization).                                                           \n  --header-prefix    header auth: scheme prefix, e.g. 'Bearer '.                                                                 \n          --oauth    oauth auth: interactive OAuth 2.1 (finish with mcp login).                                                \n      --token-ref    oauth auth: vault key stem for tokens (default derived).                                                    \n         --scopes    oauth auth: comma-separated scopes.                                                                         \n    --client-file    oauth auth: path to a downloaded OAuth-client credentials.json (skip-DCR; e.g. Google). Stored in the vault.\n      --client-id    oauth auth: OAuth client_id supplied directly (alternative to --client-file).                               \n  --client-secret    oauth auth: OAuth client_secret (paired with --client-id).                                                  \n       --from-url    Infer transport+auth from a pasted 'Learn More' link and write the registration.                            \n           --note    Freeform note (e.g. the setup link).                                                                        \n        --dry-run    Print the entry that would be written, don't save.                                                          \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "List registered servers (never prints secret values). (mcp list)\n\nUSAGE mcp list [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show one server's tools + schemas (connects to it). (mcp describe)\n\nUSAGE mcp describe [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id.    \n\nOPTIONS\n\n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Check whether server(s) are reachable + authenticated. (mcp status)\n\nUSAGE mcp status [OPTIONS] [ID]\n\nARGUMENTS\n\n  ID    Server id (omit for all).    \n\nOPTIONS\n\n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Lazy tool discovery across registered servers. (mcp search)\n\nUSAGE mcp search [OPTIONS] [QUERY]\n\nARGUMENTS\n\n  QUERY    Keywords (omit to list all).    \n\nOPTIONS\n\n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Invoke a tool on a server. (mcp call)\n\nUSAGE mcp call [OPTIONS] <ID> <TOOL>\n\nARGUMENTS\n\n    ID    Server id.                  \n  TOOL    Tool name (unqualified).    \n\nOPTIONS\n\n     --args    Tool arguments as a JSON object.                                                \n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run the OAuth login flow for an oauth-auth server. (mcp login)\n\nUSAGE mcp login [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id.    \n\nOPTIONS\n\n          --code    Complete a login with a pasted authorization code.                                                                       \n  --redirect-url    The redirect URL printed when the flow began (needed with --code).                                                       \n          --wait    Milliseconds to hold the loopback listener open for the browser redirect (default 180000; '0' = manual --code path only).\n       --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.                                         \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Unregister a server (optionally purge its vault secrets). (mcp remove)\n\nUSAGE mcp remove [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id.    \n\nOPTIONS\n\n    --purge    Also delete the server's secrets from the vault.                                \n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses). (mcp proxy)\n\nUSAGE mcp proxy [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Full guide: the three auth methods and the zero-config-file setup flow (for agents). (mcp help)\n\nUSAGE mcp help \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in an mcp subcommand's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery. (mcp add)\n\nUSAGE mcp add [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id (lowercase, e.g. 'github').    \n\nOPTIONS\n\n        --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.                            \n          --stdio    Local stdio server.                                                                                         \n           --http    Remote http server.                                                                                         \n        --command    stdio: command to spawn (e.g. npx).                                                                         \n           --args    stdio: comma-separated argv (e.g. '-y,some-mcp').                                                           \n            --url    http: the MCP endpoint URL.                                                                                 \n     --env-secret    env auth: 'VAR' or 'VAR=VAULT_KEY' (repeat via comma). Injects the vault secret into the stdio child.       \n      --value-ref    header auth: vault key holding the bearer token.                                                            \n         --header    header auth: header name (default Authorization).                                                           \n  --header-prefix    header auth: scheme prefix, e.g. 'Bearer '.                                                                 \n          --oauth    oauth auth: interactive OAuth 2.1 (finish with mcp login).                                                \n      --token-ref    oauth auth: vault key stem for tokens (default derived).                                                    \n         --scopes    oauth auth: comma-separated scopes.                                                                         \n    --client-file    oauth auth: path to a downloaded OAuth-client credentials.json (skip-DCR; e.g. Google). Stored in the vault.\n      --client-id    oauth auth: OAuth client_id supplied directly (alternative to --client-file).                               \n  --client-secret    oauth auth: OAuth client_secret (paired with --client-id).                                                  \n       --from-url    Infer transport+auth from a pasted 'Learn More' link and write the registration.                            \n           --note    Freeform note (e.g. the setup link).                                                                        \n        --dry-run    Print the entry that would be written, don't save.                                                          \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Invoke a tool on a server. (mcp call)\n\nUSAGE mcp call [OPTIONS] <ID> <TOOL>\n\nARGUMENTS\n\n    ID    Server id.                  \n  TOOL    Tool name (unqualified).    \n\nOPTIONS\n\n     --args    Tool arguments as a JSON object.                                                \n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Connect this persona to MCP servers; the agent manages them, not a config file. (phantombot mcp v0.1.0-dev)\n\nUSAGE phantombot mcp help|add|list|describe|status|search|call|login|remove|proxy\n\nCOMMANDS\n\n      help    Full guide: the three auth methods and the zero-config-file setup flow (for agents).                 \n       add    Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery.\n      list    List registered servers (never prints secret values).                                                \n  describe    Show one server's tools + schemas (connects to it).                                                  \n    status    Check whether server(s) are reachable + authenticated.                                               \n    search    Lazy tool discovery across registered servers.                                                       \n      call    Invoke a tool on a server.                                                                           \n     login    Run the OAuth login flow for an oauth-auth server.                                                   \n    remove    Unregister a server (optionally purge its vault secrets).                                            \n     proxy    Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses).                       \n\nUse phantombot mcp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "mcp usage errors reject unknown commands and missing positionals": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Connect this persona to MCP servers; the agent manages them, not a config file. (phantombot mcp v0.1.0-dev)\n\nUSAGE phantombot mcp help|add|list|describe|status|search|call|login|remove|proxy\n\nCOMMANDS\n\n      help    Full guide: the three auth methods and the zero-config-file setup flow (for agents).                 \n       add    Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery.\n      list    List registered servers (never prints secret values).                                                \n  describe    Show one server's tools + schemas (connects to it).                                                  \n    status    Check whether server(s) are reachable + authenticated.                                               \n    search    Lazy tool discovery across registered servers.                                                       \n      call    Invoke a tool on a server.                                                                           \n     login    Run the OAuth login flow for an oauth-auth server.                                                   \n    remove    Unregister a server (optionally purge its vault secrets).                                            \n     proxy    Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses).                       \n\nUse phantombot mcp <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery. (mcp add)\n\nUSAGE mcp add [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id (lowercase, e.g. 'github').    \n\nOPTIONS\n\n        --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.                            \n          --stdio    Local stdio server.                                                                                         \n           --http    Remote http server.                                                                                         \n        --command    stdio: command to spawn (e.g. npx).                                                                         \n           --args    stdio: comma-separated argv (e.g. '-y,some-mcp').                                                           \n            --url    http: the MCP endpoint URL.                                                                                 \n     --env-secret    env auth: 'VAR' or 'VAR=VAULT_KEY' (repeat via comma). Injects the vault secret into the stdio child.       \n      --value-ref    header auth: vault key holding the bearer token.                                                            \n         --header    header auth: header name (default Authorization).                                                           \n  --header-prefix    header auth: scheme prefix, e.g. 'Bearer '.                                                                 \n          --oauth    oauth auth: interactive OAuth 2.1 (finish with mcp login).                                                \n      --token-ref    oauth auth: vault key stem for tokens (default derived).                                                    \n         --scopes    oauth auth: comma-separated scopes.                                                                         \n    --client-file    oauth auth: path to a downloaded OAuth-client credentials.json (skip-DCR; e.g. Google). Stored in the vault.\n      --client-id    oauth auth: OAuth client_id supplied directly (alternative to --client-file).                               \n  --client-secret    oauth auth: OAuth client_secret (paired with --client-id).                                                  \n       --from-url    Infer transport+auth from a pasted 'Learn More' link and write the registration.                            \n           --note    Freeform note (e.g. the setup link).                                                                        \n        --dry-run    Print the entry that would be written, don't save.                                                          \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Show one server's tools + schemas (connects to it). (mcp describe)\n\nUSAGE mcp describe [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id.    \n\nOPTIONS\n\n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Invoke a tool on a server. (mcp call)\n\nUSAGE mcp call [OPTIONS] <ID> <TOOL>\n\nARGUMENTS\n\n    ID    Server id.                  \n  TOOL    Tool name (unqualified).    \n\nOPTIONS\n\n     --args    Tool arguments as a JSON object.                                                \n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: TOOL\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Run the OAuth login flow for an oauth-auth server. (mcp login)\n\nUSAGE mcp login [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id.    \n\nOPTIONS\n\n          --code    Complete a login with a pasted authorization code.                                                                       \n  --redirect-url    The redirect URL printed when the flow began (needed with --code).                                                       \n          --wait    Milliseconds to hold the loopback listener open for the browser redirect (default 180000; '0' = manual --code path only).\n       --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.                                         \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Unregister a server (optionally purge its vault secrets). (mcp remove)\n\nUSAGE mcp remove [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id.    \n\nOPTIONS\n\n    --purge    Also delete the server's secrets from the vault.                                \n  --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Connect this persona to MCP servers; the agent manages them, not a config file. (phantombot mcp v0.1.0-dev)\n\nUSAGE phantombot mcp help|add|list|describe|status|search|call|login|remove|proxy\n\nCOMMANDS\n\n      help    Full guide: the three auth methods and the zero-config-file setup flow (for agents).                 \n       add    Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery.\n      list    List registered servers (never prints secret values).                                                \n  describe    Show one server's tools + schemas (connects to it).                                                  \n    status    Check whether server(s) are reachable + authenticated.                                               \n    search    Lazy tool discovery across registered servers.                                                       \n      call    Invoke a tool on a server.                                                                           \n     login    Run the OAuth login flow for an oauth-auth server.                                                   \n    remove    Unregister a server (optionally purge its vault secrets).                                            \n     proxy    Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses).                       \n\nUse phantombot mcp <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      }
+    ],
+    "files": {}
+  },
+  "mcp usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery. (mcp add)\n\nUSAGE mcp add [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Server id (lowercase, e.g. 'github').    \n\nOPTIONS\n\n        --persona    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.                            \n          --stdio    Local stdio server.                                                                                         \n           --http    Remote http server.                                                                                         \n        --command    stdio: command to spawn (e.g. npx).                                                                         \n           --args    stdio: comma-separated argv (e.g. '-y,some-mcp').                                                           \n            --url    http: the MCP endpoint URL.                                                                                 \n     --env-secret    env auth: 'VAR' or 'VAR=VAULT_KEY' (repeat via comma). Injects the vault secret into the stdio child.       \n      --value-ref    header auth: vault key holding the bearer token.                                                            \n         --header    header auth: header name (default Authorization).                                                           \n  --header-prefix    header auth: scheme prefix, e.g. 'Bearer '.                                                                 \n          --oauth    oauth auth: interactive OAuth 2.1 (finish with mcp login).                                                \n      --token-ref    oauth auth: vault key stem for tokens (default derived).                                                    \n         --scopes    oauth auth: comma-separated scopes.                                                                         \n    --client-file    oauth auth: path to a downloaded OAuth-client credentials.json (skip-DCR; e.g. Google). Stored in the vault.\n      --client-id    oauth auth: OAuth client_id supplied directly (alternative to --client-file).                               \n  --client-secret    oauth auth: OAuth client_secret (paired with --client-id).                                                  \n       --from-url    Infer transport+auth from a pasted 'Learn More' link and write the registration.                            \n           --note    Freeform note (e.g. the setup link).                                                                        \n        --dry-run    Print the entry that would be written, don't save.                                                          \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Connect this persona to MCP servers; the agent manages them, not a config file. (phantombot mcp v0.1.0-dev)\n\nUSAGE phantombot mcp help|add|list|describe|status|search|call|login|remove|proxy\n\nCOMMANDS\n\n      help    Full guide: the three auth methods and the zero-config-file setup flow (for agents).                 \n       add    Register a server. Use --stdio/--http with an auth method, or --from-url <link> for guided discovery.\n      list    List registered servers (never prints secret values).                                                \n  describe    Show one server's tools + schemas (connects to it).                                                  \n    status    Check whether server(s) are reachable + authenticated.                                               \n    search    Lazy tool discovery across registered servers.                                                       \n      call    Invoke a tool on a server.                                                                           \n     login    Run the OAuth login flow for an oauth-auth server.                                                   \n    remove    Unregister a server (optionally purge its vault secrets).                                            \n     proxy    Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses).                       \n\nUse phantombot mcp <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[log] Invoke a tool on a server. (mcp call)\n\nUSAGE `mcp call [OPTIONS] <ID> <TOOL>`\n\nARGUMENTS\n\n    `ID`    Server id.                  \n  `TOOL`    Tool name (unqualified).    \n\nOPTIONS\n\n     `--args`    Tool arguments as a JSON object.                                                \n  `--persona`    Persona whose registry to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}
