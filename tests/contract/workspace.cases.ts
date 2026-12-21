@@ -20,6 +20,8 @@ import { chmodSync } from "node:fs";
 import type { Suite } from "./runner.ts";
 
 const TURN = (id: string) => ({ PHANTOMBOT_TURN_ID: id });
+/** Plain output everywhere: consola colors on Windows by default. */
+const PLAIN = { NO_COLOR: "1" };
 
 export const workspaceSuite: Suite = {
   area: "workspace",
@@ -262,21 +264,39 @@ export const workspaceSuite: Suite = {
     {
       name: "help prints the command tree and each subcommand's usage",
       steps: [
-        { args: () => ["workspace", "--help"] },
-        { args: () => ["workspace", "-h"] },
-        { args: () => ["workspace", "lock", "--help"] },
-        { args: () => ["workspace", "unlock", "--help"] },
-        { args: () => ["workspace", "status", "--help"] },
-        { args: () => ["workspace", "-h", "lock"] },
+        { env: PLAIN, args: () => ["workspace", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "-h"] },
+        { env: PLAIN, args: () => ["workspace", "lock", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "unlock", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "status", "--help"] },
+        { env: PLAIN, args: () => ["workspace", "-h", "lock"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "status", "--help"] },
       ],
     },
     {
       name: "usage errors exit 1 with the usage text and the error message",
       steps: [
-        { args: () => ["workspace", "lock"] },
-        { args: () => ["workspace", "unlock"] },
-        { args: () => ["workspace", "bogus"] },
-        { args: () => ["workspace"] },
+        { env: PLAIN, args: () => ["workspace", "lock"] },
+        { env: PLAIN, args: () => ["workspace", "unlock"] },
+        { env: PLAIN, args: () => ["workspace", "bogus"] },
+        { env: PLAIN, args: () => ["workspace"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["workspace", "lock"] },
+      ],
+    },
+    {
+      name: "colour and reporter follow consola's environment probes",
+      steps: [
+        // The provider probe is JS string truthiness: "false" still names GitHub Actions.
+        { env: { GITHUB_ACTIONS: "false" }, args: () => ["workspace"] },
+        // CI alone switches to the Basic reporter but does not colour the output.
+        { env: { CI: "1" }, args: () => ["workspace"] },
+        // consola/utils colours on CI only for CI plus a classic provider var.
+        { env: { CI: "1", GITHUB_ACTIONS: "1" }, args: () => ["workspace"] },
+        // NO_COLOR/FORCE_COLOR are key-presence probes, so an empty value counts.
+        { env: { FORCE_COLOR: "" }, args: () => ["workspace"] },
+        { env: { CI: "1", GITHUB_ACTIONS: "1", NO_COLOR: "" }, args: () => ["workspace"] },
+        // FORCE_COLOR wins over a dumb terminal.
+        { env: { FORCE_COLOR: "1", TERM: "dumb" }, args: () => ["workspace"] },
       ],
     },
     {

@@ -547,8 +547,8 @@ fn env_truthy(name: &str) -> bool {
     }
 }
 
-fn env_present(name: &str) -> bool {
-    std::env::var_os(name).is_some()
+fn env_present_nonempty(name: &str) -> bool {
+    std::env::var(name).map(|v| !v.is_empty()).unwrap_or(false)
 }
 
 /// CI providers from consola's detection table (env var, and whether the
@@ -621,7 +621,9 @@ const CI_PROVIDERS: &[(&str, bool)] = &[
 /// variable is TRUTHY (`process.env[s]`, so an empty value does not match).
 fn provider_ci() -> bool {
     for (var, is_ci) in CI_PROVIDERS {
-        if env_truthy(var) {
+        // consola's provider probe is a plain JS truthiness test on the string
+        // (`if (process.env[s])`), so "false" still names a provider.
+        if env_present_nonempty(var) {
             return *is_ci;
         }
     }
@@ -637,17 +639,24 @@ fn basic_reporter() -> bool {
     t || r
 }
 
-/// consola's `colors` module: whether ANSI codes are written at all.
+/// consola/utils `colors` — the module citty renders usage with and the
+/// FancyReporter colourises through (dist/shared/consola.DXBYu-KD). It is a
+/// different probe from consola's own `isColorSupported`: key presence (not
+/// truthiness) for NO_COLOR/FORCE_COLOR, a TTY requires a non-empty TERM, and
+/// colour-on-CI needs BOTH `CI` and one of the three classic provider vars.
 fn color_supported() -> bool {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let disabled = env_present("NO_COLOR") || argv.iter().any(|a| a == "--no-color");
-    let forced = env_present("FORCE_COLOR") || argv.iter().any(|a| a == "--color");
+    let present = |name: &str| std::env::var_os(name).is_some();
+    let disabled = present("NO_COLOR") || argv.iter().any(|a| a == "--no-color");
+    let forced = present("FORCE_COLOR") || argv.iter().any(|a| a == "--color");
     let windows = cfg!(windows);
-    let term = std::env::var("TERM").unwrap_or_default();
-    let dumb = term == "dumb";
-    let compatible = std::io::stdout().is_terminal() && !term.is_empty() && !dumb;
-    let ci = env_present("CI")
-        && (env_present("GITHUB_ACTIONS") || env_present("GITLAB_CI") || env_present("CIRCLECI"));
+    let dumb = std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
+    let term_set = std::env::var("TERM")
+        .map(|t| !t.is_empty())
+        .unwrap_or(false);
+    let compatible = std::io::stdout().is_terminal() && term_set && !dumb;
+    let ci =
+        present("CI") && (present("GITHUB_ACTIONS") || present("GITLAB_CI") || present("CIRCLECI"));
     !disabled && (forced || (windows && !dumb) || compatible || ci)
 }
 
