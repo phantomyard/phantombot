@@ -11,7 +11,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -26,6 +26,13 @@ use crate::turn::harness::AbortSignal;
 pub const MAX_CAPABILITY_BODY: usize = 4096;
 /// `AbortSignal.timeout(5000)` on the client's invoke.
 pub const CAPABILITY_TIMEOUT_MS: u64 = 5_000;
+/// Per-connection read timeout: a client that opens a socket and writes
+/// nothing holds a worker thread for at most this long (Bun has no such
+/// timeout, but the client already gives up after `CAPABILITY_TIMEOUT_MS`).
+const CONNECTION_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Concurrent connection cap: past this a new socket is closed immediately so
+/// a hostile poller cannot spawn unbounded threads.
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 
 struct ServerState {
     authority: TaskCancellation,
@@ -123,10 +130,31 @@ fn random_hex(bytes: usize) -> String {
     out
 }
 
+/// Accept loop: `Bun.serve` serves connections CONCURRENTLY, so one idle
+/// socket must never wedge the endpoint for later requests — or stall
+/// `shutdown()` on the tick fire-completion path (review 4f044e3).
 fn serve(listener: TcpListener, state: &Arc<ServerState>) {
+    let active = Arc::new(AtomicUsize::new(0));
     while !state.is_closed() {
         match listener.accept() {
-            Ok((stream, _)) => handle_connection(stream, state),
+            Ok((stream, _)) => {
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT_CONNECTIONS {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    drop(stream);
+                    continue;
+                }
+                let state = Arc::clone(state);
+                let conn_active = Arc::clone(&active);
+                let spawned = thread::Builder::new()
+                    .name("task-capability-conn".to_string())
+                    .spawn(move || {
+                        handle_connection(stream, &state);
+                        conn_active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                if spawned.is_err() {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5));
             }
@@ -154,7 +182,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn handle_connection(mut stream: TcpStream, state: &Arc<ServerState>) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(CONNECTION_READ_TIMEOUT));
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
     let header_end;
@@ -616,6 +644,46 @@ mod tests {
             r#"{"kind":"context","persona":"omar"}"#,
         );
         assert_eq!(status, 403);
+    }
+
+    #[test]
+    fn an_idle_connection_does_not_wedge_later_requests() {
+        let server = TaskCapabilityServer::start(authority(7, "omar", || {}), None).unwrap();
+        let descriptor: Value = serde_json::from_str(server.descriptor_line()).unwrap();
+        let token = descriptor["token"].as_str().unwrap().to_string();
+        let port = port_of(server.descriptor_line());
+        // A socket that connects and writes nothing — no token needed.
+        let idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let started = std::time::Instant::now();
+        let (status, body) = request(
+            port,
+            &token,
+            "POST",
+            "/task",
+            r#"{"kind":"context","persona":"omar"}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"id\":7"), "{body}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "valid request waited {:?} behind an idle socket",
+            started.elapsed()
+        );
+        drop(idle);
+    }
+
+    #[test]
+    fn close_is_not_held_by_an_idle_connection() {
+        let mut server = TaskCapabilityServer::start(authority(7, "omar", || {}), None).unwrap();
+        let port = port_of(server.descriptor_line());
+        let _idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let started = std::time::Instant::now();
+        server.close();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "close waited {:?} on an idle socket",
+            started.elapsed()
+        );
     }
 
     #[test]
