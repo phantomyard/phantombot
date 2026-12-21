@@ -417,7 +417,7 @@ export async function runPhantomchatServer(
   // to the revocation, so an old add can never restore a removed phantom. A
   // phantom re-added later carries a newer time and comes back. In memory, like
   // the rosters: after a restart the principal's next message rebuilds both.
-  const rosterOrder = new Map<string, { listAt: number; removedAt: Map<string, number> }>();
+  const rosterOrder = new Map<string, { listAt: number; removedAt: Map<string, number>; deletedAt?: number }>();
   const orderFor = (conversationId: string) => {
     let o = rosterOrder.get(conversationId);
     if (!o) {
@@ -425,6 +425,16 @@ export async function runPhantomchatServer(
       rosterOrder.set(conversationId, o);
     }
     return o;
+  };
+  /** Write the persisted recipient roster, newest source-event time winning.
+   *  The in-memory ordering above is gone after a restart; the stored stamp
+   *  keeps a delayed control from undoing a newer roster. */
+  const persistRoster = (
+    conversationId: string, members: string[], at: number | undefined,
+  ): void => {
+    const stamp = groupState.rosterAt(conversationId);
+    if (at !== undefined && stamp !== undefined && at < stamp) return;
+    groupState.setRoster(conversationId, members, at);
   };
   /** Replace a team's roster with a member list stamped `at`, unless a newer
    *  list is already held. Members removed at or after `at` stay out. */
@@ -436,14 +446,28 @@ export async function runPhantomchatServer(
     // but is still filtered by every removal we know of.
     const when = at ?? Infinity;
     if (at !== undefined && at < o.listAt) return;
+    // The group was deleted for everyone at or after this list: it cannot come
+    // back from a stale create, add or principal message.
+    if (o.deletedAt !== undefined && o.deletedAt >= when) return;
     // Our own removal at or after this list ends our team: an older list must
     // not make it a team again.
     if ((o.removedAt.get(ourHex) ?? -Infinity) >= when) return;
     for (const [hex, removedAt] of o.removedAt) {
       if (removedAt >= when) members.delete(hex);
     }
+    // The same rule across a restart: the in-memory ordering above is gone,
+    // but per-member removal times persist with the roster alongside the
+    // full list's own stamp.
+    for (const [hex, removedAt] of Object.entries(groupState.removals(conversationId) ?? {})) {
+      if (removedAt >= when) members.delete(hex);
+    }
     if (at !== undefined) o.listAt = at;
     teamRosters.set(conversationId, members);
+    // Persist the CURRENT roster, not just the last-shown snapshot: a
+    // group-bound task's outbound post encrypts to this list, so an add or
+    // remove between turns must take effect for the next fire.
+    persistRoster(conversationId, [...members], at);
+    if (members.has(ourHex)) groupState.clearLeft(conversationId);
   };
 
   /** Record the member list of a group message a HUMAN principal sent. An
@@ -486,6 +510,16 @@ export async function runPhantomchatServer(
       // and would be woken by the mention bubble alone.
       await ensureProfiles([...members]);
       applyRosterList(msg.conversationId, members, change.at);
+    } else if (change.deleted) {
+      // The group's admin deleted it for everyone (`group_delete`): it is gone,
+      // so a group-bound task loop (cli/tick.ts) must stop rather than keep
+      // posting into a group nobody else has.
+      const o = orderFor(msg.conversationId);
+      if (change.at < (o.deletedAt ?? -Infinity)) return;
+      o.deletedAt = change.at;
+      teamRosters.delete(msg.conversationId);
+      groupState.markLeft(msg.conversationId);
+      return;
     } else if (change.removed) {
       const removed = change.removed.toLowerCase();
       const o = orderFor(msg.conversationId);
@@ -497,9 +531,36 @@ export async function runPhantomchatServer(
       if (change.at < o.listAt) return;
       if (removed === ourHex) {
         teamRosters.delete(msg.conversationId);
+        // Persisted so a group-bound task loop (cli/tick.ts) stops itself: a
+        // phantom taken out of a group must not keep posting progress there.
+        groupState.markLeft(msg.conversationId);
         return;
       }
-      teamRosters.get(msg.conversationId)?.delete(removed);
+      const roster = teamRosters.get(msg.conversationId);
+      if (roster) {
+        roster.delete(removed);
+        // The removal's own time is kept PER MEMBER, not as the roster's
+        // stamp: advancing rosterAt here would make an earlier removal of
+        // ANOTHER member look stale across a restart, keeping a revoked
+        // recipient. Only a full list moves rosterAt.
+        if (
+          groupState.roster(msg.conversationId) ?? groupState.seen(msg.conversationId)
+        ) {
+          groupState.applyRemoval(msg.conversationId, removed, change.at);
+        } else {
+          groupState.setRoster(msg.conversationId, [...roster]);
+        }
+        return;
+      }
+      // A COLD listener (a restart, or the group never messaged us in this
+      // run) holds no in-memory team yet, but the persisted roster is still
+      // the recipient list a bound loop post encrypts to: a removal for
+      // somebody else must drop them from it, or the removed member keeps
+      // receiving the loop's cards until a full list arrives. A group written
+      // before `roster` existed carries only the last-shown member list
+      // (`seen`), which a bound post still falls back to — so it counts too.
+      if (!(groupState.roster(msg.conversationId) ?? groupState.seen(msg.conversationId))) return;
+      groupState.applyRemoval(msg.conversationId, removed, change.at);
     }
   };
 
@@ -2049,6 +2110,9 @@ export async function runPhantomchatServer(
         toolNarration: !willReplyWithVoice && !activityOn,
       })) {
         if (chunk.type === "text") {
+          // The model is writing its reply: any tool it called has finished,
+          // so a quick one is not revealed later by the 3s activity gate.
+          activity?.toolDone();
           streamedReply += chunk.text;
           // Voice-out: don't stream text bubbles — the whole reply is
           // synthesized once at the end. Just keep accumulating streamedReply.
@@ -2112,6 +2176,9 @@ export async function runPhantomchatServer(
           }
         }
         if (chunk.type === "replay") {
+          // Model-written reasoning after a quiet window: the tool phase is
+          // over, so close the in-flight tool for the activity gate.
+          activity?.toolDone();
           // Narration-decay liveness (issue #551): model-written reasoning
           // surfaced after a quiet window. A dedicated kind — it is NOT a
           // tool boundary, so no narration flush, no final-candidate reset;

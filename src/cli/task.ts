@@ -35,6 +35,7 @@ import { forwardToSandboxSession } from "../security/sandboxCli.ts";
  */
 
 import { defineCommand } from "citty";
+import { groupConversation } from "../channels/phantomchat/groupPost.ts";
 
 import { existsSync } from "node:fs";
 import {
@@ -94,6 +95,14 @@ export interface RunTaskAddInput {
    * a trusted turn or the owner's own shell (see trustedAddRefusal).
    */
   trusted?: boolean;
+  /**
+   * --group <id|conversation> — bind this task to a PhantomChat group: every
+   * fire posts its final text there (see Task.deliverTo). Gated like
+   * --trusted: an untrusted turn must not open a channel out to a group.
+   */
+  group?: string;
+  /** --replace — cancel an active task already bound to the same group. */
+  replace?: boolean;
   /** Env the trust check reads. Default: process.env (test seam). */
   env?: NodeJS.ProcessEnv;
   config?: Config;
@@ -129,6 +138,33 @@ export function trustedAddRefusal(env: NodeJS.ProcessEnv, command: string | unde
   const inTurn = Boolean(env.PHANTOMBOT_TURN_ID?.trim() || env.PHANTOMBOT_CONVERSATION?.trim());
   if (inTurn && env.PHANTOMBOT_TRUSTED !== "1") {
     return "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.";
+  }
+  return undefined;
+}
+
+/**
+ * Why `--group` is refused for this caller, or undefined when allowed.
+ *
+ * A group-bound task posts into a group on every fire, so binding one opens a
+ * way out of the machine: content from an untrusted turn (an email, a webhook)
+ * must not be able to point it. Same authority as `--trusted` — a trusted turn
+ * or the owner's own shell.
+ */
+export function groupAddRefusal(
+  env: NodeJS.ProcessEnv, command: string | undefined,
+): string | undefined {
+  if (command !== undefined) {
+    return "--group applies to agent tasks only; a command task's fire posts nothing into a group.";
+  }
+  if (env.PHANTOMBOT_SECURITY_SESSION !== undefined) {
+    return "--group refused: this is a sandboxed turn.";
+  }
+  if (env[COMMAND_TASK_ENV_VAR] !== undefined) {
+    return "--group refused: a command task cannot bind a group delivery.";
+  }
+  const inTurn = Boolean(env.PHANTOMBOT_TURN_ID?.trim() || env.PHANTOMBOT_CONVERSATION?.trim());
+  if (inTurn && env.PHANTOMBOT_TRUSTED !== "1") {
+    return "--group refused: only a trusted turn or the owner's own shell can bind a task to a group.";
   }
   return undefined;
 }
@@ -209,6 +245,19 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
       const refusal = trustedAddRefusal(input.env ?? process.env, input.command);
       if (refusal) {
         err.write(`${refusal}\n`);
+        return 2;
+      }
+    }
+    let deliverTo: string | undefined;
+    if (input.group !== undefined) {
+      const refusal = groupAddRefusal(input.env ?? process.env, input.command);
+      if (refusal) {
+        err.write(`${refusal}\n`);
+        return 2;
+      }
+      deliverTo = groupConversation(input.group);
+      if (!deliverTo) {
+        err.write(`--group: not a PhantomChat group: ${input.group}\n`);
         return 2;
       }
     }
@@ -305,6 +354,28 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
       }
     }
 
+    // One voice per group: a second loop bound to the same group would post a
+    // second card on every fire. Refuse, naming the live one; --replace
+    // cancels it first.
+    if (deliverTo !== undefined) {
+      const existing = store.activeForDelivery(persona, deliverTo);
+      if (existing.length > 0) {
+        if (input.replace) {
+          for (const t of existing) store.cancel(t.id);
+          out.write(
+            `cancelled ${existing.map((t) => `task ${t.id}`).join(", ")} (same group delivery)\n`,
+          );
+        } else {
+          err.write(
+            `a task is already bound to ${deliverTo}: ` +
+              existing.map((t) => `task ${t.id} (${t.description})`).join(", ") +
+              ". Cancel it, or pass --replace.\n",
+          );
+          return 2;
+        }
+      }
+    }
+
     const result = store.add({
       persona,
       schedule,
@@ -319,6 +390,7 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
       command: input.command?.trim(),
       commandSecrets,
       trusted: input.trusted === true,
+      ...(deliverTo !== undefined ? { deliverTo } : {}),
       createdBy: "cli", // agent should set explicitly; fallback for humans
     });
 
@@ -351,6 +423,7 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
         ? `  type:        one-off\n`
         : `  schedule:    ${t.schedule}\n  expiry:      ${describeExpiry(t, isCommandTask)}\n`) +
       (t.trusted ? `  trust:       trusted (no judge, no sandbox)\n` : "") +
+      (t.deliverTo ? `  delivery:    ${t.deliverTo} (each fire posts its final text there)\n` : "") +
       (!t.oneOff && !hasExpiry && !isCommandTask
         ? `  hygiene:     no expiry — every fire will ask if it's still needed.\n` +
           `               cancel with: phantombot task cancel ${t.id}\n`
@@ -589,7 +662,10 @@ export async function runTaskSelftest(
 function formatTaskOneLine(t: Task, claimState?: "running" | "stale"): string {
   const flag = t.active ? "" : " [inactive]";
   const type = t.oneOff ? "once" : "recur";
-  const mode = (t.command ? " command" : "") + (t.trusted ? " trusted" : "");
+  const mode =
+    (t.command ? " command" : "") +
+    (t.trusted ? " trusted" : "") +
+    (t.deliverTo ? ` group=${t.deliverTo}` : "");
   // #631: "running since" replaces "next=" while a claimed run is in flight —
   // the old line kept showing a past next_run_at with no hint anything was
   // actually running, which is how a 95-minute wedge looked like idleness.
@@ -616,6 +692,7 @@ function formatTaskFull(t: Task): string {
     `schedule:     ${t.schedule || "(none — one-off)"}\n` +
     `active:       ${t.active}\n` +
     (t.trusted ? `trust:        trusted (no judge, no sandbox)\n` : "") +
+    (t.deliverTo ? `delivery:     ${t.deliverTo}\n` : "") +
     `created:      ${t.createdAt.toISOString()}\n` +
     (t.claim
       ? `claim:        since ${new Date(t.claim.claimedAt).toISOString()} ` +
@@ -731,6 +808,18 @@ export default defineCommand({
             "Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.",
           default: false,
         },
+        group: {
+          type: "string",
+          required: false,
+          description:
+            "Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.",
+        },
+        replace: {
+          type: "boolean",
+          required: false,
+          description: "With --group: cancel an active task already bound to the same group.",
+          default: false,
+        },
         "force-long-running": {
           type: "boolean",
           required: false,
@@ -760,6 +849,8 @@ export default defineCommand({
           commandSecrets: normalizeCliSecretArg(args.secret),
           forceLongRunning: args["force-long-running"] as boolean,
           trusted: args.trusted as boolean,
+          group: args.group as string | undefined,
+          replace: args.replace as boolean,
           persona: args.persona as string | undefined,
         });
       },

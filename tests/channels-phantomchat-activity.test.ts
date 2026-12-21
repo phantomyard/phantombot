@@ -9,7 +9,9 @@ import {
   MAX_LINES,
   safeDescription,
   shouldFlushActivity,
+  TOOL_STEP_MIN_MS,
   toolActivityLine,
+  usefulToolActivityLine,
 } from "../src/channels/phantomchat/activity.ts";
 import { buildToolCall, commandInfo, PHRASEBOOK, programOfCommand } from "../src/harnesses/toolNote.ts";
 
@@ -203,24 +205,49 @@ describe("tool lines never carry arguments", () => {
     expect(friendlyToolName("a".repeat(100))!.length).toBeLessThanOrEqual(40);
     expect(friendlyToolName(undefined)).toBeUndefined();
   });
+
+  test("a call with only its kind or name to show is not useful", () => {
+    // Generic fallbacks: never worth a line in the bubble.
+    expect(usefulToolActivityLine(tool("execute", "Bash"))).toBeUndefined();
+    expect(usefulToolActivityLine(tool("other"))).toBeUndefined();
+    expect(usefulToolActivityLine(tool("search", "Grep"))).toBeUndefined();
+    expect(usefulToolActivityLine(tool("fetch", "WebFetch"))).toBeUndefined();
+    expect(usefulToolActivityLine(tool("read", "Read"))).toBeUndefined();
+    // Named descriptions: shown.
+    expect(usefulToolActivityLine(tool("read", "Read", "/home/x/.ssh/config"))).toBe("Reading config");
+    expect(usefulToolActivityLine(tool("other", "mcp__phantombot__pbot_memory"))).toBe("Using memory");
+    expect(usefulToolActivityLine(buildToolCall("Bash", { command: "git push" }))).toBe("Pushing a branch");
+    expect(usefulToolActivityLine(buildToolCall("Bash", { command: "mytool --go" }))).toBe("Running mytool");
+    // The vault never shows the model's description: only a program names it.
+    expect(usefulToolActivityLine(buildToolCall("mcp__phantombot__pbot_vault", {
+      action: "exec", secrets: ["X"], command: "gh pr view 1", description: "Checking",
+    }))).toBe("Running gh with vault secrets");
+    expect(usefulToolActivityLine(buildToolCall("mcp__phantombot__pbot_vault", {
+      action: "exec", secrets: ["X"], description: "Checking",
+    }))).toBe("Using vault");
+  });
 });
 
 describe("ActivityFeed", () => {
-  test("counts steps and decisions, merges repeats, clears dirty on snapshot", () => {
-    const f = new ActivityFeed("t1", 1000);
+  // A useful step: an edit naming its file.
+  const edit = (file = "a.ts") => tool("edit", "Edit", file);
+
+  test("counts steps and decisions, clears dirty on snapshot", () => {
+    let now = 1000;
+    const f = new ActivityFeed("t1", 1000, () => now);
     expect(f.isEmpty).toBe(true);
-    f.tool(tool("search", "Grep"));
-    f.tool(tool("search", "Grep"));
+    f.tool(edit("a.ts"));
     f.note("Decided: hold prod.");
     f.note("◆ decided - ship tonight");
     expect(f.isDirty).toBe(true);
-    const s = f.snapshot(false, 4000);
+    now = 4000;
+    const s = f.snapshot();
     expect(f.isDirty).toBe(false);
-    expect(s).toMatchObject({ v: 1, id: "t1", seq: 1, done: false, steps: 2, decisions: 2, ms: 3000 });
+    expect(s).toMatchObject({ v: 1, id: "t1", seq: 1, done: false, steps: 1, decisions: 2, ms: 3000 });
     expect(s.lines).toEqual([
-      { k: "tool", t: "Searching", n: 2 },
       { k: "decision", t: "hold prod." },
       { k: "decision", t: "ship tonight" },
+      { k: "tool", t: "Editing a.ts" },
     ]);
   });
 
@@ -233,10 +260,79 @@ describe("ActivityFeed", () => {
     expect(lines[1]!.t.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
   });
 
+  test("a quick tool call never shows, however many run", () => {
+    let now = 0;
+    const f = new ActivityFeed("t-quick", 0, () => now);
+    for (let i = 0; i < 5; i++) {
+      f.tool(edit(`f${i}.ts`));
+      now += TOOL_STEP_MIN_MS - 1; // just under the threshold
+      f.toolDone();
+      f.tool(edit(`g${i}.ts`));
+      f.toolDone();
+    }
+    const s = f.snapshot();
+    expect(s.lines).toEqual([]);
+    expect(s.steps).toBe(10);
+  });
+
+  test("a long-running call appears at 3s and is not repeated when it ends", () => {
+    let now = 0;
+    const f = new ActivityFeed("t-long", 0, () => now);
+    f.tool(edit("b.ts"));
+    now = TOOL_STEP_MIN_MS - 1;
+    expect(f.isDirty).toBe(false);
+    expect(f.isEmpty).toBe(true);
+    now = TOOL_STEP_MIN_MS;
+    expect(f.isDirty).toBe(true);
+    expect(f.isEmpty).toBe(false);
+    expect(f.snapshot().lines).toEqual([{ k: "tool", t: "Editing b.ts" }]);
+    expect(f.isDirty).toBe(false);
+    now = TOOL_STEP_MIN_MS * 3;
+    f.toolDone();
+    expect(f.snapshot().lines).toEqual([{ k: "tool", t: "Editing b.ts" }]);
+  });
+
+  test("a generic line never shows, however long it runs", () => {
+    let now = 0;
+    const f = new ActivityFeed("t-generic", 0, () => now);
+    for (const d of [tool("execute", "Bash"), tool("other"), tool("search", "Grep")]) {
+      f.tool(d);
+      now += TOOL_STEP_MIN_MS * 2;
+      f.toolDone();
+    }
+    const s = f.snapshot();
+    expect(s.lines).toEqual([]);
+    expect(s.steps).toBe(3);
+  });
+
+  test("a call still running when the turn ends shows only if it ran long enough", () => {
+    let now = 0;
+    const short = new ActivityFeed("t-end-short", 0, () => now);
+    short.tool(edit("a.ts"));
+    expect(short.snapshot(true, TOOL_STEP_MIN_MS - 1).lines).toEqual([]);
+    const long = new ActivityFeed("t-end-long", 0, () => now);
+    long.tool(edit("b.ts"));
+    expect(long.snapshot(true, TOOL_STEP_MIN_MS).lines).toEqual([{ k: "tool", t: "Editing b.ts" }]);
+  });
+
+  test("repeats of one shown line merge into a count", () => {
+    let now = 0;
+    const f = new ActivityFeed("t-merge", 0, () => now);
+    for (let i = 0; i < 2; i++) {
+      f.tool(edit("a.ts"));
+      now += TOOL_STEP_MIN_MS;
+      f.toolDone();
+    }
+    expect(f.snapshot().lines).toEqual([{ k: "tool", t: "Editing a.ts", n: 2 }]);
+  });
+
   test("keeps the newest MAX_LINES lines but counts every step", () => {
-    const f = new ActivityFeed("t3");
+    let now = 0;
+    const f = new ActivityFeed("t3", 0, () => now);
     for (let i = 0; i < MAX_LINES + 5; i++) {
-      f.tool(tool("edit", "Edit", `f${i}.ts`));
+      f.tool(edit(`f${i}.ts`));
+      now += TOOL_STEP_MIN_MS;
+      f.toolDone();
     }
     const s = f.snapshot();
     expect(s.lines).toHaveLength(MAX_LINES);

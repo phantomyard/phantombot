@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { Config } from "../src/config.ts";
+import { buildToolCall, buildToolNote } from "../src/harnesses/toolNote.ts";
 import type {
   Harness,
   HarnessChunk,
@@ -178,6 +179,74 @@ describe("session-owned turn lifecycle (createTurnRunner over openChat)", () => 
       expect(snapshot.map((m) => [m.role, m.text])).toEqual([
         ["user", "hello"],
         ["assistant", "done it"],
+      ]);
+    } finally {
+      await chat.close();
+    }
+  });
+
+  test("only a tool call with a useful description becomes a TUI step", async () => {
+    const harness: Harness = {
+      id: "tools",
+      available: async () => true,
+      async *invoke(): AsyncGenerator<HarnessChunk> {
+        yield { type: "text", text: "Working" };
+        // Raw non-JSON stdout progress: not a tool call, no step.
+        yield { type: "progress", note: "warning: pi 0.9.1 is out of date" };
+        // A tool call with only its name to show: no step.
+        yield {
+          type: "progress",
+          note: "tool: Bash",
+          tool: { title: "tool: Bash", name: "Bash", kind: "execute", locations: [] },
+        };
+        // A file-reading call: a step, closed when the model writes again.
+        yield {
+          type: "progress",
+          note: "Read: src/app.ts",
+          tool: { title: "Read: src/app.ts", name: "Read", kind: "read", locations: [{ path: "src/app.ts" }] },
+        };
+        await sleep(30);
+        yield { type: "text", text: "Done" };
+        yield { type: "done", finalText: "WorkingDone" };
+      },
+    };
+    const chat = await openLab([harness]);
+    try {
+      const events = [];
+      for await (const ev of chat.send("go")) events.push(ev);
+      expect(events.filter((e) => e.type === "tool")).toEqual([
+        { type: "tool", index: 0, title: "Read: src/app.ts" },
+      ]);
+      const done = events.find((e) => e.type === "tool-done");
+      expect(done?.type === "tool-done" && done.index === 0 && done.ms >= 25).toBe(true);
+    } finally {
+      await chat.close();
+    }
+  });
+
+  test("a nameless tool call with a useful derived description is still a TUI step", async () => {
+    // No tool name: the legacy note is the bare "tool", but the call still
+    // derives a useful description (phrasebook / program), so it is a step
+    // titled by that description rather than dropped.
+    const tool = buildToolCall(undefined, { command: "gh pr view 1" });
+    expect(buildToolNote(undefined, { command: "gh pr view 1" })).toBe("tool");
+    const harness: Harness = {
+      id: "tools",
+      available: async () => true,
+      async *invoke(): AsyncGenerator<HarnessChunk> {
+        yield { type: "text", text: "Working" };
+        yield { type: "progress", note: "tool", tool };
+        await sleep(30);
+        yield { type: "text", text: "Done" };
+        yield { type: "done", finalText: "WorkingDone" };
+      },
+    };
+    const chat = await openLab([harness]);
+    try {
+      const events = [];
+      for await (const ev of chat.send("go")) events.push(ev);
+      expect(events.filter((e) => e.type === "tool")).toEqual([
+        { type: "tool", index: 0, title: "Checking a PR" },
       ]);
     } finally {
       await chat.close();

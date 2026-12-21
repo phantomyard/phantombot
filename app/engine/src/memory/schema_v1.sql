@@ -212,7 +212,8 @@ CREATE TABLE tasks (
   command         TEXT,
   command_secrets TEXT NOT NULL DEFAULT '[]',
   claim           TEXT,
-  trusted         INTEGER NOT NULL DEFAULT 0
+  trusted         INTEGER NOT NULL DEFAULT 0,
+  deliver_to      TEXT
 );
 CREATE TABLE task_runs (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -229,4 +230,4 @@ CREATE INDEX idx_tasks_active_next
   ON tasks (active, next_run_at);
 CREATE INDEX idx_task_runs_task_id
   ON task_runs (task_id);
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;

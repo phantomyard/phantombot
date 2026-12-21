@@ -225,12 +225,14 @@ function rumorInstant(rumor: { created_at: number; tags: string[][] }): number {
 
 /**
  * Who a group control rumor says is in its own group: the full member list a
- * create or add carries, or the one member a remove names. Whether the sender
- * may define the roster is the server's call (only a human principal may).
+ * create or add carries, the one member a remove names, or that the group was
+ * deleted for everyone (`group_delete`, sent by the admin on an admin delete).
+ * Whether the sender may define the roster or end the group is the server's
+ * call (only a human principal may).
  */
 function groupMembershipFromControl(
   rumor: { content: string; tags: string[][] },
-): { members?: string[]; removed?: string } | undefined {
+): { members?: string[]; removed?: string; deleted?: boolean } | undefined {
   const groupId = rumor.tags.find((t) => t[0] === "group")?.[1];
   try {
     const p = JSON.parse(rumor.content);
@@ -246,6 +248,11 @@ function groupMembershipFromControl(
     if (p.type === "group_remove_member" && typeof p.targetPubkey === "string") {
       const removed = p.targetPubkey.toLowerCase();
       return HEX64.test(removed) ? { removed } : undefined;
+    }
+    // The admin deleted the group for everyone. There is no member list to
+    // apply — the group itself is gone, so a group-bound task must stop.
+    if (p.type === "group_delete") {
+      return { deleted: true };
     }
   } catch {
     // malformed: dropped with every other control message
@@ -430,9 +437,9 @@ export function createPhantomchatChannel(
         // that command's own short-lived session, never by the turn pipeline.
         if (isGroupRequestRumor(rumor)) return;
 
-        // Group CONTROL traffic (create, add, rename, edit, ...) is never a
-        // message. The one thing read from it is the group's name; whether the
-        // sender may name the group is the server's call. Dropped on the TAG,
+        // Group CONTROL traffic (create, add, remove, delete, rename, edit, ...)
+        // is never a message. The name, membership and deletion are read from
+        // it; whether the sender may state them is the server's call. Dropped on the TAG,
         // and its p-tag is only the recipient, so it must never be taken for a
         // member list.
         if (isGroupRumor && rumor.tags.some((t) => t[0] === "control")) {

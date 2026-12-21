@@ -125,7 +125,7 @@ export interface ChannelMessage {
    * delayed control can be ordered against the changes already applied — and
    * against the message that started a turn, which usually shares its second.
    */
-  groupMembership?: { members?: string[]; removed?: string; at: number };
+  groupMembership?: { members?: string[]; removed?: string; deleted?: boolean; at: number };
   /**
    * The group message's own instant in unix MILLISECONDS (`created_at` + the
    * rumor's sub-second `ms` slot), phantomchat groups only. Lets the team
