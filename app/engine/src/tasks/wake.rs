@@ -401,12 +401,13 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     ti.pull_facts = pull_facts.as_deref();
     ti.extract_facts = None;
     // Turn indexer (`makeTurnIndexer`, src/orchestrator/turnIndexer.ts): the
-    // same config gates as TypeScript — `config.retrieval.enabled` and
-    // `retrieval.turnIndexing.enabled` — and the same closure semantics: it
-    // backfills the turn's conversation tail after a successful turn, never
-    // throwing back into the turn. The embedder resolves the way
-    // `memory capture` resolves embeddings (host config + vault-injected key);
-    // when it cannot resolve, FTS rows are still written.
+    // same resolved gates as TypeScript — env (`PHANTOMBOT_RETRIEVAL_*`)
+    // over the table over `DEFAULT_RETRIEVAL`/`DEFAULT_TURN_INDEXING`, both
+    // of which are enabled — and the same closure semantics: it backfills the
+    // turn's conversation tail after a successful turn, never throwing back
+    // into the turn. The embedder resolves the way `memory capture` resolves
+    // embeddings (host config + vault-injected key); when it cannot resolve,
+    // FTS rows are still written.
     let turn_indexing =
         crate::memory::turn_index::turn_indexing_from_retrieval(input.config.retrieval.as_ref());
     let mut turn_indexer: Option<Box<HookFn<'_>>> = None;
@@ -902,6 +903,7 @@ mod tests {
         let memory = open_memory(&f.db).expect("memory");
         let cfg = config(f);
         let harnesses = vec![harness];
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -919,7 +921,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen,
             group_gone: None,
@@ -1107,6 +1109,7 @@ mod tests {
                 error: None,
             }
         };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1124,7 +1127,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             group_gone: None,
             group_suffix: Some("group loop card instructions"),
@@ -1159,6 +1162,7 @@ mod tests {
             reason: Some("left".into()),
             error: Some("we were removed from the group".into()),
         };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1176,7 +1180,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
@@ -1325,6 +1329,7 @@ mod tests {
         let mut cfg = config(&f);
         cfg.durable_facts = Some(crate::config::DEFAULT_DURABLE_FACTS);
         let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1342,7 +1347,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
@@ -1363,6 +1368,7 @@ mod tests {
         let memory = open_memory(&f.db).expect("memory");
         let cfg = config(&f);
         let empty: Vec<Arc<dyn Harness>> = vec![];
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1380,7 +1386,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
@@ -1420,6 +1426,7 @@ mod tests {
         let cfg = config(&f);
         let harnesses: Vec<Arc<dyn Harness>> = vec![h.clone()];
         let gone = |_: &Path, _: &str| Some("group no longer exists".to_string());
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1437,7 +1444,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: None,
             group_gone: Some(&gone),
@@ -1533,12 +1540,26 @@ mod tests {
     }
 
     #[test]
-    fn wake_skips_turn_indexing_without_retrieval_config() {
+    fn wake_indexes_the_turn_tail_by_default_without_a_retrieval_table() {
+        // DEFAULT_RETRIEVAL / DEFAULT_TURN_INDEXING are both enabled in
+        // TypeScript, so an absent [retrieval] table means indexing is ON.
         let f = fixture(&insert_task("", ""));
         let (_, index_path) = wake_with_retrieval(&f, None);
-        assert!(
-            !index_path.exists(),
-            "makeTurnIndexer returns undefined without config.retrieval"
+        // The hook ran: the index was opened and the due check made. The tail
+        // stays un-indexed for now because DEFAULT_TURN_INDEXING.interval is
+        // 3 user turns and a wake appends one pair.
+        assert!(index_path.exists(), "turn index opened by default");
+        let c = rusqlite::Connection::open(&index_path).unwrap();
+        let docs: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM turn_docs WHERE persona = 'omar'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            docs, 0,
+            "default interval 3 holds the tail until 3 user turns"
         );
         let _ = std::fs::remove_dir_all(&f.dir);
     }
