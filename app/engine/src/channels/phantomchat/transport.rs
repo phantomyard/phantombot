@@ -593,6 +593,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_delivery_carries_one_pause_notice_per_handoff_budget() {
+        use crate::channels::routing::PHANTOM_HANDOFF_BUDGET;
+
+        let roster = GroupRoster {
+            names: vec!["Kai".into(), "Lena".into()],
+            other_bot: true,
+        };
+        let mut state = GroupAddressing::default();
+        for _ in 0..2 {
+            for _ in 0..PHANTOM_HANDOFF_BUDGET {
+                let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+                assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+            }
+            let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+            assert!(matches!(
+                LiveGroupDelivery::from(decision),
+                LiveGroupDelivery::Quiet { pause_notice: Some(notice) }
+                    if notice.contains(&PHANTOM_HANDOFF_BUDGET.to_string())
+            ));
+            let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+            assert_eq!(
+                LiveGroupDelivery::from(decision),
+                LiveGroupDelivery::Quiet { pause_notice: None }
+            );
+            let decision = roster.address_live_message(&mut state, "@Kai continue", "Kai", None);
+            assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+        }
+    }
+
+    #[test]
     fn run_stops_and_disconnects_an_idle_reader() {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
