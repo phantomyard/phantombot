@@ -1,0 +1,951 @@
+//! S-last c — the PhantomChat Electron hand-over proof and the gated removal
+//! of its profile (app/PLAN.md).
+//!
+//! The Electron app keeps its decision-model, embeddings and voice-model API
+//! keys under Electron `safeStorage` (OS keychain / DPAPI / libsecret), which
+//! only Electron can decrypt. So the LAST Electron update itself decrypts
+//! every key and hands it to the persona vault through `phantomyard-ai`, then
+//! writes a hand-over receipt into its `userData` directory:
+//!
+//!   <userData>/phantomyard-handover.json
+//!
+//!   {
+//!     "version": 1,
+//!     "complete": true,
+//!     "keys": [
+//!       {
+//!         "persona": "robbie",
+//!         "name": "PHANTOMBOT_JEV_API_KEY",
+//!         "sha256": "<sha256 of the plaintext key, lower-case hex>",
+//!         "encrypted_sha256": "<sha256 of the encrypted original in the profile>"
+//!       }
+//!     ]
+//!   }
+//!
+//! `encrypted_sha256` is the SHA-256 of the ASCII of the base64 `key` string
+//! for `decision-model.json` and `embeddings.json`, and of the raw file bytes
+//! for `voice-models.enc` (the whole file is one safeStorage ciphertext).
+//!
+//! This module is the other half of the proof. It VERIFIES the receipt —
+//! every handed-over key decrypts out of its persona vault to the recorded
+//! SHA-256, and every encrypted key original still in the profile is covered
+//! by a receipt entry — and only then backs the profile up (hashed manifest,
+//! verified) and removes it. Without a receipt, with `complete: false`, or
+//! with any key that does not verify, the profile is left alone and the
+//! outcome names the keys the user has to re-enter. Electron stays installed
+//! in that case too.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::backup::migrate_backups_root;
+use super::detect::Roots;
+use crate::vault::identity;
+use crate::vault::store::Vault;
+
+/// The receipt the Electron update writes into its `userData` dir.
+pub const HANDOVER_FILE: &str = "phantomyard-handover.json";
+/// Electron's decision-model key file (`{enabled, provider, model, key}`).
+pub const DECISION_MODEL_FILE: &str = "decision-model.json";
+/// Electron's embeddings key file (`{provider, baseUrl?, model?, key?}`).
+pub const EMBEDDINGS_FILE: &str = "embeddings.json";
+/// Electron's voice-model file — one safeStorage ciphertext for the whole file.
+pub const VOICE_MODELS_FILE: &str = "voice-models.enc";
+/// The only receipt version this build understands.
+pub const HANDOVER_VERSION: u32 = 1;
+
+/// One handed-over key: where it landed (vault persona + name) and both
+/// digests that prove the hand-over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedKey {
+    pub persona: String,
+    pub name: String,
+    /// SHA-256 of the plaintext key (lower-case hex).
+    pub sha256: String,
+    /// SHA-256 of the encrypted original in the profile (lower-case hex).
+    pub encrypted_sha256: String,
+}
+
+/// The parsed `<userData>/phantomyard-handover.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Receipt {
+    pub version: u32,
+    pub complete: bool,
+    pub error: Option<String>,
+    pub keys: Vec<HandedKey>,
+}
+
+/// One encrypted key original still sitting in the profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedBlob {
+    /// File name the blob came from.
+    pub source: &'static str,
+    pub sha256: String,
+}
+
+/// The verdict of [`verify_handover`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Proof {
+    /// No PhantomChat profile on this host.
+    NothingToDo,
+    /// Every handed-over key decrypts to its recorded digest and every
+    /// encrypted original is covered.
+    Proven { keys: Vec<HandedKey> },
+    /// The hand-over is not proven: the profile must stay. `keys_to_reenter`
+    /// names the keys the user has to enter again (may be empty when the
+    /// problem is not a specific key, e.g. no receipt at all).
+    NotProven {
+        reasons: Vec<String>,
+        keys_to_reenter: Vec<String>,
+    },
+}
+
+/// What the full hand-over step did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandoverOutcome {
+    /// No PhantomChat profile on this host.
+    NoProfile,
+    /// The proof was not there; the profile is untouched.
+    Kept {
+        reasons: Vec<String>,
+        keys_to_reenter: Vec<String>,
+    },
+    /// The profile was backed up (verified) and removed.
+    Removed {
+        backup_dir: PathBuf,
+        files: usize,
+        bytes: u64,
+        keys: Vec<HandedKey>,
+    },
+}
+
+/// A failed hand-over step (I/O or a damaged backup — never "not proven",
+/// which is a [`HandoverOutcome::Kept`]).
+#[derive(Debug)]
+pub enum HandoverError {
+    Io(PathBuf, io::Error),
+    /// The backup copy does not match the profile it was taken from.
+    BackupMismatch {
+        path: PathBuf,
+        detail: String,
+    },
+    /// The profile could not be removed after its backup was verified.
+    RemoveFailed {
+        path: PathBuf,
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for HandoverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HandoverError::Io(p, e) => write!(f, "{}: {e}", p.display()),
+            HandoverError::BackupMismatch { path, detail } => {
+                write!(
+                    f,
+                    "profile backup failed verification at {}: {detail}",
+                    path.display()
+                )
+            }
+            HandoverError::RemoveFailed { path, detail } => {
+                write!(
+                    f,
+                    "could not remove the PhantomChat profile {}: {detail}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for HandoverError {}
+
+fn io_err(path: &Path, err: io::Error) -> HandoverError {
+    HandoverError::Io(path.to_path_buf(), err)
+}
+
+/// SHA-256 of bytes, lower-case hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn read_sha256_file(path: &Path) -> Result<String, io::Error> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The encrypted key originals still present in the profile.
+///
+/// `decision-model.json` and `embeddings.json` hold one base64 `key` string;
+/// `voice-models.enc` is a whole-file safeStorage ciphertext. A file that is
+/// present but unreadable or malformed is an error — the proof cannot be
+/// checked against a profile that does not parse.
+pub fn encrypted_blobs(profile_dir: &Path) -> Result<Vec<EncryptedBlob>, String> {
+    let mut out = Vec::new();
+    for (source, file) in [
+        (DECISION_MODEL_FILE, DECISION_MODEL_FILE),
+        (EMBEDDINGS_FILE, EMBEDDINGS_FILE),
+    ] {
+        let path = profile_dir.join(file);
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{source} could not be read: {e}")),
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let parsed: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("{source} is not valid JSON: {e}"))?;
+        if let Some(key) = parsed.get("key").and_then(Value::as_str) {
+            if !key.is_empty() {
+                out.push(EncryptedBlob {
+                    source,
+                    sha256: sha256_hex(key.as_bytes()),
+                });
+            }
+        }
+    }
+    let voice = profile_dir.join(VOICE_MODELS_FILE);
+    match fs::metadata(&voice) {
+        Ok(meta) if meta.is_file() => {
+            let sha256 = read_sha256_file(&voice)
+                .map_err(|e| format!("{VOICE_MODELS_FILE} could not be read: {e}"))?;
+            out.push(EncryptedBlob {
+                source: VOICE_MODELS_FILE,
+                sha256,
+            });
+        }
+        Ok(_) => return Err(format!("{VOICE_MODELS_FILE} is not a regular file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{VOICE_MODELS_FILE} could not be read: {e}")),
+    }
+    Ok(out)
+}
+
+/// Parse the hand-over receipt. `Ok(None)` when the Electron update has not
+/// written one (the profile is then not proven).
+pub fn read_receipt(profile_dir: &Path) -> Result<Option<Receipt>, String> {
+    let path = profile_dir.join(HANDOVER_FILE);
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{HANDOVER_FILE} could not be read: {e}")),
+    };
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("{HANDOVER_FILE} is not valid JSON: {e}"))?;
+    let version = parsed
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("{HANDOVER_FILE} has no version"))?;
+    if version > u64::from(u32::MAX) {
+        return Err(format!("{HANDOVER_FILE} has an unknown version {version}"));
+    }
+    let complete = parsed
+        .get("complete")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let error = parsed
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut keys = Vec::new();
+    if let Some(list) = parsed.get("keys").and_then(Value::as_array) {
+        for (i, item) in list.iter().enumerate() {
+            let persona = item.get("persona").and_then(Value::as_str);
+            let name = item.get("name").and_then(Value::as_str);
+            let sha256 = item.get("sha256").and_then(Value::as_str);
+            let encrypted_sha256 = item.get("encrypted_sha256").and_then(Value::as_str);
+            let (Some(persona), Some(name), Some(sha256), Some(encrypted_sha256)) =
+                (persona, name, sha256, encrypted_sha256)
+            else {
+                return Err(format!(
+                    "{HANDOVER_FILE} key entry {i} is missing persona/name/sha256/encrypted_sha256"
+                ));
+            };
+            if persona.is_empty()
+                || name.is_empty()
+                || !is_hex64(sha256)
+                || !is_hex64(encrypted_sha256)
+            {
+                return Err(format!("{HANDOVER_FILE} key entry {i} is malformed"));
+            }
+            keys.push(HandedKey {
+                persona: persona.to_string(),
+                name: name.to_string(),
+                sha256: sha256.to_string(),
+                encrypted_sha256: encrypted_sha256.to_string(),
+            });
+        }
+    }
+    Ok(Some(Receipt {
+        version: version as u32,
+        complete,
+        error,
+        keys,
+    }))
+}
+
+/// Check the receipt against the persona vaults and the profile. Read-only:
+/// nothing is written, removed or decrypted beyond opening the vaults.
+pub fn verify_handover(roots: &Roots) -> Proof {
+    verify_handover_in(&roots.phantomchat_user_data_dir(), &roots.app_data_dir())
+}
+
+/// As [`verify_handover`], with the two directories injected for tests.
+pub fn verify_handover_in(profile_dir: &Path, app_data_dir: &Path) -> Proof {
+    if !profile_dir.is_dir() {
+        return Proof::NothingToDo;
+    }
+    let blobs = match encrypted_blobs(profile_dir) {
+        Ok(blobs) => blobs,
+        Err(reason) => {
+            return Proof::NotProven {
+                reasons: vec![reason],
+                keys_to_reenter: Vec::new(),
+            }
+        }
+    };
+    let receipt = match read_receipt(profile_dir) {
+        Ok(Some(receipt)) => receipt,
+        Ok(None) => {
+            return Proof::NotProven {
+                reasons: vec![format!(
+                    "no hand-over receipt ({HANDOVER_FILE}) in the PhantomChat profile"
+                )],
+                keys_to_reenter: Vec::new(),
+            }
+        }
+        Err(reason) => {
+            return Proof::NotProven {
+                reasons: vec![reason],
+                keys_to_reenter: Vec::new(),
+            }
+        }
+    };
+
+    let mut reasons = Vec::new();
+    let mut reenter = Vec::new();
+    if receipt.version != HANDOVER_VERSION {
+        return Proof::NotProven {
+            reasons: vec![format!(
+                "{HANDOVER_FILE} is version {}, this build reads version {HANDOVER_VERSION}",
+                receipt.version
+            )],
+            keys_to_reenter: Vec::new(),
+        };
+    }
+    if !receipt.complete {
+        reasons.push(format!(
+            "{HANDOVER_FILE} is not complete: the Electron update did not finish the hand-over"
+        ));
+    }
+    if let Some(error) = &receipt.error {
+        reasons.push(format!("the Electron hand-over reported: {error}"));
+    }
+
+    let personas_root = app_data_dir.join("personas");
+    for key in &receipt.keys {
+        if key.persona.contains('/')
+            || key.persona.contains('\\')
+            || key.persona == ".."
+            || key.persona == "."
+        {
+            reasons.push(format!(
+                "receipt names an invalid persona {:?}",
+                key.persona
+            ));
+            reenter.push(key.name.clone());
+            continue;
+        }
+        let persona_dir = personas_root.join(&key.persona);
+        let value = identity::read_secret(&persona_dir).and_then(|secret| {
+            let vault = Vault::open_existing(&persona_dir, &secret).ok()?;
+            match vault.get(&key.name).ok()? {
+                Some(Ok(value)) => Some(value),
+                _ => None,
+            }
+        });
+        match value {
+            Some(value) if sha256_hex(value.as_bytes()) == key.sha256 => {}
+            Some(_) => {
+                reasons.push(format!(
+                    "{} in persona {} does not match the handed-over key",
+                    key.name, key.persona
+                ));
+                reenter.push(key.name.clone());
+            }
+            None => {
+                reasons.push(format!(
+                    "{} is not in persona {}'s vault (or will not decrypt)",
+                    key.name, key.persona
+                ));
+                reenter.push(key.name.clone());
+            }
+        }
+    }
+
+    // Every encrypted original still in the profile must have been handed
+    // over: an uncovered blob means Electron still holds a key nobody moved.
+    for blob in &blobs {
+        let covered = receipt
+            .keys
+            .iter()
+            .any(|k| k.encrypted_sha256 == blob.sha256);
+        if !covered {
+            reasons.push(format!(
+                "{} holds an encrypted key the hand-over did not cover",
+                blob.source
+            ));
+        }
+    }
+
+    reenter.sort();
+    reenter.dedup();
+    if reasons.is_empty() {
+        Proof::Proven {
+            keys: receipt.keys.clone(),
+        }
+    } else {
+        Proof::NotProven {
+            reasons,
+            keys_to_reenter: reenter,
+        }
+    }
+}
+
+/// A verified copy of the PhantomChat profile inside the migration backups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileBackup {
+    /// `.../backups/migrate-<stamp>-phantomchat-profile[-n]`
+    pub dir: PathBuf,
+    pub files: usize,
+    pub bytes: u64,
+    pub created: String,
+    /// Entries skipped (symlinks and other non-regular files): never followed.
+    pub skipped: Vec<String>,
+}
+
+fn fresh_profile_dir(backups_root: &Path, stamp: &str) -> Result<PathBuf, HandoverError> {
+    fs::create_dir_all(backups_root).map_err(|e| io_err(backups_root, e))?;
+    let base = format!("migrate-{stamp}-phantomchat-profile");
+    for n in 1..1000 {
+        let name = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        let dir = backups_root.join(name);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err(&dir, e)),
+        }
+    }
+    Err(io_err(
+        backups_root,
+        io::Error::new(io::ErrorKind::AlreadyExists, "no free backup folder name"),
+    ))
+}
+
+fn collect_files(
+    dir: &Path,
+    rel: &Path,
+    files: &mut Vec<(String, PathBuf)>,
+    skipped: &mut Vec<String>,
+) -> Result<(), HandoverError> {
+    let entries = fs::read_dir(dir).map_err(|e| io_err(dir, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_err(dir, e))?;
+        let path = entry.path();
+        let rel_path = rel.join(entry.file_name());
+        let meta = fs::symlink_metadata(&path).map_err(|e| io_err(&path, e))?;
+        let ft = meta.file_type();
+        if ft.is_dir() {
+            collect_files(&path, &rel_path, files, skipped)?;
+        } else if ft.is_file() {
+            files.push((rel_path.to_string_lossy().to_string(), path));
+        } else {
+            skipped.push(rel_path.to_string_lossy().to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Copy the profile into `<backups>/migrate-<stamp>-phantomchat-profile`, hash
+/// every file, write `manifest.json`, then rehash the copies before returning.
+/// The profile itself is left in place.
+pub fn backup_profile(
+    profile_dir: &Path,
+    backups_root: &Path,
+    stamp: &str,
+    created: &str,
+) -> Result<ProfileBackup, HandoverError> {
+    let dir = fresh_profile_dir(backups_root, stamp)?;
+    let files_dir = dir.join("profile");
+    fs::create_dir_all(&files_dir).map_err(|e| io_err(&files_dir, e))?;
+
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    collect_files(profile_dir, Path::new(""), &mut files, &mut skipped)?;
+    files.sort();
+
+    let mut manifest_entries = Vec::new();
+    let mut total_bytes = 0u64;
+    for (rel, source) in &files {
+        let dest = files_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+        }
+        let bytes = fs::copy(source, &dest).map_err(|e| io_err(source, e))?;
+        let sha256 = read_sha256_file(source).map_err(|e| io_err(source, e))?;
+        manifest_entries.push(json!({
+            "path": rel,
+            "bytes": bytes,
+            "sha256": sha256,
+        }));
+        total_bytes += bytes;
+    }
+
+    let manifest = json!({
+        "source": profile_dir.display().to_string(),
+        "created": created,
+        "files": manifest_entries,
+        "skipped": skipped,
+    });
+    let manifest_path = dir.join("manifest.json");
+    let mut mf = File::create(&manifest_path).map_err(|e| io_err(&manifest_path, e))?;
+    mf.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes())
+        .map_err(|e| io_err(&manifest_path, e))?;
+
+    // Rehash every copy before anything may be removed.
+    for entry in &manifest_entries {
+        let rel = entry["path"].as_str().unwrap_or_default();
+        let expected = entry["sha256"].as_str().unwrap_or_default();
+        let copy = files_dir.join(rel);
+        let found = read_sha256_file(&copy).map_err(|e| io_err(&copy, e))?;
+        if found != expected {
+            return Err(HandoverError::BackupMismatch {
+                path: copy,
+                detail: format!("expected sha256 {expected}, got {found}"),
+            });
+        }
+    }
+
+    Ok(ProfileBackup {
+        dir,
+        files: manifest_entries.len(),
+        bytes: total_bytes,
+        created: created.to_string(),
+        skipped,
+    })
+}
+
+/// The full S-last c step: verify the hand-over proof, and only when it holds
+/// back the profile up and remove it. A failed proof touches nothing.
+pub fn run_handover(
+    roots: &Roots,
+    stamp: &str,
+    created: &str,
+) -> Result<HandoverOutcome, HandoverError> {
+    let profile_dir = roots.phantomchat_user_data_dir();
+    match verify_handover(roots) {
+        Proof::NothingToDo => Ok(HandoverOutcome::NoProfile),
+        Proof::NotProven {
+            reasons,
+            keys_to_reenter,
+        } => Ok(HandoverOutcome::Kept {
+            reasons,
+            keys_to_reenter,
+        }),
+        Proof::Proven { keys } => {
+            let backup =
+                backup_profile(&profile_dir, &migrate_backups_root(roots), stamp, created)?;
+            fs::remove_dir_all(&profile_dir).map_err(|e| HandoverError::RemoveFailed {
+                path: profile_dir.clone(),
+                detail: e.to_string(),
+            })?;
+            Ok(HandoverOutcome::Removed {
+                backup_dir: backup.dir,
+                files: backup.files,
+                bytes: backup.bytes,
+                keys,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    const SECRET: [u8; 32] = [7u8; 32];
+    const SECRET_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
+
+    fn persona_vault(home: &Path, persona: &str, rows: &[(&str, &str)]) -> PathBuf {
+        let dir = home
+            .join(".local")
+            .join("share")
+            .join("phantombot")
+            .join("personas")
+            .join(persona);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("identity.json"),
+            format!("{{\"nsec\":\"{SECRET_HEX}\"}}"),
+        )
+        .unwrap();
+        let db = Connection::open(dir.join("vault.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE secrets (name TEXT PRIMARY KEY, nonce BLOB NOT NULL, \
+             ciphertext BLOB NOT NULL, updated_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        drop(db);
+        let vault = Vault::open_existing(&dir, &SECRET).unwrap();
+        for (name, value) in rows {
+            vault.set(name, value).unwrap();
+        }
+        dir
+    }
+
+    fn profile(home: &Path) -> PathBuf {
+        let dir = home.join(".config").join("phantomchat");
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_receipt(profile_dir: &Path, receipt: Value) {
+        fs::write(
+            profile_dir.join(HANDOVER_FILE),
+            serde_json::to_string_pretty(&receipt).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn entry(persona: &str, name: &str, plaintext: &str, encrypted: &str) -> Value {
+        json!({
+            "persona": persona,
+            "name": name,
+            "sha256": sha256_hex(plaintext.as_bytes()),
+            "encrypted_sha256": sha256_hex(encrypted.as_bytes()),
+        })
+    }
+
+    #[test]
+    fn nothing_without_a_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        assert_eq!(verify_handover(&roots), Proof::NothingToDo);
+        assert_eq!(
+            run_handover(&roots, "20261221-000000", "2026-12-21T00:00:00.000Z").unwrap(),
+            HandoverOutcome::NoProfile
+        );
+    }
+
+    #[test]
+    fn no_receipt_keeps_the_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        fs::write(profile_dir.join("Preferences"), "{}").unwrap();
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(reasons[0].contains(HANDOVER_FILE), "{reasons:?}")
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+        assert!(matches!(
+            run_handover(&roots, "s", "c").unwrap(),
+            HandoverOutcome::Kept { .. }
+        ));
+        assert!(profile_dir.is_dir());
+    }
+
+    #[test]
+    fn incomplete_receipt_keeps_the_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        persona_vault(t.path(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        fs::write(
+            profile_dir.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZW5jcnlwdGVk\"}",
+        )
+        .unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": false,
+                "error": "the OS keychain is locked",
+                "keys": [entry("robbie", "PHANTOMBOT_JEV_API_KEY", "sk-live", "ZW5jcnlwdGVk")]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(
+                    reasons.iter().any(|r| r.contains("not complete")),
+                    "{reasons:?}"
+                );
+                assert!(
+                    reasons.iter().any(|r| r.contains("keychain is locked")),
+                    "{reasons:?}"
+                );
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_proven_handover_backs_up_and_removes_the_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        persona_vault(
+            t.path(),
+            "robbie",
+            &[("PHANTOMBOT_JEV_API_KEY", "sk-live"), ("A", "one")],
+        );
+        fs::write(
+            profile_dir.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZGVjaXNpb24=\"}",
+        )
+        .unwrap();
+        fs::write(profile_dir.join(EMBEDDINGS_FILE), "{\"key\":\"ZW1iZWQ=\"}").unwrap();
+        fs::write(profile_dir.join(VOICE_MODELS_FILE), b"voice-bytes").unwrap();
+        fs::create_dir_all(profile_dir.join("IndexedDB")).unwrap();
+        fs::write(profile_dir.join("IndexedDB").join("chat.ldb"), b"chats").unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [
+                    entry("robbie", "PHANTOMBOT_JEV_API_KEY", "sk-live", "ZGVjaXNpb24="),
+                    entry("robbie", "PHANTOMBOT_EMBED_API_KEY", "sk-embed", "ZW1iZWQ="),
+                    entry("robbie", "PHANTOMBOT_VOICE_TTS_API_KEY", "sk-tts", "voice-bytes"),
+                ]
+            }),
+        );
+        // The two other keys land in the vault too.
+        let dir = personas_dir(t.path()).join("robbie");
+        let vault = Vault::open_existing(&dir, &SECRET).unwrap();
+        vault.set("PHANTOMBOT_EMBED_API_KEY", "sk-embed").unwrap();
+        vault.set("PHANTOMBOT_VOICE_TTS_API_KEY", "sk-tts").unwrap();
+
+        match run_handover(&roots, "20261221-120000", "2026-12-21T12:00:00.000Z").unwrap() {
+            HandoverOutcome::Removed {
+                backup_dir,
+                files,
+                bytes,
+                keys,
+            } => {
+                assert_eq!(keys.len(), 3);
+                assert!(!profile_dir.exists());
+                assert!(files >= 5);
+                assert!(bytes > 0);
+                let manifest: Value = serde_json::from_str(
+                    &fs::read_to_string(backup_dir.join("manifest.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(manifest["files"].as_array().unwrap().len(), files);
+                let copied = backup_dir
+                    .join("profile")
+                    .join("IndexedDB")
+                    .join("chat.ldb");
+                assert_eq!(fs::read(copied).unwrap(), b"chats");
+            }
+            other => panic!("expected Removed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wrong_plaintext_digest_keeps_the_profile_and_names_the_key() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        persona_vault(
+            t.path(),
+            "robbie",
+            &[("PHANTOMBOT_JEV_API_KEY", "sk-OTHER")],
+        );
+        fs::write(
+            profile_dir.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZGVjaXNpb24=\"}",
+        )
+        .unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [entry("robbie", "PHANTOMBOT_JEV_API_KEY", "sk-live", "ZGVjaXNpb24=")]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven {
+                reasons,
+                keys_to_reenter,
+            } => {
+                assert_eq!(keys_to_reenter, vec!["PHANTOMBOT_JEV_API_KEY"]);
+                assert!(reasons[0].contains("does not match"), "{reasons:?}");
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+        assert!(profile_dir.is_dir());
+    }
+
+    #[test]
+    fn a_missing_vault_row_keeps_the_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        persona_vault(t.path(), "robbie", &[("UNRELATED", "x")]);
+        fs::write(
+            profile_dir.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZGVjaXNpb24=\"}",
+        )
+        .unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [entry("robbie", "PHANTOMBOT_JEV_API_KEY", "sk-live", "ZGVjaXNpb24=")]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven {
+                reasons,
+                keys_to_reenter,
+            } => {
+                assert_eq!(keys_to_reenter, vec!["PHANTOMBOT_JEV_API_KEY"]);
+                assert!(
+                    reasons[0].contains("is not in persona robbie"),
+                    "{reasons:?}"
+                );
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_uncovered_encrypted_original_keeps_the_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        persona_vault(t.path(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        fs::write(
+            profile_dir.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZGVjaXNpb24=\"}",
+        )
+        .unwrap();
+        // A second key file the receipt never mentions.
+        fs::write(profile_dir.join(EMBEDDINGS_FILE), "{\"key\":\"ZW1iZWQ=\"}").unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [entry("robbie", "PHANTOMBOT_JEV_API_KEY", "sk-live", "ZGVjaXNpb24=")]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(
+                    reasons.iter().any(|r| r.contains(EMBEDDINGS_FILE)),
+                    "{reasons:?}"
+                )
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn malformed_receipt_versions_and_entries_are_rejected() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(t.path());
+        persona_vault(t.path(), "robbie", &[]);
+        fs::write(profile_dir.join(HANDOVER_FILE), "{not json").unwrap();
+        assert!(matches!(verify_handover(&roots), Proof::NotProven { .. }));
+
+        write_receipt(
+            &profile_dir,
+            json!({"version": 2, "complete": true, "keys": []}),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => assert!(reasons[0].contains("version 2")),
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [{"persona": "robbie", "name": "X", "sha256": "abc"}]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(reasons[0].contains("missing persona/name"), "{reasons:?}")
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_backup_refuses_to_reuse_a_folder_and_keeps_symlinks_out() {
+        let t = tempfile::tempdir().unwrap();
+        let profile_dir = profile(t.path());
+        fs::write(profile_dir.join("Preferences"), "{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("/etc/passwd", profile_dir.join("link")).unwrap();
+        }
+        let backups = t.path().join("backups");
+        let first = backup_profile(&profile_dir, &backups, "20261221-120000", "c1").unwrap();
+        let second = backup_profile(&profile_dir, &backups, "20261221-120000", "c2").unwrap();
+        assert_ne!(first.dir, second.dir);
+        assert_eq!(first.files, 1);
+        #[cfg(unix)]
+        assert_eq!(first.skipped, vec!["link".to_string()]);
+        assert!(!first.dir.join("profile").join("link").exists());
+    }
+
+    fn personas_dir(home: &Path) -> PathBuf {
+        home.join(".local")
+            .join("share")
+            .join("phantombot")
+            .join("personas")
+    }
+}
