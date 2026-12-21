@@ -2,7 +2,53 @@
 use super::crypto::Rumor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, io, path::Path};
+
+const GROUP_STATE_FILE: &str = "phantomchat-groups.json";
+
+/// Apply a control to the persona's group-state file. The channel owner
+/// serializes mutations. Readers can continue to open the file during replacement.
+pub fn persist_control(
+    persona_dir: &Path,
+    control: GroupControl<'_>,
+    principal: Option<&str>,
+    own_key: &str,
+) -> io::Result<()> {
+    if principal.is_none() || control.membership.is_none() {
+        return Ok(());
+    }
+
+    let path = persona_dir.join(GROUP_STATE_FILE);
+    let mut groups: BTreeMap<String, Value> = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(error) => return Err(error),
+    };
+    let key = format!("group:{}", control.group_id);
+    let legacy_key = format!("phantomchat:{key}");
+    let mut state: GroupMembership = groups
+        .get(&key)
+        .or_else(|| groups.get(&legacy_key))
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(io::Error::other)?
+        .unwrap_or_default();
+    let before = serde_json::to_value(&state).map_err(io::Error::other)?;
+    state.apply(control, principal, own_key);
+    let after = serde_json::to_value(state).map_err(io::Error::other)?;
+    if before == after {
+        return Ok(());
+    }
+
+    groups.remove(&legacy_key);
+    groups.insert(key, after);
+    let mut pending = tempfile::NamedTempFile::new_in(persona_dir)?;
+    serde_json::to_writer(pending.as_file_mut(), &groups).map_err(io::Error::other)?;
+    pending.as_file().sync_all()?;
+    pending.persist(path)?;
+    Ok(())
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Membership {
@@ -149,6 +195,37 @@ pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupContr
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn persistence_updates_legacy_key_and_preserves_other_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GROUP_STATE_FILE);
+        fs::write(
+            &path,
+            r#"{"phantomchat:group:target":{"seen":["self","owner"],"name":"Target"},"group:other":{"turns":2}}"#,
+        )
+        .unwrap();
+        persist_control(
+            dir.path(),
+            GroupControl {
+                group_id: "target",
+                membership: Some(Membership::Removed("self".into())),
+                at_ms: 10,
+            },
+            Some("owner"),
+            "self",
+        )
+        .unwrap();
+        let groups: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            groups,
+            serde_json::json!({
+                "group:target": {"seen": ["self", "owner"], "name": "Target",
+                    "left": true, "removedAt": {"self": 10}, "roster": ["owner"]},
+                "group:other": {"turns": 2}
+            })
+        );
+    }
 
     #[test]
     fn membership_orders_removals_independently_and_fences_old_lists() {
