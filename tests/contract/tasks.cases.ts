@@ -230,7 +230,11 @@ const PLAIN = { ...AMS, NO_COLOR: "1" };
 const MAC = process.platform === "darwin";
 /** On macOS every local time is TypeScript's (app/engine/src/localtime.rs). */
 const macHandsOver = (cs: Suite["cases"]): Suite["cases"] => (MAC ? cs.map((c) => (c.unixOnly ? { ...c, fallback: true } : c)) : cs);
-const step = (args: string[], env: Record<string, string> = AMS) => ({ args: () => ["task", ...args], env });
+const step = (args: string[], env: Record<string, string> = AMS, color?: boolean) => ({
+  args: () => ["task", ...args],
+  env,
+  ...(color === undefined ? {} : { color }),
+});
 
 export const tasksSuite: Suite = {
   area: "tasks",
@@ -485,7 +489,7 @@ export const tasksSuite: Suite = {
         step(["cancel", "--help"], PLAIN),
         step(["log", "--help"], PLAIN),
         step(["selftest", "--help"], PLAIN),
-        step(["add", "--help"], { FORCE_COLOR: "1" }),
+        step(["add", "--help"], { FORCE_COLOR: "1" }, true),
       ],
     },
     {
@@ -497,7 +501,7 @@ export const tasksSuite: Suite = {
         step(["add", "only a prompt"], PLAIN),
         step(["bogus"], PLAIN),
         step(["show", "-1"], PLAIN),
-        step(["show"], { FORCE_COLOR: "1" }),
+        step(["show"], { FORCE_COLOR: "1" }, true),
       ],
     },
     {

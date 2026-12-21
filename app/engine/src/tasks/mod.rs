@@ -36,7 +36,7 @@ thread_local! {
     /// The raw argv of the `task` invocation being dispatched, kept for the
     /// R2 write handlers (`add`, `cancel`), which parse with the
     /// mri-compatible parser.
-    static RAW_ARGS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static RAW_ARGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn run(args: &[String]) -> Option<i32> {
@@ -338,6 +338,18 @@ const ADD_ARGS: &[ArgDef] = &[
         kind: ArgKind::Boolean,
         required: false,
         description: "Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.",
+    },
+    ArgDef {
+        name: "group",
+        kind: ArgKind::String,
+        required: false,
+        description: "Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.",
+    },
+    ArgDef {
+        name: "replace",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "With --group: cancel an active task already bound to the same group.",
     },
     ArgDef {
         name: "force-long-running",
