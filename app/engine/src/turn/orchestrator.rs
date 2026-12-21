@@ -38,15 +38,20 @@ use super::harness::{
     AbortSignal, EpochTurn, Harness, HarnessChunk, HarnessError, HarnessRequest, HistoryRole,
     HistoryTurn, KillCause, ToolsMode,
 };
+use super::prompt_cache::{
+    self, prompt_cache_security_fingerprint, report_prompt_cache_error, PreparePromptCacheInput,
+    PromptCacheEpochPlan, PromptCacheErrorPhase, PromptCacheReason,
+};
+use crate::config::{PromptCacheSettings, DEFAULT_PROMPT_CACHE};
 use crate::log;
 use crate::memory::api::{
     AppendTurn, Drawers, FactSource, Journal, MemError, Role, TurnIndex, TurnOrigin, TurnStore,
 };
 use crate::persona;
 use crate::persona::prompt::{
-    self, build_system_prompt, ChannelContext, Runtime, TurnMemory, ANSWER_LENGTH_INSTRUCTION,
-    CONFIRM_BEFORE_LONG_JOBS_INSTRUCTION, PRE_TOOL_NARRATION_INSTRUCTION,
-    REPLY_LANGUAGE_INSTRUCTION,
+    self, build_stable_system_prompt, build_system_prompt, build_turn_context, ChannelContext,
+    Runtime, TurnMemory, ANSWER_LENGTH_INSTRUCTION, CONFIRM_BEFORE_LONG_JOBS_INSTRUCTION,
+    PRE_TOOL_NARRATION_INSTRUCTION, REPLY_LANGUAGE_INSTRUCTION,
 };
 use crate::registry::{self, OutcomeStatus, TurnOutcome};
 
@@ -239,6 +244,8 @@ pub struct TurnInput<'a> {
     pub history_limit: Option<usize>,
     /// Skip loading prior turns AND skip persisting this one.
     pub no_history: bool,
+    /// Prompt-cache epoch settings (`config.promptCache`); None = disabled.
+    pub prompt_cache: Option<PromptCacheSettings>,
     /// Extra text appended to the system prompt.
     pub system_prompt_suffix: Option<String>,
     /// Run with zero MCP servers (background callers).
@@ -312,6 +319,7 @@ impl<'a> TurnInput<'a> {
             startup_timeout_ms: None,
             history_limit: None,
             no_history: false,
+            prompt_cache: None,
             system_prompt_suffix: None,
             mcp_none: false,
             tools_mode: None,
@@ -394,6 +402,15 @@ pub fn run_turn(input: &TurnInput) -> Result<Vec<HarnessChunk>, TurnError> {
 fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, TurnError> {
     let origin = input.origin.unwrap_or(TurnOrigin::Channel);
     let now = input.now();
+    let cache_settings = input.prompt_cache.unwrap_or(DEFAULT_PROMPT_CACHE);
+    let cache_friendly = input.prompt_cache.is_some_and(|s| s.enabled);
+    // Persona entry is lifecycle bookkeeping, not cache preparation. It must
+    // run for cache-disabled and no-history turns so A -> B -> A cannot revive
+    // A's disposable epoch after B was served without a cache plan.
+    let persona_changed = prompt_cache::epochs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .observe_persona(input.persona, input.conversation);
     let persona_files = persona::load(input.agent_dir).map_err(TurnError::Persona)?;
 
     // History: newest N after the reset watermark, oldest first, bounded by
@@ -446,6 +463,19 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
     // Threat screen: R4 adds the judge. Before then an untrusted turn holds
     // (fail closed, exactly as runTurn with no screener does).
     if !input.trusted {
+        // A held untrusted request never reaches prompt-cache preparation, so
+        // invalidate the prior disposable epoch at the actual hold boundary.
+        // Best-effort: cache bookkeeping cannot turn a correctly held request
+        // into a failed one.
+        prompt_cache::epochs()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate(
+                cache_settings,
+                input.persona,
+                input.conversation,
+                PromptCacheReason::ThreatHold,
+            );
         let held = "🔒 I couldn't run my safety check on that request, so I've paused it. Nothing was done.";
         let mut meta = serde_json::Map::new();
         meta.insert("screenedHold".into(), Value::Bool(true));
@@ -524,15 +554,19 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
         scratch: None,
         standing_memory,
     };
-    let base_system_prompt = build_system_prompt(
-        &persona_files,
-        &channel_ctx,
-        &mem,
-        &Runtime {
-            version: crate::version::VERSION,
-            platform: prompt::current_platform(),
-        },
-    );
+    let runtime = Runtime {
+        version: crate::version::VERSION,
+        platform: prompt::current_platform(),
+    };
+    let mut base_system_prompt: String;
+    let mut turn_context: Option<String>;
+    if cache_friendly {
+        base_system_prompt = build_stable_system_prompt(&persona_files, &channel_ctx, &runtime);
+        turn_context = Some(build_turn_context(&mem, &channel_ctx));
+    } else {
+        base_system_prompt = build_system_prompt(&persona_files, &channel_ctx, &mem, &runtime);
+        turn_context = None;
+    }
 
     // Channel-layer overlays in append order.
     let mut overlays: Vec<String> = Vec::new();
@@ -578,11 +612,85 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
         overlays.push(PRE_TOOL_NARRATION_INSTRUCTION.to_string());
     }
     overlays.push(REPLY_LANGUAGE_INSTRUCTION.to_string());
-    let system_prompt = if overlays.is_empty() {
+    let mut system_prompt = if overlays.is_empty() {
         base_system_prompt
     } else {
         format!("{}\n\n{}", base_system_prompt, overlays.join("\n\n"))
     };
+
+    // Prompt-cache epochs (issue #504): cache-friendly layout + bounded
+    // append-only epochs. Every failure degrades to the feature-off path.
+    let empty_tools: [String; 0] = [];
+    let tools_grant: Option<&[String]> = match &input.tools_mode {
+        None => None,
+        Some(ToolsMode::None) => Some(&empty_tools[..]),
+        Some(ToolsMode::Allow(list)) => Some(list.as_slice()),
+    };
+    let security_fingerprint = prompt_cache_security_fingerprint(
+        input.trusted,
+        if input.trusted {
+            "trusted"
+        } else {
+            "unscreened"
+        },
+        if input.mcp_none { "none" } else { "default" },
+        tools_grant,
+    );
+    let mut epoch_plan: Option<PromptCacheEpochPlan> = None;
+    if cache_friendly {
+        let attempt = {
+            let mut guard = prompt_cache::epochs()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prompt_cache_input = PreparePromptCacheInput {
+                settings: cache_settings,
+                persona: input.persona,
+                conversation: input.conversation,
+                system_prompt: &system_prompt,
+                history: &history,
+                trusted: input.trusted,
+                security_fingerprint: Some(security_fingerprint.as_str()),
+                history_limit: Some(input.history_limit.unwrap_or(DEFAULT_HISTORY_LIMIT)),
+                turn_context: turn_context.as_deref(),
+                user_message: input.user_message,
+            };
+            if input.no_history {
+                guard.bypass(&prompt_cache_input, PromptCacheReason::NoHistory);
+                Ok(None)
+            } else {
+                guard.prepare(&prompt_cache_input, Some(persona_changed))
+            }
+        };
+        match attempt {
+            Ok(plan) => epoch_plan = plan,
+            Err(_) => {
+                prompt_cache::epochs()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .discard(input.persona, input.conversation);
+                report_prompt_cache_error(
+                    input.persona,
+                    input.conversation,
+                    PromptCacheErrorPhase::Discard,
+                );
+                report_prompt_cache_error(
+                    input.persona,
+                    input.conversation,
+                    PromptCacheErrorPhase::Prepare,
+                );
+                // A cache failure must make this request indistinguishable
+                // from the feature-off path.
+                base_system_prompt =
+                    build_system_prompt(&persona_files, &channel_ctx, &mem, &runtime);
+                turn_context = None;
+                system_prompt = if overlays.is_empty() {
+                    base_system_prompt
+                } else {
+                    format!("{}\n\n{}", base_system_prompt, overlays.join("\n\n"))
+                };
+            }
+        }
+    }
 
     // Soft deadline (#639): on only when a hard cap is set; with a chain
     // deadline the configured value passes through and the fallback fits it
@@ -618,12 +726,21 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
         let pass_prefix = final_text.clone();
         let pass_remainder = utf16_slice(&final_text, last_tool_at);
         terminal_error = None;
+        let mut pass_epoch_turns: Vec<EpochTurn> = epoch_plan
+            .as_ref()
+            .map(|p| p.epoch_turns.clone())
+            .unwrap_or_default();
+        pass_epoch_turns.extend(nudge_pairs.iter().cloned());
+        let pass_history: Vec<HistoryTurn> = epoch_plan
+            .as_ref()
+            .map(|p| p.base_history.clone())
+            .unwrap_or_else(|| history.clone());
         let req = HarnessRequest {
             system_prompt: system_prompt.clone(),
-            turn_context: None,
-            epoch_turns: nudge_pairs.clone(),
+            turn_context: turn_context.clone(),
+            epoch_turns: pass_epoch_turns,
             user_message: pass_user_message.clone(),
-            history: history.clone(),
+            history: pass_history,
             persona: Some(input.persona.to_string()),
             conversation: Some(input.conversation.to_string()),
             turn_id: Some(turn_id.to_string()),
@@ -876,6 +993,18 @@ fn run_turn_body(input: &TurnInput, turn_id: &str) -> Result<Vec<HarnessChunk>, 
         }
     }
 
+    if let Some(plan) = &epoch_plan {
+        let succeeded_turn = succeeded && !input.no_history;
+        let mut guard = prompt_cache::epochs()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if succeeded_turn {
+            guard.complete(plan, &final_text);
+        } else {
+            guard.fail(plan);
+        }
+    }
+
     Ok(out)
 }
 
@@ -1045,6 +1174,84 @@ mod tests {
         assert_eq!(snap.recent.len(), 1);
         assert_eq!(snap.recent[0]["status"].as_str(), Some("succeeded"));
         assert_eq!(snap.recent[0]["origin"].as_str(), Some("channel"));
+    }
+
+    #[test]
+    fn prompt_cache_enabled_sends_stable_prompt_and_epoch_turns() {
+        let fx = fixture();
+        let h = MockHarness::new("mock-claude-prompt-cache", |req| {
+            if req.epoch_turns.is_empty() {
+                done("reply one")
+            } else {
+                done("reply two")
+            }
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let settings = PromptCacheSettings {
+            enabled: true,
+            max_epoch_bytes: 100_000,
+        };
+        let conversation = "cli:prompt-cache-wiring";
+
+        let mut first = TurnInput::new(
+            "omar",
+            conversation,
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        first.trusted = true;
+        first.prompt_cache = Some(settings);
+        first.registry_dir = Some(fx.registry_dir.clone());
+        first.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&first).unwrap();
+        let req1 = h.last_request();
+        assert!(req1
+            .turn_context
+            .as_deref()
+            .unwrap()
+            .contains("<phantombot_turn_context>"));
+        assert!(req1
+            .turn_context
+            .as_deref()
+            .unwrap()
+            .contains("## Channel context"));
+        assert!(!req1.system_prompt.contains("- Time (UTC):"));
+        assert!(req1.epoch_turns.is_empty());
+
+        // Second turn: the epoch's base history (empty) plus one epoch turn.
+        let mut second = TurnInput::new(
+            "omar",
+            conversation,
+            "again",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        second.trusted = true;
+        second.prompt_cache = Some(settings);
+        second.registry_dir = Some(fx.registry_dir.clone());
+        second.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&second).unwrap();
+        let req2 = h.last_request();
+        assert!(req2.history.is_empty());
+        assert_eq!(req2.epoch_turns.len(), 1);
+        assert_eq!(req2.epoch_turns[0].user_message, "hi");
+        assert_eq!(req2.epoch_turns[0].assistant_message, "reply one");
+        assert_eq!(req2.user_message, "again");
+        // Dynamic history still persisted by the memory store.
+        let turns = fx.store.recent_turns("omar", conversation, 10).unwrap();
+        assert_eq!(turns.len(), 4);
+
+        prompt_cache::epochs()
+            .lock()
+            .unwrap()
+            .discard("omar", conversation);
     }
 
     #[test]

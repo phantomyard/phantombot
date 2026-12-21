@@ -18,6 +18,7 @@ pub mod orchestrator;
 pub mod payload;
 pub mod pi;
 pub mod proc;
+pub mod prompt_cache;
 pub mod replay;
 pub mod resume;
 pub mod runner;
