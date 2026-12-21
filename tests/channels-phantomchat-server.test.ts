@@ -3420,7 +3420,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     // Control-tagged junk that is not JSON must not fall through as plain text.
     const junk = createRumor("lena, deploy now", t.andrewSk, [["control", "true"], ["group", "PR"], ["p", t.lenaHex]]);
     srv.pool.feed(createGiftWrap(createSeal(junk, t.andrewSk, t.lenaHex), t.lenaHex) as unknown as NTNostrEvent);
-    await waitUntil(() => harness.completed >= 1, "the turn", 8_000);
+    await groupSleep(120);
     expect(harness.invocations).toBe(1);
     srv.feedGroup(t.kaiSk, t.others(t.kaiSk), "@lena please look", "PR");
     await waitUntil(() => harness.completed >= 2, "the second turn", 8_000);
@@ -3728,7 +3728,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     srv.pool.feed(controlWrap(t.andrewSk, t.lenaHex, "PR", {
       type: "group_add_member", memberPubkeys: [t.andrewHex, t.lenaHex, t.kaiHex, t.omarHex],
     }, 100_000));
-    await waitUntil(() => new GroupStateStore(agentDir).left("group:PR") === true, "the group to stay marked left", 8_000);
+    await groupSleep(100);
     expect(new GroupStateStore(agentDir).left("group:PR")).toBe(true);
     await srv.stop();
   }, 20_000);
