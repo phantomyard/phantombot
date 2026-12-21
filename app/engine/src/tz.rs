@@ -147,6 +147,21 @@ impl Zone {
         Some(self.types[usize::from(self.indices[i])].0 * 1000)
     }
 
+    /// Whether a DST transition instant lies in `(from_ms, to_ms]`.
+    ///
+    /// The cron search hands a day to TypeScript when a transition is near it:
+    /// cron-parser's skipped/repeated-hour rules are subtle, and the port does
+    /// not reproduce them.
+    pub fn has_transition_between(&self, from_ms: i64, to_ms: i64) -> bool {
+        let a = from_ms.div_euclid(1000);
+        let b = to_ms.div_euclid(1000);
+        let i = match self.transitions.binary_search(&a) {
+            Ok(i) => i + 1,
+            Err(i) => i,
+        };
+        self.transitions.get(i).is_some_and(|&t| t <= b)
+    }
+
     /// Wall-clock fields of an instant (year, month 1-12, day, hour, minute,
     /// second, weekday 0=Sunday).
     pub fn local_of(&self, utc_ms: i64) -> Option<Local> {
@@ -244,6 +259,41 @@ pub fn plain_name(name: &str) -> bool {
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_-+".contains(&b))
         })
+}
+
+/// The host's zone name, as `Intl.DateTimeFormat().resolvedOptions().timeZone`
+/// reports it — the `/etc/localtime` link or `/etc/timezone` text on Linux,
+/// the `/var/db/timezone/zoneinfo` link on macOS.
+pub fn host_zone_name() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(link) = std::fs::read_link("/etc/localtime") {
+            if let Some((_, name)) = link.to_str().and_then(|s| s.rsplit_once("zoneinfo/")) {
+                if plain_name(name) {
+                    return Some(name.to_string());
+                }
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string("/etc/timezone") {
+            let name = text.trim();
+            if plain_name(name) {
+                return Some(name.to_string());
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let link = std::fs::read_link("/var/db/timezone/zoneinfo/./localtime")
+            .or_else(|_| std::fs::read_link("/etc/localtime"))
+            .ok()?;
+        let (_, name) = link.to_str()?.rsplit_once("zoneinfo/")?;
+        plain_name(name).then(|| name.to_string())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
 }
 
 /// The zone a process-local wall clock is read in, by name — `TZ` when it

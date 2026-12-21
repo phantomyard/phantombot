@@ -2,7 +2,7 @@
 // fixed inputs so the Rust port (app/engine/src/schedule.rs) is tested byte
 // for byte. TS test tooling: deleted with TypeScript at R9; the goldens stay.
 // Run: TZ=Europe/Amsterdam bun tests/contract/record-schedule-goldens.ts
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseAt, parseDuration, parseEvery } from "../../src/lib/scheduleParser.ts";
 
@@ -74,3 +74,112 @@ writeFileSync(
   JSON.stringify({ tz: process.env.TZ ?? "", duration: durCases, every: everyCases, at: atCases }, null, 2) + "\n",
 );
 console.log(`wrote ${out}/schedule.json`);
+
+// ---------------------------------------------------------------------------
+// Cron (src/lib/cronSchedule.ts). Fixed `from` instants and named zones, so
+// the recorder's own clock and TZ do not decide any answer.
+import {
+  classifyCadence,
+  defaultReviewIntervalMs,
+  nextFire,
+  operatorTimeZone,
+  validateCron,
+  type Cadence,
+} from "../../src/lib/cronSchedule.ts";
+
+const TZ_AMS = "Europe/Amsterdam";
+const TZ_NY = "America/New_York";
+
+const cronExprs = [
+  // valid, plain
+  "* * * * *",
+  "*/15 * * * *",
+  "*/30 * * * *",
+  "0 * * * *",
+  "0 9 * * *",
+  "0 2 * * *",
+  "0 0 * * 0",
+  "0 0 * * 6",
+  "0 0 * * 7",
+  "0 0 * * 1",
+  "0 0 1 * *",
+  "0 0 */2 * *",
+  "0 */6 * * *",
+  "15,45 8-10 * * 1-5",
+  "0 0 29 2 *",
+  "0 0 31 * *",
+  "0 0 1 1 *",
+  "0 0 1 * 1",
+  "0 0 13 * 5",
+  "0 9 * * 07",
+  "0 9 * * 00",
+  "5-55/10 * * * *",
+  "? * * * *",
+  "0 0 ? * 1",
+  "30 2 * * *",
+  // invalid or outside the plain subset
+  "61 * * * *",
+  "*/0 * * * *",
+  "0 * *",
+  "0 9 * * * *",
+  "not a cron",
+  "",
+  "0 0 * * 0,7",
+  "0 0 * JAN MON",
+  "0 0 L * *",
+  "0 0 * * 5#2",
+  "0 0 32 * *",
+  "5-1 * * * *",
+];
+
+const froms = [
+  "2026-01-10T00:00:00Z",
+  "2026-07-10T00:00:00Z",
+  "2026-05-02T09:00:00Z",
+  "2026-05-02T14:00:00Z",
+  "2026-03-28T22:00:00Z",
+  "2026-10-24T22:00:00Z",
+  "2026-12-31T23:59:30Z",
+  "2026-03-28T00:00:00Z",
+  "2026-10-25T00:00:00Z",
+].map((s) => new Date(s));
+
+const validations = cronExprs.map((expr) => {
+  const r = validateCron(expr, TZ_AMS);
+  return r.ok ? { expr, ok: true } : { expr, ok: false, error: r.error };
+});
+
+const nextFires: Array<Record<string, unknown>> = [];
+for (const tz of [TZ_AMS, TZ_NY]) {
+  for (const expr of cronExprs) {
+    for (const from of froms) {
+      try {
+        const d = nextFire(expr, from, tz);
+        nextFires.push({ tz, expr, from: from.toISOString(), next: d.getTime(), iso: d.toISOString() });
+      } catch (e) {
+        nextFires.push({ tz, expr, from: from.toISOString(), error: (e as Error).message });
+      }
+    }
+  }
+}
+
+const cadenceExprs = ["* * * * *", "*/15 * * * *", "0 * * * *", "0 */2 * * *", "0 9 * * *", "0 0 * * 1", "0 0 1 * *"];
+const cadences = cadenceExprs.map((expr) => {
+  const c = classifyCadence(expr, new Date("2026-05-02T09:00:00Z"), TZ_AMS);
+  return { expr, cadence: c, reviewMs: defaultReviewIntervalMs(c) };
+});
+const cadenceList: Cadence[] = ["subhourly", "hourly", "daily", "weekly", "monthly"];
+const reviewIntervals = Object.fromEntries(cadenceList.map((c) => [c, defaultReviewIntervalMs(c)]));
+
+const cron = {
+  operatorTimeZone: operatorTimeZone(),
+  validations,
+  nextFires,
+  cadences,
+  reviewIntervals,
+};
+
+const p = join(out, "schedule.json");
+const prior = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
+writeFileSync(p, JSON.stringify({ ...prior, cron }, null, 2) + "\n");
+console.log(`wrote ${p} (cron: ${nextFires.length} nextFire cases)`);
