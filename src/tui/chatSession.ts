@@ -444,10 +444,13 @@ export async function openChat(input: OpenChatInput): Promise<ChatSession> {
           if (chunk.tool) {
             const closed = closeOpenTool(now);
             if (closed) yield closed;
-            if (usefulToolActivityLine(chunk.tool) !== undefined && chunk.note !== "tool") {
+            const line = usefulToolActivityLine(chunk.tool);
+            if (line !== undefined) {
               const index = nextToolIndex++;
               openTool = { index, startedAt: now };
-              yield { type: "tool", index, title: chunk.note };
+              // A nameless call's note is the bare "tool": show the useful
+              // derived description as the row title instead of dropping it.
+              yield { type: "tool", index, title: chunk.note === "tool" ? line : chunk.note };
             }
           }
         } else if (chunk.type === "replay") {
