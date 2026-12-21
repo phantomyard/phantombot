@@ -29,6 +29,11 @@ interface GroupState {
   /** The title when the retitle nudge was first given: once the title moves
    *  off it (the phantom's rename, or a person's), the nudge stops. */
   nudgedName?: string;
+  /** The app's admin removed THIS phantom from the group (or session). A
+   *  group-bound task loop reads this to stop itself: a phantom that was
+   *  taken out of a group must not keep posting its progress there. Cleared
+   *  the moment the phantom takes a turn in the group again (it was re-added). */
+  left?: boolean;
 }
 
 export type GroupKind = "session" | "group";
@@ -54,6 +59,7 @@ export class GroupStateStore {
           ...(r.kind === "session" || r.kind === "group" ? { kind: r.kind } : {}),
           ...(Number.isInteger(r.turns) && (r.turns as number) > 0 ? { turns: r.turns as number } : {}),
           ...(typeof r.nudgedName === "string" ? { nudgedName: r.nudgedName } : {}),
+          ...(r.left === true ? { left: true } : {}),
         });
       }
     } catch (e) {
@@ -112,8 +118,24 @@ export class GroupStateStore {
 
   setSeen(conversationId: string, members: string[]): void {
     const prev = this.groups.get(conversationId);
-    if (prev?.seen && sameSet(prev.seen, members)) return;
-    this.put(conversationId, { ...prev, seen: [...members] });
+    // A turn in the group proves we are in it again, whatever we recorded
+    // when the admin removed us.
+    if (prev?.seen && sameSet(prev.seen, members) && !prev.left) return;
+    const { left: _left, ...rest } = prev ?? {};
+    this.put(conversationId, { ...rest, seen: [...members] });
+  }
+
+  /** Record that the admin removed this phantom from the group. */
+  markLeft(conversationId: string): void {
+    const prev = this.groups.get(conversationId);
+    if (prev?.left) return;
+    this.put(conversationId, { ...prev, left: true });
+  }
+
+  /** True when this phantom was removed from the group and has not been
+   *  back since. Absent/false for a group it never left. */
+  left(conversationId: string): boolean {
+    return this.groups.get(conversationId)?.left === true;
   }
 
   private put(conversationId: string, state: GroupState): void {

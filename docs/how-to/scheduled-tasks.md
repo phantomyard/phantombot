@@ -37,6 +37,36 @@ overnight autonomous work whose prompt is yours. Only a trusted turn or your own
 shell can set the flag; a sandboxed turn, an untrusted turn and any `--command`
 task are refused, so a poller can never turn an email into a trusted wake.
 
+## Report a loop into a PhantomChat group
+
+`--group <id|conversation>` binds a task to a PhantomChat group: every fire
+posts its final reply into that group, as one plain message (no `@`, so no
+teammate is woken and no handoff budget is spent). This is how work that was
+@mentioned to a phantom in a group keeps reporting there without the owner
+having to write again.
+
+```bash
+# One loop per group, reporting an update card every ten minutes
+phantombot task add "Rust port loop" "Do the next step from #861, then post a short card." \
+  --every 10m --trusted --group "$PHANTOMBOT_CONVERSATION"
+
+# Post by hand, outside a loop (trusted turns only)
+phantombot group post "status: on track" --group <id>
+```
+
+- The member list comes from what the persona recorded on its last turn in the
+  group, so a group it has never taken a turn in cannot be posted to.
+- One active task per persona and group: `--group` refuses a second one,
+  naming the live task; pass `--replace` to cancel it and take over.
+- The loop stops itself when the phantom is removed from the group or the
+  group is no longer known to it (the task is deactivated and the reason is in
+  `phantombot task log`). Cancel it yourself (`phantombot task cancel <id>`)
+  when the work is done, or when the owner says stop.
+- Like `--trusted`, `--group` is accepted only from a trusted turn or the
+  owner's own shell — never from a sandboxed turn, an untrusted turn or a
+  command task.
+- A held or failed fire posts nothing.
+
 ## What a task wake can and cannot do
 
 An agent wake (a task without `--command`) is an untrusted turn, so once the

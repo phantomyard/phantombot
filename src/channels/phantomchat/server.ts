@@ -497,6 +497,9 @@ export async function runPhantomchatServer(
       if (change.at < o.listAt) return;
       if (removed === ourHex) {
         teamRosters.delete(msg.conversationId);
+        // Persisted so a group-bound task loop (cli/tick.ts) stops itself: a
+        // phantom taken out of a group must not keep posting progress there.
+        groupState.markLeft(msg.conversationId);
         return;
       }
       teamRosters.get(msg.conversationId)?.delete(removed);
