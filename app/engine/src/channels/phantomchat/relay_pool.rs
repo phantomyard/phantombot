@@ -240,11 +240,18 @@ impl OutboundRelayPool {
         let limit = self.timing.timeout;
         self.probes.spawn(async move {
             // Connect, AUTH and the exact-id query share the hard deadline.
+            // The nested read timeout can become ready in the same poll as
+            // this outer timeout; never start a graceful close once the hard
+            // deadline is spent, or a timed-out probe would send a Close frame
+            // instead of dropping the socket.
+            let deadline = Instant::now() + limit;
             let found = timeout(limit, async {
                 let id = EventId::from_hex(&request.event_id).ok()?;
                 let mut session = RelaySession::connect(&request.relay, keys).await.ok()?;
                 let found = read_back_id(&mut session, id, limit).await;
-                session.close().await;
+                if Instant::now() < deadline {
+                    session.close().await;
+                }
                 Some(found)
             })
             .await
