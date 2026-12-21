@@ -22,6 +22,7 @@ import { memorySuite } from "./memory.cases.ts";
 import { memoryWritesSuite } from "./memory-writes.cases.ts";
 import { replyModeSuite } from "./reply-mode.cases.ts";
 import { rootHelpSuite } from "./root-help.cases.ts";
+import { serviceSuite } from "./service.cases.ts";
 import { tasksSuite } from "./tasks.cases.ts";
 import { vaultSuite } from "./vault.cases.ts";
 import { workspaceSuite } from "./workspace.cases.ts";
@@ -36,6 +37,7 @@ export const SUITES: Suite[] = [
   rootHelpSuite,
   replyModeSuite,
   judgeSuite,
+  serviceSuite,
 ];
 const ROOT = resolve(import.meta.dir, "..", "..");
 

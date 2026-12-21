@@ -21,7 +21,7 @@
 use crate::js;
 use std::io::{IsTerminal, Write};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ArgKind {
     Positional,
     String,
@@ -34,6 +34,11 @@ pub struct ArgDef {
     /// Positionals: required unless false. Flags: only required when true.
     pub required: bool,
     pub description: &'static str,
+    /// citty's `default`: `None` when the argument has no default. Some(_)
+    /// means it is never required, and the usage line shows it — a boolean
+    /// defaulting to true renders as `--no-<name>`, a string as `--<name>="v"`.
+    /// The value is the JS default's text (`true` or the string itself).
+    pub default: Option<&'static str>,
 }
 
 pub struct CommandDef {
@@ -368,14 +373,33 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
             if take < positionals.len() {
                 put(&mut values, d.name, positionals[take].clone());
                 take += 1;
+            } else if let Some(default) = d.default {
+                put(&mut values, d.name, Value::Str(default.to_string()));
             } else if d.required {
                 return Err(format!(
                     "Missing required positional argument: {}",
                     d.name.to_uppercase()
                 ));
             }
-        } else if d.required && !values.iter().any(|(k, _)| k == d.name) {
+        } else if d.required && d.default.is_none() && !values.iter().any(|(k, _)| k == d.name) {
             return Err(format!("Missing required argument: --{}", d.name));
+        }
+    }
+    // mri's `defaults` pass: an absent flag takes its default (a boolean
+    // default arrives as the boolean true, a string as itself).
+    for d in defs {
+        if d.kind == ArgKind::Positional {
+            continue;
+        }
+        if let Some(default) = d.default {
+            if !values.iter().any(|(k, _)| k == d.name) {
+                let value = if d.kind == ArgKind::Boolean {
+                    Value::Bool(default == "true")
+                } else {
+                    Value::Str(default.to_string())
+                };
+                put(&mut values, d.name, value);
+            }
         }
     }
     Ok(Parsed { values })
@@ -455,9 +479,13 @@ pub fn render_usage(cmd: &CommandDef, parent: Option<Parent>, color: bool) -> St
         match arg.kind {
             ArgKind::Positional => {
                 let name = arg.name.to_uppercase();
-                let required = arg.required;
+                let required = arg.required && arg.default.is_none();
+                let default_hint = match arg.default {
+                    Some(d) if !d.is_empty() => format!("=\"{d}\""),
+                    _ => String::new(),
+                };
                 pos_lines.push(vec![
-                    format!("`{name}`"),
+                    format!("`{name}{default_hint}`"),
                     arg.description.to_string(),
                     String::new(),
                 ]);
@@ -468,8 +496,20 @@ pub fn render_usage(cmd: &CommandDef, parent: Option<Parent>, color: bool) -> St
                 });
             }
             _ => {
-                let arg_str = format!("--{}", arg.name);
-                let required = arg.required;
+                let required = arg.required && arg.default.is_none();
+                let arg_str = if arg.kind == ArgKind::Boolean && arg.default == Some("true") {
+                    // citty renders a boolean that defaults to true as `--no-x`.
+                    format!("--no-{}", arg.name)
+                } else {
+                    let mut s = format!("--{}", arg.name);
+                    if arg.kind == ArgKind::String {
+                        match arg.default {
+                            Some(d) if !d.is_empty() => s.push_str(&format!("=\"{d}\"")),
+                            _ => {}
+                        }
+                    }
+                    s
+                };
                 arg_lines.push(vec![
                     format!("`{}{}`", arg_str, if required { " (required)" } else { "" }),
                     arg.description.to_string(),
@@ -842,24 +882,28 @@ mod tests {
         ArgDef {
             name: "path",
             kind: ArgKind::Positional,
+            default: None,
             required: false,
             description: "Path",
         },
         ArgDef {
             name: "force",
             kind: ArgKind::Boolean,
+            default: None,
             required: false,
             description: "Force",
         },
         ArgDef {
             name: "purpose",
             kind: ArgKind::String,
+            default: None,
             required: false,
             description: "Purpose",
         },
         ArgDef {
             name: "a",
             kind: ArgKind::Boolean,
+            default: None,
             required: false,
             description: "Short boolean",
         },
@@ -995,5 +1039,81 @@ mod tests {
             true,
             &a(&["--no-color"])
         ));
+    }
+
+    const DEF_ARGS: &[ArgDef] = &[
+        ArgDef {
+            name: "follow",
+            kind: ArgKind::Boolean,
+            required: false,
+            description: "Stream new lines as they arrive. Use --no-follow to print and exit.",
+            default: Some("true"),
+        },
+        ArgDef {
+            name: "lines",
+            kind: ArgKind::String,
+            required: false,
+            description: "How many trailing lines to show before following.",
+            default: Some("50"),
+        },
+    ];
+
+    const DEF_CMD: CommandDef = CommandDef {
+        name: "logs",
+        description: "Tail service logs.",
+        args: DEF_ARGS,
+        subcommands: &[],
+        run: None,
+    };
+
+    /// citty renders a boolean that defaults to true as `--no-x` and a string
+    /// default inline (`--lines="50"`), and neither is ever `(required)`.
+    #[test]
+    fn defaults_render_like_citty() {
+        let out = render_usage(
+            &DEF_CMD,
+            Some(Parent {
+                name: "phantombot",
+                version: None,
+            }),
+            false,
+        );
+        assert!(out.contains("USAGE `phantombot logs [OPTIONS] `"));
+        assert!(out.contains("`--no-follow`"));
+        assert!(out.contains("`--lines=\"50\"`"));
+        assert!(!out.contains("(required)"));
+        assert!(!out.contains("--follow`"));
+    }
+
+    /// mri applies the defaults when the flag is absent and an explicit
+    /// `--no-follow` still wins.
+    #[test]
+    fn defaults_are_parsed_and_overridden_like_mri() {
+        let p = parse_args(&a(&[]), DEF_ARGS).unwrap();
+        assert!(p.truthy("follow"));
+        assert_eq!(p.text("follow").as_deref(), Some("true"));
+        assert_eq!(p.text("lines").as_deref(), Some("50"));
+
+        let p = parse_args(&a(&["--no-follow", "--lines", "5"]), DEF_ARGS).unwrap();
+        assert!(!p.truthy("follow"));
+        assert_eq!(p.text("follow").as_deref(), Some("false"));
+        assert_eq!(p.text("lines").as_deref(), Some("5"));
+    }
+
+    /// A positional carrying a default is never required: the default is
+    /// used when the caller omits it.
+    #[test]
+    fn a_positional_default_replaces_the_missing_argument_error() {
+        const POS: &[ArgDef] = &[ArgDef {
+            name: "mode",
+            kind: ArgKind::Positional,
+            required: true,
+            description: "Mode",
+            default: Some("auto"),
+        }];
+        let p = parse_args(&a(&[]), POS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("auto"));
+        let p = parse_args(&a(&["manual"]), POS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("manual"));
     }
 }
