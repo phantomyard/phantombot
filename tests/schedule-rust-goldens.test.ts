@@ -14,7 +14,7 @@ test("committed schedule goldens equal a fresh TypeScript recording", () => {
   const dir = mkdtempSync(join(tmpdir(), "schedule-goldens-"));
   try {
     const run = Bun.spawnSync([process.execPath, "tests/contract/record-schedule-goldens.ts"], {
-      env: { ...process.env, TZ: "Europe/Amsterdam", SCHEDULE_GOLDENS_OUT: dir },
+      env: { ...process.env, TZ: "Europe/Amsterdam", PHANTOMBOT_TZ: "", SCHEDULE_GOLDENS_OUT: dir },
       stderr: "pipe",
       stdout: "pipe",
     });

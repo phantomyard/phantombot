@@ -28,10 +28,13 @@
 
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
+import { nsecEncode } from "../../src/lib/nostrIdentity.ts";
+import { openVaultWithSecret } from "../../src/lib/vault.ts";
 import { type Ctx, runTs, type Suite } from "./runner.ts";
 
 const dataDir = (c: Ctx) => join(c.home, "data", "phantombot");
@@ -170,6 +173,23 @@ function seedQueue(c: Ctx): void {
     [T("2026-12-20T14:00:00.000Z"), "held", 0, "held by the judge", 0],
     [T("2026-12-20T13:00:00.000Z"), "ok", 0, "old delivered row", 1],
   ]);
+}
+
+/** A persona dir the bootstrap leaves alone: identity plus an empty vault. */
+function seedPersonaDir(c: Ctx, persona: string): void {
+  const dir = join(dataDir(c), "personas", persona);
+  mkdirSync(dir, { recursive: true });
+  const key = new Uint8Array(createHash("sha256").update(`contract-tasks:${persona}`).digest());
+  writeFileSync(join(dir, "identity.json"), JSON.stringify({ nsec: nsecEncode(key) }, null, 2) + "\n", {
+    mode: 0o600,
+  });
+  openVaultWithSecret(dir, key).close();
+}
+
+/** A queue whose default persona has a dir, so `add` reaches its refusal gates. */
+function seedAddable(c: Ctx): void {
+  seedQueue(c);
+  seedPersonaDir(c, "phantom");
 }
 
 /** Claims: one live on this host, one whose runner died, one from another host. */
@@ -410,7 +430,7 @@ export const tasksSuite: Suite = {
     // ---- add: the --trusted and --group refusal gates (R2) ---------------
     {
       name: "add: --trusted refused from an untrusted turn, a sandbox and a command task",
-      setup: seedQueue,
+      setup: seedAddable,
       steps: [
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1", PHANTOMBOT_SECURITY_SESSION: "sess-1" }),
@@ -420,7 +440,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "add: --group refused from the same callers",
-      setup: seedQueue,
+      setup: seedAddable,
       steps: [
         step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_CONVERSATION: "conv-1" }),
         step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_SECURITY_SESSION: "sess-1" }),
@@ -430,7 +450,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "add: --silent warns before a refusal; a blank --command is refused",
-      setup: seedQueue,
+      setup: seedAddable,
       steps: [
         step(["add", "p", "d", "--in", "10m", "--silent", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
         step(["add", "p", "d", "--in", "10m", "--command", "   "], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),

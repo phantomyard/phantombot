@@ -545,22 +545,22 @@
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
       },
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--trusted refused: this is a sandboxed turn.\n"
       },
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--trusted refused: a command task cannot create trusted tasks.\n"
       },
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--trusted applies to agent tasks only; a command task already runs on the host.\n"
       }
     ],
     "files": {
@@ -585,22 +585,22 @@
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--group refused: only a trusted turn or the owner's own shell can bind a task to a group.\n"
       },
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--group refused: this is a sandboxed turn.\n"
       },
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--group refused: a command task cannot bind a group delivery.\n"
       },
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--group applies to agent tasks only; a command task's fire posts nothing into a group.\n"
       }
     ],
     "files": {
@@ -625,12 +625,12 @@
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "warning: --silent is deprecated and now a no-op. Scheduled task fires are silent by default; call `phantombot notify` from inside the task prompt if you want the user notified.\n--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
       },
       {
         "exit": 2,
         "stdout": "",
-        "stderr": "default persona 'phantom' does not exist at <HOME>/data/phantombot/personas/phantom — pass --persona or run 'phantombot persona switch'\n"
+        "stderr": "--command cannot be empty.\n"
       }
     ],
     "files": {

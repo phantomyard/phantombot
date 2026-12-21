@@ -29,13 +29,14 @@ pub fn parse_duration(raw: &str) -> Option<Result<Duration, String>> {
     let trimmed = crate::js::trim(raw);
     let b = trimmed.as_bytes();
     let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
-    // JS parseInt reads any number of digits; Infinity past 1e308. Rust
-    // answers only where the millisecond count fits an i64.
-    if digits == 0 || digits > 15 {
+    if digits == 0 {
         return Some(Err(format!(
             "invalid duration \"{raw}\" — use format like 10m, 5h, 2d, 1w"
         )));
     }
+    // JS parseInt reads any number of digits; Infinity past 1e308. Rust
+    // answers only where the number and the millisecond count fit an i64 —
+    // past that `parse` / `checked_mul` answer `None`, handing to TypeScript.
     let num: i64 = trimmed[..digits].parse().ok()?;
     let rest = trimmed[digits..].trim_start();
     let unit = rest.as_bytes();
@@ -414,9 +415,10 @@ pub fn validate_cron(expr: &str) -> Option<()> {
     parse_cron(expr).map(|_| ())
 }
 
-/// `operatorTimeZone()`: `PHANTOMBOT_TZ`, then `TZ`, then the host zone, then
-/// `UTC`. A candidate TypeScript sets but finds invalid logs a warning and
-/// falls through — this module leaves that case to TypeScript.
+/// `operatorTimeZone()`: `PHANTOMBOT_TZ`, then `TZ`, then the host zone. A
+/// candidate TypeScript sets but finds invalid logs a warning and falls
+/// through, and a host zone this process cannot name is left to TypeScript —
+/// both answer `None` so the caller hands over.
 pub fn operator_time_zone_name() -> Option<String> {
     for var in ["PHANTOMBOT_TZ", "TZ"] {
         if let Ok(v) = std::env::var(var) {
@@ -429,12 +431,11 @@ pub fn operator_time_zone_name() -> Option<String> {
             return None;
         }
     }
-    if let Some(name) = crate::tz::host_zone_name() {
-        if crate::tz::load_cached(&name).is_some() {
-            return Some(name);
-        }
-    }
-    Some("UTC".to_string())
+    // No nameable host zone (Windows, or no zoneinfo link): TypeScript's
+    // `operatorTimeZone()` still answers the real host zone through `Intl`,
+    // so hand over rather than claiming UTC.
+    let name = crate::tz::host_zone_name()?;
+    crate::tz::load_cached(&name).map(|_| name)
 }
 
 /// True when a local calendar day has no zone transition inside it. `None`
@@ -623,6 +624,14 @@ mod tests {
             parse_duration("10x").unwrap().unwrap_err(),
             "invalid duration \"10x\" — use format like 10m, 5h, 2d, 1w"
         );
+        // Past 15 digits TypeScript still answers; Rust answers while the
+        // millisecond count fits an i64 and hands over once it does not.
+        assert_eq!(
+            parse_duration("1000000000000000s").unwrap().unwrap().ms,
+            1_000_000_000_000_000_000
+        );
+        assert!(parse_duration("1000000000000000000s").is_none());
+        assert!(parse_duration("100000000000000000000s").is_none());
     }
 
     #[test]
@@ -784,7 +793,8 @@ mod tests {
         }
         #[cfg(target_os = "linux")]
         {
-            // The recorder ran with TZ=Europe/Amsterdam.
+            // The recorder ran with TZ=Europe/Amsterdam and no PHANTOMBOT_TZ.
+            std::env::remove_var("PHANTOMBOT_TZ");
             std::env::set_var("TZ", "Europe/Amsterdam");
             assert_eq!(
                 operator_time_zone_name().as_deref(),
