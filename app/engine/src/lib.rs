@@ -45,3 +45,12 @@ pub fn run_native(args: &[String]) -> Option<i32> {
 pub fn native_enabled() -> bool {
     js::toggle("PHANTOMYARD_NATIVE", true)
 }
+
+/// The contract runner's gate for R1-R8 areas (app/PLAN.md): those areas are
+/// not routed before R9, so the packaged app runs their Rust code only when
+/// the runner sets `PHANTOMYARD_CONTRACT_ROUTE=<area>`.
+pub fn contract_route(area: &str) -> bool {
+    std::env::var("PHANTOMYARD_CONTRACT_ROUTE")
+        .map(|v| v == area)
+        .unwrap_or(false)
+}

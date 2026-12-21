@@ -240,7 +240,7 @@ export function runTs(ctx: Ctx, args: string[], env: Record<string, string> = {}
   return r.stdout;
 }
 
-function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
+function childEnv(ctx: Ctx, impl: Impl, step: Step, route?: string): Record<string, string> {
   const env: Record<string, string> = {};
   // By the name the parent really has: Windows env names are case-insensitive,
   // so PATH and Path are one variable and must not be passed twice.
@@ -261,6 +261,9 @@ function childEnv(ctx: Ctx, impl: Impl, step: Step): Record<string, string> {
     TEMP: tmp,
     TMP: tmp,
     PHANTOMBOT_LOG_LEVEL: "debug",
+    // R1-R8 areas are not routed before R9; the contract runner opens the
+    // gate for the area under test (app/PLAN.md).
+    ...(route === undefined ? {} : { PHANTOMYARD_CONTRACT_ROUTE: route }),
     ...impl.env,
     // `<HOME>` in a step's env is this case's home.
     ...Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, v.replaceAll("<HOME>", ctx.home)])),
@@ -371,7 +374,7 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
       const [cmd, ...pre] = run.argv;
       const r = spawnSync(cmd!, [...pre, ...step.args(ctx)], {
         cwd: step.cwd ? join(home, step.cwd) : home,
-        env: childEnv(ctx, run, step),
+        env: childEnv(ctx, run, step, suite.area),
         encoding: "utf8",
         stdio: [step.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         input: step.stdin,

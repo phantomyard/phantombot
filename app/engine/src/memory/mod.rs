@@ -19,6 +19,8 @@
 //! ported yet.
 
 pub mod api;
+pub mod backup;
+mod commands;
 pub(crate) mod config;
 pub mod drawer_export;
 pub mod drawer_index;
@@ -51,6 +53,11 @@ pub fn run(args: &[String]) -> Option<i32> {
     let (sub, rest) = args.split_first()?;
     match sub.as_str() {
         "search" => search_command(rest),
+        // R1 write commands are not routed before R9 (app/PLAN.md); only the
+        // contract runner sets this gate.
+        "capture" if crate::contract_route("memory") => commands::capture(rest),
+        "backup" if crate::contract_route("memory") => commands::backup(rest),
+        "restore" if crate::contract_route("memory") => commands::restore(rest),
         _ => None,
     }
 }
