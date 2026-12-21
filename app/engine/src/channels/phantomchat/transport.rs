@@ -3,27 +3,34 @@ use super::{
     group_control::{classify, load_membership, persist_control},
     inbox_filter,
     ingress::{Inbound, Ingress},
-    relay_catchup::{POLL_INTERVAL, PullReport, RelayCatchUp, RelayProfile},
+    relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
     relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
 use crate::channels::routing::{GroupAddressing, HandoffDecision};
-use nostr::{Keys, PublicKey, Timestamp, nips::nip19::FromBech32};
+use nostr::{nips::nip19::FromBech32, Keys, PublicKey, Timestamp};
 use std::{
     collections::{BTreeMap, HashSet},
-    future::{Future, poll_fn},
+    future::{poll_fn, Future},
     path::Path,
     pin::pin,
     task::Poll,
     time::Duration,
 };
 
-use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
+use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 
 const INBOX_SUBSCRIPTION: &str = "inbox";
 const LIVE_FALLBACK: Duration = Duration::from_secs(8);
 const LIVE_REPLAY_SECONDS: u64 = 120;
+
+fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
+    rumor.tags.iter().find_map(|tag| match tag.as_slice() {
+        [kind, id, ..] if kind == "group" && !id.is_empty() => Some(id.as_str()),
+        _ => None,
+    })
+}
 
 /// The persona store holds both trust tiers. A relay identity stays ineligible
 /// for membership controls even when it also appears in the principal list.
@@ -343,8 +350,8 @@ impl RelayTransport {
     /// Evaluate live group addressing after the caller has admitted the sender.
     /// A persisted leave fences the roster before any relay lookup.
     #[allow(clippy::too_many_arguments)]
-    pub async fn address_admitted_group(
-        &self,
+    async fn address_admitted_group(
+        catchup: &RelayCatchUp,
         persona_dir: &Path,
         group_id: &str,
         own_key: PublicKey,
@@ -381,8 +388,7 @@ impl RelayTransport {
         let Some(members) = load_members()? else {
             return Ok(None);
         };
-        let profiles = self
-            .catchup
+        let profiles = catchup
             .profiles(
                 members
                     .iter()
@@ -414,17 +420,24 @@ impl RelayTransport {
         )))
     }
 
-    /// Run the configured channel with relay-backed principal classification.
+    /// Deliver live group addressing alongside inbound messages. The sink
+    /// handles wake, quiet context, and pause notices using that decision.
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_configured_channel(
         self,
         shutdown: impl Future<Output = ()>,
         persona_dir: &Path,
         own_key: &str,
         siblings: &HashSet<PublicKey>,
-        sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+        self_name: &str,
+        configured_names: &[String],
+        mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
+        mut sink: impl AsyncFnMut(Inbound, Option<HandoffDecision>) -> Result<(), Error>,
         report: impl FnMut(TransportStep),
     ) -> Result<(), Error> {
+        let own_public_key = PublicKey::from_hex(own_key).map_err(|_| Error::InvalidRequest)?;
         let profiles = self.catchup.clone();
+        let mut group_states = BTreeMap::<String, GroupAddressing>::new();
         self.run_channel(
             shutdown,
             persona_dir,
@@ -433,7 +446,33 @@ impl RelayTransport {
                 let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
                 Ok(!siblings.contains(&key) && profiles.profile_bot_flag(key).await != Some(true))
             },
-            sink,
+            async |inbound| {
+                let mut decision = None;
+                if let Inbound::Message { rumor, live: true } = &inbound {
+                    if let Some(group_id) = group_id(rumor) {
+                        if !admit_group(group_id, rumor).await? {
+                            return Ok(());
+                        }
+                        let state = group_states.entry(group_id.to_owned()).or_default();
+                        decision = Self::address_admitted_group(
+                            &profiles,
+                            persona_dir,
+                            group_id,
+                            own_public_key,
+                            self_name,
+                            configured_names,
+                            siblings,
+                            rumor,
+                            state,
+                        )
+                        .await?;
+                        if decision.is_none() {
+                            return Ok(());
+                        }
+                    }
+                }
+                sink(inbound, decision).await
+            },
             report,
         )
         .await
@@ -465,11 +504,7 @@ impl RelayTransport {
                         return Ok(());
                     }
                     if *live {
-                        let group_id = rumor.tags.iter().find_map(|tag| match tag.as_slice() {
-                            [kind, id, ..] if kind == "group" && !id.is_empty() => Some(id),
-                            _ => None,
-                        });
-                        if let Some(group_id) = group_id {
+                        if let Some(group_id) = group_id(rumor) {
                             if load_membership(persona_dir, group_id)
                                 .map_err(|_| Error::Io)?
                                 .is_some_and(|membership| membership.left)
@@ -584,7 +619,7 @@ mod tests {
     fn channel_persists_live_deletion_and_suppresses_later_group_messages() {
         use super::super::crypto::wrap_nip17;
         use futures_util::{SinkExt, StreamExt};
-        use serde_json::{Value, json};
+        use serde_json::{json, Value};
 
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -686,7 +721,10 @@ mod tests {
                     dir.path(),
                     &own_key,
                     &siblings,
-                    async |_| panic!("deleted group reached the turn sink"),
+                    "Kai",
+                    &[],
+                    async |_, _| panic!("deleted group reached admission"),
+                    async |_, _| panic!("deleted group reached the turn sink"),
                     |step| {
                         if let TransportStep::Read { result, .. } = step {
                             result.unwrap();
