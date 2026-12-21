@@ -1,5 +1,6 @@
 //! Group control classification before turn routing.
 use super::crypto::Rumor;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -19,14 +20,23 @@ pub struct GroupControl<'a> {
 
 /// Per-group membership state. A legacy seen list is still used for delivery
 /// until the first authoritative roster or removal materializes a roster.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct GroupMembership {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seen: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub roster: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub roster_at: Option<u64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub removed_at: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     deleted_at: Option<u64>,
+    #[serde(flatten)]
+    metadata: BTreeMap<String, Value>,
 }
 
 impl GroupMembership {
@@ -176,6 +186,41 @@ mod tests {
         state.apply(control(Membership::Deleted, 50), Some("admin"), "self");
         state.apply(control(list(), 49), Some("admin"), "self");
         assert!(state.left);
+    }
+
+    #[test]
+    fn legacy_membership_round_trips_with_metadata_and_deletion_fence() {
+        let legacy = json!({
+            "name": "Planning", "nameAt": 17, "kind": "session", "turns": 3,
+            "seen": ["admin", "self"]
+        });
+        let mut state: GroupMembership = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&state).unwrap(), legacy);
+        state.apply(
+            GroupControl {
+                group_id: "room",
+                membership: Some(Membership::Deleted),
+                at_ms: 20,
+            },
+            Some("admin"),
+            "self",
+        );
+        let persisted = serde_json::to_value(state).unwrap();
+        assert_eq!(persisted["name"], "Planning");
+        assert_eq!(persisted["turns"], 3);
+        assert_eq!(persisted["left"], true);
+        let mut reopened: GroupMembership = serde_json::from_value(persisted).unwrap();
+        reopened.apply(
+            GroupControl {
+                group_id: "room",
+                membership: Some(Membership::Roster(vec!["admin".into(), "self".into()])),
+                at_ms: 19,
+            },
+            Some("admin"),
+            "self",
+        );
+        assert!(reopened.left);
+        assert!(reopened.roster.is_none());
     }
 
     #[test]
