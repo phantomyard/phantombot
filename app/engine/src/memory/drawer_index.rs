@@ -45,12 +45,7 @@ pub fn sync_drawer_index(
         if entry.status != super::drawers::DrawerStatus::Active {
             continue;
         }
-        let title_body: String = ws_run()
-            .replace_all(&entry.content, " ")
-            .trim()
-            .chars()
-            .take(80)
-            .collect();
+        let title_body = title_prefix(ws_run().replace_all(&entry.content, " ").trim(), 80);
         desired.push((
             drawer_index_path(entry.kind, &entry.id),
             VirtualNote {
@@ -61,6 +56,27 @@ pub fn sync_drawer_index(
         ));
     }
     ix.sync_virtual_notes_under(DRAWER_INDEX_PREFIX, &desired)
+}
+
+/// `s.slice(0, n)` for a title: UTF-16 units, as JavaScript. A cut through a
+/// surrogate pair leaves a lone high surrogate, which Bun's SQLite stores as
+/// its 3 WTF-8 bytes and reads back as three U+FFFD; writing the same three
+/// replacement characters gives the same stored title either engine writes.
+fn title_prefix(s: &str, n: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0;
+    for c in s.chars() {
+        let w = c.len_utf16();
+        if units + w > n {
+            if units < n {
+                out.push_str("\u{FFFD}\u{FFFD}\u{FFFD}");
+            }
+            break;
+        }
+        units += w;
+        out.push(c);
+    }
+    out
 }
 
 /// `readDrawerPath`: resolve `drawers/<kind>/<id>.md` back to its row.
@@ -95,4 +111,17 @@ pub fn render_drawer_entry(entry: &DrawerEntry) -> String {
 // Used by callers that stamp a time; keeps js linked for tests.
 pub fn now_iso() -> String {
     js::iso(js::now_ms())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_prefix;
+
+    #[test]
+    fn title_prefix_slices_in_utf16_units() {
+        assert_eq!(title_prefix("abcdef", 3), "abc");
+        assert_eq!(title_prefix("ab😀c", 4), "ab😀");
+        assert_eq!(title_prefix("ab😀c", 3), "ab\u{FFFD}\u{FFFD}\u{FFFD}");
+        assert_eq!(title_prefix(&"a".repeat(79), 80), "a".repeat(79));
+    }
 }

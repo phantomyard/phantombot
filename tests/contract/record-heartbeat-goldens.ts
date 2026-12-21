@@ -164,6 +164,8 @@ const drawerTexts: Record<string, string> = {
     "body of two",
     "",
     "- [decision] flat decision",
+    // Title truncation is a UTF-16 slice: an astral char straddles position 80.
+    `- [decision] ${"a".repeat(68)}😀 tail after the cut`,
   ].join("\n"),
   norms: "## 2026-04-01\n- [norm] keep it short\n- [norm] an old norm\n",
   commitments: "## 2026-03-01\n- [commitment] finish the rust port\n",
