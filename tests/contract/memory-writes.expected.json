@@ -19,7 +19,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=2",
+        "user_version=3",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"bootstrap seed row\",\"content_norm\":\"bootstrap seed row\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"Check the gateway after every deploy\",\"content_norm\":\"check the gateway after every deploy\",\"tags\":\"lesson\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"Drafted the rust port plan\",\"content_norm\":\"drafted the rust port plan\",\"tags\":\"decision,lesson\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
@@ -57,7 +57,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=2",
+        "user_version=3",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"bootstrap seed row\",\"content_norm\":\"bootstrap seed row\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"default conversation probe\",\"content_norm\":\"default conversation probe\",\"tags\":\"norm\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"tick conversation probe\",\"content_norm\":\"tick conversation probe\",\"tags\":\"norm\",\"source\":\"self\",\"conversation\":\"tick:2538\",\"created_at\":\"<TIME>\"}",
@@ -90,7 +90,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=2",
+        "user_version=3",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"bootstrap seed row\",\"content_norm\":\"bootstrap seed row\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"merge probe\",\"content_norm\":\"merge probe\",\"tags\":\"decision,lesson\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "capture_log {\"persona\":\"phantom\",\"conversation\":\"cli:default\",\"tags\":\"decision\",\"created_at\":\"<TIME>\"}",
@@ -120,7 +120,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=2",
+        "user_version=3",
         "journal {\"persona\":\"kai\",\"date\":\"<DATE>\",\"content\":\"bootstrap seed row\",\"content_norm\":\"bootstrap seed row\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"kai\",\"date\":\"<DATE>\",\"content\":\"kai probe via flag\",\"content_norm\":\"kai probe via flag\",\"tags\":\"person\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"kai\",\"date\":\"<DATE>\",\"content\":\"kai probe via env\",\"content_norm\":\"kai probe via env\",\"tags\":\"person\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
@@ -165,7 +165,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=2",
+        "user_version=3",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"bootstrap seed row\",\"content_norm\":\"bootstrap seed row\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"decision and norm\",\"content_norm\":\"decision and norm\",\"tags\":\"decisions,norms\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "capture_log {\"persona\":\"phantom\",\"conversation\":\"cli:default\",\"tags\":\"decision\",\"created_at\":\"<TIME>\"}",
@@ -222,7 +222,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=2",
+        "user_version=3",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"bootstrap seed row\",\"content_norm\":\"bootstrap seed row\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"a\",\"content_norm\":\"a\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
         "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"007\",\"content_norm\":\"007\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
