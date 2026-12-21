@@ -375,6 +375,20 @@ impl RelayTransport {
                         }
                         return Ok(());
                     }
+                    if *live {
+                        let group_id = rumor.tags.iter().find_map(|tag| match tag.as_slice() {
+                            [kind, id, ..] if kind == "group" && !id.is_empty() => Some(id),
+                            _ => None,
+                        });
+                        if let Some(group_id) = group_id {
+                            if load_membership(persona_dir, group_id)
+                                .map_err(|_| Error::Io)?
+                                .is_some_and(|membership| membership.left)
+                            {
+                                return Ok(());
+                            }
+                        }
+                    }
                 }
                 sink(inbound).await
             },
@@ -478,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_persists_live_deletion_without_enqueuing_a_turn() {
+    fn channel_persists_live_deletion_and_suppresses_later_group_messages() {
         use super::super::crypto::wrap_nip17;
         use futures_util::{SinkExt, StreamExt};
         use serde_json::{json, Value};
@@ -502,6 +516,14 @@ mod tests {
                     20_017,
                 )
                 .unwrap();
+                let (later, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "message after deletion",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_018,
+                )
+                .unwrap();
                 let transport =
                     RelayTransport::start(recipient, vec![relay.clone()], vec![relay], 0).unwrap();
                 let profile_author = principal_key.clone();
@@ -512,6 +534,7 @@ mod tests {
                     for frame in [
                         json!(["EOSE", "inbox"]),
                         json!(["EVENT", "inbox", events[0]]),
+                        json!(["EVENT", "inbox", later[0]]),
                     ] {
                         socket.send(frame.to_string().into()).await.unwrap();
                     }
@@ -568,16 +591,19 @@ mod tests {
                 let (stop, shutdown) = tokio::sync::oneshot::channel();
                 let mut stop = Some(stop);
                 let siblings = HashSet::new();
+                let mut reads = 0;
                 let run = transport.run_configured_channel(
                     async { shutdown.await.unwrap() },
                     dir.path(),
                     &own_key,
                     &siblings,
-                    async |_| panic!("group deletion reached the turn sink"),
+                    async |_| panic!("deleted group reached the turn sink"),
                     |step| {
                         if let TransportStep::Read { result, .. } = step {
                             result.unwrap();
-                            if path.exists() {
+                            reads += 1;
+                            if reads == 3 {
+                                assert!(path.exists());
                                 stop.take().unwrap().send(()).unwrap();
                             }
                         }
