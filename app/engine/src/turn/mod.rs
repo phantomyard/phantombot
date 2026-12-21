@@ -15,6 +15,7 @@ pub mod durable_facts;
 pub mod env;
 pub mod fallback;
 pub mod harness;
+pub mod hold_notify_window;
 pub mod killer;
 pub mod nightly;
 pub mod nightly_commitment_review;
