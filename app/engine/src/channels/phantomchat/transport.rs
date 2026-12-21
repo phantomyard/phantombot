@@ -684,6 +684,52 @@ mod tests {
     }
 
     #[test]
+    fn pause_publication_waits_for_quiet_context_and_propagates_errors() {
+        let rumor = super::super::crypto::Rumor {
+            kind: 9,
+            created_at: 1,
+            tags: vec![],
+            content: "handoff".into(),
+            pubkey: "sender".into(),
+            id: "message".into(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for record_succeeds in [false, true] {
+            let recorded = std::cell::Cell::new(false);
+            let published = std::cell::Cell::new(false);
+            let result = runtime.block_on(
+                LiveGroupDelivery::Quiet {
+                    pause_notice: Some("handoff paused".into()),
+                }
+                .deliver(
+                    &rumor,
+                    async |_| panic!("quiet delivery woke the bot"),
+                    async |message| {
+                        assert_eq!(message.id, rumor.id);
+                        recorded.set(record_succeeds);
+                        if record_succeeds {
+                            Ok(())
+                        } else {
+                            Err(Error::Io)
+                        }
+                    },
+                    async |message, notice| {
+                        assert!(recorded.get());
+                        assert_eq!(message.id, rumor.id);
+                        assert_eq!(notice, "handoff paused");
+                        published.set(true);
+                        Err(Error::Io)
+                    },
+                ),
+            );
+            assert!(matches!(result, Err(Error::Io)));
+            assert_eq!(published.get(), record_succeeds);
+        }
+    }
+
+    #[test]
     fn run_stops_and_disconnects_an_idle_reader() {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
