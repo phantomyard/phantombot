@@ -793,16 +793,16 @@ fn copy_store_tree(from: &Path, to: &Path) -> Result<(usize, u64), HandoverError
     collect_store(from, Path::new(""), &mut files, &mut dirs)?;
     files.sort();
     dirs.sort();
-    // Mirror the source directory modes: the Electron engine creates the
-    // store's directories 0700 (`createEngine` in src/engine/engine.ts), and
-    // `fs::copy` keeps only file modes — left at the 0755 `create_dir*`
-    // default the vaults and `memory.sqlite` in `to` would be readable by
-    // other local users. The root is set first, then every subdirectory.
-    copy_dir_mode(from, to)?;
+    // Create the tree at the `create_dir*` default first, and mirror the
+    // source directory modes LAST (below): the Electron engine creates the
+    // store's directories 0700 (`createEngine` in src/engine/engine.ts) and
+    // `fs::copy` keeps only file modes, so without the mirror the vaults and
+    // `memory.sqlite` in `to` would be readable by other local users — but a
+    // read-only source mode (0500) mirrored down first would make every write
+    // below it fail with EACCES and refuse a store that is perfectly movable.
     for rel in &dirs {
         let dest = to.join(rel);
         fs::create_dir_all(&dest).map_err(|e| io_err(&dest, e))?;
-        copy_dir_mode(&from.join(rel), &dest)?;
     }
     let mut manifest: Vec<(String, String)> = Vec::new();
     let mut total_bytes = 0u64;
@@ -826,6 +826,10 @@ fn copy_store_tree(from: &Path, to: &Path) -> Result<(usize, u64), HandoverError
                 detail: format!("expected sha256 {expected}, got {found}"),
             });
         }
+    }
+    copy_dir_mode(from, to)?;
+    for rel in &dirs {
+        copy_dir_mode(&from.join(rel), &to.join(rel))?;
     }
     Ok((manifest.len(), total_bytes))
 }
@@ -1748,6 +1752,53 @@ mod tests {
             Proof::Proven { keys } => assert_eq!(keys.len(), 1),
             other => panic!("expected Proven from the relocated store, got {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_store_directory_is_copied_before_its_mode_is_mirrored() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (roots, profile_dir) = proven_setup(t.path());
+        write_desktop_store(&profile_dir);
+        let store = desktop_store_dir(&profile_dir);
+        let dest = roots.desktop_engine_root();
+        // A store directory with no write bit (an older profile, a restored
+        // backup): the files inside must still copy. Mirroring the source
+        // directory mode before the files are in place fails with EACCES
+        // half-way through a store that is perfectly readable.
+        let locked = store.join("data/personas/lena");
+        fs::write(locked.join("locked.txt"), b"kept").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let err = relocate_desktop_store(&profile_dir, &dest)
+            .expect_err("the read-only directory also keeps the source from being removed");
+        assert!(
+            matches!(err, HandoverError::SourceRemoveFailed { .. }),
+            "the copy itself succeeded; the removal is what failed: {err}"
+        );
+        assert_eq!(
+            fs::read(dest.join("data/personas/lena/locked.txt")).unwrap(),
+            b"kept",
+            "a file inside a read-only directory was copied"
+        );
+        assert_eq!(
+            fs::read(dest.join("data/memory.sqlite")).unwrap(),
+            b"SQLite format 3\0"
+        );
+        let mode = fs::symlink_metadata(dest.join("data/personas/lena"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o500, "the directory's own mode is mirrored");
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(
+            dest.join("data/personas/lena"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
     }
 
     #[test]
