@@ -6,16 +6,24 @@
 //! function here is the exact TS behaviour and is unit-tested against it.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::turn::argv_files::{argv_needs_temp_files, create_harness_temp_dir, HarnessTempDir};
 use crate::turn::body_guard::claude_body_guard_hook_entry_json;
+use crate::turn::env::{self, ENV_SECURITY_SESSION};
 use crate::turn::harness::{
-    HarnessChunk, HarnessError, HarnessRequest, ParseEventResult, ReasoningCapture, ToolsMode,
+    ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
+    ParseEventResult, ReasoningCapture, ToolsMode,
 };
 use crate::turn::killer::HarnessActivity;
 use crate::turn::payload::render_conversation_payload;
-use crate::turn::runner::{ReasoningReplayOverrides, ToolBoundary};
+use crate::turn::proc::spawn_in_new_session;
+use crate::turn::runner::{
+    run_harness_process, HarnessProcessSpec, ReasoningReplayOverrides, ToolBoundary,
+};
 use crate::turn::tool_note::build_tool_call;
 
 /// `ClaudeHarnessConfig` (src/harnesses/claude.ts).
@@ -610,6 +618,256 @@ pub fn build_args(config: &ClaudeHarnessConfig, input: BuildArgsInput<'_>) -> Ve
         args.push(system_prompt.to_string());
     }
     args
+}
+
+/// The `ClaudeHarness` (src/harnesses/claude.ts): spawns `claude` in its own
+/// session and feeds its stream back through the shared harness runner.
+pub struct ClaudeHarness {
+    pub config: ClaudeHarnessConfig,
+    /// `process.platform`-shaped platform name ("windows" | "linux" | ...).
+    pub platform: String,
+}
+
+impl ClaudeHarness {
+    pub fn new(config: ClaudeHarnessConfig) -> Self {
+        Self {
+            config,
+            platform: if cfg!(windows) { "windows" } else { "linux" }.into(),
+        }
+    }
+
+    pub fn with_platform(config: ClaudeHarnessConfig, platform: &str) -> Self {
+        Self {
+            config,
+            platform: platform.to_string(),
+        }
+    }
+}
+
+/// `phantombotSelfCommand()`: this binary's path, plus any args (empty for
+/// the native binary; the settings hook and bounded MCP server point at it).
+fn self_command() -> Vec<String> {
+    match std::env::current_exe() {
+        Ok(p) => vec![p.to_string_lossy().into_owned()],
+        Err(_) => vec!["phantombot".into()],
+    }
+}
+
+impl Harness for ClaudeHarness {
+    fn id(&self) -> &str {
+        "claude"
+    }
+
+    fn model_info(&self) -> Option<HarnessModelInfo> {
+        Some(HarnessModelInfo {
+            model: self.config.model.clone(),
+            fallback_model: if self.config.fallback_model.is_empty() {
+                None
+            } else {
+                Some(self.config.fallback_model.clone())
+            },
+            ..Default::default()
+        })
+    }
+
+    fn supports_security_session(&self) -> bool {
+        true
+    }
+
+    fn available(&self) -> bool {
+        // Best-effort check: an absolute bin must exist and be executable;
+        // a bare name is left for PATH resolution at spawn.
+        if !self.config.bin.starts_with('/') {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&self.config.bin)
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::metadata(&self.config.bin)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+        }
+    }
+
+    fn invoke(&self, raw_req: HarnessRequest) -> ChunkStream {
+        let bounded = raw_req.security_session.is_some();
+        let self_cmd = self_command();
+        // Foreground MCP config comes from the R6 registry; until it lands a
+        // foreground turn uses the empty server map (mcpMode "none" for
+        // background/nightly keeps it empty too). A bounded turn points at
+        // phantombot's own `__security_mcp` server.
+        let foreground_mcp_config: Option<String> = if bounded {
+            Some(security_mcp_config(&self_cmd))
+        } else {
+            None
+        };
+        // pbot_* tools are only adapted in when a real foreground MCP config
+        // is installed (none yet).
+        let req = raw_req;
+
+        let system_prompt_bytes = req.system_prompt.len() as u64;
+        let use_temp_files = argv_needs_temp_files(&self.platform, Some(system_prompt_bytes));
+        let mut temp: Option<HarnessTempDir> = None;
+        let mut system_prompt_file: Option<String> = None;
+        if use_temp_files {
+            match create_harness_temp_dir(req.tmp_base_dir.as_deref()) {
+                Ok(t) => match t.file("system-prompt.md", &req.system_prompt) {
+                    Ok(path) => {
+                        system_prompt_file = Some(path.to_string_lossy().into_owned());
+                        temp = Some(t);
+                    }
+                    Err(e) => {
+                        crate::log::warn(
+                            "claude.invoke could not spill the system prompt to a file; passing it inline",
+                            &[
+                                ("error", serde_json::json!(e.to_string())),
+                                ("systemPromptBytes", serde_json::json!(system_prompt_bytes)),
+                            ],
+                        );
+                    }
+                },
+                Err(e) => {
+                    crate::log::warn(
+                        "claude.invoke could not spill the system prompt to a file; passing it inline",
+                        &[
+                            ("error", serde_json::json!(e.to_string())),
+                            ("systemPromptBytes", serde_json::json!(system_prompt_bytes)),
+                        ],
+                    );
+                }
+            }
+        }
+
+        let effective_tools: Option<ToolsMode> = if bounded {
+            Some(ToolsMode::None)
+        } else {
+            req.tools_mode.clone()
+        };
+        // Bounded turns always carry the security MCP config; background
+        // turns (mcpMode "none") carry none; foreground turns use the
+        // registry config (empty until R6 lands).
+        let mcp_none = !bounded && req.mcp_none;
+        let args = build_args(
+            &self.config,
+            BuildArgsInput {
+                system_prompt: &req.system_prompt,
+                tools_mode: effective_tools.as_ref(),
+                system_prompt_file: system_prompt_file.as_deref(),
+                mcp_none,
+                foreground_mcp_config: foreground_mcp_config.as_deref(),
+                self_cmd: &self_cmd,
+                bounded,
+            },
+        );
+
+        // Env: bounded turns get only the non-secret allow-list (GHSA-w7w8);
+        // normal turns get the daemon's env (the persona vault layer lands
+        // with the Rust config loader). Never leak ANTHROPIC_*/CLAUDE_CODE_*
+        // auth vars: claude reads its own OAuth credentials file.
+        let base = env::process_env();
+        let spawn_env = if bounded {
+            bounded_claude_env(&base)
+        } else {
+            base
+        };
+        let mut filtered = filter_auth_env(&spawn_env);
+        filtered.insert("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into());
+        let scratch = req
+            .scratch_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        let mut child_env = env::with_persona_env(
+            &filtered,
+            req.persona.as_deref(),
+            req.conversation.as_deref(),
+            req.turn_id.as_deref(),
+            scratch.as_deref(),
+            req.trusted,
+        );
+        child_env.remove(ENV_SECURITY_SESSION);
+        if let Some(session) = &req.security_session {
+            child_env.insert(ENV_SECURITY_SESSION.into(), session.to_string());
+        }
+
+        // A sandboxed turn starts claude from a runtime-owned directory, never
+        // the workspace: a planted bunfig.toml or .mcp.json must not run on
+        // the host before confinement.
+        let cwd: Option<PathBuf> = if bounded {
+            Some(if cfg!(windows) {
+                PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+                    .join("System32")
+            } else {
+                PathBuf::from("/")
+            })
+        } else {
+            req.working_dir.clone()
+        };
+
+        let mut argv: Vec<String> = Vec::with_capacity(args.len() + 1);
+        argv.push(self.config.bin.clone());
+        argv.extend(args);
+        let proc: Arc<dyn crate::turn::runner::HarnessProcess> =
+            match spawn_in_new_session(&argv, cwd.as_deref(), &child_env) {
+                Ok(p) => Arc::new(p),
+                Err(e) => {
+                    drop(temp);
+                    let chunks = vec![HarnessChunk::Error(HarnessError {
+                        error: format!("claude.invoke spawn failed: {e}"),
+                        recoverable: true,
+                        ..Default::default()
+                    })];
+                    return Box::new(chunks.into_iter());
+                }
+            };
+
+        let stdin_payload = Some(render_stdin_payload(&req));
+        let harness_id = self.id().to_string();
+        let model = self.config.model.clone();
+        let spec = HarnessProcessSpec {
+            proc,
+            req,
+            harness_id,
+            stdin_payload,
+            parse_event: Box::new(parse_stream_json),
+            tool_boundary: Some(Box::new(claude_tool_boundaries)),
+            reasoning_replay: self.config.reasoning_replay,
+            activity: Box::new(claude_activity),
+            build_done_meta: Box::new(move |_, _| {
+                let mut meta = Map::new();
+                meta.insert("harnessId".into(), Value::String("claude".into()));
+                meta.insert("model".into(), Value::String(model.clone()));
+                meta
+            }),
+            progress_note_limit: None,
+            on_non_json_line: None,
+            on_stderr_line: None,
+            flush_tail: false,
+            require_completion: true,
+            tool_timeout_ms: None,
+            early_error: None,
+        };
+        let inner = run_harness_process(spec);
+        Box::new(CleanupStream { inner, _temp: temp })
+    }
+}
+
+/// Drops the spilled-prompt temp dir once the chunk stream ends or is dropped.
+struct CleanupStream {
+    inner: ChunkStream,
+    _temp: Option<HarnessTempDir>,
+}
+
+impl Iterator for CleanupStream {
+    type Item = HarnessChunk;
+    fn next(&mut self) -> Option<HarnessChunk> {
+        self.inner.next()
+    }
 }
 
 #[cfg(test)]
@@ -1411,6 +1669,128 @@ mod tests {
         assert_eq!(
             security_mcp_config(&self_cmd),
             "{\"mcpServers\":{\"phantombot\":{\"type\":\"stdio\",\"command\":\"/bin/pb\",\"args\":[\"__security_mcp\"]}}}"
+        );
+    }
+
+    fn fake_claude(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "pb-claude-test-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("claude");
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, bin)
+    }
+
+    #[test]
+    fn available_checks_absolute_bin() {
+        let (dir, bin) = fake_claude("avail", "exit 0");
+        let mut c = cfg();
+        c.bin = bin.to_string_lossy().into_owned();
+        assert!(ClaudeHarness::with_platform(c.clone(), "linux").available());
+        c.bin = dir.join("missing").to_string_lossy().into_owned();
+        assert!(!ClaudeHarness::with_platform(c.clone(), "linux").available());
+        c.bin = "claude".into();
+        assert!(ClaudeHarness::with_platform(c, "linux").available());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invoke_streams_text_and_done_with_env() {
+        let (dir, bin) = fake_claude(
+            "stream",
+            r#"cat >/dev/null
+printf '%s\n' "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"trusted=$PHANTOMBOT_TRUSTED persona=$PHANTOMBOT_PERSONA\"}]}}"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'"#,
+        );
+        let mut c = cfg();
+        c.bin = bin.to_string_lossy().into_owned();
+        c.fallback_model = String::new();
+        let harness = ClaudeHarness::with_platform(c, "linux");
+        let req = HarnessRequest {
+            system_prompt: "sys".into(),
+            user_message: "hi".into(),
+            persona: Some("omar".into()),
+            trusted: true,
+            idle_timeout_ms: 5_000,
+            hard_timeout_ms: Some(10_000),
+            working_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let chunks: Vec<HarnessChunk> = harness.invoke(req).collect();
+        assert!(
+            chunks
+                .iter()
+                .any(|c| matches!(c, HarnessChunk::Text(t) if t == "trusted=1 persona=omar")),
+            "{chunks:?}"
+        );
+        let done = chunks
+            .iter()
+            .find_map(|c| match c {
+                HarnessChunk::Done { meta, .. } => Some(meta.clone()),
+                _ => None,
+            })
+            .expect("done chunk");
+        assert_eq!(
+            done.get("harnessId").and_then(Value::as_str),
+            Some("claude")
+        );
+        assert_eq!(done.get("model").and_then(Value::as_str), Some("opus"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invoke_untrusted_turn_clears_trusted_env() {
+        let (dir, bin) = fake_claude(
+            "untrusted",
+            r#"cat >/dev/null
+printf '%s\n' "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"trusted=${PHANTOMBOT_TRUSTED:-unset}\"}]}}"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'"#,
+        );
+        let mut c = cfg();
+        c.bin = bin.to_string_lossy().into_owned();
+        let harness = ClaudeHarness::with_platform(c, "linux");
+        let req = HarnessRequest {
+            system_prompt: "sys".into(),
+            user_message: "hi".into(),
+            trusted: false,
+            idle_timeout_ms: 5_000,
+            hard_timeout_ms: Some(10_000),
+            working_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let chunks: Vec<HarnessChunk> = harness.invoke(req).collect();
+        assert!(
+            chunks
+                .iter()
+                .any(|c| matches!(c, HarnessChunk::Text(t) if t == "trusted=unset")),
+            "{chunks:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invoke_missing_bin_is_a_recoverable_error_chunk() {
+        let mut c = cfg();
+        c.bin = "/definitely/missing/claude".into();
+        let harness = ClaudeHarness::with_platform(c, "linux");
+        let req = HarnessRequest {
+            system_prompt: "sys".into(),
+            user_message: "hi".into(),
+            idle_timeout_ms: 5_000,
+            ..Default::default()
+        };
+        let chunks: Vec<HarnessChunk> = harness.invoke(req).collect();
+        assert!(
+            matches!(&chunks[0], HarnessChunk::Error(e) if e.recoverable),
+            "{chunks:?}"
         );
     }
 }
