@@ -7,6 +7,7 @@ pub mod argv_files;
 pub mod body_guard;
 pub mod chain;
 pub mod claude;
+pub mod codex;
 pub mod env;
 pub mod harness;
 pub mod killer;

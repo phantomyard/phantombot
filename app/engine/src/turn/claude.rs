@@ -836,7 +836,7 @@ impl Harness for ClaudeHarness {
             stdin_payload,
             parse_event: Box::new(parse_stream_json),
             tool_boundary: Some(Box::new(claude_tool_boundaries)),
-            reasoning_replay: self.config.reasoning_replay,
+            reasoning_replay: Some(self.config.reasoning_replay.unwrap_or_default()),
             activity: Box::new(claude_activity),
             build_done_meta: Box::new(move |_, _| {
                 let mut meta = Map::new();
