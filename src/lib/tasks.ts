@@ -87,6 +87,14 @@ export interface Task {
    * owner's CLI (cli/task.ts#trustedAddRefusal), never by a poller.
    */
   trusted: boolean;
+  /**
+   * Conversation key this task's fire posts its final text to, or undefined
+   * for a silent fire. Today the only supported target is a PhantomChat group
+   * (`phantomchat:group:<groupId>`): set by `task add --group`, honoured by
+   * the wake in cli/tick.ts. It is the loop's only voice — the agent still
+   * calls `phantombot notify` for anything the principal must see in DM.
+   */
+  deliverTo?: string;
 }
 
 /** `created_by` stamp of the scheduler selftest row (`TaskStore.selftest`). */
@@ -178,6 +186,8 @@ export interface TaskAddInput {
   commandSecrets?: string[];
   /** Owner-trusted agent task (see Task.trusted). */
   trusted?: boolean;
+  /** Group-bound delivery target (see Task.deliverTo). */
+  deliverTo?: string;
 }
 
 /**
@@ -236,6 +246,7 @@ interface RawTaskRow {
   command_secrets?: string | null;
   claim?: string | null;
   trusted?: number | null;
+  deliver_to?: string | null;
 }
 
 /**
@@ -314,6 +325,7 @@ function rowToTask(r: RawTaskRow): Task {
     commandSecrets: parseCommandSecrets(r.command_secrets),
     claim: r.claim ? parseTaskClaim(r.claim) : undefined,
     trusted: r.trusted === 1,
+    deliverTo: r.deliver_to ?? undefined,
   };
 }
 
@@ -379,8 +391,8 @@ export class TaskStore {
          persona, description, schedule, prompt,
          created_at, next_run_at, next_review_at, active,
          one_off, expires_at, max_runs, silent, created_by, command, command_secrets,
-         trusted
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         trusted, deliver_to
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const result = stmt.run(
       input.persona,
@@ -398,6 +410,7 @@ export class TaskStore {
       input.command ?? null,
       JSON.stringify(input.commandSecrets ?? []),
       input.trusted === true ? 1 : 0,
+      input.deliverTo ?? null,
     );
     const id = Number(result.lastInsertRowid);
     const task = this.get(id);
@@ -586,6 +599,19 @@ export class TaskStore {
     return r.changes > 0;
   }
 
+  /**
+   * Active tasks of `persona` already bound to the same delivery target —
+   * the duplicate guard `task add --group` reads (one loop per group).
+   */
+  activeForDelivery(persona: string, deliverTo: string): Task[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM tasks WHERE persona = ? AND deliver_to = ? AND active = 1 ORDER BY id ASC",
+      )
+      .all(persona, deliverTo) as RawTaskRow[];
+    return rows.map(rowToTask);
+  }
+
   /** All ACTIVE tasks across every persona — doctor's orphan scan (#632). */
   allActive(): Task[] {
     const rows = this.db
@@ -595,7 +621,11 @@ export class TaskStore {
   }
 
   /**
-   * Deactivate an orphaned task — one whose persona dir is gone (#632).
+   * Deactivate a task that can no longer run, recording why in task_runs.
+   *
+   * Two callers today: the orphan scan for a task whose persona dir is gone
+   * (#632), and a group-bound task whose group is gone or that was removed
+   * from it (cli/tick.ts).
    *
    * Tick used to `continue` past these forever: 23 rows on the robbie host
    * logged `persona dir missing` once a minute for 34 days — never firing,
@@ -604,7 +634,7 @@ export class TaskStore {
    * lands in task_runs, NOT in run_count: the task never ran, and a bumped
    * count would make `recordRun`'s maxRuns/one-off arithmetic lie.
    */
-  deactivateOrphaned(id: number, reason: string, now: Date = new Date()): boolean {
+  deactivateWithReason(id: number, reason: string, now: Date = new Date()): boolean {
     let changed = false;
     this.db.transaction(() => {
       const r = this.db

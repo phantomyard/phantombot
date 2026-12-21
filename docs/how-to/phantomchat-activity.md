@@ -1,6 +1,6 @@
 # PhantomChat activity bubble
 
-While a phantom works, the PhantomChat app shows one quiet bubble that updates in place: small grey italic lines such as "⟳ Running a command" or "◆ Decided: hold prod". When the answer arrives the bubble collapses to a one-line summary ("4 steps · 1 decision · 12s") that expands on tap. It replaces the pre-tool narration bubbles ("Checking your calendar…") on apps that can draw it. Those bubbles were ordinary chat messages, stored forever and paid for in model tokens on every turn.
+While a phantom works, the PhantomChat app shows one quiet bubble that updates in place: small grey italic lines such as "⟳ Checking a PR" or "◆ Decided: hold prod". When the answer arrives the bubble collapses to a one-line summary ("4 steps · 1 decision · 12s") that expands on tap. It replaces the pre-tool narration bubbles ("Checking your calendar…") on apps that can draw it. Those bubbles were ordinary chat messages, stored forever and paid for in model tokens on every turn.
 
 This page is the contract shared by phantombot (`src/channels/phantomchat/activity.ts`) and the PhantomChat app. Change both together.
 
@@ -10,6 +10,15 @@ This page is the contract shared by phantombot (`src/channels/phantomchat/activi
 - Phantombot uses the bubble only when the turn is trusted, woken by a human, the reply is text, and the latest message of **every** human reader carried `activity:1` (the same rule as cards).
 - When the gate is open, the model gets the short activity instruction **instead of** the narration instruction. Text it writes before a tool goes to the bubble, never to the chat, and the answer arrives as whole messages when the turn ends.
 - When the gate is closed, nothing changes: narration bubbles work exactly as before. Voice replies never use the bubble.
+
+## What it shows
+
+Only a tool step worth a reader's attention. A step becomes a tool line when BOTH hold:
+
+- **It has a useful description** — something naming what runs: the model's own short description, a phrasebook line ("Checking a PR"), a program name ("Running gh"), a file basename ("Editing a.ts"), or the name of an unclassified tool ("Using memory"). A bare kind or name is never shown: no "Running a command", no "Using a tool", no "Reading a file", no "Searching".
+- **It has been running for ~3 seconds** (`TOOL_STEP_MIN_MS`, 3000 ms). A shorter call never appears, no matter how many of them a turn makes; one that is still running is shown once it crosses the threshold, and the line stays in the list when it ends.
+
+The `steps` counter still counts every tool call, shown or not. Notes and decisions are unaffected. The same rule feeds the TUI's tool rows and activity line (`src/lib/toolActivity.ts`).
 
 ## Wire format
 
@@ -25,11 +34,11 @@ Each update is a NIP-16 **ephemeral** event, kind `20002`. Relays relay it to co
   "seq": 3,
   "done": false,
   "lines": [
-    { "k": "tool", "t": "Running a command" },
+    { "k": "tool", "t": "Checking PR CI" },
     { "k": "decision", "t": "hold prod, dev is red." },
-    { "k": "tool", "t": "Reading app.ts", "n": 2 }
+    { "k": "tool", "t": "Editing a.ts", "n": 2 }
   ],
-  "steps": 3,
+  "steps": 4,
   "decisions": 1,
   "ms": 8400
 }
@@ -42,6 +51,6 @@ Each update is a NIP-16 **ephemeral** event, kind `20002`. Relays relay it to co
 
 ## What a line may say
 
-- Tool lines are built by phantombot, never from raw arguments. In order: the short description the model wrote for the call ("Show CI status for PR 539"), redacted and clipped to 60 characters (claude's Bash tool has the field, and on pi/native phantombot adds an optional `description` to pi's `bash` tool); else, for a well-known command, a fixed phrasebook line ("Checking a PR", "Pushing a branch") that never contains command text; else the kind plus the program name ("Running gh") or a file's basename ("Editing a.ts"); else "Running a command". Vault runs show "Running gh with vault secrets" and never the model's text or secret names. The tool title is never used because it holds raw arguments such as commands, URLs and tokens.
+- Tool lines are built by phantombot, never from raw arguments. In order: the short description the model wrote for the call ("Show CI status for PR 539"), redacted and clipped to 60 characters (claude's Bash tool has the field, and on pi/native phantombot adds an optional `description` to pi's `bash` tool); else, for a well-known command, a fixed phrasebook line ("Checking a PR", "Pushing a branch") that never contains command text; else the kind plus the program name ("Running gh") or a file's basename ("Editing a.ts"); else the generic kind line, which is never shown (see "What it shows"). Vault runs show "Running gh with vault secrets" and never the model's text or secret names. The tool title is never used because it holds raw arguments such as commands, URLs and tokens.
 - Note and decision lines are text the model wrote, which previously went out as a narration bubble. They are clipped and run through the log redactor.
 - Raw model thinking is never sent.

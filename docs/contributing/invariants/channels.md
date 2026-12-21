@@ -225,7 +225,11 @@ add or rename. None of this decides trust or who can wake whom.
 carries `PHANTOMCHAT_INSTRUCTION` and every trusted group turn also carries
 `PHANTOMCHAT_TEAM_INSTRUCTION` in its system prompt (`src/channels/core/prompts.ts`):
 who wakes whom, that an @mention is a handoff, the budget, what a missed message
-does, and that a phantom cannot post into a group unprompted. The long form is
+does, and which paths may post into a group — a reply to a turn, a task loop
+bound to that group (`task add --group`, `cli/tick.ts`), or `phantombot group
+post` from a trusted turn; nothing else posts there, and a group-bound loop
+stops itself when the group is deleted or the phantom is removed from it. The
+long form is
 `phantombot phantomchat --guide`. These ship with the code so a phantom never
 learns the rules from a note that has drifted: **when you change a rule in this
 invariant, change those strings in the same PR.** A relay (untrusted) turn gets

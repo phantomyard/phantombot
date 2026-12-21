@@ -29,6 +29,7 @@ import {
   sendGroupRequest,
 } from "../channels/phantomchat/groupRequests.ts";
 import { npubEncode } from "../lib/nostrIdentity.ts";
+import { postGroupMessage } from "./groupPost.ts";
 import { defaultPool, EXIT_UNAVAILABLE, untrustedReason } from "./device.ts";
 
 /** Post one plain message into a group as the persona. Injectable for tests. */
@@ -182,6 +183,66 @@ export async function runGroup(input: GroupRunInput): Promise<number> {
   }
 }
 
+export interface GroupPostInput {
+  /** The exact text to publish in the group. */
+  message: string;
+  /** Group id or conversation key (default PHANTOMBOT_CONVERSATION). */
+  group?: string;
+  persona?: string;
+  /** Test seams. */
+  env?: NodeJS.ProcessEnv;
+  config?: Config;
+  makePool?: Parameters<typeof postGroupMessage>[0]["makePool"];
+  send?: Parameters<typeof postGroupMessage>[0]["send"];
+  out?: (s: string) => void;
+  err?: (s: string) => void;
+}
+
+/**
+ * `phantombot group post "<text>"` — publish ONE plain message in a group as
+ * this persona, from outside a turn: the same message a group-bound task
+ * posts on each fire, available by hand.
+ *
+ * Trusted tier only, like `phantombot group add/rename`: posting here speaks
+ * to the whole group, so a sandboxed or untrusted turn may not do it.
+ */
+export async function runGroupPost(input: GroupPostInput): Promise<number> {
+  const out = input.out ?? ((s) => process.stdout.write(s));
+  const err = input.err ?? ((s) => process.stderr.write(s));
+  const env = input.env ?? process.env;
+  const why = untrustedReason(env);
+  if (why) {
+    err(`refused: ${why}; posting into a group is for trusted turns only\n`);
+    return 1;
+  }
+  const text = input.message ?? "";
+  if (text.trim().length === 0) {
+    err("nothing to post — pass a message\n");
+    return 2;
+  }
+  const conversation = input.group || env.PHANTOMBOT_CONVERSATION;
+  if (!conversation) {
+    err("not in a PhantomChat group or session (pass --group <id>)\n");
+    return 1;
+  }
+  const config = input.config ?? (await loadConfig());
+  const persona = input.persona || env.PHANTOMBOT_PERSONA || config.defaultPersona;
+  const result = await postGroupMessage({
+    config,
+    persona,
+    conversation,
+    text,
+    ...(input.makePool ? { makePool: input.makePool } : {}),
+    ...(input.send ? { send: input.send } : {}),
+  });
+  if (!result.ok) {
+    err(`post failed: ${result.error}\n`);
+    return 1;
+  }
+  out(`posted in ${result.conversation} (${result.members} members)\n`);
+  return 0;
+}
+
 const PERSONA_HELP = "Persona (default PHANTOMBOT_PERSONA, then the default persona).";
 const COMMON_ARGS = {
   group: { type: "string", description: "PhantomChat group id (default: from PHANTOMBOT_CONVERSATION)." },
@@ -223,11 +284,32 @@ function sub(action: GroupAction, positional: "member" | "title", description: s
 export default defineCommand({
   meta: {
     name: "group",
-    description: "Ask your principal's PhantomChat app to add or remove a phantom, or rename this session.",
+    description:
+      "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session.",
   },
   subCommands: {
     add: sub("add_member", "member", "Add a phantom to this group (never a person). Exit 3 = app offline.", "Phantom contact name, npub or hex."),
     remove: sub("remove_member", "member", "Remove a phantom from this group, yourself included (never a person).", "Phantom contact name, npub or hex."),
     rename: sub("rename", "title", "Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename.", "The new title (short)."),
+    post: defineCommand({
+      meta: {
+        name: "post",
+        description:
+          "Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.",
+      },
+      args: {
+        message: { type: "positional", required: true, description: "The exact text to post." },
+        group: { type: "string", description: "Group id or conversation key (default: this turn's PhantomChat group)." },
+        persona: { type: "string", description: PERSONA_HELP },
+      },
+      async run({ args }) {
+        const a = args as Record<string, unknown>;
+        process.exitCode = await runGroupPost({
+          message: String(a.message),
+          group: a.group as string | undefined,
+          persona: a.persona as string | undefined,
+        });
+      },
+    }),
   },
 });

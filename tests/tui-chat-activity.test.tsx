@@ -58,7 +58,10 @@ const lastFrame = (frames: string[]) => frames.at(-1) ?? "";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A turn that stays in flight: the state the indicator exists for. */
-function pendingSession(events: ChatEvent[]): ChatSession {
+function pendingSession(
+  events: ChatEvent[],
+  options?: { toolMinMs?: number },
+): ChatSession {
   const base = {
     persona: "alice",
     conversation: "cli:tui:alice",
@@ -76,7 +79,7 @@ function pendingSession(events: ChatEvent[]): ChatSession {
     },
     async close() {},
   };
-  const runner = createTurnRunner(base.send, base.transcript);
+  const runner = createTurnRunner(base.send, base.transcript, options);
   return { ...base, ...runner };
 }
 
@@ -212,10 +215,15 @@ describe("chat activity indicator", () => {
 
   test("names the current step, and says so when it is only thinking", async () => {
     const { stdin, stdout, instance } = await mount(
-      pendingSession([
-        { type: "thinking" },
-        { type: "tool", index: 0, title: "gh release view" },
-      ]),
+      // A short visibility threshold so the test does not wait 3s for the
+      // tool step to reveal.
+      pendingSession(
+        [
+          { type: "thinking" },
+          { type: "tool", index: 0, title: "gh release view" },
+        ],
+        { toolMinMs: 20 },
+      ),
     );
     try {
       stdin.write("hi");
@@ -233,6 +241,7 @@ describe("chat activity indicator", () => {
     const { stdin, stdout, instance } = await mount(
       pendingSession([
         { type: "tool", index: 0, title: "gh release view" },
+        { type: "tool-done", index: 0, ms: 4200 },
         { type: "reasoning", text: "reasoning: cross-checking the release notes" },
       ]),
     );
@@ -243,9 +252,9 @@ describe("chat activity indicator", () => {
       const frame = lastFrame(stdout.frames);
       // The replay text is the live activity label...
       expect(frame).toContain("reasoning: cross-checking the release");
-      // ...but it NEVER becomes a transcript tool row (and the in-flight tool
-      // row is not closed early — one tool row, still running).
+      // ...and never a second row: the one tool row is the long-running step.
       expect(frame.split("gh release view").length - 1).toBe(1);
+      expect(frame.split("reasoning: cross-checking the release").length - 1).toBe(1);
     } finally {
       instance.unmount();
     }

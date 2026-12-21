@@ -55,7 +55,7 @@ import {
 import { runNotify } from "../cli/notify.ts";
 import { runBrowser } from "../cli/browser.ts";
 import { runDeviceCall, runDeviceList } from "../cli/device.ts";
-import { runGroup } from "../cli/group.ts";
+import { runGroup, runGroupPost } from "../cli/group.ts";
 import type { BrowserRequest } from "../browser/session.ts";
 import type { WriteSink } from "../lib/io.ts";
 
@@ -307,7 +307,7 @@ export const pbotTask: PbotTool = {
   name: "pbot_task",
   description:
     "phantombot's scheduler on this host (survives restarts, logged per fire, visible in `phantombot task list`). Never use a harness-native scheduler. " +
-    "add: prompt + description + exactly one of in/at/every (every may take until/count/for); command makes a command-backed task (no LLM) and secrets lists the env vars it may see; trusted makes an agent task run unjudged and unsandboxed. " +
+    "add: prompt + description + exactly one of in/at/every (every may take until/count/for); command makes a command-backed task (no LLM) and secrets lists the env vars it may see; trusted makes an agent task run unjudged and unsandboxed; group binds the task to a PhantomChat group so every fire posts its final reply there (trusted turns/shell only, one per group, replace:true takes over). " +
     "list/show/cancel/log manage existing tasks by id.",
   inputSchema: {
     type: "object",
@@ -324,6 +324,8 @@ export const pbotTask: PbotTool = {
       command: { type: "string", description: "add: run this command instead of waking the agent." },
       secrets: { type: "array", items: { type: "string" }, description: "add: env var names a command task may see." },
       trusted: { type: "boolean", description: "add: run each fire as a trusted turn (no judge, no sandbox). Agent tasks only; refused outside a trusted turn." },
+      group: { type: "string", description: "add: bind to a PhantomChat group id or conversation key (default PHANTOMBOT_CONVERSATION); each fire posts its final reply there. Trusted turns/shell only." },
+      replace: { type: "boolean", description: "add: with group, cancel an active task already bound to that group first." },
       id: { type: "number", description: "show/cancel/log: task id." },
       include_inactive: { type: "boolean", description: "list: include finished/cancelled tasks." },
     },
@@ -338,7 +340,16 @@ export const pbotTask: PbotTool = {
       return n;
     };
     switch (a) {
-      case "add":
+      case "add": {
+        // The prompt teaches `group:"$PHANTOMBOT_CONVERSATION"` (the shell
+        // expands it for the CLI; a typed tool call does not). Resolve that
+        // one placeholder from the turn env — never silently drop the binding.
+        const rawGroup = str(args, "group");
+        let group = rawGroup;
+        if (rawGroup === "$PHANTOMBOT_CONVERSATION" || rawGroup === "${PHANTOMBOT_CONVERSATION}") {
+          group = ctx.env.PHANTOMBOT_CONVERSATION?.trim();
+          if (!group) throw new Error("group: PHANTOMBOT_CONVERSATION is not set in this turn; pass the group id or conversation key");
+        }
         return capture((out, err) =>
           runTaskAdd({
             prompt: need(args, "prompt", a),
@@ -352,12 +363,15 @@ export const pbotTask: PbotTool = {
             command: str(args, "command"),
             commandSecrets: strList(args, "secrets"),
             trusted: args.trusted === true,
+            group,
+            replace: args.replace === true,
             env: ctx.env,
             persona,
             out,
             err,
           }),
         );
+      }
       case "list":
         return capture((out, err) =>
           runTaskList({ persona, includeInactive: args.include_inactive === true, out, err }),
@@ -604,23 +618,42 @@ export const pbotDevice: PbotTool = {
 export const pbotGroup: PbotTool = {
   name: "pbot_group",
   description:
-    "Change the PhantomChat group or session this turn is in, through your principal's app (it acts as the admin and checks the rules). " +
+    "Change the PhantomChat group or session this turn is in, through your principal's app (it acts as the admin and checks the rules), or post one plain message into it. " +
     "add / remove: a PHANTOM contact by name, npub or hex, in a group or a session — never a person; announced in the chat. Prefer this + an @mention over any background poller. rename: retitle a SESSION once its task is clear; refused once a person chose the title. " +
+    "post: publish one plain message into this group as you, outside a turn loop (no @, so no phantom is woken); trusted turns only. " +
     "Set asked:true ONLY when your principal asked you to rename this conversation: it then renames a group too, and a title a person chose.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["add", "remove", "rename"] },
+      action: { type: "string", enum: ["add", "remove", "rename", "post"] },
       member: { type: "string", description: "add/remove: the phantom's contact name, npub or hex." },
       title: { type: "string", description: "rename: the new title (a few words)." },
       asked: { type: "boolean", description: "rename: true only when your principal asked for this rename." },
+      message: { type: "string", description: "post: the exact plain text to publish in the group." },
+      group: { type: "string", description: "post: group id or conversation key (default PHANTOMBOT_CONVERSATION)." },
     },
     required: ["action"],
   },
   run: guarded(async (args, ctx) => {
-    const a = action(args, ["add", "remove", "rename"]);
+    const a = action(args, ["add", "remove", "rename", "post"]);
     let outText = "";
     let errText = "";
+    if (a === "post") {
+      const code = await runGroupPost({
+        message: need(args, "message", a),
+        group: str(args, "group"),
+        persona: ctx.persona,
+        env: ctx.env,
+        out: (s: string) => {
+          outText += s;
+        },
+        err: (s: string) => {
+          errText += s;
+        },
+      });
+      const text = [outText.trimEnd(), errText.trimEnd()].filter(Boolean).join("\n");
+      return code === 0 ? { text: text || "ok" } : { text: text || `failed (exit ${code})`, isError: true };
+    }
     const code = await runGroup({
       action: a === "add" ? "add_member" : a === "remove" ? "remove_member" : "rename",
       ...(a === "rename" ? { title: need(args, "title", a) } : { member: need(args, "member", a) }),
