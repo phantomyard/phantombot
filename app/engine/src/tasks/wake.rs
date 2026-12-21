@@ -32,8 +32,8 @@ use crate::schedule::next_fire;
 use crate::tasks::dispatch::is_system_task;
 use crate::turn::harness::{AbortSignal, Harness, HarnessChunk};
 use crate::turn::orchestrator::{
-    run_turn, HookFn, PullFactsFn, ScreenAction, ScreenFn, ScreenVerdict, TurnError, TurnInput,
-    HELD_UNSCREENED_MESSAGE,
+    run_turn, HookFn, PullFactsFn, RetrieveFn, ScreenAction, ScreenFn, ScreenVerdict, TurnError,
+    TurnInput, HELD_UNSCREENED_MESSAGE,
 };
 use serde_json::Value;
 
@@ -410,10 +410,18 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     // FTS rows are still written.
     let turn_indexing =
         crate::memory::turn_index::turn_indexing_from_retrieval(input.config.retrieval.as_ref());
+    // Resolved retrieval settings for the turn-time retriever: env > table >
+    // DEFAULT_RETRIEVAL, the same resolution the turn indexer applies.
+    let retrieval =
+        crate::memory::retrieval::retrieval_settings_from_config(input.config.retrieval.as_ref());
+    let resolved =
+        crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
+    let index_path = input
+        .index_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| crate::memory::index_path(&task.persona));
     let mut turn_indexer: Option<Box<HookFn<'_>>> = None;
     if let Some(settings) = turn_indexing {
-        let resolved =
-            crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
         let max_chars = resolved
             .as_ref()
             .and_then(|cfg| cfg.embeddings.document_chunk_chars())
@@ -424,10 +432,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         let space = embedder.as_ref().and_then(|e| e.space.clone());
         let persona = task.persona.clone();
         let conversation = conversation.clone();
-        let index_path = input
-            .index_path
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| crate::memory::index_path(&persona));
+        let index_path = index_path.clone();
         let turns = input.memory.turns;
         let clock = input.now_ms;
         turn_indexer = Some(Box::new(move || {
@@ -454,11 +459,41 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         }) as Box<HookFn<'_>>);
     }
     ti.index_turns = turn_indexer.as_deref();
-    // Turn-time retrieval (`makeRetriever`, src/orchestrator/retrieval.ts) is
-    // not ported yet — it lands with the memory recall area. Until then a
-    // wake runs without semantic recall; durable facts + journal + standings
-    // above still apply.
-    ti.retrieve = None;
+    // Turn-time retrieval (`makeRetriever`, src/orchestrator/retrieval.ts):
+    // the same resolved settings, persona dir, index path and conversation.
+    // Never throws — a retrieval failure leaves the turn with no block.
+    let mut retriever: Option<Box<RetrieveFn<'_>>> = None;
+    if retrieval.enabled {
+        let settings = retrieval.clone();
+        let embeddings = resolved
+            .as_ref()
+            .map(|c| c.embeddings.clone())
+            .unwrap_or(crate::memory::config::Embeddings::None);
+        let persona_dir = input.agent_dir.to_path_buf();
+        let index_path = index_path.clone();
+        let conv = conversation.clone();
+        let clock = input.now_ms;
+        retriever = Some(Box::new(
+            move |query: &str, _signal: Option<&AbortSignal>| {
+                let now_ms = match clock {
+                    Some(f) => f(),
+                    None => crate::js::now_ms(),
+                };
+                crate::memory::retrieval::retrieve_context(
+                    &crate::memory::retrieval::RetrieveContextOptions {
+                        query,
+                        persona_dir: &persona_dir,
+                        index_path: &index_path,
+                        embeddings: &embeddings,
+                        settings: &settings,
+                        conversation: Some(conv.as_str()),
+                        now_ms,
+                    },
+                )
+            },
+        ));
+    }
+    ti.retrieve = retriever.as_deref();
     ti.hard_timeout_ms = Some(budget_ms);
     ti.chain_deadline_ms = Some(chain_deadline_ms);
     ti.tool_timeout_ms = Some(tool_timeout_ms);
@@ -1572,6 +1607,27 @@ mod tests {
             Some(serde_json::json!({
                 "enabled": true,
                 "turnIndexing": { "enabled": false }
+            })),
+        );
+        // The retriever still opens the index, but no turn is indexed.
+        if index_path.exists() {
+            let c = rusqlite::Connection::open(&index_path).unwrap();
+            let docs: i64 = c
+                .query_row("SELECT COUNT(*) FROM turn_docs", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(docs, 0);
+        }
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn wake_disables_retrieval_and_turn_indexing_together() {
+        let f = fixture(&insert_task("", ""));
+        let (_, index_path) = wake_with_retrieval(
+            &f,
+            Some(serde_json::json!({
+                "enabled": false,
+                "turnIndexing": { "enabled": true }
             })),
         );
         assert!(!index_path.exists());
