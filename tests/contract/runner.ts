@@ -70,6 +70,13 @@ export interface Step {
   cwd?: string;
   /** Piped to the command's stdin (default: no stdin at all, /dev/null). */
   stdin?: string;
+  /**
+   * Assert on the raw (pre-normalisation) output: true requires ANSI SGR
+   * colour bytes, false requires none. The runner strips ANSI before the
+   * comparison so platform colour cannot break a golden, which would leave
+   * colour behaviour untested without this.
+   */
+  color?: boolean;
 }
 
 export interface Case {
@@ -397,6 +404,13 @@ export function runCase(suite: Suite, c: Case, impl: Impl, alt?: Impl): CaseResu
         windowsHide: true,
       });
       if (r.error) throw r.error;
+      if (step.color !== undefined) {
+        const hasColor = /\x1b\[[0-9;]*m/.test(r.stdout + r.stderr);
+        if (hasColor !== step.color)
+          throw new Error(
+            `case "${c.name}" step ${i + 1}: expected ${step.color ? "ANSI colour" : "plain text"}, got ${hasColor ? "colour" : "no colour"}`,
+          );
+      }
       steps.push({
         exit: r.status,
         stdout: norm(r.stdout, ctx),

@@ -13,11 +13,12 @@
 //! Taken: `memory search <query>` with `--persona`, `--scope
 //! memory|kb|turns|all` and `--limit <digits>`. Everything else goes to the
 //! `PHANTOMYARD_CONTRACT_ROUTE=memory` (R1 writes, app/PLAN.md): `memory
-//! capture` is built alongside TypeScript but not routed until R9. Everything
-//! else `memory` (`get`, `list`, `today`, `index`, `drawers`, `backup`,
-//! `restore`, ...) is not ported yet.
+//! capture`, `memory backup` and `memory restore` are built alongside
+//! TypeScript but not routed until R9. Everything else `memory` (`get`,
+//! `list`, `today`, `index`, `drawers`, ...) is not ported yet.
 
 pub mod api;
+pub mod backup;
 pub mod capture;
 pub(crate) mod config;
 pub mod drawer_export;
@@ -55,6 +56,8 @@ pub fn run(args: &[String]) -> Option<i32> {
     match sub.as_str() {
         "search" => search_command(rest),
         "capture" if r1 => capture::run(rest),
+        "backup" if r1 => backup::backup_command(rest),
+        "restore" if r1 => backup::restore_command(rest),
         _ => None,
     }
 }

@@ -34,7 +34,11 @@
         "phantom.sqlite user_version=1",
         "  memory/<DATE>.md (virtual)"
       ],
-      "daily": []
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
     }
   },
   "conversation: --conversation, then PHANTOMBOT_CONVERSATION, then cli:default": {
@@ -72,7 +76,11 @@
         "phantom.sqlite user_version=1",
         "  memory/<DATE>.md (virtual)"
       ],
-      "daily": []
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
     }
   },
   "the same text again merges its tags into one row": {
@@ -102,7 +110,11 @@
         "phantom.sqlite user_version=1",
         "  memory/<DATE>.md (virtual)"
       ],
-      "daily": []
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
     }
   },
   "--persona and PHANTOMBOT_PERSONA pick the persona captured into": {
@@ -137,7 +149,11 @@
         "phantom.sqlite user_version=1",
         "  memory/<DATE>.md (virtual)"
       ],
-      "daily": []
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
     }
   },
   "refusals: unknown tag, empty text, empty tag, plural tag synonyms": {
@@ -176,7 +192,11 @@
         "phantom.sqlite user_version=1",
         "  memory/<DATE>.md (virtual)"
       ],
-      "daily": []
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
     }
   },
   "a persona with no dir": {
@@ -194,7 +214,11 @@
       "index": [
         "sqlite: (none)"
       ],
-      "daily": []
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
     }
   },
   "forms Rust hands to TypeScript: help, a missing tag, extra or odd positionals": {
@@ -235,7 +259,89 @@
         "phantom.sqlite user_version=1",
         "  memory/<DATE>.md (virtual)"
       ],
-      "daily": []
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
+    }
+  },
+  "memory backup and restore: a snapshot, its listing, and rolling back a later capture": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "live: <HOME>/data/phantombot/memory.sqlite — ok\nno restore points yet — the nightly takes one per sweep\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "snapshot <HOME>/data/phantombot/backups/memory.<STAMP>.sqlite (208 KB)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "live: <HOME>/data/phantombot/memory.sqlite — ok\n<TIME>  208 KB  ok  <HOME>/data/phantombot/backups/memory.<STAMP>.sqlite\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "memory capture: tags=norm conv=cli:default persona=phantom ok\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "This replaces <HOME>/data/phantombot/memory.sqlite with <HOME>/data/phantombot/backups/memory.<STAMP>.sqlite.\nStop phantombot first ('phantombot stop'), then re-run with --yes.\nThe current database is moved aside, not deleted.\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "restored <HOME>/data/phantombot/memory.sqlite from <HOME>/data/phantombot/backups/memory.<STAMP>.sqlite (208 KB)\nprevious database kept at <HOME>/data/phantombot/memory.sqlite.pre-restore-<STAMP>\nstart phantombot again with 'phantombot start'\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "journal {\"persona\":\"phantom\",\"date\":\"<DATE>\",\"content\":\"bootstrap seed row\",\"content_norm\":\"bootstrap seed row\",\"tags\":\"decision\",\"source\":\"self\",\"conversation\":\"cli:default\",\"created_at\":\"<TIME>\"}",
+        "capture_log {\"persona\":\"phantom\",\"conversation\":\"cli:default\",\"tags\":\"decision\",\"created_at\":\"<TIME>\"}"
+      ],
+      "index": [
+        "sqlite: phantom.sqlite",
+        "phantom.sqlite user_version=1",
+        "  memory/<DATE>.md (virtual)"
+      ],
+      "daily": [],
+      "backups": [
+        "backups: memory.<STAMP>.sqlite",
+        "pre-restore: memory.sqlite.pre-restore-<STAMP>"
+      ]
+    }
+  },
+  "memory backup: nothing to snapshot, and a missing --from": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "no memory database at <HOME>/data/phantombot/memory.sqlite\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "--from <restore point> is required. Available points:\nlive: <HOME>/data/phantombot/memory.sqlite — UNHEALTHY (missing)\nno restore points yet — the nightly takes one per sweep\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ],
+      "index": [
+        "sqlite: (none)"
+      ],
+      "daily": [],
+      "backups": [
+        "backups: (none)",
+        "pre-restore: (none)"
+      ]
     }
   }
 }

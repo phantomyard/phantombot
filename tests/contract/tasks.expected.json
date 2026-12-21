@@ -247,6 +247,51 @@
       ]
     }
   },
+  "cancel: an existing id goes inactive; an unknown id exits 1": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 2 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 2 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 99 not found (or already inactive)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "task 4 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 7 cancelled\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
   "a zone at a zero offset (London in winter)": {
     "steps": [
       {
@@ -408,6 +453,234 @@
         "exit": 2,
         "stdout": "",
         "stderr": "no persona 'ghost' at <HOME>/data/phantombot/personas/ghost\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel on a database TypeScript would stamp": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel on a database not in WAL mode": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel with no database yet": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1 not found (or already inactive)\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel with an id TypeScript has to coerce": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task NaN not found (or already inactive)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Deactivate a task by id. (task cancel)\n\nUSAGE task cancel [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "add: --trusted refused from an untrusted turn, a sandbox and a command task": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: this is a sandboxed turn.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: a command task cannot create trusted tasks.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted applies to agent tasks only; a command task already runs on the host.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: --group refused from the same callers": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group refused: only a trusted turn or the owner's own shell can bind a task to a group.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group refused: this is a sandboxed turn.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group refused: a command task cannot bind a group delivery.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group applies to agent tasks only; a command task's fire posts nothing into a group.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: --silent warns before a refusal; a blank --command is refused": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "warning: --silent is deprecated and now a no-op. Scheduled task fires are silent by default; call `phantombot notify` from inside the task prompt if you want the user notified.\n--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--command cannot be empty.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: a persona with no dir is refused before the store is touched": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "no persona 'nobody' at <HOME>/data/phantombot/personas/nobody\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: a refusal on a database Rust will not open still refuses (and creates it)": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
       }
     ],
     "files": {

@@ -28,10 +28,13 @@
 
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
+import { nsecEncode } from "../../src/lib/nostrIdentity.ts";
+import { openVaultWithSecret } from "../../src/lib/vault.ts";
 import { type Ctx, runTs, type Suite } from "./runner.ts";
 
 const dataDir = (c: Ctx) => join(c.home, "data", "phantombot");
@@ -172,6 +175,23 @@ function seedQueue(c: Ctx): void {
   ]);
 }
 
+/** A persona dir the bootstrap leaves alone: identity plus an empty vault. */
+function seedPersonaDir(c: Ctx, persona: string): void {
+  const dir = join(dataDir(c), "personas", persona);
+  mkdirSync(dir, { recursive: true });
+  const key = new Uint8Array(createHash("sha256").update(`contract-tasks:${persona}`).digest());
+  writeFileSync(join(dir, "identity.json"), JSON.stringify({ nsec: nsecEncode(key) }, null, 2) + "\n", {
+    mode: 0o600,
+  });
+  openVaultWithSecret(dir, key).close();
+}
+
+/** A queue whose default persona has a dir, so `add` reaches its refusal gates. */
+function seedAddable(c: Ctx): void {
+  seedQueue(c);
+  seedPersonaDir(c, "phantom");
+}
+
 /** Claims: one live on this host, one whose runner died, one from another host. */
 function seedClaims(c: Ctx): void {
   prime(c);
@@ -273,6 +293,18 @@ export const tasksSuite: Suite = {
       setup: seedClaims,
       steps: [step(["list"]), step(["show", "1"]), step(["show", "2"]), step(["show", "3"])],
     },
+    // ---- cancel (R2 writes) ---------------------------------------------
+    {
+      name: "cancel: an existing id goes inactive; an unknown id exits 1",
+      setup: seedQueue,
+      steps: [
+        step(["cancel", "2"], {}),
+        step(["cancel", "2"], {}),
+        step(["cancel", "99"], {}),
+        step(["cancel", "0004"], {}),
+        step(["cancel", "7"], {}),
+      ],
+    },
     // ---- handed to TypeScript -------------------------------------------
     {
       // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0` (normText folds both).
@@ -351,6 +383,94 @@ export const tasksSuite: Suite = {
       fallback: true,
       setup: prime,
       steps: [step(["list", "--persona", "ghost"], {})],
+    },
+    {
+      name: "cancel on a database TypeScript would stamp",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
+        const db = new Database(memoryDb(c));
+        db.exec("PRAGMA user_version = 2");
+        db.close();
+      },
+      steps: [step(["cancel", "1"], {})],
+    },
+    {
+      name: "cancel on a database not in WAL mode",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
+        const db = new Database(memoryDb(c));
+        db.exec("PRAGMA journal_mode = DELETE");
+        db.close();
+      },
+      steps: [step(["cancel", "1"], {})],
+    },
+    {
+      name: "cancel with no database yet",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        for (const s of ["", "-wal", "-shm"]) rmSync(memoryDb(c) + s, { force: true });
+        mkdirSync(dataDir(c), { recursive: true });
+      },
+      steps: [step(["cancel", "1"], {})],
+    },
+    {
+      name: "cancel with an id TypeScript has to coerce",
+      fallback: true,
+      setup: (c) => {
+        prime(c);
+        insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
+      },
+      steps: [step(["cancel", "abc"], {}), step(["cancel", "1.0"], {}), step(["cancel", "1", "2"], {}), step(["cancel", "--help"], {})],
+    },
+    // ---- add: the --trusted and --group refusal gates (R2) ---------------
+    {
+      name: "add: --trusted refused from an untrusted turn, a sandbox and a command task",
+      setup: seedAddable,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1", PHANTOMBOT_SECURITY_SESSION: "sess-1" }),
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_COMMAND_TASK: "1", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--trusted", "--command", "/bin/true"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TRUSTED: "1" }),
+      ],
+    },
+    {
+      name: "add: --group refused from the same callers",
+      setup: seedAddable,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_CONVERSATION: "conv-1" }),
+        step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_SECURITY_SESSION: "sess-1" }),
+        step(["add", "p", "d", "--in", "10m", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_COMMAND_TASK: "1", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--command", "/bin/true", "--group", "g-1"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TRUSTED: "1" }),
+      ],
+    },
+    {
+      name: "add: --silent warns before a refusal; a blank --command is refused",
+      setup: seedAddable,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--silent", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+        step(["add", "p", "d", "--in", "10m", "--command", "   "], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+      ],
+    },
+    {
+      name: "add: a persona with no dir is refused before the store is touched",
+      fallback: true,
+      setup: seedQueue,
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--trusted", "--persona", "nobody"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+      ],
+    },
+    {
+      name: "add: a refusal on a database Rust will not open still refuses (and creates it)",
+      fallback: true,
+      setup: (c) => seedPersonaDir(c, "phantom"),
+      steps: [
+        step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
+      ],
     },
   ]),
 };

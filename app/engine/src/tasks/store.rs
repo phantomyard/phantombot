@@ -88,6 +88,33 @@ pub fn open(path: &Path) -> Option<Store> {
     Some(Store { db })
 }
 
+/// Open memory.sqlite for a write (R2): the file exists and already carries
+/// exactly this build's schema version in WAL mode, so TypeScript's
+/// `openTaskStore` writes nothing before the statement itself. A missing
+/// file, another schema version, or a journal mode TypeScript would set is
+/// the TypeScript engine's.
+pub fn open_write(path: &Path) -> Option<Store> {
+    if !path.is_file() {
+        return None;
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::from_millis(5000))
+        .ok()?;
+    let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return None;
+    }
+    // The version is the first read inside one transaction (#858).
+    db.execute_batch("BEGIN").ok()?;
+    let ok = crate::memdb::native_ok(&db);
+    let _ = db.execute_batch("ROLLBACK");
+    ok.then_some(Store { db })
+}
+
 /// A canonical `toISOString()` string, as ms; anything else is `None`.
 pub fn iso_ms(s: &str) -> Option<Ms> {
     let ms = crate::js::parse_iso(s)?;
@@ -207,6 +234,16 @@ impl Store {
             None => Some(None),
             Some(r) => Some(Some(task(r)?)),
         }
+    }
+
+    /// `TaskStore.cancel`: `UPDATE tasks SET active = 0 WHERE id = ?`; true
+    /// when a row matched (SQLite counts every row the UPDATE reached).
+    pub fn cancel(&self, id: i64) -> Option<bool> {
+        let n = self
+            .db
+            .execute("UPDATE tasks SET active = 0 WHERE id = ?", [id])
+            .ok()?;
+        Some(n > 0)
     }
 
     /// `TaskStore.list`. Rows with equal sort keys are TypeScript's: SQLite
