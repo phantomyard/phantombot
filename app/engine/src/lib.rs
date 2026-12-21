@@ -33,6 +33,7 @@ pub mod liveness;
 pub mod localtime;
 pub mod log;
 pub mod maintain;
+pub mod mcp;
 pub mod memdb;
 pub mod memory;
 pub mod paths;
@@ -80,6 +81,7 @@ pub fn run_native(args: &[String]) -> Option<i32> {
             maintain::run(command, rest)
         }
         "install" | "uninstall" if contract_route("install") => install::run(command, rest),
+        "mcp" if contract_route("mcp") => mcp::run(rest),
         _ => None,
     }
 }

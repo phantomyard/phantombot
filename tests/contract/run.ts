@@ -20,6 +20,7 @@ import { envSuite } from "./env.cases.ts";
 import { installSuite } from "./install.cases.ts";
 import { judgeSuite } from "./judge.cases.ts";
 import { maintainSuite } from "./maintain.cases.ts";
+import { mcpSuite } from "./mcp.cases.ts";
 import { memorySuite } from "./memory.cases.ts";
 import { memoryWritesSuite } from "./memory-writes.cases.ts";
 import { replyModeSuite } from "./reply-mode.cases.ts";
@@ -42,6 +43,7 @@ export const SUITES: Suite[] = [
   serviceSuite,
   maintainSuite,
   installSuite,
+  mcpSuite,
 ];
 const ROOT = resolve(import.meta.dir, "..", "..");
 
