@@ -333,13 +333,29 @@ pub fn read_receipt(profile_dir: &Path) -> Result<Option<Receipt>, String> {
     }))
 }
 
-/// Check the receipt against the persona vaults and the profile. Read-only:
-/// nothing is written, removed or decrypted beyond opening the vaults.
-pub fn verify_handover(roots: &Roots) -> Proof {
-    verify_handover_in(&roots.phantomchat_user_data_dir(), &roots.app_data_dir())
+/// The desktop persona store's data dir inside the profile:
+/// `<userData>/phantombot/data/phantombot`. The Electron host runs its engine
+/// on `--root <userData>/phantombot` (`electron/phantombot/client.ts`), whose
+/// scope puts the engine's data dir at `<root>/data/phantombot` — the
+/// `personas/` there holds the desktop persona vaults the hand-over writes
+/// into (the bridge's `persona.secrets.set` writes into the vault of the host
+/// engine it runs, never the standalone phantombot store), and the relocation
+/// moves the whole root with them.
+pub fn desktop_store_data_dir(profile_dir: &Path) -> PathBuf {
+    desktop_store_dir(profile_dir).join("data").join(APP_DIR)
 }
 
-/// As [`verify_handover`], with the two directories injected for tests.
+/// Check the receipt against the desktop persona vaults and the profile.
+/// Read-only: nothing is written, removed or decrypted beyond opening the
+/// vaults.
+pub fn verify_handover(roots: &Roots) -> Proof {
+    let profile_dir = roots.phantomchat_user_data_dir();
+    verify_handover_in(&profile_dir, &desktop_store_data_dir(&profile_dir))
+}
+
+/// As [`verify_handover`], with the two directories injected for tests. The
+/// second is the persona store's data dir (`.../phantombot`, whose `personas/`
+/// holds the vaults).
 pub fn verify_handover_in(profile_dir: &Path, app_data_dir: &Path) -> Proof {
     if !profile_dir.is_dir() {
         return Proof::NothingToDo;
@@ -831,13 +847,9 @@ mod tests {
     const SECRET: [u8; 32] = [7u8; 32];
     const SECRET_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 
-    fn persona_vault(home: &Path, persona: &str, rows: &[(&str, &str)]) -> PathBuf {
-        let dir = home
-            .join(".local")
-            .join("share")
-            .join("phantombot")
-            .join("personas")
-            .join(persona);
+    /// A persona vault in a persona store's data dir (`<data>/personas/<name>`).
+    fn vault_in(data_dir: &Path, persona: &str, rows: &[(&str, &str)]) -> PathBuf {
+        let dir = data_dir.join("personas").join(persona);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("identity.json"),
@@ -856,6 +868,11 @@ mod tests {
             vault.set(name, value).unwrap();
         }
         dir
+    }
+
+    /// A persona vault in the desktop persona store inside the profile.
+    fn persona_vault(profile_dir: &Path, persona: &str, rows: &[(&str, &str)]) -> PathBuf {
+        vault_in(&desktop_store_data_dir(profile_dir), persona, rows)
     }
 
     /// The PhantomChat Electron profile directory for `roots`, created.
@@ -917,7 +934,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
-        persona_vault(t.path(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        persona_vault(&profile_dir, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZW5jcnlwdGVk\"}",
@@ -953,7 +970,7 @@ mod tests {
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
         persona_vault(
-            t.path(),
+            &profile_dir,
             "robbie",
             &[("PHANTOMBOT_JEV_API_KEY", "sk-live"), ("A", "one")],
         );
@@ -979,7 +996,7 @@ mod tests {
             }),
         );
         // The two other keys land in the vault too.
-        let dir = personas_dir(t.path()).join("robbie");
+        let dir = desktop_store_data_dir(&profile_dir).join("personas").join("robbie");
         let vault = Vault::open_existing(&dir, &SECRET).unwrap();
         vault.set("PHANTOMBOT_EMBED_API_KEY", "sk-embed").unwrap();
         vault.set("PHANTOMBOT_VOICE_TTS_API_KEY", "sk-tts").unwrap();
@@ -995,7 +1012,7 @@ mod tests {
                 app_left,
             } => {
                 assert_eq!(keys.len(), 3);
-                assert!(relocated.is_none(), "no desktop store in this fixture");
+                assert!(relocated.is_some(), "the desktop store moved with the hand-over");
                 assert!(app_removed.is_empty(), "no Electron app in a temp home");
                 assert!(app_left.is_empty());
                 assert!(!profile_dir.exists());
@@ -1019,7 +1036,7 @@ mod tests {
     fn proven_setup(home: &Path) -> (Roots, PathBuf) {
         let roots = Roots::under(home);
         let profile_dir = profile(&roots);
-        persona_vault(home, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        persona_vault(&profile_dir, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZW5jcnlwdGVk\"}",
@@ -1116,7 +1133,7 @@ mod tests {
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
         persona_vault(
-            t.path(),
+            &profile_dir,
             "robbie",
             &[("PHANTOMBOT_JEV_API_KEY", "sk-OTHER")],
         );
@@ -1151,7 +1168,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
-        persona_vault(t.path(), "robbie", &[("UNRELATED", "x")]);
+        persona_vault(&profile_dir, "robbie", &[("UNRELATED", "x")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZGVjaXNpb24=\"}",
@@ -1185,7 +1202,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
-        persona_vault(t.path(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        persona_vault(&profile_dir, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
         fs::write(
             profile_dir.join(DECISION_MODEL_FILE),
             "{\"key\":\"ZGVjaXNpb24=\"}",
@@ -1217,7 +1234,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
         let profile_dir = profile(&roots);
-        persona_vault(t.path(), "robbie", &[]);
+        persona_vault(&profile_dir, "robbie", &[]);
         fs::write(profile_dir.join(HANDOVER_FILE), "{not json").unwrap();
         assert!(matches!(verify_handover(&roots), Proof::NotProven { .. }));
 
@@ -1307,7 +1324,7 @@ mod tests {
                 let r = relocated.expect("the store was relocated");
                 assert_eq!(r.from, store);
                 assert_eq!(r.to, dest);
-                assert_eq!(r.files, 4);
+                assert_eq!(r.files, 6);
                 assert!(r.bytes > 0);
             }
             other => panic!("expected Removed, got {other:?}"),
@@ -1401,10 +1418,39 @@ mod tests {
         assert!(!dest.exists(), "no destination is created for nothing");
     }
 
-    fn personas_dir(home: &Path) -> PathBuf {
-        home.join(".local")
-            .join("share")
-            .join("phantombot")
-            .join("personas")
+    #[test]
+    fn a_key_only_in_the_standalone_store_does_not_prove_the_handover() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(&roots);
+        // The standalone phantombot store holds the key, the desktop store
+        // the hand-over writes into does not.
+        vault_in(&roots.app_data_dir(), "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        fs::write(
+            profile_dir.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZW5jcnlwdGVk\"}",
+        )
+        .unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [entry("robbie", "PHANTOMBOT_JEV_API_KEY", "sk-live", "ZW5jcnlwdGVk")]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven {
+                reasons,
+                keys_to_reenter,
+            } => {
+                assert_eq!(keys_to_reenter, vec!["PHANTOMBOT_JEV_API_KEY"]);
+                assert!(
+                    reasons[0].contains("is not in persona robbie"),
+                    "{reasons:?}"
+                );
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
     }
 }

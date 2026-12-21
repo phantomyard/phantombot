@@ -788,12 +788,14 @@ mod tests {
 
     // --- S-last c: the hand-over step wired into the run -----------------
 
-    fn persona_vault(home: &Path, persona: &str, rows: &[(&str, &str)]) {
+    /// A persona vault in the desktop persona store inside the profile:
+    /// `<userData>/phantombot/data/phantombot/personas/<persona>`.
+    fn persona_vault(profile: &Path, persona: &str, rows: &[(&str, &str)]) {
         use crate::vault::store::Vault;
         const SECRET: [u8; 32] = [7u8; 32];
-        let dir = home
-            .join(".local")
-            .join("share")
+        let dir = profile
+            .join("phantombot")
+            .join("data")
             .join("phantombot")
             .join("personas")
             .join(persona);
@@ -822,7 +824,7 @@ mod tests {
         }
     }
 
-    fn write_proven_handover(home: &Path, roots: &Roots) {
+    fn write_proven_handover(roots: &Roots) {
         use super::super::handover::{sha256_hex, DECISION_MODEL_FILE, HANDOVER_FILE};
         let profile = roots.phantomchat_user_data_dir();
         fs::create_dir_all(&profile).unwrap();
@@ -832,7 +834,7 @@ mod tests {
             "{\"key\":\"ZW5jcnlwdGVk\"}",
         )
         .unwrap();
-        persona_vault(home, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        persona_vault(&profile, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
         let receipt = json!({
             "version": 1,
             "complete": true,
@@ -855,7 +857,7 @@ mod tests {
         let home = temp_home("handover-ok");
         let roots = Roots::under(&home);
         write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
-        write_proven_handover(&home, &roots);
+        write_proven_handover(&roots);
         let profile = roots.phantomchat_user_data_dir();
         assert!(profile.is_dir());
 
@@ -884,7 +886,7 @@ mod tests {
         let home = temp_home("handover-json");
         let roots = Roots::under(&home);
         write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
-        write_proven_handover(&home, &roots);
+        write_proven_handover(&roots);
 
         let out = execute(&roots, &s(&["--json"]), now());
         assert_eq!(out.code, 0, "{}", out.stderr);
@@ -900,7 +902,7 @@ mod tests {
         let home = temp_home("handover-store");
         let roots = Roots::under(&home);
         write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
-        write_proven_handover(&home, &roots);
+        write_proven_handover(&roots);
         let profile = roots.phantomchat_user_data_dir();
         let store = profile.join("phantombot");
         fs::create_dir_all(store.join("data/personas/robbie")).unwrap();
@@ -922,7 +924,7 @@ mod tests {
         let home = temp_home("handover-store-json");
         let roots = Roots::under(&home);
         write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
-        write_proven_handover(&home, &roots);
+        write_proven_handover(&roots);
         let profile = roots.phantomchat_user_data_dir();
         fs::create_dir_all(profile.join("phantombot").join("data")).unwrap();
         fs::write(profile.join("phantombot").join("data").join("x"), b"x").unwrap();
@@ -934,7 +936,7 @@ mod tests {
             v["handover"]["relocated"]["to"],
             roots.desktop_engine_root().display().to_string()
         );
-        assert_eq!(v["handover"]["relocated"]["files"], 1);
+        assert_eq!(v["handover"]["relocated"]["files"], 3);
     }
 
     #[test]
@@ -942,7 +944,7 @@ mod tests {
         let home = temp_home("handover-conflict");
         let roots = Roots::under(&home);
         write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
-        write_proven_handover(&home, &roots);
+        write_proven_handover(&roots);
         let profile = roots.phantomchat_user_data_dir();
         let store = profile.join("phantombot");
         fs::create_dir_all(store.join("data")).unwrap();
