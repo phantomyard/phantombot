@@ -10,7 +10,9 @@
 //! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
 //! contract-route gate `memory capture` (R1), root `--help` and the root
 //! invocation (`--version`, unknown command, no command), `reply-mode`,
-//! `judge rule` and the `env` alias of `vault` (R7).
+//! `judge rule`, the `env` alias of `vault` and the service command trees
+//! (`logs`, `start`, `stop`, `restart` — help/usage/parser only, the action
+//! stays TypeScript) (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -43,6 +45,7 @@ pub mod root_help;
 pub mod run_lock;
 pub mod sandbox;
 pub mod schedule;
+pub mod service;
 pub mod tasks;
 pub mod timer_health;
 pub mod turn;
@@ -80,6 +83,9 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "reply-mode" if contract_route("reply-mode") => reply_mode::run(rest),
         "env" if contract_route("env") => env::run(rest),
         "judge" if contract_route("judge") => judge::run(rest),
+        "logs" | "start" | "stop" | "restart" if contract_route("service") => {
+            service::run(command, rest)
+        }
         _ => None,
     }
 }

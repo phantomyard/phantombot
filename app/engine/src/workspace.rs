@@ -13,18 +13,21 @@ const LOCK_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "path",
         kind: ArgKind::Positional,
+        default: None,
         required: true,
         description: "Working copy to claim (e.g. /tmp/phantombot-inspect)",
     },
     ArgDef {
         name: "purpose",
         kind: ArgKind::String,
+        default: None,
         required: false,
         description: "What you're doing in there, shown to the other turn.",
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
+        default: None,
         required: false,
         description: "Persona making the claim.",
     },
@@ -34,12 +37,14 @@ const UNLOCK_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "path",
         kind: ArgKind::Positional,
+        default: None,
         required: true,
         description: "Working copy to release",
     },
     ArgDef {
         name: "force",
         kind: ArgKind::Boolean,
+        default: None,
         required: false,
         description: "Release even if another turn holds it. For clearing a lock by hand; not for normal use.",
     },
@@ -48,6 +53,7 @@ const UNLOCK_ARGS: &[ArgDef] = &[
 const STATUS_ARGS: &[ArgDef] = &[ArgDef {
     name: "path",
     kind: ArgKind::Positional,
+    default: None,
     required: false,
     description: "Optional working copy to query",
 }];

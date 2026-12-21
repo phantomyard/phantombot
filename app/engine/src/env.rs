@@ -24,12 +24,14 @@ const SET_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "name",
         kind: ArgKind::Positional,
+        default: None,
         required: true,
         description: "Secret name (e.g. GITHUB_TOKEN)",
     },
     ArgDef {
         name: "value",
         kind: ArgKind::Positional,
+        default: None,
         required: true,
         description: "Value to store",
     },
@@ -38,6 +40,7 @@ const SET_ARGS: &[ArgDef] = &[
 const GET_ARGS: &[ArgDef] = &[ArgDef {
     name: "name",
     kind: ArgKind::Positional,
+    default: None,
     required: true,
     description: "Secret name to read",
 }];
@@ -45,6 +48,7 @@ const GET_ARGS: &[ArgDef] = &[ArgDef {
 const UNSET_ARGS: &[ArgDef] = &[ArgDef {
     name: "name",
     kind: ArgKind::Positional,
+    default: None,
     required: true,
     description: "Secret name to remove",
 }];
