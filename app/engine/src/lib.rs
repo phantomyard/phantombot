@@ -18,6 +18,7 @@ pub mod log;
 pub mod memdb;
 pub mod memory;
 pub mod paths;
+pub mod persona;
 pub mod registry;
 pub mod tasks;
 pub mod vault;
