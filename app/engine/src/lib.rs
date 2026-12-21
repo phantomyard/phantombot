@@ -9,7 +9,8 @@
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
 //! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
 //! contract-route gate `memory capture` (R1), root `--help` and the root
-//! invocation (`--version`, unknown command, no command) (R7).
+//! invocation (`--version`, unknown command, no command) and `reply-mode`
+//! (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -31,6 +32,7 @@ pub mod memory;
 pub mod paths;
 pub mod persona;
 pub mod registry;
+pub mod reply_mode;
 pub mod root_help;
 pub mod schedule;
 pub mod tasks;
@@ -61,6 +63,7 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
+        "reply-mode" if contract_route("reply-mode") => reply_mode::run(rest),
         _ => None,
     }
 }
