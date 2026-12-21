@@ -21,7 +21,15 @@ pause notice. The limit is injectable for tests and shared with prompt fragments
 These helpers neither authenticate a sender nor dispatch a turn: live wiring must
 apply membership, bot-identity, own-echo and perimeter gates before admission.
 The routing fixtures record TypeScript answers, including Unicode/ASCII boundary
-cases and attacker-controlled envelope fields. Full channel orchestration and
+cases and attacker-controlled envelope fields. Native `relay_session.rs` uses
+`tokio-tungstenite` with rustls/WebPKI roots and `nostr` NIP-42 signing. A session
+has one owner, bounded connection/operation deadlines, frame/subscription/queue
+limits, verified filter-matched inbound events, and explicit reconnect replay.
+Authentication acknowledgement replays subscriptions and permits one rejected
+publish retry; unanswered/rejected authentication is an error, never a detached
+rejection. `OK:true` is not proof of storage. The pool must separately implement
+relay-specific readback, concurrent publish fan-out, health/recovery timers, and
+catch-up before channel orchestration can use these sessions. Full channel orchestration and
 five-platform acceptance remain R5
 delivery gates; protocol unit tests alone do not satisfy them. Status and
 ownership live in [tracker #861](https://github.com/phantomyard/phantombot/issues/861).
