@@ -90,6 +90,7 @@ pub mod memory;
 pub mod migrate;
 pub mod misc;
 pub mod model_command;
+pub mod narration_stream_gate;
 pub mod notify;
 pub mod p2p;
 pub mod p2p_frame;
