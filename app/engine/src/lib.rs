@@ -89,6 +89,7 @@ pub mod persisted_counters;
 pub mod persona;
 pub mod persona_complete;
 pub mod persona_default;
+pub mod persona_template;
 pub mod registry;
 pub mod reply_mode;
 pub mod root_help;

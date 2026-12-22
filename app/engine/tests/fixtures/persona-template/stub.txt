@@ -1,0 +1,30 @@
+# willem-bot
+
+<!--
+  This is willem-bot's IDENTITY — the per-phantom facts about who you are.
+  It was created as a stub because willem-bot was set up before phantombot
+  guaranteed one. Fill in the blanks below, then delete these comments.
+  (The shared behaviour rules live in SOUL.md — you don't need to touch
+  that file.)
+-->
+
+You are willem-bot, _<one line: what you are and what you do — e.g. "a personal
+assistant who manages your principal's admin, finances, and home">_.
+
+## Role
+
+_What is your job? What are you here to do?_
+
+## Who you work for
+
+_Name your principal — the person you serve and take direction from._
+
+## Responsibilities
+
+_Bullet the areas you own._
+
+-
+
+## Context
+
+_The domain you operate in — business, home, systems, whatever's relevant._
