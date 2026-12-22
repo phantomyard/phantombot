@@ -412,8 +412,10 @@ pub fn render_brain_test(
     }];
     match stage {
         BrainTestStage::Success { detail } if !detail.is_empty() => {
-            let shown: String = if detail.chars().count() > 80 {
-                let mut s: String = detail.chars().take(77).collect();
+            // TS: detail.length > 80 ? `${detail.slice(0, 77)}…` : detail —
+            // both measured in UTF-16 code units.
+            let shown: String = if detail.encode_utf16().count() > 80 {
+                let mut s = crate::tasks::format::utf16_prefix(detail, 77);
                 s.push('…');
                 s
             } else {
@@ -598,6 +600,18 @@ mod tests {
         let line = canvas.line(7);
         assert!(line.contains(&expected_detail), "{line}");
         assert_eq!(line.chars().count(), 97);
+    }
+
+    #[test]
+    fn success_detail_cap_counts_utf16_code_units() {
+        // 41 astral chars = 82 UTF-16 units > 80 even though chars().count() is 41.
+        let req = request("batman", "pi");
+        let state = BrainTestState::probe_result(true, &"😀".repeat(41));
+        let canvas = render_brain_test(&req, &state, "⠋", VERSION, COLS, ROWS);
+        let line = canvas.line(7);
+        // slice(0, 77) keeps 38 pairs (76 units) and cuts the 39th in half → U+FFFD.
+        let expected_detail = format!("{}\u{FFFD}…", "😀".repeat(38));
+        assert!(line.contains(&expected_detail), "{line}");
     }
 
     #[test]
