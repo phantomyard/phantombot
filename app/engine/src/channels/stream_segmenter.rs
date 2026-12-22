@@ -16,11 +16,12 @@
 //! (`splitIntoSegments`) path; streaming callers suppress the orphan instead.
 //!
 //! SENTENCE BOUNDARIES: the TypeScript module uses `Intl.Segmenter` when the
-//! host has it and falls back to `/[.!?…]["')\]]?\s+/g` otherwise. The engine
-//! carries no ICU segmenter, so this port implements the fallback splitter —
-//! the same code path the TS module runs on hosts without `Intl.Segmenter`.
-//! All expectations pinned below were run through BOTH TS paths under bun and
-//! agree, so the port is faithful wherever the two agree.
+//! host has it (every Bun/Node host does) and falls back to
+//! `/[.!?…]["')\]]?\s+/g` otherwise. The live engine therefore always cuts
+//! sentences with ICU, so this port uses `icu_segmenter`'s compiled-data
+//! sentence segmenter (the same icu 2 family as `icu_properties` /
+//! `icu_normalizer`). All expectations pinned below were verified through the
+//! live TS path under node 24 (default ICU).
 
 use std::sync::OnceLock;
 
@@ -352,13 +353,19 @@ fn is_heading_line(line: &str) -> bool {
 }
 
 fn split_sentences(text: &str) -> Vec<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new("[.!?…][\"')\\]]?\\s+").expect("static regex"));
+    // `Intl.Segmenter(undefined, { granularity: "sentence" })` runs ICU's
+    // sentence rules; the invariant compiled-data segmenter is the same rule
+    // table with no locale tailoring.
+    let seg = icu_segmenter::SentenceSegmenter::new(
+        icu_segmenter::options::SentenceBreakInvariantOptions::default(),
+    );
     let mut out = Vec::new();
     let mut start = 0;
-    for m in re.find_iter(text) {
-        out.push(text[start..m.end()].to_string());
-        start = m.end();
+    for idx in seg.segment_str(text) {
+        if idx > start {
+            out.push(text[start..idx].to_string());
+            start = idx;
+        }
     }
     if start < text.len() {
         out.push(text[start..].to_string());
@@ -605,6 +612,47 @@ mod tests {
         rest.extend(s.finish());
         assert_eq!(first, vec!["~~~txt\n0123456789abcd\n\n~~~\n"]);
         assert_eq!(rest.join(""), "~~~\ntail\n~~~\n");
+    }
+
+    #[test]
+    fn sentence_split_matches_node_intl_segmenter() {
+        // Expected strings recorded from node 24's
+        // `new Intl.Segmenter(undefined, { granularity: "sentence" })`.
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "See e.g. the log. See e.g. the log. Version 1.2.3 is out! Upgrade? ",
+                &[
+                    "See e.g. the log. ",
+                    "See e.g. the log. ",
+                    "Version 1.2.3 is out! ",
+                    "Upgrade? ",
+                ],
+            ),
+            (
+                "Line one\nLine two. Sure, here is what I found. Done.",
+                &[
+                    "Line one\n",
+                    "Line two. ",
+                    "Sure, here is what I found. ",
+                    "Done.",
+                ],
+            ),
+            (
+                "…then stop. ⚡ …then stop. ⚡ ",
+                &["…then stop. ⚡ …then stop. ", "⚡ "],
+            ),
+            (
+                "Hallo Welt. Das ist gut. Alles klar? Ja!",
+                &["Hallo Welt. ", "Das ist gut. ", "Alles klar? ", "Ja!"],
+            ),
+            (
+                "He said \"Hi.\" Then left. Really?! Yes.",
+                &["He said \"Hi.\" ", "Then left. ", "Really?! ", "Yes."],
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(split_sentences(text), *expected, "input {text:?}");
+        }
     }
 
     #[test]
