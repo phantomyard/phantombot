@@ -18,6 +18,8 @@ pub mod configure;
 pub mod confirm;
 pub mod dashboard;
 pub mod doctor;
+pub mod editor_buffer;
+pub mod file_editor;
 pub mod frame;
 pub mod keys;
 pub mod layout;
