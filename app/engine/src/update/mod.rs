@@ -29,6 +29,7 @@ pub use binary::{
 pub use external_updates::{
     detect_external_update_manager, detect_external_update_manager_with, external_update_message,
     ExternalUpdateManager,
+};
 pub use notify::{
     chat_id_number, clear_pending_update, last_notified_path, notify_phantomchat_post_restart,
     pending_update_channel, pending_update_path, read_last_notified, read_pending_update,
