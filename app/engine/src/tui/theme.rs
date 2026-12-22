@@ -25,6 +25,7 @@ pub const BADGE_RUN: &str = "▶";
 pub const BADGE_UNSET: &str = "✗";
 pub const BADGE_MOVE: &str = "⇅";
 pub const BADGE_EDIT: &str = "✎";
+pub const BADGE_TEST: &str = "◉";
 
 /// `42 MB`, `1.2 GB`, or `—` when the number is unknown (`humanBytes`).
 pub fn human_bytes(n: Option<u64>) -> String {
