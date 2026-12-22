@@ -198,14 +198,16 @@ fn group_gone_reason(agent_dir: &Path, deliver_to: &str) -> Option<String> {
             "group task stopped: {deliver_to} is not a PhantomChat group"
         ));
     };
-    match load_membership(agent_dir, group_id).ok().flatten() {
-        Some(state) if state.left => Some(format!(
+    match load_membership(agent_dir, group_id) {
+        Ok(Some(state)) if state.left => Some(format!(
             "group task stopped: this phantom was removed from {deliver_to}"
         )),
-        Some(state) if !state.live_members().is_empty() => None,
-        _ => Some(format!(
+        Ok(Some(state)) if !state.live_members().is_empty() => None,
+        Ok(_) => Some(format!(
             "group task stopped: no member list for {deliver_to} (group deleted, or never taken a turn there)"
         )),
+        // A failed read does not establish that the group is gone.
+        Err(_) => None,
     }
 }
 
@@ -1051,6 +1053,17 @@ mod tests {
         assert!(result.ok, "{result:?}");
         assert_eq!(result.conversation, "phantomchat:group:room");
         assert_eq!(result.members, 2);
+    }
+
+    #[test]
+    fn unreadable_group_membership_is_not_treated_as_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("phantomchat-groups.json"), "{").unwrap();
+
+        assert_eq!(
+            group_gone_reason(dir.path(), "phantomchat:group:room"),
+            None
+        );
     }
 
     #[test]
