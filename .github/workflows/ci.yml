@@ -410,6 +410,21 @@ jobs:
           bun tests/contract/run.ts --impl "$native"
           bun tests/contract/run.ts --impl "$native" --alt ts
           bun tests/contract/run.ts --impl ts --alt "$native"
+      - name: Contract suites as data files (R7 Rust runner)
+        # The same expectations, checked by the Rust runner that reads a suite
+        # as data (tests/contract/<area>.suite.json) — the runner the suites
+        # keep after the TypeScript engine is gone (app/PLAN.md R7).
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path app/Cargo.toml -p phantomyard-contract --locked
+          runner=app/target/debug/phantomyard-contract
+          for suite in tests/contract/*.suite.json; do
+            "$runner" --impl ts "$suite"
+            "$runner" --impl app/target/debug/phantomyard-native "$suite"
+            "$runner" --impl app/target/debug/phantomyard-native --alt ts "$suite"
+            "$runner" --impl ts --alt app/target/debug/phantomyard-native "$suite"
+          done
 
   app-bundle:
     # Proves the app packages on every target we ship, with THIS branch's
