@@ -1597,6 +1597,46 @@ mod tests {
             }
             other => panic!("expected NotProven, got {other:?}"),
         }
+
+        // An empty source is malformed, not an unnamed blob.
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [],
+                "keyless": [{"source": "", "encrypted_sha256": sha256_hex(b"x")}]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(
+                    reasons[0].contains("keyless entry 0 is malformed"),
+                    "{reasons:?}"
+                )
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+
+        // A non-hex encrypted_sha256 is malformed too.
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [],
+                "keyless": [{"source": VOICE_MODELS_FILE, "encrypted_sha256": "not-hex"}]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(
+                    reasons[0].contains("keyless entry 0 is malformed"),
+                    "{reasons:?}"
+                )
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
     }
 
     #[test]
