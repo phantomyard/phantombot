@@ -116,6 +116,26 @@ pub(crate) fn js_space(c: char) -> bool {
     c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace())
 }
 
+/// JavaScript `trimStart()`: the `js_space` set, not Rust's Unicode trim
+/// (U+0085 is not JS whitespace, U+FEFF is).
+fn js_trim_start(s: &str) -> &str {
+    s.trim_start_matches(js_space)
+}
+
+/// JavaScript `trimEnd()`.
+fn js_trim_end(s: &str) -> &str {
+    s.trim_end_matches(js_space)
+}
+
+/// JavaScript `trim()`.
+fn js_trim(s: &str) -> &str {
+    js_trim_end(js_trim_start(s))
+}
+
+/// ECMAScript `\s` as a regex character class body: Unicode White_Space plus
+/// the BOM, minus U+0085 (Rust's `\s` is the Unicode class, which differs).
+const JS_SPACE_CLASS: &str = r"[\t\n\x0b\x0c\r \x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
+
 /// Columns one scalar occupies in a terminal, the way `string-width` counts
 /// it: East-Asian wide/fullwidth glyphs are two, marks, format and control
 /// characters and default-ignorable code points are none, everything else one.
@@ -503,7 +523,7 @@ fn find_link(text: &str) -> Option<Marker> {
             }
         }
         if k < bytes.len() && text[k..].starts_with(')') {
-            let trimmed = label.trim();
+            let trimmed = js_trim(label);
             let spans = if trimmed.is_empty() || trimmed == url {
                 vec![Span {
                     text: url.to_string(),
@@ -656,34 +676,62 @@ fn next_marker(text: &str) -> Option<Marker> {
 
 // ------------------------------------------------------------ block parse
 
+// The block regexes are built from JS_SPACE_CLASS so their `\s` is the
+// ECMAScript set (U+0085 is not whitespace in JS; U+FEFF is), and their `\w`
+// and `\d` are ASCII as JS's always are.
+
 fn re_fence() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^\s{0,3}(```+|~~~+)\s*([\w+\-]*)\s*$").unwrap())
+    R.get_or_init(|| {
+        Regex::new(&format!(
+            r"^{s}{{0,3}}(```+|~~~+){s}*([A-Za-z0-9_+\-]*){s}*$",
+            s = JS_SPACE_CLASS
+        ))
+        .unwrap()
+    })
 }
 
 fn re_heading() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$").unwrap())
+    R.get_or_init(|| {
+        Regex::new(&format!(
+            r"^{s}{{0,3}}(#{{1,6}}){s}+(.*?){s}*#*{s}*$",
+            s = JS_SPACE_CLASS
+        ))
+        .unwrap()
+    })
 }
 
 fn re_quote() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^\s{0,3}>\s?(.*)$").unwrap())
+    R.get_or_init(|| Regex::new(&format!(r"^{s}{{0,3}}>{s}?(.*)$", s = JS_SPACE_CLASS)).unwrap())
 }
 
 fn re_list() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$").unwrap())
+    R.get_or_init(|| {
+        Regex::new(&format!(
+            r"^({s}*)([-*+]|[0-9]{{1,3}}[.)]){s}+(.*)$",
+            s = JS_SPACE_CLASS
+        ))
+        .unwrap()
+    })
 }
 
 fn re_table_divider() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$").unwrap())
+    R.get_or_init(|| {
+        Regex::new(&format!(
+            r"^{s}*\|?{s}*:?-{{1,}}:?{s}*(\|{s}*:?-{{1,}}:?{s}*)*\|?{s}*$",
+            s = JS_SPACE_CLASS
+        ))
+        .unwrap()
+    })
 }
 
 /// `^\s{0,3}([-*_])(?:\s*\1){2,}\s*$` — three or more of the same rule char.
 fn is_rule(line: &str) -> bool {
-    let trimmed = line.trim_start();
+    let trimmed = js_trim_start(line);
     if line[..line.len() - trimmed.len()].chars().count() > 3 {
         return false;
     }
@@ -811,7 +859,7 @@ pub fn markdown_lines(text: &str, width: usize) -> Vec<RichLine> {
             let header = split_row(line);
             let mut rows: Vec<Vec<String>> = Vec::new();
             i += 2;
-            while i < src.len() && src[i].contains('|') && !src[i].trim().is_empty() {
+            while i < src.len() && src[i].contains('|') && !js_trim(src[i]).is_empty() {
                 rows.push(split_row(src[i]));
                 i += 1;
             }
@@ -873,13 +921,13 @@ pub fn markdown_lines(text: &str, width: usize) -> Vec<RichLine> {
             continue;
         }
 
-        if line.trim().is_empty() {
+        if js_trim(line).is_empty() {
             out.push(RichLine::default());
             i += 1;
             continue;
         }
 
-        for row in wrap_spans(&inline_spans(line.trim()), cols) {
+        for row in wrap_spans(&inline_spans(js_trim(line)), cols) {
             out.push(RichLine {
                 indent: 0,
                 spans: row,
@@ -893,7 +941,7 @@ pub fn markdown_lines(text: &str, width: usize) -> Vec<RichLine> {
 
 /// `| a | b |` → `["a", "b"]`, tolerating the pipes being absent at the ends.
 fn split_row(line: &str) -> Vec<String> {
-    let mut trimmed = line.trim();
+    let mut trimmed = js_trim(line);
     if let Some(rest) = trimmed.strip_prefix('|') {
         trimmed = rest;
     }
@@ -902,20 +950,23 @@ fn split_row(line: &str) -> Vec<String> {
     }
     let mut cells: Vec<String> = Vec::new();
     let mut cell = String::new();
-    let mut prev_escape = false;
+    // TS splits on `/(?<!\\)\|/`: a `|` is a separator unless the SINGLE
+    // immediately preceding character is a backslash (so `a\\|b` with two
+    // backslashes is one cell there, and here too).
+    let mut prev_backslash = false;
     for c in trimmed.chars() {
-        if c == '|' && !prev_escape {
+        if c == '|' && !prev_backslash {
             cells.push(cell.clone());
             cell.clear();
         } else {
             cell.push(c);
         }
-        prev_escape = c == '\\' && !prev_escape;
+        prev_backslash = c == '\\';
     }
     cells.push(cell);
     cells
         .into_iter()
-        .map(|c| c.trim().replace("\\|", "|"))
+        .map(|c| js_trim(&c).replace("\\|", "|"))
         .collect()
 }
 
@@ -1281,6 +1332,38 @@ mod tests {
     #[test]
     fn blank_lines_are_preserved_as_blank_rows() {
         assert_eq!(plain(&markdown_lines("a\n\nb", 40)), vec!["a", "", "b"]);
+    }
+
+    #[test]
+    fn block_regexes_use_the_javascript_classes() {
+        // JS `\w` is ASCII: a fence info string with a non-ASCII letter is
+        // not a fence opener in TS.
+        assert!(!re_fence().is_match("```caf\u{e9}"));
+        assert!(re_fence().is_match("```cafe"));
+        // JS `\d` is ASCII: Arabic-Indic digits do not start a list item.
+        assert!(!re_list().is_match("\u{663}. item"));
+        assert!(re_list().is_match("3. item"));
+        // JS `\s` includes U+FEFF but not U+0085.
+        assert!(re_quote().is_match("\u{FEFF}> quoted"));
+        assert!(!re_quote().is_match("\u{85}> quoted"));
+        assert!(!re_heading().is_match("#\u{85}title"));
+    }
+
+    #[test]
+    fn trim_follows_javascript_whitespace() {
+        assert_eq!(js_trim("\u{FEFF} hi \u{FEFF}"), "hi");
+        assert_eq!(js_trim("\u{85}hi\u{85}"), "\u{85}hi\u{85}");
+        // A line of only U+FEFF is blank in TS (and so is an empty row).
+        let rows = markdown_lines("\u{FEFF}", 20);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].spans.is_empty());
+    }
+
+    #[test]
+    fn a_pipe_is_only_escaped_by_an_even_single_backslash() {
+        // TS splits on /(?<!\\)\|/: the immediately preceding character only.
+        assert_eq!(split_row("a\\|b").len(), 1);
+        assert_eq!(split_row("a|b").len(), 2);
     }
 
     #[test]
