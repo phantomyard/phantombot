@@ -359,6 +359,12 @@ pub struct DeviceArgs {
     pub timeout_s: Option<f64>,
 }
 
+/// Arguments for the shared `runGroup` / `runGroupPost` action layer.
+///
+/// `action` is the shared-layer verb, not the tool verb: `add`/`remove` map
+/// to `add_member`/`remove_member` (`GROUP_ACTIONS` in `groupRequests.ts`)
+/// and `rename` stays `rename`. A `post` call dispatches to `runGroupPost`
+/// (the runner's `group` method implements both, keyed on `action`).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct GroupArgs {
     pub action: String,
@@ -986,8 +992,13 @@ pub fn run_pbot_group(
 ) -> PbotResult {
     guarded(|| {
         let a = action_arg(args, &["add", "remove", "rename", "post"])?;
+        let action = match a.as_str() {
+            "add" => "add_member",
+            "remove" => "remove_member",
+            other => other,
+        };
         let mut req = GroupArgs {
-            action: a.clone(),
+            action: action.to_string(),
             member: None,
             title: None,
             asked: false,
@@ -1460,6 +1471,31 @@ mod tests {
         );
         assert_eq!(r.calls[0].1["member"], json!("Kai"));
         assert_eq!(r.calls[0].1["asked"], json!(false));
+        assert_eq!(r.calls[0].1["action"], json!("add_member"));
+
+        let mut r = Recorder::default();
+        run_pbot_group(
+            &json!({"action": "remove", "member": "Kai"}),
+            &ctx_with(&[]),
+            &mut r,
+        );
+        assert_eq!(r.calls[0].1["action"], json!("remove_member"));
+
+        let mut r = Recorder::default();
+        run_pbot_group(
+            &json!({"action": "rename", "title": "t"}),
+            &ctx_with(&[]),
+            &mut r,
+        );
+        assert_eq!(r.calls[0].1["action"], json!("rename"));
+
+        let mut r = Recorder::default();
+        run_pbot_group(
+            &json!({"action": "post", "message": "hi"}),
+            &ctx_with(&[]),
+            &mut r,
+        );
+        assert_eq!(r.calls[0].1["action"], json!("post"));
     }
 
     #[test]
