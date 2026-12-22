@@ -712,7 +712,11 @@ fn resolve_windows_logon(
             .windows_password
             .clone()
             .or_else(|| std::env::var("PHANTOMBOT_WINDOWS_PASSWORD").ok())
-            .or_else(|| read_vault_with(seams, persona));
+            .or_else(|| read_vault_with(seams, persona))
+            // TS uses `??` then `if (!password)`: an empty string is picked as
+            // the value (it does not fall through to the next source) and then
+            // rejected. Filtering only after the chain reproduces that.
+            .filter(|p| !p.is_empty());
         let Some(password) = password else {
             err("--run-logged-off needs the Windows password via --windows-password, PHANTOMBOT_WINDOWS_PASSWORD, or a saved vault value\n");
             return None;
@@ -1509,6 +1513,59 @@ mod action_tests {
         let seams = LogonSeams {
             whoami: Some(&who),
             ..seams
+        };
+        let input = RunInstallInput {
+            run_logged_off: Some(true),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        let mut err = String::new();
+        let choice =
+            resolve_windows_logon(&input, "kai", &seams, &mut |s| out.push_str(s), &mut |s| {
+                err.push_str(s)
+            });
+        assert!(choice.is_none());
+        assert!(err.contains("--run-logged-off needs the Windows password"));
+    }
+
+    #[test]
+    fn windows_scripted_empty_password_is_rejected_even_with_a_saved_vault_value() {
+        let who = || -> Result<String, String> { Ok("PC\\kai".into()) };
+        let saved = |_: &str| -> Option<String> { Some("hunter2".into()) };
+        let seams = LogonSeams {
+            whoami: Some(&who),
+            validate: None,
+            read_vault: Some(&saved),
+            persisted: None,
+            prompt_run_logged_off: None,
+            prompt_password: None,
+        };
+        let input = RunInstallInput {
+            run_logged_off: Some(true),
+            windows_password: Some(String::new()),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        let mut err = String::new();
+        let choice =
+            resolve_windows_logon(&input, "kai", &seams, &mut |s| out.push_str(s), &mut |s| {
+                err.push_str(s)
+            });
+        assert!(choice.is_none());
+        assert!(err.contains("--run-logged-off needs the Windows password"));
+    }
+
+    #[test]
+    fn windows_scripted_empty_vault_password_is_rejected() {
+        let who = || -> Result<String, String> { Ok("PC\\kai".into()) };
+        let saved = |_: &str| -> Option<String> { Some(String::new()) };
+        let seams = LogonSeams {
+            whoami: Some(&who),
+            validate: None,
+            read_vault: Some(&saved),
+            persisted: None,
+            prompt_run_logged_off: None,
+            prompt_password: None,
         };
         let input = RunInstallInput {
             run_logged_off: Some(true),
