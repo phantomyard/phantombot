@@ -29,6 +29,7 @@ pub mod backup;
 pub mod capture;
 pub(crate) mod config;
 pub mod drawer_export;
+pub mod drawer_import;
 pub mod drawer_index;
 pub mod drawer_ingest;
 pub mod drawer_retire;
