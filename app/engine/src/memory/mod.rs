@@ -38,6 +38,7 @@ mod embed;
 pub mod embed_job;
 pub mod heartbeat;
 pub mod index;
+pub mod index_refresh;
 pub mod index_write;
 pub mod journal;
 pub mod journal_ingest;
