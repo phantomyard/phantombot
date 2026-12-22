@@ -34,6 +34,8 @@ pub struct SqliteMemoryStore {
 /// `openMemoryStore`: busy_timeout first, WAL (retried: the switch ignores
 /// busy_timeout), foreign keys on, then the schema gate.
 pub fn open(path: &Path) -> Result<SqliteMemoryStore> {
+    crate::test_guard::assert_test_writable(&path.to_string_lossy(), "the memory store")
+        .map_err(MemError)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| MemError(e.to_string()))?;
     }

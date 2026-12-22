@@ -618,6 +618,7 @@ impl McpRegistry {
 /// demand. Hand-rendered so the key order matches `JSON.stringify(…, null, 2)`.
 pub fn save_registry(persona_dir: &Path, registry: &McpRegistry) -> Result<(), String> {
     let path = registry_path(persona_dir);
+    crate::test_guard::assert_test_writable(&path.to_string_lossy(), "mcp registry")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
