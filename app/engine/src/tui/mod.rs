@@ -24,6 +24,7 @@ pub mod log_buffer;
 pub mod log_viewport;
 pub mod markdown;
 pub mod mcp;
+pub mod mcp_flow;
 pub mod new_persona;
 pub mod prompt_box;
 pub mod prompts;
