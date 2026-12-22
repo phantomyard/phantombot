@@ -25,10 +25,14 @@
 //! Two deliberate divergences from the TS: an ANSI escape sequence in the
 //! input is not stripped or zero-counted (spans never carry one), and an
 //! emoji ZWJ sequence counts as its parts (2 + 0 + 2) rather than the 2
-//! `string-width` charges for the sequence.
+//! `string-width` charges for the sequence. Grapheme clustering implements
+//! only the Extend / SpacingMark / ZWJ / Prepend attachment rules of UAX #29,
+//! not the full table (no Indic conjunct or Hangul syllable collapsing).
 
-use icu_properties::props::{EastAsianWidth, GeneralCategory, GraphemeClusterBreak};
-use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
+use icu_properties::props::{
+    DefaultIgnorableCodePoint, EastAsianWidth, GeneralCategory, GraphemeClusterBreak,
+};
+use icu_properties::{CodePointMapData, CodePointMapDataBorrowed, CodePointSetDataBorrowed};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -102,14 +106,29 @@ fn gcb() -> CodePointMapDataBorrowed<'static, GraphemeClusterBreak> {
     CodePointMapData::<GraphemeClusterBreak>::new()
 }
 
+fn default_ignorable() -> CodePointSetDataBorrowed<'static> {
+    CodePointSetDataBorrowed::new::<DefaultIgnorableCodePoint>()
+}
+
+/// JS whitespace (`\s` and `trim()`): Unicode `White_Space` minus U+0085 NEL
+/// (not `\s` in an ECMAScript regex), plus U+FEFF (a BOM counts as `\s`).
+pub(crate) fn js_space(c: char) -> bool {
+    c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace())
+}
+
 /// Columns one scalar occupies in a terminal, the way `string-width` counts
-/// it: East-Asian wide/fullwidth glyphs are two, marks and format characters
-/// are none, everything else one.
+/// it: East-Asian wide/fullwidth glyphs are two, marks, format and control
+/// characters and default-ignorable code points are none, everything else one.
 fn char_width(c: char) -> usize {
     let gc = gc().get(c);
-    if gc == GeneralCategory::NonspacingMark
-        || gc == GeneralCategory::EnclosingMark
-        || gc == GeneralCategory::Format
+    if matches!(
+        gc,
+        GeneralCategory::NonspacingMark
+            | GeneralCategory::EnclosingMark
+            | GeneralCategory::Format
+            | GeneralCategory::Control
+            | GeneralCategory::Surrogate
+    ) || default_ignorable().contains(c)
     {
         return 0;
     }
@@ -127,6 +146,9 @@ pub fn text_width(text: &str) -> usize {
 /// The grapheme clusters of a string: the smallest unit safe to cut between.
 /// A base plus its combining marks and a ZWJ-joined sequence stay one cluster.
 pub fn graphemes(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
     let mut out: Vec<&str> = Vec::new();
     let mut start = 0usize;
     let mut extend_next = true;
@@ -149,7 +171,7 @@ pub fn graphemes(text: &str) -> Vec<&str> {
             start = i;
         }
     }
-    if start < text.len() || text.is_empty() {
+    if start < text.len() {
         out.push(&text[start..]);
     }
     out
@@ -237,7 +259,7 @@ fn split_ws_runs(text: &str) -> Vec<String> {
     let mut cur = String::new();
     let mut cur_ws: Option<bool> = None;
     for c in text.chars() {
-        let ws = c.is_whitespace();
+        let ws = js_space(c);
         if let Some(prev) = cur_ws {
             if prev != ws {
                 out.push(std::mem::take(&mut cur));
@@ -266,7 +288,7 @@ pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
             if piece.is_empty() {
                 continue;
             }
-            if piece.chars().all(char::is_whitespace) {
+            if piece.chars().all(js_space) {
                 // Trailing whitespace never starts a row.
                 if used > 0 && used < limit {
                     let t = slice_to_width(&piece, limit - used);
@@ -451,7 +473,7 @@ fn find_link(text: &str) -> Option<Marker> {
         let mut j = url_start;
         while j < bytes.len() {
             let c = text[j..].chars().next().unwrap();
-            if c == ')' || c.is_whitespace() {
+            if c == ')' || js_space(c) {
                 break;
             }
             j += c.len_utf8();
@@ -462,11 +484,11 @@ fn find_link(text: &str) -> Option<Marker> {
         let url = &text[url_start..j];
         // optional ` "title"` then ')'
         let mut k = j;
-        if k < bytes.len() && text[k..].chars().next().unwrap().is_whitespace() {
+        if k < bytes.len() && js_space(text[k..].chars().next().unwrap()) {
             let mut m = k;
             while m < bytes.len() {
                 let c = text[m..].chars().next().unwrap();
-                if !c.is_whitespace() {
+                if !js_space(c) {
                     break;
                 }
                 m += c.len_utf8();
@@ -529,7 +551,7 @@ fn find_bold(text: &str) -> Option<Marker> {
         }
         let marker = if mark == '*' { "**" } else { "__" };
         let first = text[i + 2..].chars().next();
-        let next_is_content = matches!(first, Some(c) if !c.is_whitespace());
+        let next_is_content = matches!(first, Some(c) if !js_space(c));
         if next_is_content {
             // Lazy scan for the closing marker with a non-space before it.
             let mut j = i + 2;
@@ -537,10 +559,7 @@ fn find_bold(text: &str) -> Option<Marker> {
                 if text[j..].starts_with(marker) {
                     let content = &text[i + 2..j];
                     let ok = !content.is_empty()
-                        && content
-                            .chars()
-                            .next_back()
-                            .is_some_and(|c| !c.is_whitespace());
+                        && content.chars().next_back().is_some_and(|c| !js_space(c));
                     if ok {
                         let base = Span {
                             bold: true,
@@ -575,7 +594,7 @@ fn find_italic(text: &str) -> Option<Marker> {
         }
         let blocked = escaped(text, i) || prev_char(text, i).is_some_and(is_word_char);
         let next = text[i + c.len_utf8()..].chars().next();
-        let opens = matches!(next, Some(n) if !n.is_whitespace());
+        let opens = matches!(next, Some(n) if !js_space(n));
         if blocked || !opens {
             i += c.len_utf8();
             continue;
@@ -587,7 +606,7 @@ fn find_italic(text: &str) -> Option<Marker> {
         while j < text.len() {
             let d = text[j..].chars().next().unwrap();
             let after = j + d.len_utf8();
-            if !d.is_whitespace()
+            if !js_space(d)
                 && text[after..].starts_with(c)
                 && text[after + 1..]
                     .chars()
@@ -678,7 +697,7 @@ fn is_rule(line: &str) -> bool {
     for c in trimmed.chars() {
         if c == marker {
             count += 1;
-        } else if !c.is_whitespace() {
+        } else if !js_space(c) {
             return false;
         }
     }
@@ -690,7 +709,7 @@ fn is_fence_closer(line: &str, ch: char) -> bool {
     let mut rest = line;
     let mut lead = 0usize;
     while let Some(c) = rest.chars().next() {
-        if c.is_whitespace() && lead < 3 {
+        if js_space(c) && lead < 3 {
             rest = &rest[c.len_utf8()..];
             lead += 1;
         } else {
@@ -698,11 +717,15 @@ fn is_fence_closer(line: &str, ch: char) -> bool {
         }
     }
     let mut count = 0usize;
+    let mut trailing = false;
     for c in rest.chars() {
         if c == ch {
+            if trailing {
+                return false;
+            }
             count += 1;
-        } else if c.is_whitespace() {
-            continue;
+        } else if js_space(c) {
+            trailing = true;
         } else {
             return false;
         }
@@ -1362,5 +1385,39 @@ mod tests {
         assert_eq!(fittable_columns(6, 8), 1);
         assert_eq!(fittable_columns(2, 200), 2);
         assert_eq!(fittable_columns(6, 1), 1);
+    }
+
+    #[test]
+    fn an_empty_string_has_no_graphemes() {
+        assert!(graphemes("").is_empty());
+        assert_eq!(graphemes("ab"), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn control_and_default_ignorable_chars_take_no_columns() {
+        assert_eq!(text_width("a\tb"), 2);
+        assert_eq!(text_width("a\u{1b}b"), 2);
+        assert_eq!(text_width("a\u{200b}b"), 2);
+        assert_eq!(text_width("ab"), 2);
+    }
+
+    #[test]
+    fn js_whitespace_matches_the_ecmascript_set() {
+        for c in [
+            ' ', '\t', '\n', '\u{00a0}', '\u{2000}', '\u{3000}', '\u{feff}',
+        ] {
+            assert!(js_space(c), "U+{:04X}", c as u32);
+        }
+        for c in ['\u{0085}', 'a', '\u{200b}'] {
+            assert!(!js_space(c), "U+{:04X}", c as u32);
+        }
+    }
+
+    #[test]
+    fn a_fence_closer_must_be_contiguous() {
+        assert!(is_fence_closer("```", '`'));
+        assert!(is_fence_closer("  ```  ", '`'));
+        assert!(!is_fence_closer("` ` `", '`'));
+        assert!(!is_fence_closer("``` x", '`'));
     }
 }
