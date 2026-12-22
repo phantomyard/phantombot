@@ -350,7 +350,7 @@ pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     // Drop trailing spaces left at a break.
     for r in rows.iter_mut() {
         if let Some(last) = r.last_mut() {
-            let trimmed = last.text.trim_end().to_string();
+            let trimmed = js_trim_end(&last.text).to_string();
             last.text = trimmed;
         }
     }
@@ -1357,6 +1357,13 @@ mod tests {
         let rows = markdown_lines("\u{FEFF}", 20);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].spans.is_empty());
+    }
+
+    #[test]
+    fn wrap_break_trailing_trim_follows_javascript_whitespace() {
+        // TS: `last.text.replace(/\s+$/, "")` — NEL is not `\s` (kept), BOM is.
+        assert_eq!(plain(&markdown_lines("a\u{85}", 20)), vec!["a\u{85}"]);
+        assert_eq!(plain(&markdown_lines("a\u{FEFF}", 20)), vec!["a"]);
     }
 
     #[test]
