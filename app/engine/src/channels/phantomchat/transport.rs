@@ -496,14 +496,14 @@ impl RelayTransport {
         report: impl FnMut(TransportStep),
     ) -> Result<(), Error> {
         let own_public_key = PublicKey::from_hex(own_key).map_err(|_| Error::InvalidRequest)?;
-        let own_key = own_public_key.to_hex();
+        let canonical_own_key = own_public_key.to_hex();
         let profiles = self.catchup.clone();
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
         let mut live_groups = HashSet::new();
         self.run_channel(
             shutdown,
             persona_dir,
-            &own_key,
+            own_key,
             async |sender| {
                 let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
                 Ok(!siblings.contains(&key) && profiles.profile_bot_flag(key).await != Some(true))
@@ -512,7 +512,9 @@ impl RelayTransport {
                 if let Inbound::Message { rumor, live } = &inbound {
                     let live = *live;
                     if let Some(group_id) = group_id(rumor) {
-                        if !live && (rumor.pubkey == own_key || live_groups.contains(group_id)) {
+                        if !live
+                            && (rumor.pubkey == canonical_own_key || live_groups.contains(group_id))
+                        {
                             return sink(inbound, None).await;
                         }
                         if !admit_group(group_id, rumor).await? {
@@ -567,6 +569,9 @@ impl RelayTransport {
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
         report: impl FnMut(TransportStep),
     ) -> Result<(), Error> {
+        let own_key = PublicKey::from_hex(own_key)
+            .map_err(|_| Error::InvalidRequest)?
+            .to_hex();
         self.run(
             shutdown,
             async |inbound| {
@@ -576,7 +581,7 @@ impl RelayTransport {
                             && configured_principal(persona_dir, &rumor.pubkey)
                             && is_human(&rumor.pubkey).await?
                         {
-                            persist_control(persona_dir, control, Some(&rumor.pubkey), own_key)
+                            persist_control(persona_dir, control, Some(&rumor.pubkey), &own_key)
                                 .map_err(|_| Error::Io)?;
                         }
                         return Ok(());
