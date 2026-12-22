@@ -13,6 +13,7 @@ pub mod canvas;
 pub mod chrome;
 pub mod configure;
 pub mod dashboard;
+pub mod decision_model_flow;
 pub mod doctor;
 pub mod editor_buffer;
 pub mod frame;
