@@ -6,74 +6,21 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::config::{ClaudeHarness, CodexHarness, Config, Harnesses, PiRouting};
-use crate::js;
+use crate::config::{ClaudeHarness, CodexHarness, Config, PiRouting};
 use crate::turn::claude::{ClaudeHarness as ClaudeImpl, ClaudeHarnessConfig};
 use crate::turn::codex::{CodexHarness as CodexImpl, CodexHarnessConfig};
 use crate::turn::harness::Harness;
 use crate::turn::pi::{PiHarness, PiHarnessConfig, PiMode};
 
-pub const NATIVE_HARNESS_ID: &str = "native";
-pub const PI_HOST_HARNESS_ID: &str = "pi-host";
-pub const LEGACY_PI_HARNESS_ID: &str = "pi";
 /// `ENV_PI_API_KEY` (piRouting.ts).
 pub const ENV_PI_API_KEY: &str = "PHANTOMBOT_PI_API_KEY";
 
-/// `PiEngineType`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PiEngine {
-    Native,
-    Host,
-}
-
-/// `routingIsConfigured`: phantombot-managed routing, no local opt-out.
-pub fn routing_is_configured(routing: Option<&PiRouting>) -> bool {
-    let Some(r) = routing else { return false };
-    if r.use_local_config == Some(true) {
-        return false;
-    }
-    [
-        &r.provider,
-        &r.primary_model,
-        &r.image_model,
-        &r.coding_model,
-    ]
-    .iter()
-    .any(|v| v.as_deref().is_some_and(|s| !js::trim(s).is_empty()))
-}
-
-/// `decideLegacyPi` at read time: host facts are never probed here
-/// (`hostPiInstalled` / `nativeKeyResolvable` undefined).
-fn decide_legacy_pi(routing_configured: bool) -> PiEngine {
-    if routing_configured {
-        PiEngine::Native
-    } else {
-        PiEngine::Host
-    }
-}
-
-/// `piEngineFor`: the engine a chain id runs, or None when it is not a pi id.
-pub fn pi_engine_for(h: &Harnesses, id: &str) -> Option<PiEngine> {
-    match id {
-        NATIVE_HARNESS_ID => return Some(PiEngine::Native),
-        PI_HOST_HARNESS_ID => return Some(PiEngine::Host),
-        LEGACY_PI_HARNESS_ID => {
-            return Some(decide_legacy_pi(routing_is_configured(
-                h.pi.routing.as_ref(),
-            )))
-        }
-        _ => {}
-    }
-    let inst = h.instances.as_ref()?.get(id)?;
-    match inst.kind.as_str() {
-        NATIVE_HARNESS_ID => Some(PiEngine::Native),
-        PI_HOST_HARNESS_ID => Some(PiEngine::Host),
-        LEGACY_PI_HARNESS_ID => Some(decide_legacy_pi(routing_is_configured(
-            inst.routing.as_ref(),
-        ))),
-        _ => None,
-    }
-}
+// The legacy-pi decision lives in ONE place (config/harness_reconcile.rs);
+// re-exported here so chain callers keep their existing path.
+pub use crate::config::harness_reconcile::{
+    pi_engine_for, routing_is_configured, PiEngine, LEGACY_PI_HARNESS_ID, NATIVE_HARNESS_ID,
+    PI_HOST_HARNESS_ID,
+};
 
 /// `piInstanceSecretName`.
 pub fn pi_instance_secret_name(id: &str) -> String {
@@ -267,7 +214,7 @@ pub fn build_harness_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::HarnessInstance;
+    use crate::config::{HarnessInstance, Harnesses};
     use std::collections::BTreeMap;
 
     #[test]
