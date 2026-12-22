@@ -46,6 +46,7 @@ pub mod tasks;
 pub mod timer_health;
 pub mod turn;
 pub mod tz;
+pub mod update;
 pub mod vault;
 pub mod version;
 pub mod workspace;
