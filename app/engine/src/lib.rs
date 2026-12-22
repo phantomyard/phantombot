@@ -34,6 +34,7 @@ pub mod acp_session;
 pub mod binary_identity;
 pub mod browser_daemon;
 pub mod browser_discovery;
+pub mod browser_session;
 pub mod call_name;
 pub mod channels;
 pub mod cli;

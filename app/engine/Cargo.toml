@@ -32,6 +32,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # crates enter the lockfile. A current-thread runtime, one request.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# R6 browser session: WHATWG URL parsing for validateRequest (`new URL(...)`).
+# Already in the lock via app/src-tauri, so no new crates.
+url = "2"
 tokio = { version = "1", features = ["rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]
