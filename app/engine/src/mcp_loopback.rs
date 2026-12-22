@@ -237,7 +237,9 @@ fn handle_connection(
         let _ = write_response(&mut stream, "404 Not Found", None, b"not found");
         return;
     }
-    if let Some(error) = query.get("error") {
+    // TS tests `if (error)` on the query value, so an empty `?error=` is
+    // falsy and falls through to the code check.
+    if let Some(error) = query.get("error").filter(|e| !e.is_empty()) {
         crate::log::warn(
             "mcp.oauth.loopback authorization error returned",
             &[("error", json!(error))],
@@ -252,7 +254,9 @@ fn handle_connection(
         settle(state, wake, Err(format!("authorization error: {error}")));
         return;
     }
-    let Some(code) = query.get("code") else {
+    // TS tests `if (!code)`: an empty `?code=` is Missing authorization code
+    // (400) and leaves the capture open.
+    let Some(code) = query.get("code").filter(|c| !c.is_empty()) else {
         crate::log::warn("mcp.oauth.loopback callback missing code", &[]);
         let _ = write_response(
             &mut stream,
@@ -457,6 +461,32 @@ mod tests {
             capture.wait_for_code(100).unwrap_err(),
             "authorization error: access_denied"
         );
+        capture.close();
+    }
+
+    #[test]
+    fn an_empty_code_param_is_a_400_and_does_not_settle() {
+        let capture = start_loopback_capture(DEFAULT_CALLBACK_PATH).unwrap();
+        let response = http_get(&capture, "/callback?code=");
+        assert!(
+            response.starts_with("HTTP/1.1 400 Bad Request"),
+            "{response}"
+        );
+        assert!(response.ends_with("Missing authorization code."));
+        // Still open: a later good callback resolves the wait.
+        let response = http_get(&capture, "/callback?code=late");
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert_eq!(capture.wait_for_code(1000).unwrap(), "late");
+        capture.close();
+    }
+
+    #[test]
+    fn an_empty_error_param_is_ignored_and_the_code_still_wins() {
+        let capture = start_loopback_capture(DEFAULT_CALLBACK_PATH).unwrap();
+        let response = http_get(&capture, "/callback?error=&code=abc");
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.ends_with(AUTHORIZED_HTML));
+        assert_eq!(capture.wait_for_code(1000).unwrap(), "abc");
         capture.close();
     }
 
