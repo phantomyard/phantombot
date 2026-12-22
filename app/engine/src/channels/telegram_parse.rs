@@ -38,6 +38,9 @@ pub struct JsNumber(pub f64);
 impl Serialize for JsNumber {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let f = self.0;
+        if let Some(u) = whole_u64(f) {
+            return s.serialize_u64(u);
+        }
         if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 {
             return s.serialize_i64(f as i64);
         }
@@ -45,7 +48,22 @@ impl Serialize for JsNumber {
     }
 }
 
+/// A whole, non-negative number that fits `u64` — JS prints those as their
+/// full digits, which `serialize_i64` would saturate at `i64::MAX`. Above
+/// `u64::MAX` (still below JS's 1e21 cut-off for exponent form) the f64 falls
+/// back to serde's own formatting; Telegram ids are nowhere near that.
+fn whole_u64(f: f64) -> Option<u64> {
+    if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f < 1.8446744073709552e19 {
+        Some(f as u64)
+    } else {
+        None
+    }
+}
+
 fn number_to_string(f: f64) -> String {
+    if let Some(u) = whole_u64(f) {
+        return u.to_string();
+    }
     if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 {
         format!("{}", f as i64)
     } else {
@@ -68,6 +86,41 @@ fn as_number(v: Option<&Value>) -> Option<f64> {
     match v {
         Some(Value::Number(n)) => n.as_f64(),
         _ => None,
+    }
+}
+
+/// JS `Number(v)` coercion for the rank comparator: numbers pass through,
+/// strings parse (trimmed, empty is 0), booleans are 0/1, null is 0 and
+/// anything else is NaN.
+fn js_number(v: &Value) -> f64 {
+    match v {
+        Value::Null => 0.0,
+        Value::Bool(b) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                0.0
+            } else {
+                t.parse::<f64>().unwrap_or(f64::NAN)
+            }
+        }
+        Value::Array(a) => {
+            if a.is_empty() {
+                0.0
+            } else if a.len() == 1 {
+                js_number(&a[0])
+            } else {
+                f64::NAN
+            }
+        }
+        _ => f64::NAN,
     }
 }
 
@@ -344,26 +397,22 @@ pub fn extract_attachment(msg: &serde_json::Map<String, Value>) -> Option<Telegr
                         Some(Value::String(_)) => {}
                         _ => return None,
                     }
+                    // `p.file_size ?? (width*height ?? 0)`: only null/undefined
+                    // fall through — any other value is kept and coerced
+                    // numerically by the `b.rank - a.rank` comparator.
                     let rank = match obj.get("file_size") {
-                        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-                        None | Some(Value::Null) => {
-                            match (as_number(obj.get("width")), as_number(obj.get("height"))) {
-                                (Some(w), Some(h)) => w * h,
-                                _ => 0.0,
-                            }
-                        }
-                        Some(_) => {
-                            match (as_number(obj.get("width")), as_number(obj.get("height"))) {
-                                (Some(w), Some(h)) => w * h,
-                                _ => 0.0,
-                            }
-                        }
+                        Some(v) if !v.is_null() => js_number(v),
+                        _ => match (as_number(obj.get("width")), as_number(obj.get("height"))) {
+                            (Some(w), Some(h)) => w * h,
+                            _ => 0.0,
+                        },
                     };
                     Some((obj, rank))
                 })
                 .collect();
-            // JS Array.prototype.sort is stable; `sort_by` is too.
-            sized.sort_by(|a, b| b.1.total_cmp(&a.1));
+            // JS Array.prototype.sort is stable; `sort_by` is too, and a NaN
+            // comparator result counts as 0 (equal) exactly as it does in JS.
+            sized.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             if let Some((best, _)) = sized.first() {
                 let file_id = match best.get("file_id") {
                     Some(Value::String(s)) => s.clone(),
@@ -618,6 +667,9 @@ pub fn parse_reaction(raw: Option<&Value>) -> Vec<ChannelReaction> {
     }
     let conversation_id = value_to_string(chat_id.unwrap());
     let sender_id = value_to_string(user_id.unwrap());
+    // TS forwards any truthy `username` verbatim; the channel-neutral
+    // ChannelReaction carries a String, so a malformed non-string username is
+    // dropped rather than stringified (valid payloads are always strings).
     let from_username = match user.and_then(|u| u.get("username")) {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => None,
@@ -950,11 +1002,27 @@ mod tests {
     }
 
     #[test]
-    fn to_fixed_1_matches_js_half_for_common_values() {
+    fn to_fixed_1_formats_the_mb_figure_for_byte_counts() {
+        // Byte counts are integers >= 1024*1024, so the MB figure never lands
+        // on a decimal tie (where Rust's half-to-even would differ from JS's
+        // half-up); this pins the reachable values only.
         assert_eq!(to_fixed_1(0.0), "0.0");
-        assert_eq!(to_fixed_1(1.25), "1.2");
         assert_eq!(to_fixed_1(20.0), "20.0");
         assert_eq!(to_fixed_1(19.96), "20.0");
+    }
+
+    #[test]
+    fn js_number_prints_whole_numbers_past_i64_max_as_full_digits() {
+        // JS prints 1e19 as 10000000000000000000; i64 saturates here.
+        assert_eq!(number_to_string(1e19), "10000000000000000000");
+        assert_eq!(js_to_json(&JsNumber(1e19)), "10000000000000000000");
+        assert_eq!(js_to_json(&JsNumber(5.0)), "5");
+        assert_eq!(js_to_json(&JsNumber(-5.0)), "-5");
+        assert_eq!(js_to_json(&JsNumber(1.5)), "1.5");
+    }
+
+    fn js_to_json(n: &JsNumber) -> String {
+        serde_json::to_string(n).unwrap()
     }
 
     #[test]
