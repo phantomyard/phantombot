@@ -195,10 +195,27 @@ fn audit_persona_change(state_path: &Path, prev: &State, next: &State) {
     }
 }
 
+/// `assertNotLiveStateWrite(path)` (src/state.ts): the state.json-specific
+/// wrapper around `assertTestWritable` that keeps the 2026-09-01 incident's
+/// failure message — only the generic error's first line, then the
+/// PHANTOMBOT_STATE hint paragraph.
+fn assert_not_live_state_write(path: &str) -> Result<(), String> {
+    crate::test_guard::assert_test_writable(path, "state.json")
+        .map_err(|e| assert_not_live_state_write_message(&e))
+}
+
+/// Build the wrapper's message from the generic guard error.
+fn assert_not_live_state_write_message(generic: &str) -> String {
+    let first = generic.split('\n').next().unwrap_or("");
+    format!(
+        "{first}\nA test reached a state-writing code path with PHANTOMBOT_STATE pointing at the real host. Point it at a temp dir in the test's own hooks (and restore the saved value, do not delete it)."
+    )
+}
+
 /// `saveState()` at an explicit path: audit the `default_persona` delta
 /// (best-effort) then write atomically (`JSON.stringify(state, null, 2) + "\n"`).
 pub fn save_state_in(path: &Path, state: &State) -> Result<PathBuf, String> {
-    crate::test_guard::assert_test_writable(&path.to_string_lossy(), "state.json")?;
+    assert_not_live_state_write(&path.to_string_lossy())?;
     let prev = load_state_for_audit(path);
     audit_persona_change(path, &prev, state);
     let body = format!("{}\n", state_json(state)?);
@@ -256,6 +273,16 @@ mod tests {
         fn path(&self) -> &Path {
             self.0.path()
         }
+    }
+
+    #[test]
+    fn state_write_refusal_keeps_the_first_line_plus_the_incident_hint() {
+        let generic = "refusing to write state.json outside test isolation: /home/someone/.local/share/phantombot/state.json\nA test reached a persistent-store code path while it resolved to the real host (ambient XDG root, PHANTOMBOT_STATE, or an explicit path into the developer's home). Point it at a temp dir in the test's own hooks — or at the PHANTOMBOT_TEST_ISOLATION_ROOT the preload provides — and restore any env you override.";
+        let msg = assert_not_live_state_write_message(generic);
+        assert_eq!(
+            msg,
+            "refusing to write state.json outside test isolation: /home/someone/.local/share/phantombot/state.json\nA test reached a state-writing code path with PHANTOMBOT_STATE pointing at the real host. Point it at a temp dir in the test's own hooks (and restore the saved value, do not delete it)."
+        );
     }
 
     fn read_audit(path: &Path) -> Vec<Value> {
