@@ -30,6 +30,8 @@ pub const BADGE_EDIT: &str = "✎";
 pub const BADGE_TEST: &str = "◉";
 pub const BADGE_CONTINUE: &str = "→";
 pub const BADGE_QUIT: &str = "✖";
+pub const BADGE_BACKGROUND: &str = "⇥";
+pub const BADGE_CANCEL: &str = "✗";
 
 /// `42 MB`, `1.2 GB`, or `—` when the number is unknown (`humanBytes`).
 pub fn human_bytes(n: Option<u64>) -> String {
@@ -50,9 +52,50 @@ pub fn human_bytes(n: Option<u64>) -> String {
     }
 }
 
+/// `1,234`, or `—` when the number is unknown (`humanCount`).
+pub fn human_count(n: Option<u64>) -> String {
+    let Some(value) = n else {
+        return "—".to_string();
+    };
+    let digits = value.to_string();
+    let len = digits.chars().count();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `2m 41s` (`humanDuration`).
+pub fn human_duration(ms: f64) -> String {
+    let s = (ms / 1000.0).round() as i64;
+    if s < 60 {
+        return format!("{s}s");
+    }
+    let m = s / 60;
+    format!("{m}m {:02}s", s % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn human_count_and_duration_match_ts() {
+        assert_eq!(human_count(Some(1_234)), "1,234");
+        assert_eq!(human_count(Some(5_678)), "5,678");
+        assert_eq!(human_count(Some(999)), "999");
+        assert_eq!(human_count(Some(1_000_000)), "1,000,000");
+        assert_eq!(human_count(None), "—");
+        assert_eq!(human_duration(0.0), "0s");
+        assert_eq!(human_duration(161_000.0), "2m 41s");
+        assert_eq!(human_duration(59_600.0), "1m 00s");
+        assert_eq!(human_duration(580_000.0), "9m 40s");
+        assert_eq!(human_duration(59_400.0), "59s");
+    }
 
     #[test]
     fn human_bytes_matches_ts() {

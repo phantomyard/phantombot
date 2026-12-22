@@ -23,6 +23,7 @@ pub mod layout;
 pub mod mcp;
 pub mod multi_choose;
 pub mod new_persona;
+pub mod reembed;
 pub mod search_list;
 pub mod slash;
 pub mod system;
