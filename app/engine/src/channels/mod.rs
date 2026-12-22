@@ -7,6 +7,7 @@ pub mod commands;
 pub mod group_context;
 pub mod ogg_opus;
 pub mod openui;
+pub mod reactions;
 pub mod relay_envelope;
 pub mod relays_source;
 pub mod stream_segmenter;
