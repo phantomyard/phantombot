@@ -19,6 +19,7 @@ pub use releases::{
     ReleaseFetch, ReqwestReleaseFetch, UpdateChannel, VaultProvenance, DEFAULT_REPO,
     DEFAULT_UPDATE_CHANNEL, SUPPORTED_TARGETS,
 };
+pub mod notify;
 
 pub use binary::{
     apply_update, check_writable, cleanup_stale_update_artifacts, current_platform,
@@ -28,4 +29,10 @@ pub use binary::{
 pub use external_updates::{
     detect_external_update_manager, detect_external_update_manager_with, external_update_message,
     ExternalUpdateManager,
+pub use notify::{
+    chat_id_number, clear_pending_update, last_notified_path, notify_phantomchat_post_restart,
+    pending_update_channel, pending_update_path, read_last_notified, read_pending_update,
+    render_post_restart_message, write_last_notified, write_pending_update, PendingUpdate,
+    PhantomchatNotifyResult, PhantomchatNotifyStatus, PhantomchatNotifyTransport,
+    AUTO_UPDATE_NOTIFY_DELAY_MS,
 };
