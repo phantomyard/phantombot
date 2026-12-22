@@ -11,6 +11,7 @@ use super::layout::{put_cell, resolve_row};
 use super::theme::*;
 use crate::cli::js_number_string;
 use crate::js;
+use crate::localtime;
 use crate::paths;
 use crate::timer_health;
 use rusqlite::{Connection, OpenFlags};
@@ -291,26 +292,17 @@ const FOOTER: [FooterKey; 2] = [
 
 const NOTE: &str = "Unavailable metrics never block the terminal. Failed and delayed services remain visible until their runtime markers recover.";
 
-/// `shortTime`: an ISO clock reading as HH:MM, or `—` when absent/unreadable.
+/// `shortTime`: the reading as local wall-clock `hh:mm AM/PM`
+/// (`toLocaleTimeString` with hour and minute), or `—` when absent/unreadable.
+/// Date parsing follows [`js::parse_iso`]'s forms.
 pub fn short_time(value: Option<&str>) -> String {
     let Some(value) = value else {
         return "—".to_string();
     };
-    let Some((_, rest)) = value.split_once('T') else {
+    let Some(ms) = js::parse_iso(value) else {
         return "—".to_string();
     };
-    let bytes = rest.as_bytes();
-    if bytes.len() >= 5
-        && bytes[0].is_ascii_digit()
-        && bytes[1].is_ascii_digit()
-        && bytes[2] == b':'
-        && bytes[3].is_ascii_digit()
-        && bytes[4].is_ascii_digit()
-    {
-        rest[..5].to_string()
-    } else {
-        "—".to_string()
-    }
+    localtime::clock_local(ms as i64).unwrap_or_else(|| "—".to_string())
 }
 
 /// `spark`: one block per history sample (`▇` up, `▁` down), `—` if none.
@@ -486,8 +478,9 @@ mod tests {
             actual.starts_with(want_head[..at].trim_end()),
             "header title differs:\nactual: {actual}\nwant:   {want_head}"
         );
+        let reading = short_time(Some(&snapshot.captured_at));
         assert!(
-            actual.ends_with("sampled 03:15"),
+            actual.ends_with(&format!("sampled {reading}")),
             "sampled reading missing:\n{actual}"
         );
         assert_eq!(actual.chars().count(), 99);
@@ -502,10 +495,25 @@ mod tests {
     }
 
     #[test]
-    fn short_time_reads_iso_clock_and_marks_absent() {
-        assert_eq!(short_time(Some("2026-12-22T03:15:00.000Z")), "03:15");
+    fn short_time_reads_local_clock_and_marks_absent() {
+        let reading = short_time(Some("2026-12-22T03:15:00.000Z"));
+        assert_eq!(
+            reading,
+            localtime::clock_local(js::parse_iso("2026-12-22T03:15:00.000Z").unwrap() as i64)
+                .unwrap()
+        );
+        assert_eq!(reading.len(), 8, "{reading}");
+        assert!(
+            reading.ends_with(" AM") || reading.ends_with(" PM"),
+            "{reading}"
+        );
         assert_eq!(short_time(None), "—");
+        assert_eq!(short_time(Some("")), "—");
         assert_eq!(short_time(Some("not-a-date")), "—");
+        assert_eq!(
+            short_time(Some("2026-12-22")),
+            short_time(Some("2026-12-22T00:00:00Z"))
+        );
     }
 
     #[test]
