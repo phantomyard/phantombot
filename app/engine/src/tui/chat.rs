@@ -34,12 +34,10 @@ pub const MAX_PROMPT_ROWS: usize = 6;
 /// sides (`frameChromeColumns("bare")`).
 const FRAME_CHROME_COLUMNS: usize = 2;
 
-/// One slash command in the terminal's menu (`commands.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TuiCommand {
-    pub name: &'static str,
-    pub description: &'static str,
-}
+/// One slash command in the terminal's menu (`commands.ts`); the command
+/// surface itself (advertised set, hints, completion, the `/…` vs path rule)
+/// lives in [`super::slash`].
+pub use super::slash::TuiCommand;
 
 /// `TELEGRAM_BOT_COMMANDS` (`src/channels/commands.ts`), in menu order.
 pub const TELEGRAM_BOT_COMMANDS: &[TuiCommand] = &[
@@ -89,39 +87,7 @@ pub const TELEGRAM_BOT_COMMANDS: &[TuiCommand] = &[
     },
 ];
 
-/// Commands only meaningful in a terminal (`TERMINAL_ONLY_COMMANDS`).
-pub const TERMINAL_ONLY_COMMANDS: &[TuiCommand] = &[TuiCommand {
-    name: "quit",
-    description: "Leave this chat (also /q, /exit); the phantombot service keeps running",
-}];
-
-/// What the terminal advertises, in menu order (`TUI_COMMANDS`): the shared
-/// set minus `/start` (nothing to start in a terminal that is already open),
-/// then the terminal-only commands.
-pub fn tui_commands() -> Vec<TuiCommand> {
-    TELEGRAM_BOT_COMMANDS
-        .iter()
-        .copied()
-        .filter(|c| c.name != "start")
-        .chain(TERMINAL_ONLY_COMMANDS.iter().copied())
-        .collect()
-}
-
-/// The type-ahead list for a partially typed command (`commandHints`).
-///
-/// Only while the input is a lone `/word` with no argument yet; an empty `/`
-/// offers everything.
-pub fn command_hints(input: &str) -> Vec<TuiCommand> {
-    let text = input.trim_start();
-    if !text.starts_with('/') || text.chars().any(char::is_whitespace) {
-        return Vec::new();
-    }
-    let prefix = text[1..].to_lowercase();
-    tui_commands()
-        .into_iter()
-        .filter(|c| c.name.starts_with(&prefix))
-        .collect()
-}
+pub use super::slash::{command_hints, tui_commands};
 
 /// Who wrote a message (`ChatMessage.role`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
