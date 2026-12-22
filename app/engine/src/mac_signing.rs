@@ -279,6 +279,20 @@ fn first_line(s: &str) -> String {
         .to_string()
 }
 
+/// Create a directory owned by the current user only (`0700`), matching
+/// `mkdtemp(3)` — the workdir holds the signing key while the identity is
+/// built, so other local users must not be able to read it.
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(dir)
+}
+
 /// Create a unique `phantombot-signing-XXXXXX` dir under the system temp dir
 /// (the `mkdtemp` equivalent).
 fn create_workdir() -> Option<PathBuf> {
@@ -291,7 +305,7 @@ fn create_workdir() -> Option<PathBuf> {
             .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
             .collect();
         let dir = base.join(format!("phantombot-signing-{suffix}"));
-        match std::fs::create_dir(&dir) {
+        match create_private_dir(&dir) {
             Ok(()) => return Some(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return None,
@@ -1234,5 +1248,15 @@ mod tests {
             std::fs::read_to_string(&bin_path).unwrap(),
             "ORIGINAL-BINARY"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_workdir_is_private_like_mkdtemp() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = create_workdir().expect("workdir");
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mode, 0o700);
     }
 }
