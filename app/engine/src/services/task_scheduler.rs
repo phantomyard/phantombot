@@ -23,6 +23,7 @@
 //!   \Phantombot\tick-<persona>         — `phantombot tick` (every 60 s)
 //!   \Phantombot\login-<persona>        — interactive login-fallback (password mode)
 
+use crate::file_permissions::{current_user_name, current_user_sid};
 use crate::log;
 use crate::paths;
 use regex::Regex;
@@ -1832,39 +1833,6 @@ pub fn ensure_tasks_current_in(
     }
 
     EnsureTasksCurrentResult { rewrote, failed }
-}
-
-/// `currentUserSid()`: `whoami /user /fo csv /nh` → the `S-1-…` token.
-pub fn current_user_sid() -> Result<String, String> {
-    let out = std::process::Command::new("whoami")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let re = Regex::new(r"S-1-[0-9-]+").unwrap();
-    if let Some(m) = re.find(&stdout) {
-        return Ok(m.as_str().to_string());
-    }
-    Err(format!(
-        "could not resolve current user SID (whoami: {})",
-        if stdout.is_empty() {
-            "no output"
-        } else {
-            &stdout
-        }
-    ))
-}
-
-/// `currentUserName()`: `whoami`.
-pub fn current_user_name() -> Result<String, String> {
-    let out = std::process::Command::new("whoami")
-        .output()
-        .map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() && !stdout.is_empty() {
-        return Ok(stdout);
-    }
-    Err("could not resolve current user name (whoami: no output)".to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
