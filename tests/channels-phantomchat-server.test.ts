@@ -110,6 +110,10 @@ class FakePool implements RelayPool {
   published: NTNostrEvent[] = [];
   private onevent?: (event: NTNostrEvent) => void;
 
+  get hasLiveSubscription(): boolean {
+    return this.onevent !== undefined;
+  }
+
   subscribeMany(
     _relays: string[],
     _filter: NostrFilter,
@@ -4085,12 +4089,16 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
         controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_create", groupName: "Older" }, 400_000),
       ],
     });
-    await groupSleep(150);
-    expect(harness.invocations).toBe(0);
-    srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, status?", "PR");
-    await groupSleep(150);
-    await srv.stop();
-    expect(groupBlock(harness.lastRequest!)).toContain('"Newer"');
+    try {
+      await waitUntil(() => srv.pool.hasLiveSubscription, "the live subscription", 5_000);
+      expect(harness.invocations).toBe(0);
+      // Live delivery is queued behind the startup history pull.
+      srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, status?", "PR");
+      await waitUntil(() => harness.invocations === 1, "the status turn", 5_000);
+      expect(groupBlock(harness.lastRequest!)).toContain('"Newer"');
+    } finally {
+      await srv.stop();
+    }
   });
 
   // Only a trusted turn may carry the block. A bridge the principal listed as a
