@@ -20,6 +20,7 @@ pub mod host;
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod linux_notify;
+pub mod mcp_server;
 pub mod policy;
 pub mod runner;
 pub mod session;
