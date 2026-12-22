@@ -115,10 +115,13 @@ pub struct ServiceControlResult {
     pub stderr: Option<String>,
 }
 
-/// `rerenderUnitIfStale()` answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// `rerenderUnitIfStale()` answer (`{ rerendered, backupPath? }` in TS).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RerenderResult {
     pub rerendered: bool,
+    /// Path the stale unit's previous contents were saved to, when the
+    /// rerender replaced one.
+    pub backup_path: Option<String>,
 }
 
 /// The host-service-manager seam behind `defaultServiceControl()`. A fake
@@ -129,6 +132,26 @@ pub trait ServiceControl {
     fn stop(&mut self) -> ServiceControlResult;
     fn restart(&mut self) -> ServiceControlResult;
     fn rerender_unit_if_stale(&mut self) -> RerenderResult;
+}
+
+/// A boxed control is a control, so the platform router can hand back either
+/// a backend or a sandbox wrapper around one.
+impl<C: ServiceControl + ?Sized> ServiceControl for Box<C> {
+    fn is_active(&mut self) -> bool {
+        (**self).is_active()
+    }
+    fn start(&mut self) -> ServiceControlResult {
+        (**self).start()
+    }
+    fn stop(&mut self) -> ServiceControlResult {
+        (**self).stop()
+    }
+    fn restart(&mut self) -> ServiceControlResult {
+        (**self).restart()
+    }
+    fn rerender_unit_if_stale(&mut self) -> RerenderResult {
+        (**self).rerender_unit_if_stale()
+    }
 }
 
 fn windows_main_task_name(persona: Option<&str>) -> String {
@@ -271,7 +294,7 @@ mod tests {
             self.results.restart.clone().unwrap_or_else(Self::ok)
         }
         fn rerender_unit_if_stale(&mut self) -> RerenderResult {
-            RerenderResult { rerendered: false }
+            RerenderResult::default()
         }
     }
 
