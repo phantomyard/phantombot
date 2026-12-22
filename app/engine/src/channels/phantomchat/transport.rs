@@ -488,7 +488,6 @@ impl RelayTransport {
         self,
         shutdown: impl Future<Output = ()>,
         persona_dir: &Path,
-        own_key: &str,
         siblings: &HashSet<PublicKey>,
         self_name: &str,
         configured_names: &[String],
@@ -496,7 +495,7 @@ impl RelayTransport {
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
-        let own_public_key = PublicKey::from_hex(own_key).map_err(|_| Error::InvalidRequest)?;
+        let own_public_key = self.ingress.recipient_key();
         let canonical_own_key = own_public_key.to_hex();
         let profiles = self.catchup.clone();
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
@@ -504,7 +503,6 @@ impl RelayTransport {
         self.run_channel(
             shutdown,
             persona_dir,
-            own_key,
             async |sender| {
                 let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
                 Ok(!siblings.contains(&key) && profiles.profile_bot_flag(key).await != Some(true))
@@ -565,14 +563,11 @@ impl RelayTransport {
         self,
         shutdown: impl Future<Output = ()>,
         persona_dir: &Path,
-        own_key: &str,
         mut is_human: impl AsyncFnMut(&str) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
-        let own_key = PublicKey::from_hex(own_key)
-            .map_err(|_| Error::InvalidRequest)?
-            .to_hex();
+        let own_key = self.ingress.recipient_key().to_hex();
         self.run(
             shutdown,
             async |inbound| {
@@ -783,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_stops_delivery_after_own_removal_with_uppercase_key() {
+    fn channel_stops_delivery_after_own_removal() {
         assert_membership_control_stops_delivery(true);
     }
 
@@ -935,11 +930,9 @@ mod tests {
                 let mut failed_wake = false;
                 let mut admission_checks = 0;
                 let configured_names = ["Lena".into()];
-                let configured_key = own_key.to_uppercase();
                 let run = transport.run_configured_channel(
                     async { shutdown.await.unwrap() },
                     dir.path(),
-                    &configured_key,
                     &siblings,
                     "Kai",
                     &configured_names,

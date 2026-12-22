@@ -55,6 +55,10 @@ impl Ingress {
         }
     }
 
+    pub(super) fn recipient_key(&self) -> PublicKey {
+        self.recipient.public_key()
+    }
+
     pub fn warm_peer(&mut self, peer: &PublicKey) -> super::crypto::Result<()> {
         self.v2.warm(peer)
     }
