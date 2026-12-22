@@ -10,6 +10,7 @@
 //! frames stay reproducible.
 
 pub mod canvas;
+pub mod configure;
 pub mod dashboard;
 pub mod doctor;
 pub mod frame;
