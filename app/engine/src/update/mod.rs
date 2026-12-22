@@ -7,6 +7,7 @@
 //! (`src/cli/update.ts`) sit on top once the remaining R7 backends land;
 //! meanwhile this module is unrouted and judged by its own unit tests.
 
+pub mod action;
 pub mod binary;
 pub mod external_updates;
 
