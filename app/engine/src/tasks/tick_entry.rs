@@ -11,7 +11,7 @@ use super::dispatch::{ProcessWakeSpawner, StderrWakeSink, WakeErrSink, WakeSpawn
 use super::format;
 use super::run_tick::{run_tick, CapabilityFactory, RunTickInput, TaskCapability};
 use super::store::{self, Ms, Task};
-use super::wake::{run_task_wake, task_cancellation, WakeInput, WakeMemory};
+use super::wake::{run_task_wake, task_cancellation, GroupDelivery, WakeInput, WakeMemory};
 use crate::config::{self, Config};
 use crate::log;
 use crate::memory::api::{Result as MemResult, TurnStore};
@@ -181,15 +181,19 @@ impl<'a> PersonaConfigs<'a> {
 }
 
 /// `defaultTickLockPath`: `$XDG_STATE_HOME/phantombot/tick.lock`.
-fn group_gone_reason(agent_dir: &Path, deliver_to: &str) -> Option<String> {
-    use crate::channels::phantomchat::group_control::load_membership;
-
+fn group_id(deliver_to: &str) -> Option<&str> {
     let reference = deliver_to.trim();
     let group_id = reference.strip_prefix("phantomchat:group:").or_else(|| {
         (!reference.contains(|c: char| c == ':' || c == '/' || c.is_whitespace()))
             .then_some(reference)
     });
-    let Some(group_id) = group_id.filter(|id| !id.is_empty()) else {
+    group_id.filter(|id| !id.is_empty())
+}
+
+fn group_gone_reason(agent_dir: &Path, deliver_to: &str) -> Option<String> {
+    use crate::channels::phantomchat::group_control::load_membership;
+
+    let Some(group_id) = group_id(deliver_to) else {
         return Some(format!(
             "group task stopped: {deliver_to} is not a PhantomChat group"
         ));
@@ -202,6 +206,124 @@ fn group_gone_reason(agent_dir: &Path, deliver_to: &str) -> Option<String> {
         _ => Some(format!(
             "group task stopped: no member list for {deliver_to} (group deleted, or never taken a turn there)"
         )),
+    }
+}
+
+fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str) -> GroupDelivery {
+    use crate::channels::phantomchat::{crypto, group_control, relay_pool::OutboundRelayPool};
+    use nostr::{Keys, PublicKey, SecretKey};
+
+    let fail = |reason: &str, error: &str| GroupDelivery {
+        reason: Some(reason.into()),
+        error: Some(error.into()),
+        ..GroupDelivery::default()
+    };
+    let Some(id) = group_id(reference) else {
+        return fail("bad-conversation", "expected a PhantomChat group");
+    };
+    let dir = config.personas_dir.join(persona);
+    let state = match group_control::load_membership(&dir, id) {
+        Ok(Some(state)) if state.left => return fail("left", "removed from group"),
+        Ok(Some(state)) if !state.live_members().is_empty() => state,
+        Ok(_) => return fail("unknown-group", "no member list for group"),
+        Err(_) => return fail("send-failed", "could not read group membership"),
+    };
+    let Some(channel) = std::fs::read(dir.join("phantomchat.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object)
+    else {
+        return fail("no-channel", "PhantomChat channel config unavailable");
+    };
+    let Some(secret) = crate::vault::identity::read_secret(&dir)
+        .and_then(|key| SecretKey::from_slice(&key).ok())
+        .or_else(|| SecretKey::parse(channel.get("nsec")?.as_str()?.trim()).ok())
+    else {
+        return fail("no-channel", "PhantomChat identity unavailable");
+    };
+    let keys = Keys::new(secret);
+    let mut recipients = Vec::new();
+    for member in state.live_members() {
+        let Ok(member) = PublicKey::from_hex(member) else {
+            return fail("send-failed", "invalid group member key");
+        };
+        if member != keys.public_key() && !recipients.contains(&member) {
+            recipients.push(member);
+        }
+    }
+    let delivered = GroupDelivery {
+        ok: true,
+        conversation: format!("phantomchat:group:{id}"),
+        members: state.live_members().len(),
+        ..GroupDelivery::default()
+    };
+    if recipients.is_empty() {
+        return delivered;
+    }
+
+    let mut relays: Vec<String> = channel["relays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if relays.is_empty() {
+        relays = [
+            "wss://relay.damus.io",
+            "wss://nos.lol",
+            "wss://relay.primal.net",
+            "wss://nostr.mom",
+            "wss://nostr.data.haus",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+    }
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return fail("send-failed", "could not start relay runtime");
+    };
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let suffix = rand::random::<u32>() & 0x00ff_ffff;
+    let payload = serde_json::json!({
+        "content": text, "type": "text", "id": format!("grp-{now}-{suffix:06x}"),
+        "timestamp": now,
+    });
+    let Ok(group) = crypto::wrap_group(&keys, &recipients, payload.to_string(), id, now) else {
+        return fail("send-failed", "could not encode group report");
+    };
+    let accepted = runtime.block_on(async {
+        let Ok(mut pool) = OutboundRelayPool::new(relays, keys, Default::default()) else {
+            return false;
+        };
+        let mut delivered = true;
+        for (index, event) in group.wraps.into_iter().enumerate() {
+            let accepted = pool.publish(event).await;
+            if index < recipients.len() && !matches!(accepted, Ok(true)) {
+                delivered = false;
+            }
+            if (index + 1) % 16 == 0 && pool.flush().await.is_err() {
+                delivered = false;
+            }
+        }
+        let flushed = pool.flush().await;
+        pool.close().await;
+        delivered && flushed.is_ok()
+    });
+    if accepted {
+        delivered
+    } else {
+        fail(
+            "send-failed",
+            "relay publication failed for the group report",
+        )
     }
 }
 
@@ -531,7 +653,7 @@ pub fn run_wake_with(config: &Config, task_id: i64, host: &mut WakeHost<'_>) -> 
         budget_ms: None,
         screen: Some(screen),
         group_gone: Some(&group_gone_reason),
-        post_group: None,
+        post_group: Some(&post_group_report),
         out: &mut *host.out,
     };
     run_task_wake(&mut input)
@@ -770,6 +892,85 @@ mod tests {
         assert!(task.claim.is_none());
         assert_eq!(task.run_count, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn group_report_reaches_member_over_loopback() {
+        use crate::channels::phantomchat::crypto::unwrap_nip17;
+        use nostr::{Event, Keys};
+        use serde_json::json;
+        use std::{net::TcpListener, time::Duration};
+        use tokio_tungstenite::tungstenite::{accept, Message};
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_for(dir.path(), &dir.path().join("memory.sqlite"));
+        let agent_dir = config.personas_dir.join("omar");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let sender = Keys::generate();
+        let recipient = Keys::generate();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        std::fs::write(
+            agent_dir.join("phantomchat.json"),
+            json!({"relays":[format!("ws://{}", listener.local_addr().unwrap())],
+                   "nsec":sender.secret_key().to_secret_hex()})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            agent_dir.join("phantomchat-groups.json"),
+            json!({"group:room":{"roster":[sender.public_key().to_hex(), recipient.public_key().to_hex()]}}).to_string(),
+        ).unwrap();
+
+        let worker = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            for receiver in [&recipient, &sender] {
+                let stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "relay connection timed out"
+                            );
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(err) => panic!("{err}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut peer = accept(stream).unwrap();
+                let request: Value =
+                    serde_json::from_str(peer.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(request[0], "EVENT");
+                let event: Event = serde_json::from_value(request[1].clone()).unwrap();
+                let rumor = unwrap_nip17(&event, receiver).unwrap();
+                assert_eq!(rumor.pubkey, sender.public_key().to_hex());
+                let payload: Value = serde_json::from_str(&rumor.content).unwrap();
+                assert_eq!(payload["content"], "Scheduled report");
+                assert_eq!(payload["type"], "text");
+                peer.send(Message::Text(
+                    json!(["OK", event.id.to_hex(), true, ""])
+                        .to_string()
+                        .into(),
+                ))
+                .unwrap();
+                let readback: Value =
+                    serde_json::from_str(peer.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(readback[0], "REQ");
+                peer.send(Message::Text(
+                    json!(["EVENT", readback[1], event]).to_string().into(),
+                ))
+                .unwrap();
+            }
+        });
+        let result = post_group_report(&config, "omar", "room", "Scheduled report");
+        worker.join().unwrap();
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.conversation, "phantomchat:group:room");
+        assert_eq!(result.members, 2);
     }
 
     #[test]
