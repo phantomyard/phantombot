@@ -31,3 +31,4 @@ pub mod system;
 pub mod terminal;
 pub mod text_input;
 pub mod theme;
+pub mod transcript_store;
