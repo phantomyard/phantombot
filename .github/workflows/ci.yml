@@ -1,21 +1,31 @@
 name: PR checks
 
-# Every check a PR to main runs, for BOTH products (phantombot and
-# Phantomyard Desktop, app/), plus the full platform matrix once a commit
-# lands on the `rust` integration branch.
+# The repo's ONLY CI workflow (2026-12-23): every pull request gets one light
+# ubuntu pipeline, and every merged `rust` tip gets one heavy matrix. The
+# security-sandbox platform matrix used to be a second workflow firing its own
+# duplicate run on the same events; it is a job here now, so a merge produces
+# exactly ONE pipeline.
 #
-# Split by COST, not by confidence (2026-12-22):
-#   pull_request -> main, rust   SMOKE ONLY, ubuntu-only: changes, typecheck,
-#                                test, workflow-pins, release-guards, app-host,
+#   pull_request -> main, rust   LIGHT SMOKE, ubuntu-latest only: changes,
+#                                typecheck, test (the two required checks on
+#                                main), workflow-pins. Nothing that compiles
+#                                Rust, nothing on macOS or Windows, no bundling,
+#                                no sandbox legs, no contract suites.
+#   push         -> rust         HEAVY MATRIX once per merged tip: changes,
+#                                typecheck, test, test-windows, browser-live x3,
+#                                security-sandbox x4, release-guards, app-host,
 #                                app-core (cargo fmt/clippy/test + contract
-#                                suites), security-sandbox on ubuntu-24.04.
-#   push         -> rust         HEAVY MATRIX once per merged tip: test-windows,
-#                                browser-live x3, security-sandbox x4, and
-#                                app-bundle x5 (two macOS legs, two Windows).
+#                                suites), app-bundle x5 (two macOS, two Windows).
 # Rationale: every PR used to fire ~16 jobs including 4 macOS legs on a 2-slot
 # macOS pool, so 80 approved PRs queued ~320 macOS jobs for code that was
 # already reviewed. main is deliberately NOT a heavy trigger here: release.yml
 # already builds the full desktop matrix on push:main and cuts the release.
+#
+# A pull_request whose HEAD is `rust` (PR #862, rust -> main) is SKIPPED: that
+# commit is the `rust` tip, so push:rust already runs the heavy matrix on it.
+# Running the PR event too tested the same tree a second time and doubled the
+# cost of every merge. main's required checks are attached to the commit SHA,
+# so the push run's `typecheck`/`test` still satisfy PR #862's protection.
 #
 # Concurrency is workflow-level (one group per PR branch, one per pushed ref,
 # cancel-in-progress): a new push supersedes the previous run entirely, and on
@@ -23,7 +33,8 @@ name: PR checks
 # live pipelines is ~1 instead of one per open PR.
 #
 # Branch protection on main wires `typecheck` and `test` as required status
-# checks — both stay on pull_request, so PR gates keep reporting.
+# checks — both are on pull_request (and on push, for the merged tip), so PR
+# gates keep reporting.
 #
 # Two path classes (job `changes`):
 #   runtime - anything that is not docs or app/: runs the phantombot suites.
@@ -57,6 +68,8 @@ env:
 
 jobs:
   changes:
+    # Skipped when the PR's head is `rust` — that commit is covered by push:rust.
+    if: github.event_name != 'pull_request' || github.head_ref != 'rust'
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
@@ -211,7 +224,7 @@ jobs:
 
   typecheck:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: needs.changes.outputs.runtime == 'true' && (github.event_name != 'pull_request' || github.head_ref != 'rust')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -225,6 +238,7 @@ jobs:
 
   test:
     needs: changes
+    if: github.event_name != 'pull_request' || github.head_ref != 'rust'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -354,6 +368,41 @@ jobs:
             throw "the documented one-liner would fail to parse under Windows PowerShell $($PSVersionTable.PSVersion)"
           }
 
+  # Security sandbox: the OS-sandbox platform matrix, folded in from the former
+  # security-sandbox.yml workflow (2026-12-23) so one merge = one pipeline
+  # instead of two workflows each firing on the same event.
+  security-sandbox:
+    needs: changes
+    # Heavy matrix: pushed `rust` tip only. The per-PR ubuntu leg it used to run
+    # was one more job on every PR; the full 4-OS matrix per merged tip is the
+    # gate that actually catches sandbox regressions.
+    if: github.event_name == 'push' && needs.changes.outputs.runtime == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-26, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.x
+      - run: bun install --frozen-lockfile
+      - run: bun test tests/security-broker.test.ts tests/security-sandbox.test.ts tests/security-session.test.ts tests/security-task-cancellation.test.ts
+      - name: Compile the runtime and exercise the actual shipped launcher
+        shell: bash
+        run: |
+          bun build --compile ./src/index.ts --outfile dist/phantombot-security${{ runner.os == 'Windows' && '.exe' || '' }}
+          bun scripts/securityCompiledSmoke.ts ./dist/phantombot-security${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Exercise compiled self-cancellation inside the OS sandbox
+        if: runner.os != 'Windows'
+        shell: bash
+        run: PHANTOMBOT_TEST_SELF_CANCEL_BINARY="$PWD/dist/phantombot-security" bun test tests/security-task-cancellation.test.ts -t "compiled CLI"
+      - name: Read macOS sandbox denials after a failed gate
+        if: failure() && runner.os == 'macOS'
+        run: /usr/bin/log show --last 3m --style compact --predicate 'process == "sandbox-exec" OR process == "sh" OR process == "echo"' | tail -100
+
   # ---- Phantomyard Desktop (app/) ----
 
   workflow-pins:
@@ -361,6 +410,7 @@ jobs:
     # "latest", so every external action in them must be pinned to a full
     # commit sha with a version comment (tests/release-workflow-action-
     # pinning.test.ts enforces the same rule for release.yml).
+    if: github.event_name != 'pull_request' || github.head_ref != 'rust'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -376,7 +426,8 @@ jobs:
 
   release-guards:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     # The Windows signature guard in release.yml must fail closed. This
     # proves it against REAL Authenticode signatures (throwaway CA): accepts a
     # good file, rejects unsigned, corrupt-signature, tampered, wrong-signer,
@@ -389,7 +440,8 @@ jobs:
 
   app-host:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     # The phantombot sidecar (app/host): strict typecheck against this
     # tree's engine, its tests, and a real compile that must answer
     # --version and a hello + info round trip over stdin.
@@ -420,7 +472,8 @@ jobs:
 
   app-core:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
