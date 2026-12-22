@@ -705,7 +705,7 @@ struct StoredOverride {
 }
 
 fn key(persona: &str, conversation: &str) -> String {
-    format!("{persona} {conversation}")
+    format!("{persona}\0{conversation}")
 }
 
 /// `load`: missing → empty; unreadable/invalid JSON → Err (the TS loader
@@ -1340,6 +1340,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn override_keys_do_not_collide_on_spaces() {
+        assert_ne!(key("a b", "c"), key("a", "b c"));
+        let (path, _tmp) = temp_state();
+        set_coder_swap_override_at(&path, "a b", "c", CoderSwapMode::On, None).unwrap();
+        assert_eq!(
+            get_coder_swap_override_at(&path, "a", "b c", None, None).unwrap(),
+            None
+        );
+    }
+
     const T0: f64 = 1_782_302_400_000.0; // 2026-06-24T12:00:00.000Z
     const MIN: f64 = 60_000.0;
 
@@ -1419,7 +1430,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             text,
-            "{\n  \"lena telegram:1\": {\n    \"mode\": \"on\",\n    \"touchedAt\": \"2026-06-24T12:00:00.000Z\"\n  }\n}\n"
+            "{\n  \"lena\\u0000telegram:1\": {\n    \"mode\": \"on\",\n    \"touchedAt\": \"2026-06-24T12:00:00.000Z\"\n  }\n}\n"
         );
     }
 }
