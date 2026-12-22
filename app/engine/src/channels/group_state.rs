@@ -818,11 +818,24 @@ impl GroupStateStore {
             std::process::id()
         ));
         let result = (|| -> std::io::Result<()> {
-            fs::write(&tmp, body.as_bytes())?;
+            // The mode is applied at creation, like `writeFileSync(..., {mode:
+            // 0o600})`: the group ids, member hexes and names are never
+            // readable through a looser temp file, not even briefly.
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&tmp)?;
+                file.write_all(body.as_bytes())?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::write(&tmp, body.as_bytes())?;
             }
             fs::rename(&tmp, &self.path)?;
             Ok(())
