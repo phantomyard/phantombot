@@ -758,9 +758,9 @@ impl GroupStateStore {
         let mut next = prev;
         next.left = false;
         next.seen = Some(members.to_vec());
-        // `const { left: _left, ...rest } = prev` then `seen` re-added at the end.
+        // `const { left: _left, ...rest } = prev` then `{ ...rest, seen }`:
+        // `seen` keeps its slot in `rest` and its value is replaced in place.
         next.drop_field("left");
-        next.drop_field("seen");
         next.touch("seen");
         self.put(conversation_id, next);
     }
@@ -948,13 +948,48 @@ mod tests {
     }
 
     #[test]
+    fn set_seen_replaces_an_existing_seen_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = GroupStateStore::new(dir.path());
+        store.set_name("group:g1", "Ops", 1_700_000_000.0);
+        store.set_seen("group:g1", &ids(&["aa"]));
+        store.set_kind("group:g1", GroupKind::Group);
+        store.set_seen("group:g1", &ids(&["aa", "bb"]));
+        let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                "{\"group:g1\":{\"name\":\"Ops\",\"nameAt\":1700000000,",
+                "\"seen\":[\"aa\",\"bb\"],\"kind\":\"group\"}}\n"
+            )
+        );
+        // Same when `left` was the only field dropped: `seen` still keeps the
+        // slot it had before the removal.
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = GroupStateStore::new(dir.path());
+        store.set_seen("group:g1", &ids(&["aa"]));
+        store.set_kind("group:g1", GroupKind::Group);
+        store.mark_left("group:g1");
+        store.set_seen("group:g1", &ids(&["aa", "bb"]));
+        let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                "{\"group:g1\":{\"seen\":[\"aa\",\"bb\"],",
+                "\"kind\":\"group\"}}\n"
+            )
+        );
+    }
+
+    #[test]
     fn reinserted_fields_move_to_the_end_like_a_js_object() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = GroupStateStore::new(dir.path());
         store.set_kind("group:g1", GroupKind::Group);
         store.set_roster("group:g1", &ids(&["aa"]), Some(1_700_000_100.0));
         store.mark_left("group:g1");
-        // setSeen drops `left` (destructuring delete) and re-adds `seen` last.
+        // setSeen drops `left` (destructuring delete); `seen` was absent, so
+        // it lands last.
         store.set_seen("group:g1", &ids(&["aa", "bb"]));
         let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
         assert_eq!(
