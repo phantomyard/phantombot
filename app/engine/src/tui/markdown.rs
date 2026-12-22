@@ -134,7 +134,7 @@ fn js_trim(s: &str) -> &str {
 
 /// ECMAScript `\s` as a regex character class body: Unicode White_Space plus
 /// the BOM, minus U+0085 (Rust's `\s` is the Unicode class, which differs).
-const JS_SPACE_CLASS: &str = r"[\t\n\x0b\x0c\r \x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
+pub(crate) const JS_SPACE_CLASS: &str = r"[\t\n\x0b\x0c\r \x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
 
 /// Columns one scalar occupies in a terminal, the way `string-width` counts
 /// it: East-Asian wide/fullwidth glyphs are two, marks, format and control

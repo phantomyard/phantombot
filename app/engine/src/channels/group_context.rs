@@ -17,7 +17,7 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 use crate::js;
-use crate::tui::markdown::js_space;
+use crate::tui::markdown::{js_space, JS_SPACE_CLASS};
 
 /// Cap on a group name as stored and as shown.
 pub const GROUP_NAME_MAX: usize = 80;
@@ -230,8 +230,16 @@ fn strip_urls(text: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let head: String = chars[i..chars.len().min(i + 8)].iter().collect();
-        if head.starts_with("http://") || head.starts_with("https://") {
-            let mut j = i;
+        // `https?:\/\/\S+` needs at least one non-space after the `//`.
+        let after = if head.starts_with("http://") {
+            Some(i + 7)
+        } else if head.starts_with("https://") {
+            Some(i + 8)
+        } else {
+            None
+        };
+        if let Some(start) = after.filter(|&s| chars.get(s).is_some_and(|c| !js_space(*c))) {
+            let mut j = start;
             while j < chars.len() && !js_space(chars[j]) {
                 j += 1;
             }
@@ -305,13 +313,18 @@ fn strip_code_spans(text: &str) -> String {
 }
 
 /// `/^\s*>.*$/gm` → `""`.
+/// The ECMAScript line terminators `^`/`$` in `/m` mode treat as line ends.
+fn is_line_terminator(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 fn strip_blockquotes(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut cursor = 0;
     let mut p = 0;
     while p < chars.len() {
-        if p >= cursor && (p == 0 || chars[p - 1] == '\n') {
+        if p >= cursor && (p == 0 || is_line_terminator(chars[p - 1])) {
             // `\s*` then `>`: matches only when the next non-whitespace char is
             // `>` (whitespace may cross line boundaries, as in the TS regex).
             let mut k = p;
@@ -319,9 +332,9 @@ fn strip_blockquotes(text: &str) -> String {
                 k += 1;
             }
             if k < chars.len() && chars[k] == '>' {
-                // `.*$`: to the end of the line, before the newline.
+                // `.*$`: to the end of the line, before the terminator.
                 let mut q = k;
-                while q < chars.len() && chars[q] != '\n' {
+                while q < chars.len() && !is_line_terminator(chars[q]) {
                     q += 1;
                 }
                 ranges.push((p, q));
@@ -485,20 +498,41 @@ fn wake_regex(pattern: &str) -> Regex {
 }
 
 const RUN_ITEM: &str = r"@[\p{L}][\p{L}\p{N}_-]*(?:[ ]\p{Lu}[\p{L}-]*)?";
-const RUN_SEP: &str = r"(?:\s*[,&+]\s*|\s+and\s+|\s+)";
+
+/// `\s` as ECMAScript defines it (not the Unicode White_Space set the regex
+/// crate uses): U+0085 is not whitespace, U+FEFF is.
+fn run_sep() -> String {
+    let s = JS_SPACE_CLASS;
+    format!(r"(?:{s}*[,&+]{s}*|{s}+and{s}+|{s}+)")
+}
+
+/// `JS_SPACE_CLASS` without its outer brackets, for use inside a larger class.
+fn js_space_inner() -> &'static str {
+    let s = JS_SPACE_CLASS;
+    &s[1..s.len() - 1]
+}
 
 fn opens_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(&format!(r"^[\s*_-]*(?:{RUN_ITEM}{RUN_SEP})*$")).expect("valid OPENS pattern")
+        // `^[\s*_-]*(?:RUN_ITEM RUN_SEP)*$`
+        Regex::new(&format!(
+            r"^[{sp}*_-]*(?:{RUN_ITEM}{sep})*$",
+            sp = js_space_inner(),
+            sep = run_sep()
+        ))
+        .expect("valid OPENS pattern")
     })
 }
 
 fn closes_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
+        // `^(?:[ ]\p{Lu}[\p{L}-]*)?(?:RUN_SEP RUN_ITEM)*[\s*_.!?)]*$`
         Regex::new(&format!(
-            r"^(?:[ ]\p{{Lu}}[\p{{L}}-]*)?(?:{RUN_SEP}{RUN_ITEM})*[\s*_.!?)]*$"
+            r"^(?:[ ]\p{{Lu}}[\p{{L}}-]*)?(?:{sep}{RUN_ITEM})*[{sp}*_.!?)]*$",
+            sp = js_space_inner(),
+            sep = run_sep()
         ))
         .expect("valid CLOSES pattern")
     })
@@ -514,6 +548,9 @@ pub fn unmatched_mentions(text: &str, members: &[GroupMember]) -> Vec<String> {
     let mut phantoms: Vec<String> = Vec::new();
     for m in members {
         // A nameless member could be the one being called: say nothing.
+        // `if (!m.name) return []`: only a missing or empty name is nameless;
+        // a whitespace-only name trims to `""` and still builds the wake rule
+        // `atMentionPattern("", "iy")`, exactly as the TS does.
         let Some(name) = m.name.as_deref().filter(|n| !n.is_empty()) else {
             return Vec::new();
         };
@@ -537,10 +574,7 @@ pub fn unmatched_mentions(text: &str, members: &[GroupMember]) -> Vec<String> {
         if matches!(key.as_str(), "name" | "names" | "mention" | "mentions") {
             continue;
         }
-        if known
-            .iter()
-            .any(|name| !name.is_empty() && wakes_at(&prose, index, name))
-        {
+        if known.iter().any(|name| wakes_at(&prose, index, name)) {
             continue;
         }
         if out.iter().any(|n| n.to_lowercase() == key) {
@@ -830,5 +864,41 @@ mod tests {
         // "@" cannot survive into the notice.
         let notice = unmatched_notice(&["@Zoe".to_string()], &members);
         assert!(!notice.contains('@'));
+    }
+
+    #[test]
+    fn strip_non_prose_uses_js_line_terminators_and_needs_a_host_after_slashes() {
+        // `^\s*>.*$` with `m`: \r, U+2028 and U+2029 end a line too.
+        assert_eq!(strip_non_prose("> quoted\u{2028}plain"), "\u{2028}plain");
+        assert_eq!(strip_non_prose("> quoted\u{2029}plain"), "\u{2029}plain");
+        assert_eq!(strip_non_prose("> quoted\rplain"), "\rplain");
+        // `https?:\/\/\S+` needs one non-space after `//`.
+        assert_eq!(strip_non_prose("@kaihttp:// @Zoe"), "@kaihttp:// @Zoe");
+        assert_eq!(strip_non_prose("hi http:// x"), "hi http:// x");
+        assert_eq!(strip_non_prose("hi http://x"), "hi  ");
+    }
+
+    #[test]
+    fn unmatched_mentions_parity_on_exotic_inputs() {
+        // node 24 differential cases from the #1069 review.
+        let omar = vec![member(Some("Omar"), MemberKind::Self_, "x")];
+        assert_eq!(
+            unmatched_mentions("> @Zoe\u{2028}@Bob", &omar),
+            vec!["Bob".to_string()]
+        );
+        assert_eq!(
+            unmatched_mentions("@kaihttp:// @Zoe", &[]),
+            vec!["kaihttp".to_string(), "Zoe".to_string()]
+        );
+        // JS `\s` includes U+FEFF in the run separators / OPENS / CLOSES.
+        assert_eq!(
+            unmatched_mentions("\u{FEFF}@robot-.", &[]),
+            vec!["robot-".to_string()]
+        );
+        // A whitespace-only name trims to "" and keeps the empty wake rule:
+        // `@(?![a-z0-9_])`, so an ASCII name is flagged and a CJK one wakes.
+        let blank = vec![member(Some(" "), MemberKind::Phantom, "x")];
+        assert_eq!(unmatched_mentions("@日本語", &blank), Vec::<String>::new());
+        assert_eq!(unmatched_mentions("@Zoe", &blank), vec!["Zoe".to_string()]);
     }
 }
