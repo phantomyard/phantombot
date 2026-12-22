@@ -22,12 +22,14 @@
 use serde::Serialize;
 
 use crate::log::redact as redact_for_log;
-use crate::turn::tool_activity::{clip, collapse, useful_tool_activity_line, TOOL_STEP_MIN_MS};
+use crate::turn::tool_activity::{clip, collapse};
 use crate::turn::tool_note::ToolCallDetail;
 
+// Same public surface as src/channels/phantomchat/activity.ts, which
+// re-exports all six names from lib/toolActivity.ts.
 pub use crate::turn::tool_activity::{
-    friendly_tool_name, safe_description, tool_activity_line,
-    useful_tool_activity_line as useful_line,
+    friendly_tool_name, safe_description, tool_activity_line, useful_tool_activity_line,
+    MAX_DESCRIPTION_CHARS, TOOL_STEP_MIN_MS,
 };
 
 /// The capability an app advertises to say it can draw the activity bubble.
