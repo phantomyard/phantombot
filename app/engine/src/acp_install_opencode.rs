@@ -918,8 +918,18 @@ fn canonical(value: &Value) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// JSONC tolerant parse (jsonc-parser's `parse` with allowTrailingComma +
-// comments) into member spans, plus `modify(path)` splicing in one value.
+// JSONC parse — a faithful port of `jsonc-parser`'s scanner + visitor
+// (`lib/umd/impl/scanner.js` + `parser.js`) as `installOpencode.ts` drives
+// them: `parse(body, errors, { allowTrailingComma: true, disallowComments:
+// false })` for the data, and `modify(body, ["providers", "phantombot"],
+// block)` (`parseTree` + `setProperty`) to splice the provider block in.
+//
+// `jsonc-parser` reports errors as a `printParseErrorCode` name at the
+// offending token's UTF-16 offset, and `installOpencode` prints the FIRST one:
+//   `OpenCode config is not parseable (<code> at offset <n>) — left untouched`
+// so the scanner runs over UTF-16 code units exactly as JavaScript does and
+// `JsoncParseError.offset` is a UTF-16 code-unit offset. Node spans stay byte
+// offsets (`utf16_to_byte_map`), because splicing edits the Rust `&str`.
 
 #[derive(Debug, Clone)]
 struct MemberNode {
@@ -939,294 +949,540 @@ struct Node {
 enum NodeKind {
     Object(Vec<MemberNode>),
     Array(Vec<Node>),
-    Scalar,
+    Scalar(ScalarKind),
 }
 
-struct Parser<'a> {
-    b: &'a [u8],
-    i: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScalarKind {
+    String,
+    Number,
+    Boolean,
+    Null,
 }
 
-impl<'a> Parser<'a> {
-    fn err(&self, code: &str, offset: usize) -> JsoncParseError {
-        JsoncParseError {
-            code: code.to_string(),
-            offset,
+impl Node {
+    /// `jsonc-parser`'s node `type` string, as `setProperty`'s error names it.
+    fn type_name(&self) -> &'static str {
+        match &self.kind {
+            NodeKind::Object(_) => "object",
+            NodeKind::Array(_) => "array",
+            NodeKind::Scalar(ScalarKind::String) => "string",
+            NodeKind::Scalar(ScalarKind::Number) => "number",
+            NodeKind::Scalar(ScalarKind::Boolean) => "boolean",
+            NodeKind::Scalar(ScalarKind::Null) => "null",
+        }
+    }
+}
+
+/// `SyntaxKind` — only the tokens the visitor distinguishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token {
+    OpenBrace,
+    CloseBrace,
+    OpenBracket,
+    CloseBracket,
+    Comma,
+    Colon,
+    NullKeyword,
+    TrueKeyword,
+    FalseKeyword,
+    StringLiteral,
+    NumericLiteral,
+    LineComment,
+    BlockComment,
+    Trivia,
+    LineBreakTrivia,
+    Unknown,
+    Eof,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanError {
+    None,
+    UnexpectedEndOfComment,
+    UnexpectedEndOfString,
+    UnexpectedEndOfNumber,
+    InvalidUnicode,
+    InvalidEscapeCharacter,
+    InvalidCharacter,
+}
+
+fn is_white_space(ch: u32) -> bool {
+    ch == 32 || ch == 9
+}
+
+fn is_line_break(ch: u32) -> bool {
+    ch == 10 || ch == 13
+}
+
+fn is_digit(ch: u32) -> bool {
+    (48..=57).contains(&ch)
+}
+
+fn is_unknown_content(ch: u32) -> bool {
+    if is_white_space(ch) || is_line_break(ch) {
+        return false;
+    }
+    !matches!(ch, 125 | 93 | 123 | 91 | 34 | 58 | 44 | 47)
+}
+
+struct Scanner {
+    text: Vec<u16>,
+    len: usize,
+    pos: usize,
+    token_offset: usize,
+    token: Token,
+    scan_error: ScanError,
+}
+
+impl Scanner {
+    fn new(text: Vec<u16>) -> Self {
+        let len = text.len();
+        Self {
+            text,
+            len,
+            pos: 0,
+            token_offset: 0,
+            token: Token::Eof,
+            scan_error: ScanError::None,
         }
     }
 
-    fn skip_ws(&mut self) -> Result<(), JsoncParseError> {
-        loop {
-            while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
-                self.i += 1;
+    fn scan_hex_digits(&mut self, count: usize, exact: bool) -> i32 {
+        let mut digits = 0usize;
+        let mut value = 0i32;
+        while digits < count || !exact {
+            let ch = self.text.get(self.pos).map(|c| *c as u32).unwrap_or(0);
+            if (48..=57).contains(&ch) {
+                value = value * 16 + ch as i32 - 48;
+            } else if (65..=70).contains(&ch) {
+                value = value * 16 + ch as i32 - 65 + 10;
+            } else if (97..=102).contains(&ch) {
+                value = value * 16 + ch as i32 - 97 + 10;
+            } else {
+                break;
             }
-            if self.i + 1 < self.b.len() && self.b[self.i] == b'/' && self.b[self.i + 1] == b'/' {
-                self.i += 2;
-                while self.i < self.b.len() && self.b[self.i] != b'\n' {
-                    self.i += 1;
-                }
-                continue;
-            }
-            if self.i + 1 < self.b.len() && self.b[self.i] == b'/' && self.b[self.i + 1] == b'*' {
-                let start = self.i;
-                self.i += 2;
-                let mut closed = false;
-                while self.i + 1 < self.b.len() {
-                    if self.b[self.i] == b'*' && self.b[self.i + 1] == b'/' {
-                        self.i += 2;
-                        closed = true;
-                        break;
-                    }
-                    self.i += 1;
-                }
-                if !closed {
-                    return Err(self.err("UnexpectedEndOfComment", start));
-                }
-                continue;
-            }
-            break;
+            self.pos += 1;
+            digits += 1;
         }
-        Ok(())
+        if digits < count {
+            value = -1;
+        }
+        value
     }
 
-    fn peek(&self) -> Option<u8> {
-        self.b.get(self.i).copied()
-    }
-
-    fn scan_string(&mut self) -> Result<(), JsoncParseError> {
-        if self.peek() != Some(b'"') {
-            return Err(self.err("InvalidSymbol", self.i));
-        }
-        self.i += 1;
-        while self.i < self.b.len() {
-            match self.b[self.i] {
-                b'\\' => self.i += 2,
-                b'"' => {
-                    self.i += 1;
-                    return Ok(());
-                }
-                c if c < 0x20 => return Err(self.err("InvalidCharacter", self.i)),
-                _ => self.i += 1,
-            }
-        }
-        Err(self.err("InvalidSymbol", self.i))
-    }
-
-    fn literal(&mut self, lit: &str) -> Result<(), JsoncParseError> {
-        if self.b[self.i..].starts_with(lit.as_bytes()) {
-            self.i += lit.len();
-            Ok(())
+    /// `scanNumber`: a leading `0` is a whole number on its own, so `01`
+    /// scans as `0` then `1` (`CommaExpected` at the `1`), as in jsonc-parser.
+    fn scan_number(&mut self) -> ScanError {
+        if self.text.get(self.pos).copied() == Some(48) {
+            self.pos += 1;
         } else {
-            Err(self.err("InvalidSymbol", self.i))
+            self.pos += 1;
+            while self.pos < self.len && is_digit(self.text[self.pos] as u32) {
+                self.pos += 1;
+            }
         }
+        if self.pos < self.len && self.text[self.pos] == 46 {
+            self.pos += 1;
+            if self.pos < self.len && is_digit(self.text[self.pos] as u32) {
+                self.pos += 1;
+                while self.pos < self.len && is_digit(self.text[self.pos] as u32) {
+                    self.pos += 1;
+                }
+            } else {
+                return ScanError::UnexpectedEndOfNumber;
+            }
+        }
+        if self.pos < self.len && (self.text[self.pos] == 69 || self.text[self.pos] == 101) {
+            self.pos += 1;
+            if self.pos < self.len && (self.text[self.pos] == 43 || self.text[self.pos] == 45) {
+                self.pos += 1;
+            }
+            if self.pos < self.len && is_digit(self.text[self.pos] as u32) {
+                self.pos += 1;
+                while self.pos < self.len && is_digit(self.text[self.pos] as u32) {
+                    self.pos += 1;
+                }
+            } else {
+                return ScanError::UnexpectedEndOfNumber;
+            }
+        }
+        ScanError::None
     }
 
-    fn scan_number(&mut self) -> Result<(), JsoncParseError> {
-        let start = self.i;
-        if self.peek() == Some(b'-') {
-            self.i += 1;
-        }
-        let dstart = self.i;
-        while self.i < self.b.len() && self.b[self.i].is_ascii_digit() {
-            self.i += 1;
-        }
-        if self.i == dstart {
-            return Err(self.err("InvalidNumber", start));
-        }
-        if self.peek() == Some(b'.') {
-            self.i += 1;
-            let fstart = self.i;
-            while self.i < self.b.len() && self.b[self.i].is_ascii_digit() {
-                self.i += 1;
-            }
-            if self.i == fstart {
-                return Err(self.err("InvalidNumber", start));
-            }
-        }
-        if matches!(self.peek(), Some(b'e') | Some(b'E')) {
-            self.i += 1;
-            if matches!(self.peek(), Some(b'+') | Some(b'-')) {
-                self.i += 1;
-            }
-            let estart = self.i;
-            while self.i < self.b.len() && self.b[self.i].is_ascii_digit() {
-                self.i += 1;
-            }
-            if self.i == estart {
-                return Err(self.err("InvalidNumber", start));
-            }
-        }
-        Ok(())
-    }
-
-    fn parse_value(&mut self) -> Result<Node, JsoncParseError> {
-        self.skip_ws()?;
-        let start = self.i;
-        match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => {
-                let items = self.parse_array()?;
-                Ok(Node {
-                    start,
-                    end: self.i,
-                    kind: NodeKind::Array(items),
-                })
-            }
-            Some(b'"') => {
-                self.scan_string()?;
-                Ok(Node {
-                    start,
-                    end: self.i,
-                    kind: NodeKind::Scalar,
-                })
-            }
-            Some(b't') => {
-                self.literal("true")?;
-                Ok(Node {
-                    start,
-                    end: self.i,
-                    kind: NodeKind::Scalar,
-                })
-            }
-            Some(b'f') => {
-                self.literal("false")?;
-                Ok(Node {
-                    start,
-                    end: self.i,
-                    kind: NodeKind::Scalar,
-                })
-            }
-            Some(b'n') => {
-                self.literal("null")?;
-                Ok(Node {
-                    start,
-                    end: self.i,
-                    kind: NodeKind::Scalar,
-                })
-            }
-            Some(c) if c == b'-' || c.is_ascii_digit() => {
-                self.scan_number()?;
-                Ok(Node {
-                    start,
-                    end: self.i,
-                    kind: NodeKind::Scalar,
-                })
-            }
-            _ => Err(self.err("InvalidSymbol", self.i)),
-        }
-    }
-
-    fn parse_array(&mut self) -> Result<Vec<Node>, JsoncParseError> {
-        self.i += 1; // [
-        let mut items = Vec::new();
-        self.skip_ws()?;
-        if self.peek() == Some(b']') {
-            self.i += 1;
-            return Ok(items);
-        }
+    /// `scanString` — `self.pos` sits just past the opening quote. Returns the
+    /// last scan error, as the JS scanner's single `scanError` slot does.
+    fn scan_string(&mut self) -> ScanError {
+        let mut scan_error = ScanError::None;
         loop {
-            items.push(self.parse_value()?);
-            self.skip_ws()?;
-            match self.peek() {
-                Some(b',') => {
-                    self.i += 1;
-                    self.skip_ws()?;
-                    if self.peek() == Some(b']') {
-                        self.i += 1;
-                        return Ok(items);
-                    }
-                }
-                Some(b']') => {
-                    self.i += 1;
-                    return Ok(items);
-                }
-                _ => return Err(self.err("CloseBracketExpected", self.i)),
+            if self.pos >= self.len {
+                return ScanError::UnexpectedEndOfString;
             }
+            let ch = self.text[self.pos] as u32;
+            if ch == 34 {
+                self.pos += 1;
+                return scan_error;
+            }
+            if ch == 92 {
+                self.pos += 1;
+                if self.pos >= self.len {
+                    return ScanError::UnexpectedEndOfString;
+                }
+                let ch2 = self.text[self.pos] as u32;
+                self.pos += 1;
+                match ch2 {
+                    34 | 92 | 47 | 98 | 102 | 110 | 114 | 116 => {}
+                    117 => {
+                        if self.scan_hex_digits(4, true) < 0 {
+                            scan_error = ScanError::InvalidUnicode;
+                        }
+                    }
+                    _ => scan_error = ScanError::InvalidEscapeCharacter,
+                }
+                continue;
+            }
+            if ch <= 0x1f {
+                if is_line_break(ch) {
+                    return ScanError::UnexpectedEndOfString;
+                }
+                scan_error = ScanError::InvalidCharacter;
+            }
+            self.pos += 1;
         }
     }
 
-    fn parse_object(&mut self) -> Result<Node, JsoncParseError> {
-        let start = self.i;
-        self.i += 1; // {
-        let mut members = Vec::new();
-        self.skip_ws()?;
-        if self.peek() == Some(b'}') {
-            self.i += 1;
-            return Ok(Node {
-                start,
-                end: self.i,
-                kind: NodeKind::Object(members),
-            });
+    fn scan(&mut self) -> Token {
+        self.scan_error = ScanError::None;
+        self.token_offset = self.pos;
+        if self.pos >= self.len {
+            self.token_offset = self.len;
+            self.token = Token::Eof;
+            return self.token;
         }
-        loop {
-            self.skip_ws()?;
-            let key_start = self.i;
-            self.scan_string()?;
-            let raw_key = std::str::from_utf8(&self.b[key_start..self.i])
-                .map_err(|_| self.err("InvalidSymbol", key_start))?;
-            let key: String =
-                serde_json::from_str(raw_key).map_err(|_| self.err("InvalidSymbol", key_start))?;
-            self.skip_ws()?;
-            if self.peek() != Some(b':') {
-                return Err(self.err("ColonExpected", self.i));
+        let code = self.text[self.pos] as u32;
+        if is_white_space(code) {
+            self.pos += 1;
+            while self.pos < self.len && is_white_space(self.text[self.pos] as u32) {
+                self.pos += 1;
             }
-            self.i += 1;
-            let value = self.parse_value()?;
-            members.push(MemberNode {
-                key,
-                key_start,
-                value,
-            });
-            self.skip_ws()?;
-            match self.peek() {
-                Some(b',') => {
-                    self.i += 1;
-                    self.skip_ws()?;
-                    if self.peek() == Some(b'}') {
-                        self.i += 1;
-                        break;
+            self.token = Token::Trivia;
+            return self.token;
+        }
+        if is_line_break(code) {
+            self.pos += 1;
+            if code == 13 && self.text.get(self.pos).copied() == Some(10) {
+                self.pos += 1;
+            }
+            self.token = Token::LineBreakTrivia;
+            return self.token;
+        }
+        match code {
+            123 => {
+                self.pos += 1;
+                self.token = Token::OpenBrace;
+            }
+            125 => {
+                self.pos += 1;
+                self.token = Token::CloseBrace;
+            }
+            91 => {
+                self.pos += 1;
+                self.token = Token::OpenBracket;
+            }
+            93 => {
+                self.pos += 1;
+                self.token = Token::CloseBracket;
+            }
+            58 => {
+                self.pos += 1;
+                self.token = Token::Colon;
+            }
+            44 => {
+                self.pos += 1;
+                self.token = Token::Comma;
+            }
+            34 => {
+                self.pos += 1;
+                self.scan_error = self.scan_string();
+                self.token = Token::StringLiteral;
+            }
+            47 => {
+                if self.text.get(self.pos + 1).copied() == Some(47) {
+                    self.pos += 2;
+                    while self.pos < self.len && !is_line_break(self.text[self.pos] as u32) {
+                        self.pos += 1;
                     }
+                    self.token = Token::LineComment;
+                } else if self.text.get(self.pos + 1).copied() == Some(42) {
+                    self.pos += 2;
+                    let safe_length = self.len.saturating_sub(1);
+                    let mut comment_closed = false;
+                    while self.pos < safe_length {
+                        let ch = self.text[self.pos] as u32;
+                        if ch == 42 && self.text.get(self.pos + 1).copied() == Some(47) {
+                            self.pos += 2;
+                            comment_closed = true;
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                    if !comment_closed {
+                        self.pos += 1;
+                        self.scan_error = ScanError::UnexpectedEndOfComment;
+                    }
+                    self.token = Token::BlockComment;
+                } else {
+                    self.pos += 1;
+                    self.token = Token::Unknown;
                 }
-                Some(b'}') => {
-                    self.i += 1;
-                    break;
+            }
+            45 => {
+                self.pos += 1;
+                let digit = self
+                    .text
+                    .get(self.pos)
+                    .map(|c| is_digit(*c as u32))
+                    .unwrap_or(false);
+                if self.pos == self.len || !digit {
+                    self.token = Token::Unknown;
+                } else {
+                    self.scan_error = self.scan_number();
+                    self.token = Token::NumericLiteral;
                 }
-                _ => return Err(self.err("CloseBraceExpected", self.i)),
+            }
+            c if is_digit(c) => {
+                self.scan_error = self.scan_number();
+                self.token = Token::NumericLiteral;
+            }
+            _ => {
+                while self.pos < self.len && is_unknown_content(self.text[self.pos] as u32) {
+                    self.pos += 1;
+                }
+                if self.token_offset != self.pos {
+                    let word = &self.text[self.token_offset..self.pos];
+                    self.token = if word == &[116u16, 114, 117, 101][..] {
+                        Token::TrueKeyword
+                    } else if word == &[102u16, 97, 108, 115, 101][..] {
+                        Token::FalseKeyword
+                    } else if word == &[110u16, 117, 108, 108][..] {
+                        Token::NullKeyword
+                    } else {
+                        Token::Unknown
+                    };
+                } else {
+                    self.pos += 1;
+                    self.token = Token::Unknown;
+                }
             }
         }
-        Ok(Node {
-            start,
-            end: self.i,
-            kind: NodeKind::Object(members),
-        })
+        self.token
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct JsoncParseError {
     code: String,
+    /// UTF-16 code-unit offset, exactly what `jsonc-parser` reports.
     offset: usize,
+}
+
+/// Map every UTF-16 code-unit boundary of `text` to its byte offset.
+fn utf16_to_byte_map(text: &str) -> Vec<usize> {
+    let mut map = Vec::with_capacity(text.len() + 1);
+    for (byte_idx, ch) in text.char_indices() {
+        for _ in 0..ch.len_utf16() {
+            map.push(byte_idx);
+        }
+    }
+    map.push(text.len());
+    map
+}
+
+struct Parser<'a> {
+    sc: Scanner,
+    text: &'a str,
+    byte_at: Vec<usize>,
+}
+
+impl<'a> Parser<'a> {
+    fn byte(&self, utf16_offset: usize) -> usize {
+        self.byte_at
+            .get(utf16_offset)
+            .copied()
+            .unwrap_or(self.text.len())
+    }
+
+    fn err(&self, code: &str) -> JsoncParseError {
+        JsoncParseError {
+            code: code.to_string(),
+            offset: self.sc.token_offset,
+        }
+    }
+
+    /// `visit`'s `scanNext`: drop trivia and comments, report scanner errors at
+    /// the token's own offset (as jsonc-parser does), reject unknown symbols.
+    fn next(&mut self) -> Result<Token, JsoncParseError> {
+        loop {
+            let token = self.sc.scan();
+            match self.sc.scan_error {
+                ScanError::None => {}
+                ScanError::UnexpectedEndOfComment => {
+                    return Err(self.err("UnexpectedEndOfComment"));
+                }
+                ScanError::UnexpectedEndOfString => return Err(self.err("UnexpectedEndOfString")),
+                ScanError::UnexpectedEndOfNumber => return Err(self.err("UnexpectedEndOfNumber")),
+                ScanError::InvalidUnicode => return Err(self.err("InvalidUnicode")),
+                ScanError::InvalidEscapeCharacter => {
+                    return Err(self.err("InvalidEscapeCharacter"));
+                }
+                ScanError::InvalidCharacter => return Err(self.err("InvalidCharacter")),
+            }
+            match token {
+                Token::LineComment
+                | Token::BlockComment
+                | Token::Trivia
+                | Token::LineBreakTrivia => continue,
+                Token::Unknown => return Err(self.err("InvalidSymbol")),
+                other => return Ok(other),
+            }
+        }
+    }
+
+    fn parse_document(&mut self) -> Result<Node, JsoncParseError> {
+        self.next()?;
+        if self.sc.token == Token::Eof {
+            return Err(self.err("ValueExpected"));
+        }
+        let root = self.parse_value()?;
+        if self.sc.token != Token::Eof {
+            return Err(self.err("EndOfFileExpected"));
+        }
+        Ok(root)
+    }
+
+    fn parse_value(&mut self) -> Result<Node, JsoncParseError> {
+        match self.sc.token {
+            Token::OpenBracket => self.parse_array(),
+            Token::OpenBrace => self.parse_object(),
+            Token::StringLiteral => self.literal(ScalarKind::String),
+            Token::NumericLiteral => self.literal(ScalarKind::Number),
+            Token::TrueKeyword | Token::FalseKeyword => self.literal(ScalarKind::Boolean),
+            Token::NullKeyword => self.literal(ScalarKind::Null),
+            _ => Err(self.err("ValueExpected")),
+        }
+    }
+
+    fn literal(&mut self, kind: ScalarKind) -> Result<Node, JsoncParseError> {
+        let start = self.byte(self.sc.token_offset);
+        let end = self.byte(self.sc.pos);
+        self.next()?;
+        Ok(Node {
+            start,
+            end,
+            kind: NodeKind::Scalar(kind),
+        })
+    }
+
+    fn parse_array(&mut self) -> Result<Node, JsoncParseError> {
+        let start = self.byte(self.sc.token_offset);
+        self.next()?; // [
+        let mut items = Vec::new();
+        let mut needs_comma = false;
+        while self.sc.token != Token::CloseBracket && self.sc.token != Token::Eof {
+            if self.sc.token == Token::Comma {
+                if !needs_comma {
+                    return Err(self.err("ValueExpected"));
+                }
+                self.next()?; // ,
+                if self.sc.token == Token::CloseBracket {
+                    break; // allowTrailingComma
+                }
+            } else if needs_comma {
+                return Err(self.err("CommaExpected"));
+            }
+            items.push(self.parse_value()?);
+            needs_comma = true;
+        }
+        if self.sc.token != Token::CloseBracket {
+            return Err(self.err("CloseBracketExpected"));
+        }
+        let end = self.byte(self.sc.pos);
+        self.next()?; // ]
+        Ok(Node {
+            start,
+            end,
+            kind: NodeKind::Array(items),
+        })
+    }
+
+    fn parse_object(&mut self) -> Result<Node, JsoncParseError> {
+        let start = self.byte(self.sc.token_offset);
+        self.next()?; // {
+        let mut members = Vec::new();
+        let mut needs_comma = false;
+        while self.sc.token != Token::CloseBrace && self.sc.token != Token::Eof {
+            if self.sc.token == Token::Comma {
+                if !needs_comma {
+                    return Err(self.err("ValueExpected"));
+                }
+                self.next()?; // ,
+                if self.sc.token == Token::CloseBrace {
+                    break; // allowTrailingComma
+                }
+            } else if needs_comma {
+                return Err(self.err("CommaExpected"));
+            }
+            self.parse_property(&mut members)?;
+            needs_comma = true;
+        }
+        if self.sc.token != Token::CloseBrace {
+            return Err(self.err("CloseBraceExpected"));
+        }
+        let end = self.byte(self.sc.pos);
+        self.next()?; // }
+        Ok(Node {
+            start,
+            end,
+            kind: NodeKind::Object(members),
+        })
+    }
+
+    fn parse_property(&mut self, members: &mut Vec<MemberNode>) -> Result<(), JsoncParseError> {
+        if self.sc.token != Token::StringLiteral {
+            return Err(self.err("PropertyNameExpected"));
+        }
+        let key_start_u16 = self.sc.token_offset;
+        let key_end_u16 = self.sc.pos;
+        let raw_key = &self.text[self.byte(key_start_u16)..self.byte(key_end_u16)];
+        let key: String = serde_json::from_str(raw_key).unwrap_or_else(|_| raw_key.to_string());
+        let key_start = self.byte(key_start_u16);
+        self.next()?;
+        if self.sc.token != Token::Colon {
+            return Err(self.err("ColonExpected"));
+        }
+        self.next()?; // :
+        let value = self.parse_value()?;
+        members.push(MemberNode {
+            key,
+            key_start,
+            value,
+        });
+        Ok(())
+    }
 }
 
 fn parse_document(text: &str) -> Result<Node, JsoncParseError> {
     let mut p = Parser {
-        b: text.as_bytes(),
-        i: 0,
+        sc: Scanner::new(text.encode_utf16().collect()),
+        text,
+        byte_at: utf16_to_byte_map(text),
     };
-    let node = p.parse_value()?;
-    p.skip_ws()?;
-    if p.i != p.b.len() {
-        return Err(JsoncParseError {
-            code: "EndOfFileExpected".to_string(),
-            offset: p.i,
-        });
-    }
-    Ok(node)
+    p.parse_document()
 }
 
 fn node_to_value(body: &str, node: &Node) -> Option<Value> {
     match &node.kind {
-        NodeKind::Scalar => serde_json::from_str(&body[node.start..node.end]).ok(),
+        NodeKind::Scalar(_) => serde_json::from_str(&body[node.start..node.end]).ok(),
         NodeKind::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -1488,29 +1744,37 @@ fn set_in_object(
 
 /// JSONC-safe equivalent of `jsonc-parser`'s `modify(body, ["providers",
 /// "phantombot"], block)`: comments, other keys and formatting survive.
-fn modify_provider_block(body: &str, block: &Value) -> Result<String, JsoncParseError> {
+/// `setProperty` throws when the node that must receive the next path segment
+/// is not an object (a string key cannot be added to an array or a scalar):
+/// `Can not add index to parent of type <type>`.
+fn modify_parent_error(node: &Node) -> String {
+    format!("Can not add index to parent of type {}", node.type_name())
+}
+
+/// JSONC-safe equivalent of `jsonc-parser`'s `modify(body, ["providers",
+/// "phantombot"], block)`: comments, other keys and formatting survive. A
+/// non-object root or `providers` value fails with jsonc-parser's throw
+/// message, which `installOpencode` catches as an error result.
+fn modify_provider_block(body: &str, root: &Node, block: &Value) -> Result<String, String> {
     let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    let root = parse_document(body)?;
-    match &root.kind {
-        NodeKind::Object(members) => Ok(set_in_object(
-            body,
-            root.start,
-            root.end - 1,
-            members,
-            &["providers", OPENCODE_PROVIDER_ID],
-            block,
-            eol,
-        )),
-        // A non-object root carries no providers to preserve: replace it with
-        // one that does.
-        _ => {
-            let mut providers = serde_json::Map::new();
-            providers.insert(OPENCODE_PROVIDER_ID.to_string(), block.clone());
-            let mut root_map = serde_json::Map::new();
-            root_map.insert("providers".to_string(), Value::Object(providers));
-            Ok(render_value(&Value::Object(root_map), "", eol))
+    let members = match &root.kind {
+        NodeKind::Object(members) => members,
+        _ => return Err(modify_parent_error(root)),
+    };
+    if let Some(providers) = members.iter().find(|m| m.key == "providers") {
+        if !matches!(providers.value.kind, NodeKind::Object(_)) {
+            return Err(modify_parent_error(&providers.value));
         }
     }
+    Ok(set_in_object(
+        body,
+        root.start,
+        root.end - 1,
+        members,
+        &["providers", OPENCODE_PROVIDER_ID],
+        block,
+        eol,
+    ))
 }
 
 fn split_bom(text: &str) -> (&'static str, &str) {
@@ -1705,15 +1969,11 @@ fn install_opencode_inner(
     deps.mkdirp(&path_dirname(&config_path))
         .map_err(|e| (config_path.clone(), e))?;
 
-    let next_body = modify_provider_block(body, &block).map_err(|e| {
-        (
-            config_path.clone(),
-            format!(
-                "OpenCode config is not parseable ({} at offset {}) — left untouched",
-                e.code, e.offset
-            ),
-        )
-    })?;
+    // `modify` throws in jsonc-parser on a non-object root or `providers`;
+    // `installOpencode` catches that as an error result with an empty
+    // configPath and the config untouched (the module is already staged).
+    let next_body =
+        modify_provider_block(body, &root, &block).map_err(|message| (String::new(), message))?;
     let next = format!("{bom}{next_body}");
 
     if let Some(raw_text) = &raw {
@@ -2805,16 +3065,140 @@ mod tests {
     }
 
     #[test]
-    fn providers_non_object_value_is_replaced_with_our_container() {
-        let d = FakeDeps::with_files(
-            &[(CONFIG, r#"{ "providers": [] }"#)],
-            &["/home/tester/.config/opencode"],
+    fn non_object_providers_or_root_is_an_error_like_jsonc_modify() {
+        // jsonc-parser's `modify` throws for every one of these; installOpencode
+        // catches the throw as `{ code: 1, action: "error", configPath: "" }`
+        // after the module is staged and the config dir is created, with the
+        // config file left untouched.
+        let cases = [
+            (
+                r#"{ "providers": [] }"#,
+                "Can not add index to parent of type array",
+            ),
+            (
+                r#"{ "providers": "x" }"#,
+                "Can not add index to parent of type string",
+            ),
+            (
+                r#"{ "providers": 5 }"#,
+                "Can not add index to parent of type number",
+            ),
+            (
+                r#"{ "providers": null }"#,
+                "Can not add index to parent of type null",
+            ),
+            (
+                r#"{ "providers": true }"#,
+                "Can not add index to parent of type boolean",
+            ),
+            ("[]", "Can not add index to parent of type array"),
+            ("123", "Can not add index to parent of type number"),
+            (r#""str""#, "Can not add index to parent of type string"),
+            ("null", "Can not add index to parent of type null"),
+        ];
+        for (body, message) in cases {
+            let d = FakeDeps::with_files(&[(CONFIG, body)], &["/home/tester/.config/opencode"]);
+            let personas = vec!["omar".to_string()];
+            let result = install_opencode(opts(&d, "/usr/local/bin/phantombot", &personas));
+            assert_eq!(result.action, OpencodeInstallAction::Error, "body: {body}");
+            assert_eq!(result.code, 1, "body: {body}");
+            assert_eq!(result.config_path, "", "body: {body}");
+            assert_eq!(result.message, message, "body: {body}");
+            assert_eq!(d.file(CONFIG).unwrap(), body, "body: {body}");
+            assert_eq!(d.writes(), vec![MODULE.to_string()], "body: {body}");
+        }
+    }
+
+    #[test]
+    fn parse_errors_match_jsonc_parser_codes_and_offsets() {
+        // Every row was computed with the repo's `jsonc-parser`:
+        //   parse(body, errors, { allowTrailingComma: true, disallowComments: false })
+        //   printParseErrorCode(errors[0].error) + '@' + errors[0].offset
+        let cases: [(&str, &str, usize); 34] = [
+            (r#"{ "a": }"#, "ValueExpected", 7),
+            (r#"{ "a": 1. }"#, "UnexpectedEndOfNumber", 7),
+            (r#"{ "a": 1e }"#, "UnexpectedEndOfNumber", 7),
+            (r#"{ "a": 1e+ }"#, "UnexpectedEndOfNumber", 7),
+            (r#"{ "a": 0. }"#, "UnexpectedEndOfNumber", 7),
+            (r#"{ "a": - }"#, "InvalidSymbol", 7),
+            (r#"{ "a": "unterminated }"#, "UnexpectedEndOfString", 7),
+            ("{ \"a\": \"line\nbreak\"}", "UnexpectedEndOfString", 7),
+            (r#"{ "a": 1 "b": 2 }"#, "CommaExpected", 9),
+            ("{ \"a\": 1 } trailing", "InvalidSymbol", 11),
+            ("", "ValueExpected", 0),
+            ("  \n  ", "ValueExpected", 5),
+            ("{\"a\": \"\u{1}\"}", "InvalidCharacter", 6),
+            (r#"{ "a": 01 }"#, "CommaExpected", 8),
+            (r#"{ a: 1 }"#, "InvalidSymbol", 2),
+            (r#"{ "a": tru }"#, "InvalidSymbol", 7),
+            (r#"{ "a": truefalse }"#, "InvalidSymbol", 7),
+            (r#"[1, 2"#, "CloseBracketExpected", 5),
+            (r#"{ "a": /* unclosed }"#, "UnexpectedEndOfComment", 7),
+            (
+                r#"{ "providers": { "phantombot": { } "#,
+                "CloseBraceExpected",
+                35,
+            ),
+            (r#"{ "a": 1,, }"#, "PropertyNameExpected", 9),
+            (r#"{ "a": [1,,] }"#, "ValueExpected", 10),
+            (r#"{"a":"\q"}"#, "InvalidEscapeCharacter", 5),
+            (r#"{"a":"\u12"}"#, "InvalidUnicode", 5),
+            // UTF-16 offsets, as JavaScript counts them
+            ("// 😀 comment\n{ \"a\": }", "ValueExpected", 21),
+            ("{\"é\": tru }", "InvalidSymbol", 6),
+            ("{\"a\": \"éé\" \"b\": 1}", "CommaExpected", 11),
+            (r#"{"a": tru"#, "InvalidSymbol", 6),
+            ("{ \"a\": 1 } /* unclosed", "UnexpectedEndOfComment", 11),
+            (r#"{ "a": 1 ]"#, "CommaExpected", 9),
+            (r#"{ "a" 1 }"#, "ColonExpected", 6),
+            (r#"{ "a": 1, } x"#, "InvalidSymbol", 12),
+            ("-", "InvalidSymbol", 0),
+            ("\"x", "UnexpectedEndOfString", 0),
+        ];
+        for (body, code, offset) in cases {
+            let err = parse_document(body).expect_err("must fail like jsonc-parser");
+            assert_eq!(
+                (err.code.as_str(), err.offset),
+                (code, offset),
+                "body: {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_accepts_comments_trailing_commas_and_clean_documents() {
+        let commented = r#"{ "a": 1 } // ok"#;
+        let v = parse_json(commented);
+        assert_eq!(v["a"], serde_json::json!(1));
+
+        let trailing = "{ \"a\": 1, }";
+        assert_eq!(parse_json(trailing)["a"], serde_json::json!(1));
+
+        let both = "{\n  // comment\n  /* block */\n  \"providers\": { \"phantombot\": { } },\n}";
+        assert!(parse_json(both)["providers"]["phantombot"].is_object());
+
+        assert_eq!(parse_json("{}"), serde_json::json!({}));
+        assert_eq!(parse_json("[]"), serde_json::json!([]));
+        assert_eq!(parse_json("true"), serde_json::json!(true));
+        assert_eq!(
+            parse_json(r#""escaped \u0041""#),
+            serde_json::json!("escaped A")
         );
-        let personas = vec!["omar".to_string()];
-        let result = install_opencode(opts(&d, "/usr/local/bin/phantombot", &personas));
-        assert_eq!(result.action, OpencodeInstallAction::Registered);
-        let parsed = parse_json(&d.file(CONFIG).unwrap());
-        assert!(parsed["providers"]["phantombot"]["models"]["omar"].is_object());
+
+        for body in [
+            r#"["😀", ]"#,
+            "{ \"a\": [1, 2,] }",
+            r#"{ "a": -0 }"#,
+            r#"{ "a": 1e+2 }"#,
+            r#"{ "a": 1E2 }"#,
+            r#"{ "a": 1e-2 }"#,
+            r#"{ "a": "\"" }"#,
+            r#"{ "a": 1, /* x */ "b": 2 }"#,
+            r#"{"a": "\uD83D\uDE00" }"#,
+            "0",
+        ] {
+            parse_document(body).unwrap_or_else(|e| panic!("{body}: {}@{}", e.code, e.offset));
+        }
     }
 
     #[test]
