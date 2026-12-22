@@ -42,6 +42,7 @@ pub mod env;
 pub mod group;
 pub mod install;
 pub mod js;
+pub mod js_json;
 pub mod judge;
 pub mod liveness;
 pub mod localtime;
