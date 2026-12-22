@@ -13,6 +13,7 @@ pub const GLYPH_SELECTED: &str = "▸";
 pub const GLYPH_BULLET: &str = "·";
 
 /// Footer badges: one glyph per ACTION, not per key.
+pub const BADGE_SEND: &str = "➤";
 pub const BADGE_SAVE: &str = "✓";
 pub const BADGE_BACK: &str = "←";
 pub const BADGE_OPEN: &str = "⏎";
