@@ -375,6 +375,9 @@ impl<'a> JscParser<'a> {
             let key = self.parse_string()?;
             self.skip_ws();
             if self.b.get(self.i) != Some(&b':') {
+                // JSC lexes the token after the key before reporting the
+                // missing colon: `{"a" !}` is `Unrecognized token '!'`.
+                self.peek_token_error()?;
                 return Err("Expected ':' before value in object property definition".into());
             }
             self.i += 1;
@@ -743,6 +746,35 @@ mod tests {
         assert_eq!(
             json_parse("[1 é]").unwrap_err(),
             "JSON Parse error: Unrecognized token 'é'"
+        );
+        // The colon position lexes the token too.
+        assert_eq!(
+            json_parse("{\"a\" !}").unwrap_err(),
+            "JSON Parse error: Unrecognized token '!'"
+        );
+        assert_eq!(
+            json_parse("{\"a\" -}").unwrap_err(),
+            "JSON Parse error: Invalid number"
+        );
+        assert_eq!(
+            json_parse("{\"a\" \"}").unwrap_err(),
+            "JSON Parse error: Unterminated string"
+        );
+        assert_eq!(
+            json_parse("{\"a\" '}").unwrap_err(),
+            "JSON Parse error: Single quotes (') are not allowed in JSON"
+        );
+        assert_eq!(
+            json_parse("{\"a\" \u{e9}}").unwrap_err(),
+            "JSON Parse error: Unrecognized token 'é'"
+        );
+        assert_eq!(
+            json_parse("{\"a\"}").unwrap_err(),
+            "JSON Parse error: Expected ':' before value in object property definition"
+        );
+        assert_eq!(
+            json_parse("{\"a\" 1}").unwrap_err(),
+            "JSON Parse error: Expected ':' before value in object property definition"
         );
         // Only a valid next token yields the separator error.
         for ok in [
