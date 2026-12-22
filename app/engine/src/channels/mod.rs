@@ -6,6 +6,7 @@ pub mod blossom_servers;
 pub mod commands;
 pub mod file_encrypt;
 pub mod group_context;
+pub mod group_state;
 pub mod media_caption_coalescer;
 pub mod message_delete;
 pub mod ogg_opus;
