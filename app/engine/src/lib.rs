@@ -46,6 +46,7 @@ pub mod maintain;
 pub mod maintenance_heal;
 pub mod mcp;
 pub mod mcp_auth_provider;
+pub mod mcp_loopback;
 pub mod mcp_registry;
 pub mod memdb;
 pub mod memory;
