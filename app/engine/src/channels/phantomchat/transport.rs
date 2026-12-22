@@ -491,13 +491,14 @@ impl RelayTransport {
         )))
     }
 
+    /// Start and drive the receiver when PhantomChat is configured.
     /// Admit group messages for routing state, including history replay. The sink
     /// handles wake, quiet context, and pause notices using that decision.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_configured_channel(
-        self,
-        shutdown: impl Future<Output = ()>,
         persona_dir: &Path,
+        now_seconds: u64,
+        shutdown: impl Future<Output = ()>,
         siblings: &HashSet<PublicKey>,
         self_name: &str,
         configured_names: &[String],
@@ -505,66 +506,73 @@ impl RelayTransport {
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
-        let own_public_key = self.ingress.recipient_key();
+        let Some(transport) = Self::start_configured(persona_dir, now_seconds)? else {
+            return Ok(());
+        };
+        let own_public_key = transport.ingress.recipient_key();
         let canonical_own_key = own_public_key.to_hex();
-        let profiles = self.catchup.clone();
+        let profiles = transport.catchup.clone();
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
         let mut live_groups = HashSet::new();
-        self.run_channel(
-            shutdown,
-            persona_dir,
-            async |sender| {
-                let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
-                Ok(!siblings.contains(&key) && profiles.profile_bot_flag(key).await != Some(true))
-            },
-            async |inbound| {
-                if let Inbound::Message { rumor, live } = &inbound {
-                    let live = *live;
-                    if let Some(group_id) = group_id(rumor) {
-                        if !live
-                            && (rumor.pubkey == canonical_own_key || live_groups.contains(group_id))
-                        {
-                            return sink(inbound, None).await;
-                        }
-                        if !admit_group(group_id, rumor).await? {
-                            return if live {
-                                Ok(())
-                            } else {
-                                sink(inbound, None).await
-                            };
-                        }
-                        let group_id = group_id.to_owned();
-                        // Ingress can replay after a sink failure. Only consume
-                        // the addressing decision once delivery succeeds.
-                        let mut state = group_states.get(&group_id).cloned().unwrap_or_default();
-                        let decision = Self::address_admitted_group(
-                            &profiles,
-                            persona_dir,
-                            &group_id,
-                            own_public_key,
-                            self_name,
-                            configured_names,
-                            siblings,
-                            rumor,
-                            live,
-                            &mut state,
-                        )
-                        .await?;
-                        if !live || decision.is_some() {
-                            sink(inbound, decision.map(Into::into)).await?;
-                            if live {
-                                live_groups.insert(group_id.clone());
+        transport
+            .run_channel(
+                shutdown,
+                persona_dir,
+                async |sender| {
+                    let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
+                    Ok(!siblings.contains(&key)
+                        && profiles.profile_bot_flag(key).await != Some(true))
+                },
+                async |inbound| {
+                    if let Inbound::Message { rumor, live } = &inbound {
+                        let live = *live;
+                        if let Some(group_id) = group_id(rumor) {
+                            if !live
+                                && (rumor.pubkey == canonical_own_key
+                                    || live_groups.contains(group_id))
+                            {
+                                return sink(inbound, None).await;
                             }
-                            group_states.insert(group_id, state);
+                            if !admit_group(group_id, rumor).await? {
+                                return if live {
+                                    Ok(())
+                                } else {
+                                    sink(inbound, None).await
+                                };
+                            }
+                            let group_id = group_id.to_owned();
+                            // Ingress can replay after a sink failure. Only consume
+                            // the addressing decision once delivery succeeds.
+                            let mut state =
+                                group_states.get(&group_id).cloned().unwrap_or_default();
+                            let decision = Self::address_admitted_group(
+                                &profiles,
+                                persona_dir,
+                                &group_id,
+                                own_public_key,
+                                self_name,
+                                configured_names,
+                                siblings,
+                                rumor,
+                                live,
+                                &mut state,
+                            )
+                            .await?;
+                            if !live || decision.is_some() {
+                                sink(inbound, decision.map(Into::into)).await?;
+                                if live {
+                                    live_groups.insert(group_id.clone());
+                                }
+                                group_states.insert(group_id, state);
+                            }
+                            return Ok(());
                         }
-                        return Ok(());
                     }
-                }
-                sink(inbound, None).await
-            },
-            report,
-        )
-        .await
+                    sink(inbound, None).await
+                },
+                report,
+            )
+            .await
     }
 
     /// Route push and catch-up through the same control handler before turn delivery.
@@ -955,9 +963,6 @@ mod tests {
                     .to_string(),
                 )
                 .unwrap();
-                let transport = RelayTransport::start_configured(dir.path(), 0)
-                    .unwrap()
-                    .unwrap();
                 let path = dir.path().join("phantomchat-groups.json");
                 let (stop, shutdown) = tokio::sync::oneshot::channel();
                 let mut stop = Some(stop);
@@ -967,9 +972,10 @@ mod tests {
                 let mut failed_wake = false;
                 let mut admission_checks = 0;
                 let configured_names = ["Lena".into()];
-                let run = transport.run_configured_channel(
-                    async { shutdown.await.unwrap() },
+                let run = RelayTransport::run_configured_channel(
                     dir.path(),
+                    0,
+                    async { shutdown.await.unwrap() },
                     &siblings,
                     "Kai",
                     &configured_names,
