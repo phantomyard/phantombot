@@ -55,6 +55,7 @@ pub mod memdb;
 pub mod memory;
 pub mod migrate;
 pub mod misc;
+pub mod model_command;
 pub mod notify;
 pub mod p2p;
 pub mod paths;
