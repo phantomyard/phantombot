@@ -65,6 +65,25 @@ struct GroupState {
     nudged_name: Option<String>,
     /// The admin removed THIS phantom from the group.
     left: bool,
+    /// Persisted member order, as a JS object keeps it: a spread update keeps
+    /// an existing key's position and appends a new one, and a destructuring
+    /// delete drops the position too. Only the file bytes depend on it.
+    order: Vec<&'static str>,
+}
+
+impl GroupState {
+    /// A spread update `{ ...prev, <field>: value }`: a new key lands at the
+    /// end, an existing one keeps its position.
+    fn touch(&mut self, field: &'static str) {
+        if !self.order.contains(&field) {
+            self.order.push(field);
+        }
+    }
+
+    /// A destructuring delete `const { <field>: _drop, ...rest } = prev`.
+    fn drop_field(&mut self, field: &'static str) {
+        self.order.retain(|f| *f != field);
+    }
 }
 
 /// The persisted key for a conversation: the live listener keys by the raw
@@ -349,52 +368,107 @@ fn load_state(raw: &Json) -> GroupState {
     if matches!(get("left"), Some(Json::Bool(true))) {
         st.left = true;
     }
+    // The TS load rebuilds each entry as one object literal, so a freshly
+    // loaded state always carries the fields in that literal's order.
+    if st.name.is_some() {
+        st.order.push("name");
+    }
+    if st.name_at.is_some() {
+        st.order.push("nameAt");
+    }
+    if st.seen.is_some() {
+        st.order.push("seen");
+    }
+    if st.roster.is_some() {
+        st.order.push("roster");
+    }
+    if st.roster_at.is_some() {
+        st.order.push("rosterAt");
+    }
+    if st.removed_at.is_some() {
+        st.order.push("removedAt");
+    }
+    if st.kind.is_some() {
+        st.order.push("kind");
+    }
+    if st.turns.is_some() {
+        st.order.push("turns");
+    }
+    if st.nudged_name.is_some() {
+        st.order.push("nudgedName");
+    }
+    if st.left {
+        st.order.push("left");
+    }
     st
 }
 
-fn state_json(st: &GroupState) -> Json {
-    let mut fields: Vec<(String, Json)> = Vec::new();
-    if let (Some(name), Some(at)) = (&st.name, st.name_at) {
-        fields.push(("name".into(), Json::Str(name.clone())));
-        fields.push(("nameAt".into(), Json::Num(at)));
-    }
-    if let Some(seen) = &st.seen {
-        fields.push((
-            "seen".into(),
-            Json::Arr(seen.iter().cloned().map(Json::Str).collect()),
-        ));
-    }
-    if let Some(roster) = &st.roster {
-        fields.push((
-            "roster".into(),
-            Json::Arr(roster.iter().cloned().map(Json::Str).collect()),
-        ));
-    }
-    if let Some(at) = st.roster_at {
-        fields.push(("rosterAt".into(), Json::Num(at)));
-    }
-    if let Some(removed) = &st.removed_at {
-        fields.push((
-            "removedAt".into(),
+fn field_json(st: &GroupState, field: &str) -> Option<Json> {
+    match field {
+        "name" => st.name.as_ref().map(|n| Json::Str(n.clone())),
+        "nameAt" => st.name_at.map(Json::Num),
+        "seen" => st
+            .seen
+            .as_ref()
+            .map(|s| Json::Arr(s.iter().cloned().map(Json::Str).collect())),
+        "roster" => st
+            .roster
+            .as_ref()
+            .map(|s| Json::Arr(s.iter().cloned().map(Json::Str).collect())),
+        "rosterAt" => st.roster_at.map(Json::Num),
+        "removedAt" => st.removed_at.as_ref().map(|removed| {
             Json::Obj(
                 removed
                     .iter()
                     .map(|(k, v)| (k.clone(), Json::Num(*v)))
                     .collect(),
-            ),
-        ));
+            )
+        }),
+        "kind" => st.kind.map(|k| Json::Str(k.as_str().into())),
+        "turns" => st.turns.map(|t| Json::Num(t as f64)),
+        "nudgedName" => st.nudged_name.as_ref().map(|n| Json::Str(n.clone())),
+        "left" => st.left.then_some(Json::Bool(true)),
+        _ => None,
     }
-    if let Some(kind) = st.kind {
-        fields.push(("kind".into(), Json::Str(kind.as_str().into())));
+}
+
+/// The persisted entry: the fields in the order a JS object holds them, so the
+/// file bytes match `JSON.stringify` of the TS store.
+fn state_json(st: &GroupState) -> Json {
+    let mut fields: Vec<(String, Json)> = Vec::new();
+    // `name` is written together with `nameAt` (both or neither).
+    let mut emitted: Vec<&str> = Vec::new();
+    for field in &st.order {
+        let skip = *field == "name" && st.name_at.is_none()
+            || *field == "nameAt" && st.name.is_none()
+            || emitted.contains(field);
+        if skip {
+            continue;
+        }
+        if let Some(v) = field_json(st, field) {
+            fields.push(((*field).to_string(), v));
+            emitted.push(field);
+        }
     }
-    if let Some(turns) = st.turns {
-        fields.push(("turns".into(), Json::Num(turns as f64)));
-    }
-    if let Some(nudged) = &st.nudged_name {
-        fields.push(("nudgedName".into(), Json::Str(nudged.clone())));
-    }
-    if st.left {
-        fields.push(("left".into(), Json::Bool(true)));
+    // Defensive: a field present with no recorded position still lands.
+    for field in [
+        "name",
+        "nameAt",
+        "seen",
+        "roster",
+        "rosterAt",
+        "removedAt",
+        "kind",
+        "turns",
+        "nudgedName",
+        "left",
+    ] {
+        if emitted.contains(&field) || field == "nameAt" && st.name.is_none() {
+            continue;
+        }
+        if let Some(v) = field_json(st, field) {
+            fields.push((field.to_string(), v));
+        }
     }
     Json::Obj(fields)
 }
@@ -543,6 +617,7 @@ impl GroupStateStore {
                 // Not on the list (already out), but keep the time so an older
                 // full list arriving later cannot put them back.
                 next.removed_at = Some(removed_at);
+                next.touch("removedAt");
                 self.put(conversation_id, next);
                 return false;
             }
@@ -550,11 +625,15 @@ impl GroupStateStore {
             // recipient list stops falling back to the stale `seen`.
             next.roster = Some(roster);
             next.removed_at = Some(removed_at);
+            next.touch("roster");
+            next.touch("removedAt");
             self.put(conversation_id, next);
             return true;
         }
         next.roster = Some(roster);
         next.removed_at = Some(removed_at);
+        next.touch("roster");
+        next.touch("removedAt");
         self.put(conversation_id, next);
         true
     }
@@ -579,12 +658,24 @@ impl GroupStateStore {
         {
             return;
         }
-        let next = GroupState {
+        let mut next = GroupState {
             roster: Some(members.to_vec()),
             roster_at: at,
             removed_at,
             ..prev
         };
+        // `const { rosterAt, removedAt, ...rest } = prev` then `roster`,
+        // `rosterAt`, `removedAt` re-added in that order: the two dropped ones
+        // land at the end, an existing `roster` keeps its slot.
+        next.drop_field("rosterAt");
+        next.drop_field("removedAt");
+        next.touch("roster");
+        if next.roster_at.is_some() {
+            next.touch("rosterAt");
+        }
+        if next.removed_at.is_some() {
+            next.touch("removedAt");
+        }
         self.put(conversation_id, next);
     }
 
@@ -597,26 +688,24 @@ impl GroupStateStore {
         if prev.kind == Some(kind) {
             return;
         }
-        self.put(
-            conversation_id,
-            GroupState {
-                kind: Some(kind),
-                ..prev
-            },
-        );
+        let mut next = GroupState {
+            kind: Some(kind),
+            ..prev
+        };
+        next.touch("kind");
+        self.put(conversation_id, next);
     }
 
     /// Count one turn here; returns the new count (1 on the first).
     pub fn count_turn(&mut self, conversation_id: &str) -> u32 {
         let prev = self.get(conversation_id).cloned().unwrap_or_default();
         let turns = prev.turns.unwrap_or(0) + 1;
-        self.put(
-            conversation_id,
-            GroupState {
-                turns: Some(turns),
-                ..prev
-            },
-        );
+        let mut next = GroupState {
+            turns: Some(turns),
+            ..prev
+        };
+        next.touch("turns");
+        self.put(conversation_id, next);
         turns
     }
 
@@ -629,13 +718,12 @@ impl GroupStateStore {
         if prev.nudged_name.as_deref() == Some(name) {
             return;
         }
-        self.put(
-            conversation_id,
-            GroupState {
-                nudged_name: Some(name.to_string()),
-                ..prev
-            },
-        );
+        let mut next = GroupState {
+            nudged_name: Some(name.to_string()),
+            ..prev
+        };
+        next.touch("nudgedName");
+        self.put(conversation_id, next);
     }
 
     pub fn set_name(&mut self, conversation_id: &str, name: &str, at: f64) {
@@ -650,14 +738,14 @@ impl GroupStateStore {
         if prev.name.as_deref() == Some(label.as_str()) && prev.name_at == Some(at) {
             return;
         }
-        self.put(
-            conversation_id,
-            GroupState {
-                name: Some(label),
-                name_at: Some(at),
-                ..prev
-            },
-        );
+        let mut next = GroupState {
+            name: Some(label),
+            name_at: Some(at),
+            ..prev
+        };
+        next.touch("name");
+        next.touch("nameAt");
+        self.put(conversation_id, next);
     }
 
     pub fn set_seen(&mut self, conversation_id: &str, members: &[String]) {
@@ -670,6 +758,10 @@ impl GroupStateStore {
         let mut next = prev;
         next.left = false;
         next.seen = Some(members.to_vec());
+        // `const { left: _left, ...rest } = prev` then `seen` re-added at the end.
+        next.drop_field("left");
+        next.drop_field("seen");
+        next.touch("seen");
         self.put(conversation_id, next);
     }
 
@@ -679,7 +771,9 @@ impl GroupStateStore {
         if prev.left {
             return;
         }
-        self.put(conversation_id, GroupState { left: true, ..prev });
+        let mut next = GroupState { left: true, ..prev };
+        next.touch("left");
+        self.put(conversation_id, next);
     }
 
     /// The admin added this phantom back: clear the removal flag.
@@ -688,13 +782,12 @@ impl GroupStateStore {
         if !prev.left {
             return;
         }
-        self.put(
-            conversation_id,
-            GroupState {
-                left: false,
-                ..prev
-            },
-        );
+        let mut next = GroupState {
+            left: false,
+            ..prev
+        };
+        next.drop_field("left");
+        self.put(conversation_id, next);
     }
 
     /// True when this phantom was removed from the group and has not been back.
@@ -814,6 +907,70 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn persisted_field_order_follows_the_js_object_insertion_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = GroupStateStore::new(dir.path());
+        store.set_name("group:g1", "Ops", 1_700_000_000.0);
+        store.set_roster("group:g1", &ids(&["aa", "bb"]), Some(1_700_000_100.0));
+        store.set_kind("group:g1", GroupKind::Session);
+        store.set_seen("group:g1", &ids(&["aa"]));
+        store.count_turn("group:g1");
+        store.count_turn("group:g1");
+        store.set_nudged_name("group:g1", "Ops");
+        assert!(store.apply_removal("group:g1", "bb", 1_700_000_200.0));
+        // The exact bytes the TS store writes for the same call sequence.
+        let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                "{\"group:g1\":{\"name\":\"Ops\",\"nameAt\":1700000000,",
+                "\"roster\":[\"aa\"],\"rosterAt\":1700000100,\"kind\":\"session\",",
+                "\"seen\":[\"aa\"],\"turns\":2,\"nudgedName\":\"Ops\",",
+                "\"removedAt\":{\"bb\":1700000200}}}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn reinserted_fields_move_to_the_end_like_a_js_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = GroupStateStore::new(dir.path());
+        store.set_kind("group:g1", GroupKind::Group);
+        store.set_roster("group:g1", &ids(&["aa"]), Some(1_700_000_100.0));
+        store.mark_left("group:g1");
+        // setSeen drops `left` (destructuring delete) and re-adds `seen` last.
+        store.set_seen("group:g1", &ids(&["aa", "bb"]));
+        let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                "{\"group:g1\":{\"kind\":\"group\",\"roster\":[\"aa\"],",
+                "\"rosterAt\":1700000100,\"seen\":[\"aa\",\"bb\"]}}\n"
+            )
+        );
+        // An unstamped setRoster drops rosterAt and moves roster last.
+        store.set_roster("group:g1", &ids(&["cc"]), None);
+        let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                "{\"group:g1\":{\"kind\":\"group\",\"roster\":[\"cc\"],",
+                "\"seen\":[\"aa\",\"bb\"]}}\n"
+            )
+        );
+        // markLeft re-appends `left` at the end.
+        store.mark_left("group:g1");
+        let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                "{\"group:g1\":{\"kind\":\"group\",\"roster\":[\"cc\"],",
+                "\"seen\":[\"aa\",\"bb\"],\"left\":true}}\n"
+            )
+        );
     }
 
     #[test]
