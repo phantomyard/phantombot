@@ -17,6 +17,7 @@ pub mod harness_bin_path;
 pub mod harness_config_repair;
 pub mod harness_reconcile;
 pub mod native_key_copy;
+pub mod openai_compatible_credentials;
 pub mod persona_config;
 pub mod pi_custom_provider;
 pub mod pi_extension_assets;
@@ -25,6 +26,7 @@ pub mod pi_models;
 pub mod pi_routing;
 pub mod provider_key_probe;
 pub mod provider_model_catalog;
+pub mod specialized_providers;
 
 /// `PiRoutingConfig` (src/lib/piRouting.ts).
 #[derive(Debug, Clone, Default, PartialEq)]
