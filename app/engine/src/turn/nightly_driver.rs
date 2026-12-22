@@ -131,6 +131,8 @@ pub struct RunNightlyTurnInput<'a> {
     pub memory: &'a dyn TurnStore,
     pub prompt_cache: Option<PromptCacheSettings>,
     pub registry_dir: Option<&'a Path>,
+    /// Digest dir override (tests / isolation).
+    pub digest_dir: Option<&'a Path>,
 }
 
 /// Run one harness turn for the nightly conversation.
@@ -167,6 +169,7 @@ pub fn run_nightly_turn(opts: RunNightlyTurnInput) -> TurnResult {
         NIGHTLY_TOOLS.iter().map(|s| s.to_string()).collect(),
     ));
     ti.registry_dir = opts.registry_dir.map(Path::to_path_buf);
+    ti.digest_dir = opts.digest_dir.map(Path::to_path_buf);
 
     match run_turn(&ti) {
         Ok(chunks) => {
@@ -350,6 +353,8 @@ pub struct RunNightlyInput<'a> {
     pub is_process_alive: Option<ProcessAliveFn<'a>>,
     pub start_token: Option<StartTokenFn<'a>>,
     pub registry_dir: Option<&'a Path>,
+    /// Digest dir override (tests / isolation).
+    pub digest_dir: Option<&'a Path>,
 }
 
 /// `phantombot nightly` — returns the process exit code (0 ok, 1 partial, 2
@@ -375,6 +380,7 @@ pub fn run_nightly(input: RunNightlyInput) -> i32 {
         is_process_alive,
         start_token,
         registry_dir,
+        digest_dir,
     } = input;
 
     if !persona_dir.exists() {
@@ -577,6 +583,7 @@ pub fn run_nightly(input: RunNightlyInput) -> i32 {
                 .expect("real path opened the memory store") as &dyn TurnStore,
             prompt_cache,
             registry_dir,
+            digest_dir,
         })
     };
 
@@ -892,6 +899,7 @@ mod tests {
         persona_dir: PathBuf,
         memory_db: PathBuf,
         registry_dir: PathBuf,
+        digest_dir: PathBuf,
     }
 
     fn fixture() -> Fixture {
@@ -900,11 +908,13 @@ mod tests {
         std::fs::create_dir_all(persona_dir.join("memory")).unwrap();
         let memory_db = dir.path().join("memory.sqlite");
         let registry_dir = dir.path().join("turns");
+        let digest_dir = dir.path().join("digests");
         Fixture {
             _dir: dir,
             persona_dir,
             memory_db,
             registry_dir,
+            digest_dir,
         }
     }
 
@@ -1034,6 +1044,7 @@ mod tests {
             is_process_alive: opts.is_process_alive,
             start_token: None,
             registry_dir: Some(&fx.registry_dir),
+            digest_dir: Some(&fx.digest_dir),
         })
     }
 
@@ -1069,6 +1080,7 @@ mod tests {
             is_process_alive: None,
             start_token: None,
             registry_dir: None,
+            digest_dir: None,
         });
         assert_eq!(code, 2);
         assert!(err.text().contains("not found"));
@@ -1099,6 +1111,7 @@ mod tests {
             is_process_alive: None,
             start_token: None,
             registry_dir: None,
+            digest_dir: None,
         });
         assert_eq!(code, 2);
         assert!(err.text().contains("no harnesses configured"));
@@ -1273,6 +1286,7 @@ mod tests {
             is_process_alive: None,
             start_token: None,
             registry_dir: Some(&fx.registry_dir),
+            digest_dir: Some(&fx.digest_dir),
         });
         let refreshes = refreshes.lock().unwrap();
         assert_eq!(refreshes.len(), 1);
@@ -1587,6 +1601,7 @@ mod tests {
             is_process_alive: None,
             start_token: None,
             registry_dir: Some(&fx.registry_dir),
+            digest_dir: Some(&fx.digest_dir),
         });
         assert_eq!(code, 0);
         let out_text = out.text();
@@ -1636,6 +1651,7 @@ mod tests {
             is_process_alive: None,
             start_token: None,
             registry_dir: Some(&fx.registry_dir),
+            digest_dir: Some(&fx.digest_dir),
         });
 
         // Second sweep: the date is unchanged (nothing pending) but MEMORY.md
@@ -1673,6 +1689,7 @@ mod tests {
             is_process_alive: None,
             start_token: None,
             registry_dir: Some(&fx.registry_dir),
+            digest_dir: Some(&fx.digest_dir),
         });
         assert_eq!(code, 0);
         let out_text = out.text();
@@ -1810,6 +1827,7 @@ mod tests {
             is_process_alive: None,
             start_token: None,
             registry_dir: Some(&fx.registry_dir),
+            digest_dir: Some(&fx.digest_dir),
         });
         // one after the date's stages, one after compaction rewrote MEMORY.md
         assert_eq!(n.load(Ordering::SeqCst), 2);
@@ -1874,6 +1892,7 @@ mod tests {
             memory: &store,
             prompt_cache: None,
             registry_dir: Some(&fx.registry_dir),
+            digest_dir: Some(&fx.digest_dir),
         });
         let seen = h.seen.lock().unwrap().clone();
         CaptureHarness {
