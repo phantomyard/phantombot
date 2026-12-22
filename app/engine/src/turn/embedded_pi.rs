@@ -1404,7 +1404,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let pidfile = tmp.path().join("pid");
         let script = format!(
-            "[ \"$(ps -o sid= -p $$ | tr -d ' ')\" = \"$$\" ] && echo $$ > \"{}\"",
+            "[ \"$(ps -o pgid= -p $$ | tr -d ' ')\" = \"$$\" ] && echo $$ > \"{}\"",
             pidfile.display()
         );
         let mut spawner = ProcessModelsRefreshSpawner;
@@ -1423,7 +1423,7 @@ mod tests {
                 }
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "detached child never ran as a session leader (sid != pid)"
+                    "detached child never led its own session/group (pgid != pid)"
                 );
                 std::thread::sleep(Duration::from_millis(20));
             }
