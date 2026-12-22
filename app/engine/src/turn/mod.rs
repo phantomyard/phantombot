@@ -9,6 +9,7 @@ pub mod body_guard;
 pub mod chain;
 pub mod chain_complete;
 pub mod claude;
+pub mod coder_swap;
 pub mod codex;
 pub mod cooldown;
 pub mod cooldown_persist;
