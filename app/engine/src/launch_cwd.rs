@@ -33,10 +33,13 @@ pub fn launch_working_dir_with(
 }
 
 /// `statSync(dir).isDirectory()` + `accessSync(dir, R_OK | X_OK)`: listing the
-/// directory is the portable probe for both rights (`read` + `search` on Unix,
-/// read on Windows).
+/// directory needs read, and resolving `.` inside it needs search (`X_OK` on
+/// Unix); on Windows both are read. `read_dir` alone succeeds on a mode `0400`
+/// directory that TS rejects, so require both probes.
 fn is_listable_dir(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok()
+    std::fs::metadata(dir).map(|m| m.is_dir()).unwrap_or(false)
+        && std::fs::read_dir(dir).is_ok()
+        && std::fs::metadata(dir.join(".")).is_ok()
 }
 
 #[cfg(test)]
@@ -92,6 +95,28 @@ mod tests {
             assert_eq!(got, home());
         } else {
             assert_eq!(got, dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_directory_without_the_search_bit_falls_back_to_home() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join("phantombot-launch-cwd-0400");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let listable = std::fs::read_dir(&dir).is_ok();
+        let got = launch_working_dir_with(|| Some(dir.clone()), home);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        if listable {
+            // root ignores the mode bits: the probe keeps the directory.
+            assert_eq!(got, dir);
+        } else {
+            // mode 0400: readable but not searchable, TS accessSync(R_OK|X_OK)
+            // throws and launchCwd falls back to homedir().
+            assert_eq!(got, home());
         }
     }
 
