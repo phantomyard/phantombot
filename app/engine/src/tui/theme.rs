@@ -19,6 +19,8 @@ pub const BADGE_NEW: &str = "+";
 pub const BADGE_LOGS: &str = "▤";
 pub const BADGE_DOCTOR: &str = "✚";
 pub const BADGE_SETTINGS: &str = "⚙";
+pub const BADGE_SCROLL: &str = "↕";
+pub const BADGE_RUN: &str = "▶";
 pub const BADGE_UNSET: &str = "✗";
 
 /// `42 MB`, `1.2 GB`, or `—` when the number is unknown (`humanBytes`).
