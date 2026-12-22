@@ -31,6 +31,7 @@ pub mod reembed;
 pub mod search_list;
 pub mod slash;
 pub mod system;
+pub mod system_snapshot;
 pub mod theme;
 pub mod transcript_store;
 pub mod turn_runner;
