@@ -38,34 +38,41 @@ pub struct JsNumber(pub f64);
 impl Serialize for JsNumber {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let f = self.0;
-        if let Some(u) = whole_u64(f) {
-            return s.serialize_u64(u);
+        if let Some(u) = whole_u128(f) {
+            return s.serialize_u128(u);
         }
-        if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 {
-            return s.serialize_i64(f as i64);
+        if let Some(i) = whole_i128(f) {
+            return s.serialize_i128(i);
         }
         s.serialize_f64(f)
     }
 }
 
-/// A whole, non-negative number that fits `u64` — JS prints those as their
-/// full digits, which `serialize_i64` would saturate at `i64::MAX`. Above
-/// `u64::MAX` (still below JS's 1e21 cut-off for exponent form) the f64 falls
-/// back to serde's own formatting; Telegram ids are nowhere near that.
-fn whole_u64(f: f64) -> Option<u64> {
-    if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f < 1.8446744073709552e19 {
-        Some(f as u64)
+/// A whole, non-negative number below JS's `1e21` integer cut-off — JS prints
+/// those as full digits (`1e19` -> `10000000000000000000`, `2e19` ->
+/// `20000000000000000000`), where `serialize_u64` / `serialize_i64` would
+/// saturate. `u128` covers the whole window; Telegram ids are far below it.
+fn whole_u128(f: f64) -> Option<u128> {
+    if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f < 1e21 {
+        Some(f as u128)
+    } else {
+        None
+    }
+}
+
+/// The negative mirror of `whole_u128`: JS prints `-2e19` as
+/// `-20000000000000000000` instead of saturating at `i64::MIN`.
+fn whole_i128(f: f64) -> Option<i128> {
+    if f.is_finite() && f < 0.0 && f.fract() == 0.0 && f > -1e21 {
+        Some(f as i128)
     } else {
         None
     }
 }
 
 fn number_to_string(f: f64) -> String {
-    if let Some(u) = whole_u64(f) {
-        return u.to_string();
-    }
     if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 {
-        format!("{}", f as i64)
+        format!("{f:.0}")
     } else {
         format!("{f}")
     }
@@ -1065,6 +1072,10 @@ mod tests {
         // JS prints 1e19 as 10000000000000000000; i64 saturates here.
         assert_eq!(number_to_string(1e19), "10000000000000000000");
         assert_eq!(js_to_json(&JsNumber(1e19)), "10000000000000000000");
+        // Above u64::MAX but still under JS's 1e21 cut-off, both signs.
+        assert_eq!(number_to_string(2e19), "20000000000000000000");
+        assert_eq!(js_to_json(&JsNumber(2e19)), "20000000000000000000");
+        assert_eq!(js_to_json(&JsNumber(-2e19)), "-20000000000000000000");
         assert_eq!(js_to_json(&JsNumber(5.0)), "5");
         assert_eq!(js_to_json(&JsNumber(-5.0)), "-5");
         assert_eq!(js_to_json(&JsNumber(1.5)), "1.5");
