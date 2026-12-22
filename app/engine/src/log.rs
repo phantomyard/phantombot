@@ -148,5 +148,48 @@ mod tests {
             r#"{"MY_TOKEN":"[REDACTED]","x":1}"#
         );
         assert_eq!(redact("/tmp/plain/path"), "/tmp/plain/path");
+        // Provider token shapes.
+        assert_eq!(
+            redact("token ghp_abcdef1234567890abcdef end"),
+            "token ghp_[REDACTED] end"
+        );
+        assert_eq!(redact("sk-proj-1234567890abcdefghij"), "sk_[REDACTED]");
+        assert_eq!(redact("xoxb-12345678901234567890"), "xoxb_[REDACTED]");
+        assert_eq!(
+            redact("github_pat_11ABCDEFG0123456789abcdef"),
+            "github_pat_[REDACTED]"
+        );
+        // Case-insensitive bearer forms.
+        assert_eq!(
+            redact("Authorization: Bearer abcdef1234567890"),
+            "Authorization: Bearer [REDACTED]"
+        );
+        assert_eq!(redact("bearer abcdef1234567890"), "bearer [REDACTED]");
+        // AWS key id + secret assignment.
+        assert_eq!(
+            redact("key AKIAIOSFODNN7EXAMPLE here"),
+            "key [AWS_KEY_REDACTED] here"
+        );
+        assert_eq!(
+            redact("aws_secret_access_key=0123456789012345678901234567890123456789"),
+            "aws_secret_access_key=[REDACTED]"
+        );
+        // JSON credential fields: string and scalar values.
+        assert_eq!(
+            redact(r#"{"TELEGRAM_BOT_TOKEN":"123:abc","x":1}"#),
+            r#"{"TELEGRAM_BOT_TOKEN":"[REDACTED]","x":1}"#
+        );
+        assert_eq!(
+            redact(r#"{"API_KEY": 12345}"#),
+            r#"{"API_KEY": "[REDACTED]"}"#
+        );
+        // `\b` is ASCII-only, so a boundary still fires next to a non-ASCII
+        // word character (matches JS).
+        assert_eq!(
+            redact("エラーGITHUB_TOKEN=abc ok"),
+            "エラーGITHUB_TOKEN=[REDACTED] ok"
+        );
+        assert_eq!(redact("ñAKIAIOSFODNN7EXAMPLE x"), "ñ[AWS_KEY_REDACTED] x");
+        assert_eq!(redact("\u{0301}TOKEN=abc"), "\u{0301}TOKEN=[REDACTED]");
     }
 }
