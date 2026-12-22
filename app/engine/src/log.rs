@@ -4,7 +4,7 @@
 
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::{io::Write, sync::OnceLock};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -52,9 +52,7 @@ pub fn emit(level: Level, msg: &str, fields: &[(&str, Value)]) {
         line.insert((*k).into(), v.clone());
     }
     let text = serialize_in_order(&line, &["ts", "level", "msg"], fields);
-    let mut err = std::io::stderr().lock();
-    let _ = err.write_all(redact(&text).as_bytes());
-    let _ = err.write_all(b"\n");
+    crate::log_sink::write_log_line(&format!("{}\n", redact(&text)));
 }
 
 /// serde_json's map sorts keys; the TypeScript line is in insertion order.
