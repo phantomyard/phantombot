@@ -76,6 +76,7 @@ pub mod mcp_discovery;
 pub mod mcp_harness_config;
 pub mod mcp_help;
 pub mod mcp_hub;
+pub mod mcp_login;
 pub mod mcp_loopback;
 pub mod mcp_oauth_client;
 pub mod mcp_registry;
