@@ -24,6 +24,22 @@ import { opencodeProviderSource } from "../src/connectors/acp/installOpencode.ts
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const sourcePath = join(root, "src/connectors/acp/opencode/provider/index.mjs");
+const RUST_ASSET = readFileSync(
+  join(root, "app", "engine", "src", "acp_opencode_asset.rs"),
+  "utf8",
+);
+const RUST_SOURCE = readFileSync(
+  join(root, "app", "engine", "src", "acp_opencode_provider.mjs"),
+);
+
+function rustConst(name: string): string {
+  const match = RUST_ASSET.match(
+    new RegExp(`pub const ${name}: &str =\\s*"([^"]*)";`),
+  );
+  const value = match?.[1];
+  if (value === undefined) throw new Error(`missing Rust constant ${name}`);
+  return value;
+}
 
 describe("opencode provider asset", () => {
   test("embedded sha256 matches the source file on disk", () => {
@@ -35,6 +51,21 @@ describe("opencode provider asset", () => {
   test("embedded bytes decode back to the exact source", () => {
     const embedded = Buffer.from(OPENCODE_PROVIDER_SOURCE_BASE64, "base64");
     expect(embedded.equals(readFileSync(sourcePath))).toBe(true);
+  });
+
+  test("rust mirror matches the generated TS asset", () => {
+    // genOpencodeProviderAsset.ts emits both sides in one run; this pins that
+    // the checked-in mirrors cannot drift apart (editing provider/index.mjs
+    // without regenerating would otherwise leave the Rust engine stale with
+    // every other check green).
+    expect(rustConst("OPENCODE_PROVIDER_FILENAME")).toBe(
+      OPENCODE_PROVIDER_FILENAME,
+    );
+    expect(rustConst("OPENCODE_PROVIDER_SHA256")).toBe(
+      OPENCODE_PROVIDER_SHA256,
+    );
+    expect(RUST_ASSET).toContain('include_str!("acp_opencode_provider.mjs")');
+    expect(RUST_SOURCE.equals(readFileSync(sourcePath))).toBe(true);
   });
 
   test("staged filename is the module name OpenCode imports", () => {
