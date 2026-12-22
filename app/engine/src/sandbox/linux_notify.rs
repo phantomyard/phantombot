@@ -5,8 +5,6 @@
 //! limits,cgroup}` may be opened through it; every other open is continued
 //! (Landlock still enforces it) and everything else is refused.
 
-#![cfg(target_os = "linux")]
-
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::os::unix::io::{AsRawFd, RawFd};
@@ -240,7 +238,7 @@ pub fn supervise_proc(listener: RawFd, stopped: &dyn Fn() -> bool) {
 fn read_child_path(pid: u32, pointer: u64) -> Option<String> {
     let mem = File::open(format!("/proc/{pid}/mem")).ok()?;
     let mut bytes = [0u8; MAX_PATH_READ];
-    let n = mem.read_at(&mut bytes, pointer).ok()? as usize;
+    let n = mem.read_at(&mut bytes, pointer).ok()?;
     let end = bytes[..n].iter().position(|&b| b == 0)?;
     Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }

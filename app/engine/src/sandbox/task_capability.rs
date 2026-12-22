@@ -423,7 +423,7 @@ pub fn inherited_task_cancellation_from(
     )
     .ok()?;
     let id = context.get("id")?.as_f64()?;
-    if id.fract() != 0.0 || id < 1.0 || id > 9_007_199_254_740_991.0 {
+    if id.fract() != 0.0 || !(1.0..=9_007_199_254_740_991.0).contains(&id) {
         return None;
     }
     let id = id as i64;
