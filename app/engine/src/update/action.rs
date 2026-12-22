@@ -143,6 +143,12 @@ pub trait UpdateHost {
     /// `healSystemdUnits` — Linux only; the caller gates on the platform.
     fn heal_units(&mut self, bin_path: &str) -> HealOutcome;
     /// `resignBinary` — macOS only, and only when resigning is enabled.
+    ///
+    /// `run_update` calls this for every `darwin` host without consulting
+    /// [`default_resign_enabled`], so the implementation MUST apply that gate
+    /// itself (isolation marker / `PHANTOMBOT_UPDATE_RESIGN=off` /
+    /// `NODE_ENV=test`) and return [`ResignOutcome::Skipped`] when disabled —
+    /// otherwise a darwin-platform test would run a real `codesign`.
     fn resign_binary(&mut self, bin_path: &str) -> ResignOutcome;
     fn refresh_completions(&mut self) -> Result<(), String>;
     fn install_editor_extensions(&mut self, bin_path: &str) -> Result<EditorExtensions, String>;
@@ -156,10 +162,16 @@ pub trait UpdateHost {
     /// `realpath(execPath)` with the TS fallback to the path as given: a
     /// symlinked `~/.local/bin/phantombot → /opt/phantombot/bin/phantombot`
     /// must have its target swapped, not the link replaced.
+    ///
+    /// Windows: `std::fs::canonicalize` returns a verbatim path
+    /// (`\\?\C:\...`, `\\?\UNC\s\share`), while Node's `realpath`
+    /// returns the plain path. The prefix would leak into the user-facing
+    /// `not a phantombot binary at …` / `installed … at …` lines, the temp
+    /// path and the `swap` argument, so strip it (the #900 normalisation).
     fn realpath(&self, path: &str) -> String {
         std::fs::canonicalize(path)
             .ok()
-            .and_then(|p| p.to_str().map(str::to_owned))
+            .and_then(|p| p.to_str().map(normalise_realpath))
             .unwrap_or_else(|| path.to_string())
     }
 }
@@ -483,10 +495,25 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{cut}\n…[release notes truncated]")
 }
 
-/// `path.basename` split on both separators, so a Windows-style path is
-/// classified the same when the flow is exercised from Linux/macOS.
+/// `path.basename`: split on both separators (so a Windows-style path is
+/// classified the same when the flow is exercised from Linux/macOS) and trim
+/// trailing separators first, as Node does (`basename('/usr/bin/x/')` →
+/// `x`; an all-separator path → `""`).
 fn js_basename(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or("")
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return "";
+    }
+    trimmed.rsplit(['/', '\\']).next().unwrap_or("")
+}
+
+/// `realpath` result normalised to what Node's `fs.promises.realpath`
+/// returns: Windows `std::fs::canonicalize` always prefixes a verbatim marker
+/// (`\\?\C:\...`, `\\?\UNC\server\share`), Node strips it. Keeping the
+/// two identical is what lets the resolved path be printed and handed to
+/// `swap` unchanged.
+fn normalise_realpath(path: &str) -> String {
+    crate::sandbox::windows::strip_verbatim_prefix(path)
 }
 
 #[cfg(test)]
@@ -1166,5 +1193,42 @@ run 'phantombot acp install vscode' manually.\n"
         let f = Fake::new();
         assert_eq!(f.platform, "linux");
         let _: Option<ApplyOutcome> = None;
+    }
+
+    #[test]
+    fn realpath_normalisation_strips_the_windows_verbatim_prefix() {
+        // `\\?\C:\Users\x\bin\phantombot.exe` -> plain, like Node realpath.
+        assert_eq!(
+            normalise_realpath(r"\\?\C:\Users\x\bin\phantombot.exe"),
+            r"C:\Users\x\bin\phantombot.exe"
+        );
+        // UNC keeps its two leading backslashes.
+        assert_eq!(
+            normalise_realpath(r"\\?\UNC\server\share\bin\phantombot.exe"),
+            r"\\server\share\bin\phantombot.exe"
+        );
+        // POSIX and already-plain Windows paths are untouched.
+        assert_eq!(
+            normalise_realpath("/opt/phantombot/bin/phantombot"),
+            "/opt/phantombot/bin/phantombot"
+        );
+        assert_eq!(
+            normalise_realpath(r"C:\Users\x\bin\phantombot.exe"),
+            r"C:\Users\x\bin\phantombot.exe"
+        );
+    }
+
+    #[test]
+    fn basename_trims_trailing_separators_like_node() {
+        assert_eq!(js_basename("/usr/bin/phantombot/"), "phantombot");
+        assert_eq!(js_basename("/usr/bin/"), "bin");
+        assert_eq!(js_basename("/"), "");
+        assert_eq!(js_basename("//"), "");
+        assert_eq!(js_basename(""), "");
+        assert_eq!(
+            js_basename(r"C:\Users\x\bin\phantombot.exe"),
+            "phantombot.exe"
+        );
+        assert_eq!(js_basename("C:\\Users\\x\\bin\\"), "bin");
     }
 }
