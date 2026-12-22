@@ -449,7 +449,9 @@ mod tests {
         assert!(r.is_ok());
         let (model, timeout) = seen.lock().unwrap().clone();
         assert_eq!(model, DECISION_MODEL_DEFAULT_MODEL);
-        assert_eq!(timeout, DECISION_MODEL_ROUTER_DEFAULT_TIMEOUT_MS);
+        // The fetch receives the remaining budget, which can be a few ms under
+        // the configured cap, so bound it rather than asserting equality.
+        assert!(timeout > 0 && timeout <= DECISION_MODEL_ROUTER_DEFAULT_TIMEOUT_MS);
         assert_eq!(DECISION_MODEL_ROUTER_DEFAULT_TIMEOUT_MS, 800);
     }
 
