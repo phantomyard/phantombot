@@ -70,6 +70,17 @@ impl std::fmt::Display for AliasError {
 
 impl std::error::Error for AliasError {}
 
+/// Whether `target` is the alias target (`phantomyard-ai`, `.exe` allowed) —
+/// the only binary `ensure_alias` is called for.
+pub fn is_alias_target(target: &Path) -> bool {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    stem == TARGET_NAME
+}
+
 fn io_err(path: &Path, err: io::Error) -> AliasError {
     AliasError::Io(path.to_path_buf(), err)
 }
