@@ -2994,6 +2994,7 @@ name = "phantomyard-engine"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
  "hkdf",
  "icu_normalizer",
  "icu_properties",

@@ -44,6 +44,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Already in the lock via app/src-tauri, so no new crates.
 url = "2"
 tokio = { version = "1", features = ["rt", "time"] }
+# R6 VS Code extension install: decode the embedded .vsix (already in the lock).
+base64 = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
