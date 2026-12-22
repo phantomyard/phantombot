@@ -45,6 +45,7 @@ pub mod log;
 pub mod maintain;
 pub mod maintenance_heal;
 pub mod mcp;
+pub mod mcp_registry;
 pub mod memdb;
 pub mod memory;
 pub mod migrate;
