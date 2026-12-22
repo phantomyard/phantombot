@@ -79,6 +79,7 @@ pub mod service;
 pub mod services;
 pub mod setup;
 pub mod tasks;
+pub mod telegram_api;
 pub mod timer_health;
 pub mod tui;
 pub mod turn;
