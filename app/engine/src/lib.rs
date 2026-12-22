@@ -68,6 +68,7 @@ pub mod p2p;
 pub mod paths;
 pub mod pbot_host;
 pub mod pbot_tools;
+pub mod persisted_counters;
 pub mod persona;
 pub mod registry;
 pub mod reply_mode;
