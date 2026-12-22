@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use crate::memory::api::{MemError, Result};
 
 pub mod pi_custom_provider;
+pub mod pi_models;
 pub mod pi_routing;
 pub mod provider_key_probe;
 
