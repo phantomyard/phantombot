@@ -1,0 +1,77 @@
+{
+  "lifecycle commands print their usage and flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Report memory, channel, timer and harness health. Repairs nothing; the nightly sweep does. (phantombot doctor v0.1.0-dev)\n\nUSAGE phantombot doctor [OPTIONS] \n\nOPTIONS\n\n    --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).                          \n  --no-repair    Repair drifted systemd units, timers, the Pi extension and editor connectors. Pass --no-repair to only report.\n       --json    Emit the report as JSON (for schedulers / scripts).                                                           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create, import, list or switch personas. With no arguments it opens the persona TUI. (phantombot persona v0.1.0-dev)\n\nUSAGE phantombot persona [OPTIONS] [NAME]\n\nARGUMENTS\n\n  NAME    Switch default persona to <name>. Mutually exclusive with --import.    \n\nOPTIONS\n\n       --import    Import a persona directory (OpenClaw or phantombot-shaped) non-interactively. \n           --as    Target persona name when importing. Default: basename of the source directory.\n  --no-telegram    Skip the OpenClaw Telegram config sniff at ~/.openclaw/openclaw.json.         \n          --yes    Confirm a default-persona switch without prompting (non-interactive consent). \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create a persona non-interactively. Does not become the default unless --default is passed. (new)\n\nUSAGE new [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Persona name (lowercase, no spaces).    \n\nOPTIONS\n\n    --harness    Harness to think with: claude, codex or pi.                            \n  --autostart    Start this persona's channels at boot.                                 \n    --default    Make this the default persona. Moves ownership of /update and /restart.\n   --identity    One-line description: \"a senior engineer who…\".                        \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run in the foreground: channels and harness loop. Ctrl-C to stop. (phantombot run v0.1.0-dev)\n\nUSAGE phantombot run [OPTIONS] \n\nOPTIONS\n\n  --if-not-running    Exit successfully when another phantombot run already holds the lock (for supervisor keep-alive tasks).\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a lifecycle argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Report memory, channel, timer and harness health. Repairs nothing; the nightly sweep does. (phantombot doctor v0.1.0-dev)\n\nUSAGE phantombot doctor [OPTIONS] \n\nOPTIONS\n\n    --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).                          \n  --no-repair    Repair drifted systemd units, timers, the Pi extension and editor connectors. Pass --no-repair to only report.\n       --json    Emit the report as JSON (for schedulers / scripts).                                                           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create, import, list or switch personas. With no arguments it opens the persona TUI. (phantombot persona v0.1.0-dev)\n\nUSAGE phantombot persona [OPTIONS] [NAME]\n\nARGUMENTS\n\n  NAME    Switch default persona to <name>. Mutually exclusive with --import.    \n\nOPTIONS\n\n       --import    Import a persona directory (OpenClaw or phantombot-shaped) non-interactively. \n           --as    Target persona name when importing. Default: basename of the source directory.\n  --no-telegram    Skip the OpenClaw Telegram config sniff at ~/.openclaw/openclaw.json.         \n          --yes    Confirm a default-persona switch without prompting (non-interactive consent). \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create a persona non-interactively. Does not become the default unless --default is passed. (new)\n\nUSAGE new [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Persona name (lowercase, no spaces).    \n\nOPTIONS\n\n    --harness    Harness to think with: claude, codex or pi.                            \n  --autostart    Start this persona's channels at boot.                                 \n    --default    Make this the default persona. Moves ownership of /update and /restart.\n   --identity    One-line description: \"a senior engineer who…\".                        \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run in the foreground: channels and harness loop. Ctrl-C to stop. (phantombot run v0.1.0-dev)\n\nUSAGE phantombot run [OPTIONS] \n\nOPTIONS\n\n  --if-not-running    Exit successfully when another phantombot run already holds the lock (for supervisor keep-alive tasks).\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "lifecycle usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Report memory, channel, timer and harness health. Repairs nothing; the nightly sweep does. (phantombot doctor v0.1.0-dev)\n\nUSAGE phantombot doctor [OPTIONS] \n\nOPTIONS\n\n    --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).                          \n  --no-repair    Repair drifted systemd units, timers, the Pi extension and editor connectors. Pass --no-repair to only report.\n       --json    Emit the report as JSON (for schedulers / scripts).                                                           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create, import, list or switch personas. With no arguments it opens the persona TUI. (phantombot persona v0.1.0-dev)\n\nUSAGE phantombot persona [OPTIONS] [NAME]\n\nARGUMENTS\n\n  NAME    Switch default persona to <name>. Mutually exclusive with --import.    \n\nOPTIONS\n\n       --import    Import a persona directory (OpenClaw or phantombot-shaped) non-interactively. \n           --as    Target persona name when importing. Default: basename of the source directory.\n  --no-telegram    Skip the OpenClaw Telegram config sniff at ~/.openclaw/openclaw.json.         \n          --yes    Confirm a default-persona switch without prompting (non-interactive consent). \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create a persona non-interactively. Does not become the default unless --default is passed. (new)\n\nUSAGE new [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Persona name (lowercase, no spaces).    \n\nOPTIONS\n\n    --harness    Harness to think with: claude, codex or pi.                            \n  --autostart    Start this persona's channels at boot.                                 \n    --default    Make this the default persona. Moves ownership of /update and /restart.\n   --identity    One-line description: \"a senior engineer who…\".                        \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run in the foreground: channels and harness loop. Ctrl-C to stop. (phantombot run v0.1.0-dev)\n\nUSAGE phantombot run [OPTIONS] \n\nOPTIONS\n\n  --if-not-running    Exit successfully when another phantombot run already holds the lock (for supervisor keep-alive tasks).\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}

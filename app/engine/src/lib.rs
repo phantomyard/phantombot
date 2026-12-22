@@ -37,6 +37,7 @@ pub mod group;
 pub mod install;
 pub mod js;
 pub mod judge;
+pub mod lifecycle;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
@@ -117,6 +118,9 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         }
         "telegram" | "phantomchat" | "harness" | "nightly" | "init" if contract_route("setup") => {
             setup::run(command, rest)
+        }
+        "doctor" | "persona" | "run" if contract_route("lifecycle") => {
+            lifecycle::run(command, rest)
         }
         _ => None,
     }
