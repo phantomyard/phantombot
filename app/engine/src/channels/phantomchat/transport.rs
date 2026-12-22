@@ -74,10 +74,7 @@ fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
 /// The persona store holds both trust tiers. A relay identity stays ineligible
 /// for membership controls even when it also appears in the principal list.
 fn configured_principal(persona_dir: &Path, sender: &str) -> bool {
-    let Some(config) = std::fs::read(persona_dir.join("phantomchat.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-    else {
+    let Some(config) = super::load_channel_config(persona_dir) else {
         return false;
     };
     let contains = |field: &str| {

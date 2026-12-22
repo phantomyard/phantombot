@@ -212,8 +212,10 @@ fn group_gone_reason(agent_dir: &Path, deliver_to: &str) -> Option<String> {
 }
 
 fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str) -> GroupDelivery {
-    use crate::channels::phantomchat::{crypto, group_control, relay_pool::OutboundRelayPool};
-    use nostr::{Keys, PublicKey, SecretKey};
+    use crate::channels::phantomchat::{
+        self, crypto, group_control, relay_pool::OutboundRelayPool,
+    };
+    use nostr::PublicKey;
 
     let fail = |reason: &str, error: &str| GroupDelivery {
         reason: Some(reason.into()),
@@ -230,20 +232,13 @@ fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str
         Ok(_) => return fail("unknown-group", "no member list for group"),
         Err(_) => return fail("send-failed", "could not read group membership"),
     };
-    let Some(channel) = std::fs::read(dir.join("phantomchat.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(Value::is_object)
-    else {
+    let Some(channel) = phantomchat::load_channel_config(&dir) else {
         return fail("no-channel", "PhantomChat channel config unavailable");
     };
-    let Some(secret) = crate::vault::identity::read_secret(&dir)
-        .and_then(|key| SecretKey::from_slice(&key).ok())
-        .or_else(|| SecretKey::parse(channel.get("nsec")?.as_str()?.trim()).ok())
-    else {
+    let Some(keys) = phantomchat::channel_keys(&dir, &channel) else {
         return fail("no-channel", "PhantomChat identity unavailable");
     };
-    let keys = Keys::new(secret);
+    let relays = phantomchat::channel_relays(&channel);
     let mut recipients = Vec::new();
     for member in state.live_members() {
         let Ok(member) = PublicKey::from_hex(member) else {
@@ -263,26 +258,6 @@ fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str
         return delivered;
     }
 
-    let mut relays: Vec<String> = channel["relays"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if relays.is_empty() {
-        relays = [
-            "wss://relay.damus.io",
-            "wss://nos.lol",
-            "wss://relay.primal.net",
-            "wss://nostr.mom",
-            "wss://nostr.data.haus",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-    }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
