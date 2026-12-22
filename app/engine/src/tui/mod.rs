@@ -1,0 +1,16 @@
+//! R8 — the TUI in Rust.
+//!
+//! Same screens, keys and flows as the Ink TUI (`src/tui/`), checked against
+//! the frames recorded from it in `app/tui-frames/` (R8a). The frames are the
+//! contract: each screen renders the same text at the same size (100x40),
+//! with the same keys and flows reaching it.
+//!
+//! Layout is done with the small Ink/Yoga arithmetic in [`layout`]: no layout
+//! engine, no GUI crates, no terminal library — the engine stays lean and the
+//! frames stay reproducible.
+
+pub mod canvas;
+pub mod dashboard;
+pub mod frame;
+pub mod layout;
+pub mod theme;
