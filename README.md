@@ -53,7 +53,6 @@ Handoffs use @mentions, sent as text even from voice replies.
 Explicit `SILENT` replies end quietly; accidental empties recover normally.
 Queued phantom handoffs combine oldest first; each counts toward a 10,000-handoff budget.
 Phantoms lead with [cards](docs/how-to/phantomchat-cards.md), never in voice, only to apps that draw them.
-Native scheduled group reports retry copies missing from relay storage.
 Deletes [propagate](docs/how-to/channels.md#delete-a-message-for-everyone).
 
 ## Built-in web browser
