@@ -46,6 +46,7 @@ pub mod device;
 pub mod embedding_models;
 pub mod env;
 pub mod file_permissions;
+pub mod format;
 pub mod group;
 pub mod install;
 pub mod js;
