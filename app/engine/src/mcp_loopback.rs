@@ -310,12 +310,14 @@ fn request_target(buf: &[u8]) -> Option<String> {
 /// `URLSearchParams.get`/`has`.
 pub fn split_request_target(target: &str) -> (String, HashMap<String, String>) {
     let mut rest = target;
-    if let Some(idx) = rest.find("://") {
-        let after = &rest[idx + 3..];
-        rest = match after.find('/') {
-            Some(slash) => &after[slash..],
-            None => "/",
-        };
+    if !rest.starts_with('/') {
+        if let Some(idx) = rest.find("://") {
+            let after = &rest[idx + 3..];
+            rest = match after.find('/') {
+                Some(slash) => &after[slash..],
+                None => "/",
+            };
+        }
     }
     let (raw_path, raw_query) = match rest.split_once('?') {
         Some((p, q)) => (p, q),
@@ -527,6 +529,22 @@ mod tests {
         let (path, query) = split_request_target("/cb");
         assert_eq!(path, "/cb");
         assert!(query.is_empty());
+        let (path, query) =
+            split_request_target("/callback?code=abc&iss=https://accounts.google.com");
+        assert_eq!(path, "/callback");
+        assert_eq!(query.get("code").map(String::as_str), Some("abc"));
+        assert_eq!(
+            query.get("iss").map(String::as_str),
+            Some("https://accounts.google.com")
+        );
+        let (path, query) =
+            split_request_target("/callback?code=abc&redirect_uri=http://localhost/cb");
+        assert_eq!(path, "/callback");
+        assert_eq!(query.get("code").map(String::as_str), Some("abc"));
+        assert_eq!(
+            query.get("redirect_uri").map(String::as_str),
+            Some("http://localhost/cb")
+        );
     }
 
     #[test]
