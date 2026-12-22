@@ -1,31 +1,59 @@
 name: PR checks
 
-# Every check a PR to main runs, for BOTH products (phantombot and
-# Phantomyard Desktop, app/), plus the full platform matrix once a commit
-# lands on the `rust` integration branch.
+# The repo's ONLY CI workflow (2026-12-23): every pull request gets one light
+# ubuntu pipeline, and every merged `rust` tip gets one heavy matrix. The
+# security-sandbox platform matrix used to be a second workflow firing its own
+# duplicate run on the same events; it is a job here now, so a merge produces
+# exactly ONE pipeline.
 #
-# Split by COST, not by confidence (2026-12-22):
-#   pull_request -> main, rust   SMOKE ONLY, ubuntu-only: changes, typecheck,
-#                                test, workflow-pins, release-guards, app-host,
+#   pull_request -> main, rust   LIGHT SMOKE, ubuntu-latest only: changes,
+#                                typecheck, test (the two required checks on
+#                                main), workflow-pins. Nothing that compiles
+#                                Rust, nothing on macOS or Windows, no bundling,
+#                                no sandbox legs, no contract suites.
+#   push         -> rust         HEAVY MATRIX once per merged tip: changes,
+#                                typecheck, test, test-windows, browser-live x3,
+#                                security-sandbox x4, release-guards, app-host,
 #                                app-core (cargo fmt/clippy/test + contract
-#                                suites), security-sandbox on ubuntu-24.04.
-#   push         -> rust         HEAVY MATRIX once per merged tip: test-windows,
-#                                browser-live x3, security-sandbox x4, and
-#                                app-bundle x5 (two macOS legs, two Windows).
+#                                suites), app-bundle x5 (two macOS, two Windows).
 # Rationale: every PR used to fire ~16 jobs including 4 macOS legs on a 2-slot
 # macOS pool, so 80 approved PRs queued ~320 macOS jobs for code that was
 # already reviewed. main is deliberately NOT a heavy trigger here: release.yml
 # already builds the full desktop matrix on push:main and cuts the release.
 #
-# Concurrency is workflow-level (one group per PR branch, one per pushed ref,
+# The promotion PR (#862, same-repo `rust` -> `main`) is the ONE suppressed PR
+# run, and only while it is a draft. Once it is marked ready for review the
+# light smoke runs on the ACTUAL test-merge commit GitHub creates (main +
+# rust), so `typecheck`/`test` execute on the merge result instead of being
+# satisfied by skipped jobs — push:rust only tests the `rust` head, not the
+# combined tree. Scope is same-repo head=rust base=main, so a fork branch that
+# happens to be named `rust` (or any other PR) always gets smoke.
+# `ready_for_review` is in the pull_request types so that run starts the moment
+# the draft is marked ready. A ready promotion PR is never path-classified: the
+# classifier forces runtime=true for a same-repo rust->main PR, so a docs-only
+# or app-only promotion still runs `typecheck` and `test` on the merge tree
+# instead of reporting both required checks as skipped.
+#
+# The heavy matrix is NEVER path-filtered on push:rust. Workflow-level
+# concurrency cancels the superseded tip's run whenever a newer merge lands; if
+# the replacement filtered on its own diff, a docs-only merge could cancel a
+# code change's matrix and then skip the replacement — leaving the code change
+# untested. The newest tip contains every earlier merge, so running the full
+# matrix on every surviving rust push is the invariant that makes cancellation
+# safe. Path classes only apply to the pull_request light smoke.
+#
+# Concurrency is workflow-level (one group per PR NUMBER, one per pushed ref,
 # cancel-in-progress): a new push supersedes the previous run entirely, and on
 # `rust` a new merged tip cancels the superseded tip's matrix, so the number of
-# live pipelines is ~1 instead of one per open PR.
+# live pipelines is ~1 instead of one per open PR. Keying PR runs on the PR
+# number rather than the branch name stops a fork PR named `rust` from
+# cancelling the promotion PR's smoke.
 #
 # Branch protection on main wires `typecheck` and `test` as required status
-# checks — both stay on pull_request, so PR gates keep reporting.
+# checks — both are on pull_request (and on push, for the merged tip), so PR
+# gates keep reporting.
 #
-# Two path classes (job `changes`):
+# Two path classes (job `changes`, pull_request only):
 #   runtime - anything that is not docs or app/: runs the phantombot suites.
 #   app     - app/ code, OR any runtime change, OR a release pipeline
 #             change: runs the desktop jobs. The app embeds phantombot
@@ -36,13 +64,18 @@ name: PR checks
 on:
   pull_request:
     branches: [main, rust]
+    # ready_for_review so the promotion PR (#862) gets its smoke the moment
+    # the draft is marked ready; the default types omit it.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [rust]
 
 concurrency:
-  # One live run per PR branch (PR events) and per pushed ref (push events);
+  # One live run per PR NUMBER (PR events) and per pushed ref (push events);
   # a newer push cancels the older pipeline outright instead of queueing it.
-  group: ${{ github.event_name == 'push' && format('ci-push-{0}', github.ref_name) || format('ci-pr-{0}', github.head_ref) }}
+  # Keying PR runs on the number, not the branch name, keeps a fork PR whose
+  # branch is called `rust` from cancelling the promotion PR's smoke.
+  group: ${{ github.event_name == 'push' && format('ci-push-{0}', github.ref_name) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 
 # Explicit least-privilege scope. `pull_request` defaults to read-only
@@ -57,6 +90,10 @@ env:
 
 jobs:
   changes:
+    # Suppressed ONLY for the promotion PR (#862, same-repo rust -> main) while
+    # it is a draft; a ready promotion PR runs smoke on the test-merge commit.
+    # Any other PR — including a fork branch named `rust` — always runs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'rust' || github.base_ref != 'main' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
@@ -69,43 +106,31 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EVENT_NAME: ${{ github.event_name }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           # Fail closed: a listing/API/parser failure runs everything.
           if [ "$EVENT_NAME" = push ]; then
-            # Push event: diff the pushed range. A zeroed `before` (new branch
-            # or force push) has no range to diff, so run everything.
-            if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
-              echo "Push has no comparable base; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! cmp_json=$(gh api "repos/${REPO}/compare/${PUSH_BEFORE}...${PUSH_AFTER}"); then
-              echo "Could not compare push range; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            # The compare API silently truncates `files` at 300 entries and has
-            # no pagination for it. A range at or over that cap may omit a
-            # runtime change, so treat it as unknown and fail closed.
-            if ! file_count=$(printf '%s' "$cmp_json" | jq -r '(.files // []) | length'); then
-              echo "Could not count compared files; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! [[ "$file_count" =~ ^[0-9]+$ ]] || [ "$file_count" -ge 300 ]; then
-              echo "Compare range returned ${file_count} files (truncated at 300); running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! files=$(printf '%s' "$cmp_json" | jq -r '.files[] | .filename, (.previous_filename // empty)'); then
-              echo "Could not parse compared files; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          elif ! files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
+            # Never path-filter a pushed `rust` tip: concurrency may have
+            # cancelled the previous tip's run, so this surviving tip is what
+            # covers the whole matrix (see header).
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            echo "Push to rust: running the full matrix"
+            exit 0
+          fi
+          # Never path-filter the PROMOTION PR: it lands `rust` onto `main`, and
+          # the merge tree is what those required checks must cover. A docs-only
+          # or app-only diff there would otherwise skip BOTH `typecheck` and
+          # `test` and the required checks would report skipped. Scoped to a
+          # same-repo rust->main PR, so a fork branch named `rust` is unaffected.
+          if [ "${HEAD_REPO:-}" = "$REPO" ] && [ "${HEAD_REF:-}" = rust ] && [ "${BASE_REF:-}" = main ]; then
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            echo "Promotion PR (rust -> main): running the full smoke on the merge tree"
+            exit 0
+          fi
+          if ! files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)'); then
             echo "Could not list PR paths; running everything" >&2
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
@@ -115,8 +140,10 @@ jobs:
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "$files" ]; then
-            echo "Path list was empty; running everything" >&2
+          # The PR files endpoint caps at 3000 entries without saying so; at the
+          # cap the list may omit a runtime change, so fail closed.
+          if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 3000 ]; then
+            echo "PR file list reached the 3000-file API cap; running everything" >&2
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -354,6 +381,41 @@ jobs:
             throw "the documented one-liner would fail to parse under Windows PowerShell $($PSVersionTable.PSVersion)"
           }
 
+  # Security sandbox: the OS-sandbox platform matrix, folded in from the former
+  # security-sandbox.yml workflow (2026-12-23) so one merge = one pipeline
+  # instead of two workflows each firing on the same event.
+  security-sandbox:
+    needs: changes
+    # Heavy matrix: pushed `rust` tip only. The per-PR ubuntu leg it used to run
+    # was one more job on every PR; the full 4-OS matrix per merged tip is the
+    # gate that actually catches sandbox regressions.
+    if: github.event_name == 'push' && needs.changes.outputs.runtime == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-26, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.x
+      - run: bun install --frozen-lockfile
+      - run: bun test tests/security-broker.test.ts tests/security-sandbox.test.ts tests/security-session.test.ts tests/security-task-cancellation.test.ts
+      - name: Compile the runtime and exercise the actual shipped launcher
+        shell: bash
+        run: |
+          bun build --compile ./src/index.ts --outfile dist/phantombot-security${{ runner.os == 'Windows' && '.exe' || '' }}
+          bun scripts/securityCompiledSmoke.ts ./dist/phantombot-security${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Exercise compiled self-cancellation inside the OS sandbox
+        if: runner.os != 'Windows'
+        shell: bash
+        run: PHANTOMBOT_TEST_SELF_CANCEL_BINARY="$PWD/dist/phantombot-security" bun test tests/security-task-cancellation.test.ts -t "compiled CLI"
+      - name: Read macOS sandbox denials after a failed gate
+        if: failure() && runner.os == 'macOS'
+        run: /usr/bin/log show --last 3m --style compact --predicate 'process == "sandbox-exec" OR process == "sh" OR process == "echo"' | tail -100
+
   # ---- Phantomyard Desktop (app/) ----
 
   workflow-pins:
@@ -361,6 +423,8 @@ jobs:
     # "latest", so every external action in them must be pinned to a full
     # commit sha with a version comment (tests/release-workflow-action-
     # pinning.test.ts enforces the same rule for release.yml).
+    # Suppressed only for the draft promotion PR (#862); see `changes`.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'rust' || github.base_ref != 'main' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -376,7 +440,8 @@ jobs:
 
   release-guards:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     # The Windows signature guard in release.yml must fail closed. This
     # proves it against REAL Authenticode signatures (throwaway CA): accepts a
     # good file, rejects unsigned, corrupt-signature, tampered, wrong-signer,
@@ -389,7 +454,8 @@ jobs:
 
   app-host:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     # The phantombot sidecar (app/host): strict typecheck against this
     # tree's engine, its tests, and a real compile that must answer
     # --version and a hello + info round trip over stdin.
@@ -420,7 +486,8 @@ jobs:
 
   app-core:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
