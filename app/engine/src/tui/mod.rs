@@ -26,6 +26,8 @@ pub mod file_editor;
 pub mod frame;
 pub mod keys;
 pub mod layout;
+pub mod log_buffer;
+pub mod log_viewport;
 pub mod mcp;
 pub mod mcp_flow;
 pub mod multi_choose;
