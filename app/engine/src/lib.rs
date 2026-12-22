@@ -23,6 +23,8 @@
 pub mod binary_identity;
 pub mod call_name;
 pub mod cli;
+pub mod completion;
+pub mod completion_install;
 pub mod config;
 pub mod js;
 pub mod liveness;
