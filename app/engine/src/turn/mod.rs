@@ -4,6 +4,7 @@
 
 pub mod alert;
 pub mod argv_files;
+pub mod audit_log;
 pub mod body_guard;
 pub mod chain;
 pub mod chain_complete;
@@ -19,6 +20,7 @@ pub mod durable_facts;
 pub mod env;
 pub mod fallback;
 pub mod harness;
+pub mod harness_failure_log;
 pub mod hold_notify_window;
 pub mod hold_relay;
 pub mod killer;

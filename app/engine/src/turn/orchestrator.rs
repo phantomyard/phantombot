@@ -22,8 +22,7 @@
 //!     its persona-briefed judge and hold notifications land next;
 //!   - sandbox / security session (R4);
 //!   - prompt-cache epochs (promptCache.ts, R3 follow-up);
-//!   - scratch workspace, post-turn digests, tool-call audit and
-//!     harness-failure sinks, workspace-lock notice overlay;
+//!   - post-turn digests, workspace-lock notice overlay;
 //!   - chunk-by-chunk streaming: the iterator is collected (the fallback
 //!     layer already returns a Vec).
 
@@ -904,6 +903,15 @@ fn run_turn_body(
     let pass_loop_started_at = now;
     let nudge_cap = input.nudge_cap.unwrap_or(DEFAULT_NUDGE_CAP);
 
+    // Tool-call audit (#282): default-on, writes to `<agentDir>/audit/<date>.log`.
+    // Every runTurn caller gets it for free; the sink self-disables when
+    // PHANTOMBOT_AUDIT_TOOL_CALLS is off.
+    let audit_sink = super::audit_log::create_audit_sink(Some(input.agent_dir));
+    // Harness-failure evidence (#638): every recoverable/terminal/throw
+    // failure the orchestrator records is appended to
+    // `<agentDir>/harness-failures/<date>.jsonl`. Best-effort by contract.
+    let failure_sink = super::harness_failure_log::create_harness_failure_sink(input.agent_dir);
+
     // GHSA-w7w8: an untrusted turn runs sandboxed by default (network + the
     // persona vault, no host files).
     let security_session: Option<crate::sandbox::session::SecuritySession> =
@@ -1024,6 +1032,8 @@ fn run_turn_body(
         let opts = RunWithFallbackOptions {
             chain_deadline_ms: input.chain_deadline_ms.map(|v| v as i64),
             now_ms: now_fn.as_deref(),
+            on_tool_call: audit_sink.as_deref(),
+            on_harness_failure: Some(&*failure_sink),
             ..Default::default()
         };
         let chunks = run_with_fallback(&chain_harnesses, &req, &opts);
@@ -2391,5 +2401,76 @@ mod tests {
         );
         assert!(is_nightly_conversation("system:nightly:2026-12-21"));
         assert!(!is_nightly_conversation("system:other"));
+    }
+
+    #[test]
+    fn tool_call_audit_and_harness_failure_sinks_are_wired_into_the_turn() {
+        let _env = crate::turn::audit_log::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("PHANTOMBOT_AUDIT_TOOL_CALLS");
+        let fx = fixture();
+        let h1 = MockHarness::new("mock-bad", |_| {
+            vec![
+                HarnessChunk::Progress {
+                    note: "Bash: git status".into(),
+                    tool: Some(ToolCallDetail {
+                        title: "Bash: git status".into(),
+                        kind: "execute".into(),
+                        ..Default::default()
+                    }),
+                },
+                HarnessChunk::Error(HarnessError {
+                    error: "mock-bad exited with code 1".into(),
+                    recoverable: true,
+                    exit_code: Some(1),
+                    ..Default::default()
+                }),
+            ]
+        });
+        let h2 = MockHarness::new("mock-good", |_| done("ok"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h1, h2];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&input).unwrap();
+
+        // tool-call audit log: one JSON line in <agentDir>/audit/<date>.log
+        let audit_dir = fx.agent_dir.join("audit");
+        let audit_files: Vec<_> = std::fs::read_dir(&audit_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(audit_files.len(), 1);
+        let raw = std::fs::read_to_string(&audit_files[0]).unwrap();
+        let line: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+        assert_eq!(line["note"], "Bash: git status");
+        assert_eq!(line["kind"], "execute");
+        assert!(line["ts"].as_str().unwrap().ends_with('Z'));
+
+        // harness-failure evidence: one JSON line in <agentDir>/harness-failures/
+        let fail_dir = fx.agent_dir.join("harness-failures");
+        let fail_files: Vec<_> = std::fs::read_dir(&fail_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(fail_files.len(), 1);
+        let raw = std::fs::read_to_string(&fail_files[0]).unwrap();
+        let row: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+        assert_eq!(row["harnessId"], "mock-bad");
+        assert_eq!(row["error"], "mock-bad exited with code 1");
+        assert_eq!(row["exitCode"], 1);
+        assert_eq!(row["persona"], "omar");
     }
 }
