@@ -262,6 +262,7 @@ mod tests {
             config_home: "/r/cfg".into(),
             data_home: "/r/data".into(),
             state_home: "/r/state".into(),
+            log_sink: None,
             persona: None,
         };
         let env = env_of(&[("PHANTOMBOT_CONFIG", "/host/config.toml")]);
@@ -417,6 +418,7 @@ mod tests {
             config_home: "/r/cfg".into(),
             data_home: "/r/data".into(),
             state_home: "/r/state".into(),
+            log_sink: None,
             persona: None,
         };
         let env = env_of(&[("PHANTOMBOT_STATE", "/host/state")]);
