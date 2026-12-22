@@ -46,6 +46,7 @@ pub mod mcp;
 pub mod memdb;
 pub mod memory;
 pub mod migrate;
+pub mod misc;
 pub mod notify;
 pub mod p2p;
 pub mod paths;
@@ -110,6 +111,9 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "acp" if contract_route("acp") => acp::run(rest),
         "device" if contract_route("device") => device::run(rest),
         "notify" if contract_route("notify") => notify::run(rest),
+        "ask" | "browser" | "embedding" | "heartbeat" | "voice" if contract_route("misc") => {
+            misc::run(command, rest)
+        }
         _ => None,
     }
 }

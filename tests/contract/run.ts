@@ -24,6 +24,7 @@ import { groupSuite } from "./group.cases.ts";
 import { installSuite } from "./install.cases.ts";
 import { judgeSuite } from "./judge.cases.ts";
 import { maintainSuite } from "./maintain.cases.ts";
+import { miscSuite } from "./misc.cases.ts";
 import { mcpSuite } from "./mcp.cases.ts";
 import { notifySuite } from "./notify.cases.ts";
 import { memorySuite } from "./memory.cases.ts";
@@ -56,6 +57,7 @@ export const SUITES: Suite[] = [
   acpSuite,
   deviceSuite,
   notifySuite,
+  miscSuite,
 ];
 const ROOT = resolve(import.meta.dir, "..", "..");
 
