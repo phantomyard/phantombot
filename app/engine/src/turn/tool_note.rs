@@ -8,9 +8,10 @@ use serde_json::Value;
 pub const MAX_TOOL_NOTE_LEN: usize = 160;
 
 /// A file location the editor can render as a clickable jump-to-file link.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ToolLocation {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
 }
 
