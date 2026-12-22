@@ -103,6 +103,8 @@ pub struct WakeInput<'a> {
     pub now_ms: Option<&'a dyn Fn() -> f64>,
     /// Turn-registry dir override (tests / isolation).
     pub registry_dir: Option<&'a Path>,
+    /// Digest dir override (tests / isolation).
+    pub digest_dir: Option<&'a Path>,
     /// The persona's search index path override (tests); defaults to
     /// `memoryIndexPath(persona)`.
     pub index_path: Option<&'a Path>,
@@ -508,6 +510,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     ti.system_prompt_suffix = group_suffix;
     ti.now_ms = input.now_ms;
     ti.registry_dir = input.registry_dir.map(Path::to_path_buf);
+    ti.digest_dir = input.digest_dir.map(Path::to_path_buf);
     ti.task_cancellation = Some(task_cancellation(
         input.store.path(),
         task.id,
@@ -911,6 +914,7 @@ mod tests {
         agent_dir: std::path::PathBuf,
         db: std::path::PathBuf,
         registry_dir: std::path::PathBuf,
+        digest_dir: std::path::PathBuf,
     }
 
     fn fixture(insert: &str) -> Fixture {
@@ -932,6 +936,8 @@ mod tests {
         .unwrap();
         let registry_dir = dir.join("turns");
         std::fs::create_dir_all(&registry_dir).unwrap();
+        let digest_dir = dir.join("digests");
+        std::fs::create_dir_all(&digest_dir).unwrap();
         let db = dir.join("memory.sqlite");
         {
             let c = rusqlite::Connection::open(&db).unwrap();
@@ -944,6 +950,7 @@ mod tests {
             agent_dir,
             db,
             registry_dir,
+            digest_dir,
         }
     }
 
@@ -1038,6 +1045,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen,
@@ -1243,6 +1251,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&idx),
             budget_ms: Some(600_000),
             group_gone: None,
@@ -1304,6 +1313,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
@@ -1359,6 +1369,7 @@ mod tests {
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
             index_path: Some(&idx),
+            digest_dir: Some(&f.digest_dir),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: Some(&gone),
@@ -1516,6 +1527,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
@@ -1554,6 +1566,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
@@ -1611,6 +1624,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: None,
@@ -1655,6 +1669,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&index_path),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),

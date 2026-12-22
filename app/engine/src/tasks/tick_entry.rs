@@ -695,6 +695,7 @@ pub fn run_wake_with(config: &Config, task_id: i64, host: &mut WakeHost<'_>) -> 
         working_dir: &working_dir,
         now_ms: None,
         registry_dir: None,
+        digest_dir: None,
         index_path: None,
         budget_ms: None,
         screen: Some(screen),
