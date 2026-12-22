@@ -19,6 +19,7 @@ pub mod configure;
 pub mod confirm;
 pub mod create_persona;
 pub mod dashboard;
+pub mod decision_model_flow;
 pub mod doctor;
 pub mod editor_buffer;
 pub mod file_editor;
