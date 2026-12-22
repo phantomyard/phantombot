@@ -116,8 +116,8 @@ pub fn apply_text_chunk(current: &str, chunk: &str) -> TextChunkResult {
     }
     let mut parts = normalised.split('\n');
     let head = parts.next().unwrap_or("");
-    let rest = parts.collect::<Vec<_>>().join(" ").trim().to_string();
-    let submit = format!("{current}{head}").trim().to_string();
+    let rest = crate::js::trim(&parts.collect::<Vec<_>>().join(" ")).to_string();
+    let submit = crate::js::trim(&format!("{current}{head}")).to_string();
     TextChunkResult {
         text: rest,
         submit: if submit.is_empty() {
@@ -131,7 +131,7 @@ pub fn apply_text_chunk(current: &str, chunk: &str) -> TextChunkResult {
 /// `submit()` of the screen: a trimmed value, refused when empty unless the
 /// caller allowed an empty answer.
 fn submit(request: &AskRequest, text: &str) -> Option<AskAction> {
-    let trimmed = text.trim();
+    let trimmed = crate::js::trim(text);
     if trimmed.is_empty() && !request.allow_empty {
         return None;
     }
@@ -560,5 +560,39 @@ mod tests {
         );
         // The box keeps the submitted text, exactly as `ref.current = submit ?? text`.
         assert_eq!(state.value, "carol");
+    }
+
+    #[test]
+    fn trims_follow_ecmascript_whitespace_not_rust_whitespace() {
+        // JS `trim()` strips U+FEFF and keeps U+0085; Rust's `str::trim` does
+        // the reverse. A BOM-prefixed name is empty to TS and must be refused.
+        let request = wizard_name_request();
+        assert_eq!(
+            apply_key(
+                &mut AskState {
+                    value: "\u{feff}".to_string()
+                },
+                &request,
+                false,
+                false,
+                AskKey::Return
+            ),
+            None
+        );
+        assert_eq!(
+            apply_key(
+                &mut AskState {
+                    value: "a\u{85}".to_string()
+                },
+                &request,
+                false,
+                false,
+                AskKey::Return
+            ),
+            Some(AskAction::Answer("a\u{85}".to_string()))
+        );
+        let chunk = apply_text_chunk("x", "\n\u{feff} ");
+        assert_eq!(chunk.text, "");
+        assert_eq!(chunk.submit, Some("x".to_string()));
     }
 }
