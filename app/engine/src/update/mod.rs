@@ -10,6 +10,14 @@
 pub mod action;
 pub mod binary;
 pub mod external_updates;
+pub mod releases;
+
+pub use releases::{
+    as_update_channel, default_github_token, detect_supported_arch, detect_supported_target,
+    find_latest_release, find_latest_release_with, is_phantombot_release_tag, release_asset_name,
+    FindLatestOpts, LatestRelease, ReleaseAsset, ReleaseFetch, ReqwestReleaseFetch, UpdateChannel,
+    DEFAULT_REPO, DEFAULT_UPDATE_CHANNEL, SUPPORTED_TARGETS,
+};
 
 pub use binary::{
     apply_update, check_writable, cleanup_stale_update_artifacts, current_platform,
