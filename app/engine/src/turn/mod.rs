@@ -25,6 +25,7 @@ pub mod harness_failure_log;
 pub mod hold_notify_window;
 pub mod hold_relay;
 pub mod killer;
+pub mod native_agent_dir;
 pub mod nightly;
 pub mod nightly_commitment_review;
 pub mod nightly_compact;
