@@ -137,7 +137,7 @@ impl McpHub {
     /// `errors` rather than aborting the whole search — one broken server must
     /// not blind the agent to the others.
     pub fn search(&mut self, query: &str) -> (Vec<McpToolHit>, BTreeMap<String, String>) {
-        let q = query.trim().to_lowercase();
+        let q = crate::js::trim(query).to_lowercase();
         let mut hits = Vec::new();
         let mut errors = BTreeMap::new();
         for server_id in self.server_ids() {
@@ -415,6 +415,19 @@ mod tests {
         );
         assert_eq!(hits[0].server, "odoo");
         assert_eq!(hits[0].tool.name, "search_read");
+    }
+
+    #[test]
+    fn search_uses_js_trim_for_the_query() {
+        let (mut hub, _state) = hub(
+            &["odoo"],
+            &[("odoo", vec![tool("odoo_tool", Some("Record search"))])],
+            &[],
+        );
+        let (hits, _) = hub.search("\u{FEFF}record");
+        assert_eq!(hits.len(), 1);
+        let (hits, _) = hub.search("\u{85}record");
+        assert!(hits.is_empty());
     }
 
     #[test]
