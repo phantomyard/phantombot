@@ -615,30 +615,142 @@ pub struct LanguageGuess {
     pub confidence: f64,
 }
 
-fn non_prose_res() -> &'static [Regex] {
-    static RES: OnceLock<Vec<Regex>> = OnceLock::new();
-    RES.get_or_init(|| {
-        vec![
-            Regex::new(r"```[\s\S]*?```").unwrap(),
-            Regex::new(r"`[^`]*`").unwrap(),
-            Regex::new(r"(?i)https?://\S+").unwrap(),
-            Regex::new(r"\b[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+\.[A-Za-z0-9_.]+\b").unwrap(),
-            Regex::new(r"[~./]?(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_.-]*").unwrap(),
-            Regex::new(r"\b[\p{L}0-9_-]+(?:\.[\p{L}0-9_-]+)+\b").unwrap(),
-            Regex::new(r"[#@][A-Za-z0-9_-]+").unwrap(),
-            Regex::new(r"[0-9]+").unwrap(),
-        ]
-    })
+/// JavaScript's `\s` (WhiteSpace + LineTerminator): it includes U+FEFF, which
+/// Unicode White_Space excludes, and excludes U+0085, which Unicode includes.
+/// Rust's `\s` follows Unicode, so every JS whitespace class is spelled out.
+const JS_WS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{FEFF}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
+
+fn js_whitespace(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x09..=0x0D
+            | 0x20
+            | 0xA0
+            | 0xFEFF
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+    )
+}
+
+fn ascii_word(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+/// Apply a pattern written without `\b` the way JS's `\b` would wrap it: an
+/// ASCII word boundary on both ends. Rust's `\b` is Unicode-aware, so edges
+/// like `日历foo@bar.com` or `日历.json` diverge otherwise (JS's `\w` is ASCII).
+fn replace_at_ascii_boundaries(text: &str, re: &Regex, anchored: &Regex) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let Some(m) = re.find_at(text, pos) else {
+            break;
+        };
+        let start = m.start();
+        let before_word = text[..start]
+            .chars()
+            .next_back()
+            .map(ascii_word)
+            .unwrap_or(false);
+        let first_word = text[start..]
+            .chars()
+            .next()
+            .map(ascii_word)
+            .unwrap_or(false);
+        if before_word == first_word {
+            // No `\b` at this start; like the JS engine, retry one char later.
+            let next = start + text[start..].chars().next().map_or(1, |c| c.len_utf8());
+            out.push_str(&text[pos..next]);
+            pos = next;
+            continue;
+        }
+        // JS backtracks the match when the closing `\b` fails (e.g. a trailing
+        // `.` or `-` it can drop to end on a word char). Take the longest
+        // prefix that still matches the pattern and ends on a boundary.
+        let mut end = m.end();
+        let mut accepted = None;
+        while end > start {
+            let last_word = text[start..end]
+                .chars()
+                .next_back()
+                .map(ascii_word)
+                .unwrap_or(false);
+            let after_word = text[end..].chars().next().map(ascii_word).unwrap_or(false);
+            if last_word != after_word && anchored.is_match(&text[start..end]) {
+                accepted = Some(end);
+                break;
+            }
+            let Some(prev) = text[start..end].chars().next_back() else {
+                break;
+            };
+            end -= prev.len_utf8();
+        }
+        let Some(end) = accepted else {
+            let next = start + text[start..].chars().next().map_or(1, |c| c.len_utf8());
+            out.push_str(&text[pos..next]);
+            pos = next;
+            continue;
+        };
+        out.push_str(&text[pos..start]);
+        out.push(' ');
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
 }
 
 /// Strip everything that carries no language: code, URLs, paths, identifiers,
 /// digits, emoji. Narration is short, so a single stray `~/src/lib/foo.ts` is
 /// enough to swamp six real words if we leave it in.
 fn strip_non_prose(text: &str) -> String {
+    static PLAIN: OnceLock<Vec<Regex>> = OnceLock::new();
+    let plain = PLAIN.get_or_init(|| {
+        vec![
+            Regex::new(r"(?s)```.*?```").unwrap(),
+            Regex::new(r"`[^`]*`").unwrap(),
+            Regex::new(&format!(r"(?i)https?://[^{JS_WS}]+")).unwrap(),
+        ]
+    });
     let mut out = text.to_string();
-    for re in non_prose_res() {
+    for re in plain {
         out = re.replace_all(&out, " ").into_owned();
     }
+    static EMAIL: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let email = EMAIL.get_or_init(|| {
+        let pat = r"[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+\.[A-Za-z0-9_.]+";
+        (
+            Regex::new(pat).unwrap(),
+            Regex::new(&format!("^(?:{pat})$")).unwrap(),
+        )
+    });
+    out = replace_at_ascii_boundaries(&out, &email.0, &email.1);
+    static PATHS: OnceLock<Regex> = OnceLock::new();
+    let paths =
+        PATHS.get_or_init(|| Regex::new(r"[~./]?(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_.-]*").unwrap());
+    out = paths.replace_all(&out, " ").into_owned();
+    static DOTTED: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let dotted = DOTTED.get_or_init(|| {
+        let pat = r"[\p{L}0-9_-]+(?:\.[\p{L}0-9_-]+)+";
+        (
+            Regex::new(pat).unwrap(),
+            Regex::new(&format!("^(?:{pat})$")).unwrap(),
+        )
+    });
+    out = replace_at_ascii_boundaries(&out, &dotted.0, &dotted.1);
+    static TAIL: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let tail = TAIL.get_or_init(|| {
+        (
+            Regex::new(r"[#@][A-Za-z0-9_-]+").unwrap(),
+            Regex::new(r"[0-9]+").unwrap(),
+        )
+    });
+    out = tail.0.replace_all(&out, " ").into_owned();
+    out = tail.1.replace_all(&out, " ").into_owned();
     out
 }
 
@@ -682,7 +794,8 @@ pub fn detect_language(text: &str, head_words: Option<usize>) -> Option<Language
     let mut prose = strip_non_prose(text);
     if let Some(n) = head_words {
         prose = prose
-            .split_whitespace()
+            .split(js_whitespace)
+            .filter(|w| !w.is_empty())
             .take(n)
             .collect::<Vec<_>>()
             .join(" ");
@@ -762,7 +875,7 @@ pub fn detect_language(text: &str, head_words: Option<usize>) -> Option<Language
 
 fn blank_line_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\n\s*\n").unwrap())
+    RE.get_or_init(|| Regex::new(&format!(r"\n[{JS_WS}]*\n")).unwrap())
 }
 
 /// The language a turn's narration must be in, read from the user's message.
@@ -1035,6 +1148,36 @@ mod tests {
         let greeting =
             "Hi Robbie,\n\nCan you check the energy contract note and tell me what the total is?";
         assert_eq!(expected_language_of(greeting).map(|g| g.code), Some("en"));
+    }
+
+    #[test]
+    fn word_boundaries_stay_ascii_only_like_js_and_bom_is_whitespace() {
+        // JS `\b` is ASCII (`\w` = [A-Za-z0-9_]), Rust's is Unicode: these
+        // outputs match the TS module's stripNonProse byte for byte.
+        assert_eq!(strip_non_prose("日历foo@bar.com"), "日历 ");
+        assert_eq!(
+            strip_non_prose("Checking the 日历.json file now"),
+            "Checking the 日历.json file now"
+        );
+        assert_eq!(strip_non_prose("a@b.c. x"), " . x");
+        assert_eq!(
+            strip_non_prose("Checking foo-bar.baz- now"),
+            "Checking  - now"
+        );
+        // JS `\s` includes U+FEFF and excludes U+0085.
+        assert_eq!(strip_non_prose("https://a.b/c\u{FEFF}não"), " \u{FEFF}não");
+        assert_eq!(
+            strip_non_prose("one\u{0085}two three four five"),
+            "one\u{0085}two three four five"
+        );
+        assert!(detect_language("日历foo@bar.com", None).map(|g| g.code) == Some("hani"));
+        assert!(detect_language("Checking the 日历.json file now", None).is_none());
+        assert!(detect_language("https://a.b/c\u{FEFF}não", None).is_none());
+        assert!(detect_language("déjà \u{FEFF}vu the", Some(5)).is_none());
+        assert_eq!(
+            detect_language("one\u{0085}two three four five", Some(5)).map(|g| g.code),
+            Some("en")
+        );
     }
 
     #[test]
