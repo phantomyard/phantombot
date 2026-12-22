@@ -177,10 +177,46 @@ pub fn inbox_dir(conversation_id: &str) -> PathBuf {
 
 /// JS `Number.prototype.toFixed(1)` for the MB figure.
 fn to_fixed_1(v: f64) -> String {
-    // JS rounds half away from zero on the decimal image; Rust's `{:.1}` is
-    // half-to-even, so a value that lands exactly on a tie (only reachable
-    // from a hand-crafted byte count) can differ in the last digit.
-    format!("{v:.1}")
+    // JS strips the sign, then picks the nearest tenth and breaks ties toward
+    // the larger magnitude (`(22.25).toFixed(1) === "22.3"`), while Rust's
+    // `{:.1}` is half-to-even. Ties are reachable from real payloads: a
+    // `file_size` of 23330816 bytes is exactly 22.25 MiB.
+    if !v.is_finite() {
+        return format!("{v:.1}");
+    }
+    let sign = if v < 0.0 { "-" } else { "" };
+    // `{:.60}` prints the exact decimal expansion of the binary double for
+    // any magnitude a byte count can reach, so the rounding decision is made
+    // on the true value (as JS does) rather than on a rounded product.
+    let exact = format!("{:.60}", v.abs());
+    let (int_part, frac) = exact.split_once('.').expect("fixed format has a dot");
+    let frac = frac.as_bytes();
+    let mut digits: Vec<u8> = int_part
+        .bytes()
+        .chain(std::iter::once(frac[0]))
+        .map(|b| b - b'0')
+        .collect();
+    // Second fractional digit >= 5 rounds the tenth up — that includes the
+    // exact tie, which JS breaks away from zero.
+    if frac[1] >= b'5' {
+        let mut i = digits.len();
+        loop {
+            if i == 0 {
+                digits.insert(0, 1);
+                break;
+            }
+            i -= 1;
+            if digits[i] == 9 {
+                digits[i] = 0;
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    let last = digits.pop().unwrap_or(0);
+    let int_str: String = digits.iter().map(|d| (d + b'0') as char).collect();
+    format!("{sign}{int_str}.{last}")
 }
 
 /// Build the user message handed to the harness for an attachment-bearing
@@ -986,6 +1022,11 @@ mod tests {
             format_attachment_user_text(Some(""), &att, None, Some(25 * 1024 * 1024), None),
             "[attached but too large to fetch: photo.jpg (25.0 MB > 20 MB Telegram bot-API cap)]"
         );
+        // 23330816 bytes is exactly 22.25 MiB — a tie JS prints as "22.3".
+        assert_eq!(
+            format_attachment_user_text(None, &att, None, Some(23330816), None),
+            "[attached but too large to fetch: photo.jpg (22.3 MB > 20 MB Telegram bot-API cap)]"
+        );
         assert_eq!(
             format_attachment_user_text(None, &att, None, None, Some("getFile 400")),
             "[attached but couldn't download: photo.jpg (getFile 400)]"
@@ -1002,13 +1043,21 @@ mod tests {
     }
 
     #[test]
-    fn to_fixed_1_formats_the_mb_figure_for_byte_counts() {
-        // Byte counts are integers >= 1024*1024, so the MB figure never lands
-        // on a decimal tie (where Rust's half-to-even would differ from JS's
-        // half-up); this pins the reachable values only.
+    fn to_fixed_1_matches_js_to_fixed_one_decimal() {
+        // JS strips the sign and breaks ties away from zero; `{:.1}` is
+        // half-to-even and would print "1.2" / "22.2" here.
         assert_eq!(to_fixed_1(0.0), "0.0");
+        assert_eq!(to_fixed_1(1.25), "1.3");
         assert_eq!(to_fixed_1(20.0), "20.0");
         assert_eq!(to_fixed_1(19.96), "20.0");
+        assert_eq!(to_fixed_1(19.95), "19.9");
+        // 23330816 bytes is exactly 22.25 MiB — a tie reachable from a real
+        // Telegram `file_size`.
+        assert_eq!(to_fixed_1(23330816.0 / 1024.0 / 1024.0), "22.3");
+        assert_eq!(to_fixed_1(-1.25), "-1.3");
+        assert_eq!(to_fixed_1(20.0), "20.0");
+        assert_eq!(to_fixed_1(19.96), "20.0");
+        assert_eq!(to_fixed_1(19.95), "19.9");
     }
 
     #[test]
