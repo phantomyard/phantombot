@@ -166,8 +166,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// ASCII digits only: JS `\d` is `[0-9]`, while the `regex` crate's `\d` is
+// `\p{Nd}`. A non-ASCII digit match would then slice the stamp inside a
+// multi-byte character below and panic where `parseArchiveName` returns null.
 static ARCHIVE_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?$").unwrap()
+    Regex::new(
+        r"^(.+)-([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z)(?:-[0-9]+)?$",
+    )
+    .unwrap()
 });
 
 /// `parseArchiveName`: `"<name>-<YYYY-MM-DDTHH-MM-SS-mmmZ>"` with an optional
@@ -322,5 +328,22 @@ mod tests {
         let a = archive_persona(&personas, "kai").unwrap();
         restore_archive(&personas, &a, "kai-clone").unwrap();
         assert!(personas.join("kai-clone").join("BOOT.md").exists());
+    }
+
+    #[test]
+    fn non_ascii_digits_do_not_parse_as_an_archive_name() {
+        // JS `\d` is ASCII: a stamp written with Arabic-Indic or Devanagari
+        // digits is not an archive name and must be skipped, not sliced.
+        assert!(parse_archive_name("kai-٢٠٢٦-٠٥-٠١T١٥-٠٠-٠٠-٠٠Z").is_none());
+        assert!(parse_archive_name("kai-२०२६-०५-०१T१५-००-००-००Z").is_none());
+        assert!(parse_archive_name("kai-٢٠٢٦-05-01T15-00-00-000Z").is_none());
+        let (_work, personas) = setup();
+        make_persona(&personas, "kai", "# kai");
+        let a = archive_persona(&personas, "kai").unwrap();
+        let odd = archives_dir(&personas).join("kai-٢٠٢٦-٠٥-٠١T١٥-٠٠-٠٠-٠٠Z");
+        std::fs::create_dir_all(&odd).unwrap();
+        let list = list_archives(&personas).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].archive_name, a.archive_name);
     }
 }
