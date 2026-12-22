@@ -14,6 +14,7 @@ pub mod cooldown_persist;
 pub mod decision_model;
 pub mod decision_model_health;
 pub mod decision_model_judge;
+pub mod decision_model_router;
 pub mod durable_facts;
 pub mod env;
 pub mod fallback;
