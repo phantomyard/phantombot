@@ -8,6 +8,7 @@ pub mod group_context;
 pub mod ogg_opus;
 pub mod openui;
 pub mod relay_envelope;
+pub mod relays_source;
 pub mod stream_segmenter;
 pub mod telegram_format;
 pub mod telegram_parse;
