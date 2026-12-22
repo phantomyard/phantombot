@@ -43,6 +43,7 @@ pub mod group;
 pub mod install;
 pub mod js;
 pub mod judge;
+pub mod lifecycle_lock;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
