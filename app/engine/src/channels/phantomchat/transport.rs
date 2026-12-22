@@ -262,6 +262,16 @@ pub struct RelayTransport {
 }
 
 impl RelayTransport {
+    /// Open the receive transport for a configured persona.
+    pub fn start_configured(persona_dir: &Path, now_seconds: u64) -> Result<Option<Self>, Error> {
+        let Some(config) = super::load_channel_config(persona_dir) else {
+            return Ok(None);
+        };
+        let keys = super::channel_keys(persona_dir, &config).ok_or(Error::InvalidRequest)?;
+        let relays = super::channel_relays(&config);
+        Self::start(keys, relays.clone(), relays, now_seconds).map(Some)
+    }
+
     pub fn start(
         keys: Keys,
         read_relays: Vec<String>,
@@ -851,8 +861,6 @@ mod tests {
                     20_018,
                 )
                 .unwrap();
-                let transport =
-                    RelayTransport::start(recipient, vec![relay.clone()], vec![relay], 0).unwrap();
                 let profile_author = principal_key.clone();
                 let peer = tokio::spawn(async move {
                     let (socket, _) = listener.accept().await.unwrap();
@@ -916,11 +924,16 @@ mod tests {
                 std::fs::write(
                     config_path,
                     json!({
-                        "allowed_npubs": [npub]
+                        "allowed_npubs": [npub],
+                        "relays": [relay],
+                        "nsec": recipient.secret_key().to_secret_hex()
                     })
                     .to_string(),
                 )
                 .unwrap();
+                let transport = RelayTransport::start_configured(dir.path(), 0)
+                    .unwrap()
+                    .unwrap();
                 let path = dir.path().join("phantomchat-groups.json");
                 let (stop, shutdown) = tokio::sync::oneshot::channel();
                 let mut stop = Some(stop);
