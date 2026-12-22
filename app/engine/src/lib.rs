@@ -58,6 +58,7 @@ pub mod run_lock;
 pub mod sandbox;
 pub mod schedule;
 pub mod service;
+pub mod setup;
 pub mod tasks;
 pub mod timer_health;
 pub mod turn;
@@ -113,6 +114,9 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "notify" if contract_route("notify") => notify::run(rest),
         "ask" | "browser" | "embedding" | "heartbeat" | "voice" if contract_route("misc") => {
             misc::run(command, rest)
+        }
+        "telegram" | "phantomchat" | "harness" | "nightly" | "init" if contract_route("setup") => {
+            setup::run(command, rest)
         }
         _ => None,
     }

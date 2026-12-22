@@ -33,6 +33,7 @@ import { p2pSuite } from "./p2p.cases.ts";
 import { replyModeSuite } from "./reply-mode.cases.ts";
 import { rootHelpSuite } from "./root-help.cases.ts";
 import { serviceSuite } from "./service.cases.ts";
+import { setupSuite } from "./setup.cases.ts";
 import { tasksSuite } from "./tasks.cases.ts";
 import { vaultSuite } from "./vault.cases.ts";
 import { workspaceSuite } from "./workspace.cases.ts";
@@ -58,6 +59,7 @@ export const SUITES: Suite[] = [
   deviceSuite,
   notifySuite,
   miscSuite,
+  setupSuite,
 ];
 const ROOT = resolve(import.meta.dir, "..", "..");
 

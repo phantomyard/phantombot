@@ -1,0 +1,277 @@
+//! `phantombot telegram | phantomchat | harness | nightly | init` (src/cli/
+//! {telegram,phantomchat,harness,nightly,init}.ts, R7): the channel-setup,
+//! harness-chain and nightly command trees.
+//!
+//! Only the help, usage errors and parser are ported here; the actions
+//! themselves (the Telegram and Nostr channel wizards, the harness probe, the
+//! nightly sweep and the setup wizard) stay on the TypeScript engine until
+//! their backends are ported, so each run handler hands over. Behind
+//! `PHANTOMYARD_CONTRACT_ROUTE=setup` until R9.
+
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
+use crate::version;
+
+/// A run the native side declines (the channel wizards, harness probe,
+/// nightly sweep and setup wizard are not ported yet): the TypeScript engine
+/// answers that one.
+const HAND_OVER: i32 = i32::MIN;
+
+fn hand_over(_a: &Parsed) -> i32 {
+    HAND_OVER
+}
+
+const TELEGRAM_ARGS: &[ArgDef] = &[ArgDef {
+    name: "persona",
+    kind: ArgKind::String,
+    required: false,
+    description:
+        "Configure the persona-bound bot (channels.telegram.personas.<name>) instead of the default bot. Mirrors `phantombot phantomchat --persona`.",
+    default: None,
+    alias: None,
+}];
+
+const PHANTOMCHAT_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona to configure. Defaults to the resolved default persona.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "list",
+        kind: ArgKind::Boolean,
+        required: false,
+        description:
+            "Print every persona with its npub and allowlist, then exit (non-interactive). Never creates a key.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "allow",
+        kind: ArgKind::String,
+        required: false,
+        description:
+            "Add this npub to --persona's allowlist (sets the channel up if needed), then exit. Restart phantombot to apply.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "json",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "With --list or --allow: print JSON.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "guide",
+        kind: ArgKind::Boolean,
+        required: false,
+        description:
+            "Print how PhantomChat works for a phantom (DMs, groups, @mention handoffs, limits), then exit.",
+        default: None,
+        alias: None,
+    },
+];
+
+const HARNESS_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Set the chain for one persona. Omit for the global chain.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "check",
+        kind: ArgKind::Boolean,
+        required: false,
+        description:
+            "Detect installed harnesses (used during install). Installs nothing — the native harness is built in.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "dryrun",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Skip side effects.",
+        default: None,
+        alias: Some("dry-run"),
+    },
+];
+
+const NIGHTLY_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description:
+            "Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "date",
+        kind: ArgKind::String,
+        required: false,
+        description: "Process only this date (YYYY-MM-DD), regardless of ledger state.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "max-dates",
+        kind: ArgKind::String,
+        required: false,
+        description: "Cap dates processed this run (default: no cap — drain the backlog).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "force",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Run even if another sweep holds the in-flight marker.",
+        default: Some("false"),
+        alias: None,
+    },
+    ArgDef {
+        name: "no-compact",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Skip the compaction stage (leave over-budget files untouched).",
+        default: Some("false"),
+        alias: None,
+    },
+    ArgDef {
+        name: "no-review",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Skip the commitment review stage (leave open commitments untouched).",
+        default: Some("false"),
+        alias: None,
+    },
+];
+
+const TELEGRAM: CommandDef = CommandDef {
+    name: "telegram",
+    description:
+        "Configure the Telegram channel: bot token and owner allowlist. Validates before saving.",
+    args: TELEGRAM_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const PHANTOMCHAT: CommandDef = CommandDef {
+    name: "phantomchat",
+    description:
+        "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory.",
+    args: PHANTOMCHAT_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const HARNESS: CommandDef = CommandDef {
+    name: "harness",
+    description: "Set the harness chain — primary then fallbacks — from binaries detected on PATH.",
+    args: HARNESS_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const NIGHTLY: CommandDef = CommandDef {
+    name: "nightly",
+    description: "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base.",
+    args: NIGHTLY_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const INIT: CommandDef = CommandDef {
+    name: "init",
+    description: "Launch the unified setup wizard for a fresh install.",
+    args: &[],
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+/// `telegram | phantomchat | harness | nightly | init` (the command name,
+/// then its arguments). `None` when the action itself must be answered by
+/// TypeScript.
+pub fn run(command: &str, args: &[String]) -> Option<i32> {
+    let cmd: &'static CommandDef = match command {
+        "telegram" => &TELEGRAM,
+        "phantomchat" => &PHANTOMCHAT,
+        "harness" => &HARNESS,
+        "nightly" => &NIGHTLY,
+        "init" => &INIT,
+        _ => return None,
+    };
+    let code = cli::run_command(
+        cmd,
+        args,
+        Some(Parent {
+            name: "phantombot",
+            version: Some(version::VERSION),
+        }),
+    );
+    if code == HAND_OVER {
+        None
+    } else {
+        Some(code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_channel_trees_carry_their_flags() {
+        assert_eq!(TELEGRAM.name, "telegram");
+        assert_eq!(TELEGRAM_ARGS.len(), 1);
+        assert_eq!(PHANTOMCHAT_ARGS.len(), 5);
+        assert_eq!(PHANTOMCHAT_ARGS[1].name, "list");
+        assert_eq!(PHANTOMCHAT_ARGS[2].name, "allow");
+        assert!(PHANTOMCHAT_ARGS[2].kind == ArgKind::String);
+        assert_eq!(PHANTOMCHAT_ARGS[3].name, "json");
+        assert_eq!(PHANTOMCHAT_ARGS[4].name, "guide");
+    }
+
+    #[test]
+    fn harness_dryrun_accepts_its_alias() {
+        assert_eq!(HARNESS_ARGS[2].name, "dryrun");
+        assert_eq!(HARNESS_ARGS[2].alias, Some("dry-run"));
+        let parsed = cli::parse_args(&raw(&["--dry-run", "--check"]), HARNESS_ARGS).unwrap();
+        assert!(parsed.truthy("dryrun"));
+        assert!(parsed.truthy("check"));
+        assert!(!parsed.truthy("persona"));
+    }
+
+    #[test]
+    fn nightly_defaults_its_switches_off() {
+        assert_eq!(NIGHTLY_ARGS.len(), 6);
+        assert_eq!(NIGHTLY_ARGS[2].name, "max-dates");
+        assert_eq!(NIGHTLY_ARGS[3].default, Some("false"));
+        assert_eq!(NIGHTLY_ARGS[4].name, "no-compact");
+        assert_eq!(NIGHTLY_ARGS[5].name, "no-review");
+        let parsed = cli::parse_args(&raw(&["--date", "2026-12-21"]), NIGHTLY_ARGS).unwrap();
+        assert_eq!(parsed.text("date").as_deref(), Some("2026-12-21"));
+        assert!(!parsed.truthy("force"));
+        assert!(!parsed.truthy("no-compact"));
+        assert!(!parsed.truthy("no-review"));
+    }
+
+    #[test]
+    fn init_takes_no_arguments() {
+        assert_eq!(INIT.name, "init");
+        assert!(INIT.args.is_empty());
+    }
+}
