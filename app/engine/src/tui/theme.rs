@@ -1,0 +1,56 @@
+//! Colours and glyphs, in one place (`src/tui/theme.ts`).
+//!
+//! The frame goldens strip ANSI, so the Rust TUI carries the glyphs and the
+//! text helpers now; the colour/style layer attaches to the same constants.
+
+/// Status and selection glyphs (`glyph` in `src/tui/theme.ts`).
+pub const GLYPH_UP: &str = "●";
+pub const GLYPH_DOWN: &str = "○";
+pub const GLYPH_OK: &str = "✓";
+pub const GLYPH_BAD: &str = "✗";
+pub const GLYPH_WARN: &str = "⚠";
+pub const GLYPH_SELECTED: &str = "▸";
+pub const GLYPH_BULLET: &str = "·";
+
+/// Footer badges: one glyph per ACTION, not per key.
+pub const BADGE_BACK: &str = "←";
+pub const BADGE_CHAT: &str = "✉";
+pub const BADGE_NEW: &str = "+";
+pub const BADGE_LOGS: &str = "▤";
+pub const BADGE_DOCTOR: &str = "✚";
+pub const BADGE_SETTINGS: &str = "⚙";
+pub const BADGE_UNSET: &str = "✗";
+
+/// `42 MB`, `1.2 GB`, or `—` when the number is unknown (`humanBytes`).
+pub fn human_bytes(n: Option<u64>) -> String {
+    let Some(bytes) = n else {
+        return "—".to_string();
+    };
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut i = 0usize;
+    while value >= 1024.0 && i < units.len() - 1 {
+        value /= 1024.0;
+        i += 1;
+    }
+    if value < 10.0 && i > 0 {
+        format!("{:.1} {}", value, units[i])
+    } else {
+        format!("{} {}", value.round() as i64, units[i])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_bytes_matches_ts() {
+        assert_eq!(human_bytes(Some(212_992)), "208 KB");
+        assert_eq!(human_bytes(Some(1024)), "1.0 KB");
+        assert_eq!(human_bytes(Some(512)), "512 B");
+        assert_eq!(human_bytes(Some(10 * 1024 * 1024)), "10 MB");
+        assert_eq!(human_bytes(Some(1_509_949)), "1.4 MB");
+        assert_eq!(human_bytes(None), "—");
+    }
+}

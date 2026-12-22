@@ -41,6 +41,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod tasks;
 pub mod timer_health;
+pub mod tui;
 pub mod turn;
 pub mod tz;
 pub mod vault;
