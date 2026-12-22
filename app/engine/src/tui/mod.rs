@@ -16,6 +16,7 @@ pub mod chat;
 pub mod choose;
 pub mod configure;
 pub mod confirm;
+pub mod create_persona;
 pub mod dashboard;
 pub mod doctor;
 pub mod editor_buffer;

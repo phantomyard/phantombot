@@ -38,77 +38,12 @@ use super::multi_choose::{
     self, render_multi_choose, MultiChooseAction, MultiChooseKey, MultiChooseRequest,
 };
 
-/// The five tones `personaTemplate.ts` understands (`TONE_CHOICES`).
-pub fn tone_choices() -> Vec<ChooseOption> {
-    vec![
-        ChooseOption {
-            value: "blunt".to_string(),
-            label: "Blunt".to_string(),
-            hint: Some("Concise, direct, no fluff".to_string()),
-        },
-        ChooseOption {
-            value: "professional".to_string(),
-            label: "Professional".to_string(),
-            hint: Some("Measured, clear, and polished".to_string()),
-        },
-        ChooseOption {
-            value: "casual".to_string(),
-            label: "Casual".to_string(),
-            hint: Some("Friendly, conversational".to_string()),
-        },
-        ChooseOption {
-            value: "warm".to_string(),
-            label: "Warm".to_string(),
-            hint: Some("Supportive, empathetic".to_string()),
-        },
-        ChooseOption {
-            value: "playful".to_string(),
-            label: "Playful".to_string(),
-            hint: Some("Witty, lively, and lighthearted".to_string()),
-        },
-    ]
-}
-
-/// `EXPERTISE_OPTIONS` (`src/cli/create-persona.ts`).
-pub fn expertise_options() -> Vec<ChooseOption> {
-    vec![
-        ChooseOption {
-            value: "Coding & software engineering".to_string(),
-            label: "Coding / engineering".to_string(),
-            hint: None,
-        },
-        ChooseOption {
-            value: "Writing & editing".to_string(),
-            label: "Writing / editing".to_string(),
-            hint: None,
-        },
-        ChooseOption {
-            value: "Linux sysadmin & ops".to_string(),
-            label: "Sysadmin / ops".to_string(),
-            hint: None,
-        },
-        ChooseOption {
-            value: "Research & analysis".to_string(),
-            label: "Research / analysis".to_string(),
-            hint: None,
-        },
-        ChooseOption {
-            value: "Household management".to_string(),
-            label: "Household management".to_string(),
-            hint: None,
-        },
-        ChooseOption {
-            value: "Scheduling & calendars".to_string(),
-            label: "Scheduling / calendars".to_string(),
-            hint: None,
-        },
-        ChooseOption {
-            value: "Customer support".to_string(),
-            label: "Customer support".to_string(),
-            hint: None,
-        },
-    ]
-}
+// The tone choices, the expertise rows, the identity hint and the name rule
+// live in `CreatePersona.tsx` (and `create-persona.ts` / `persona-new.ts`) —
+// both flows ask the same questions.
+pub use super::create_persona::{
+    expertise_options, tone_choices, valid_persona_name, DEFAULT_IDENTITY,
+};
 
 /// `START_CHOICES`: the first-run opening pick.
 pub fn start_choices() -> Vec<ChooseOption> {
@@ -124,22 +59,6 @@ pub fn start_choices() -> Vec<ChooseOption> {
             hint: Some("an existing OpenClaw agent directory".to_string()),
         },
     ]
-}
-
-/// The generic identity pre-filled into the identity question
-/// (`DEFAULT_IDENTITY` in `CreatePersona.tsx`).
-pub const DEFAULT_IDENTITY: &str = "a helpful, no-nonsense assistant";
-
-/// `validPersonaName()` (`src/cli/persona-new.ts`): a persona directory name.
-pub fn valid_persona_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 /// What the wizard collects. Brain/channel/memory/voice stay unset: the
