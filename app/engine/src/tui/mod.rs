@@ -10,6 +10,7 @@
 //! frames stay reproducible.
 
 pub mod canvas;
+pub mod chrome;
 pub mod configure;
 pub mod dashboard;
 pub mod doctor;
@@ -17,5 +18,8 @@ pub mod frame;
 pub mod layout;
 pub mod mcp;
 pub mod new_persona;
+pub mod prompts;
 pub mod system;
+pub mod terminal;
+pub mod text_input;
 pub mod theme;
