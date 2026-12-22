@@ -15,6 +15,7 @@
 //! not shrink; their children take their full percentage bases.
 
 use super::canvas::Canvas;
+use super::markdown;
 
 /// One child placed in a row: its left edge and its clipped text width, in
 /// columns relative to the row's origin.
@@ -101,16 +102,15 @@ pub fn truncate(text: &str, width: usize) -> String {
 
 /// Clip `text` to `width` columns with a trailing ellipsis when it does not
 /// fit (`cli-truncate`, what Ink's `wrap="truncate"` applies past the width).
+/// Measured in terminal columns and cut between grapheme clusters.
 pub fn truncate_ellipsis(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if markdown::text_width(text) <= width {
         return text.to_string();
     }
     if width == 0 {
         return String::new();
     }
-    let mut out: String = text.chars().take(width - 1).collect();
-    out.push('…');
-    out
+    format!("{}…", markdown::slice_to_width(text, width - 1))
 }
 
 /// Greedy word wrap the way Ink's `wrap-ansi` breaks a `<Text>` node.
@@ -120,49 +120,73 @@ pub fn truncate_ellipsis(text: &str, width: usize) -> String {
 /// carried to the front of the continuation line when the line is already
 /// full. That one column is visible in the wizard frames
 /// (`app/tui-frames/wizard-name.txt` row 4 starts with two spaces), so the
-/// wrap has to reproduce it exactly.
+/// wrap has to reproduce it exactly. Widths are terminal columns and cuts
+/// fall between grapheme clusters.
 pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
     let mut rest = text;
     loop {
-        if rest.chars().count() <= width {
+        if markdown::text_width(rest) <= width {
             lines.push(rest.to_string());
             break;
         }
-        // Column index of each character, to find the last space at or before
-        // `width` (a space AT `width` is the one that gets carried over).
-        let mut space_at: Option<usize> = None;
-        for (i, c) in rest.chars().enumerate() {
-            if i > width {
+        let gs = markdown::graphemes(rest);
+        // Column at which each grapheme starts.
+        let mut starts = Vec::with_capacity(gs.len());
+        let mut used = 0usize;
+        for g in &gs {
+            starts.push(used);
+            used += markdown::text_width(g);
+        }
+        // Last space starting at or before `width` columns.
+        let mut space: Option<usize> = None;
+        for (i, g) in gs.iter().enumerate() {
+            if starts[i] > width {
                 break;
             }
-            if c == ' ' {
-                space_at = Some(i);
+            if *g == " " {
+                space = Some(i);
             }
         }
-        match space_at {
-            Some(p) if p == width => {
-                lines.push(rest.chars().take(p).collect::<String>());
-                rest = &rest[char_byte_index(rest, p)..];
+        match space {
+            // The space lands at the column limit: the line is full and the
+            // space is carried to the front of the continuation line.
+            Some(p) if starts[p] == width => {
+                lines.push(gs[..p].concat());
+                rest = &rest[byte_at(rest, p)..];
             }
             Some(p) => {
-                lines.push(rest.chars().take(p).collect::<String>());
-                rest = &rest[char_byte_index(rest, p + 1)..];
+                lines.push(gs[..p].concat());
+                rest = &rest[byte_at(rest, p + 1)..];
             }
-            // No space fits: hard break at the width.
+            // No space fits: hard break at the width, between graphemes.
             None => {
-                lines.push(rest.chars().take(width).collect::<String>());
-                rest = &rest[char_byte_index(rest, width)..];
+                let mut cut = 0usize;
+                let mut cols = 0usize;
+                for (i, g) in gs.iter().enumerate() {
+                    let w = markdown::text_width(g);
+                    if cols + w > width && i > 0 {
+                        break;
+                    }
+                    cols += w;
+                    cut = i + 1;
+                }
+                lines.push(gs[..cut].concat());
+                rest = &rest[byte_at(rest, cut)..];
             }
         }
     }
     lines
 }
 
-/// Byte offset of character index `n` in `s` (or the end of the string).
-fn char_byte_index(s: &str, n: usize) -> usize {
-    s.char_indices().nth(n).map(|(i, _)| i).unwrap_or(s.len())
+/// Byte offset of grapheme index `n` in `s` (or the end of the string).
+fn byte_at(s: &str, n: usize) -> usize {
+    markdown::graphemes(s)
+        .iter()
+        .take(n)
+        .map(|g| g.len())
+        .sum::<usize>()
 }
 
 /// Draw `text` clipped to the box `[x, x + width)` on `canvas` row `y`,
@@ -226,5 +250,19 @@ mod tests {
         assert_eq!(wrap_text("one two", 7), vec!["one two"]);
         // No space inside the width: hard break.
         assert_eq!(wrap_text("abcdefgh", 3), vec!["abc", "def", "gh"]);
+    }
+
+    #[test]
+    fn truncate_ellipsis_measures_wide_glyphs_in_columns() {
+        assert_eq!(truncate_ellipsis("日本語", 4), "日…");
+        assert_eq!(truncate_ellipsis("日本語", 6), "日本語");
+    }
+
+    #[test]
+    fn wrap_text_breaks_between_graphemes_in_columns() {
+        // CJK ideographs are two columns wide: two fit a four-column row.
+        assert_eq!(wrap_text("日本語です", 4), vec!["日本", "語で", "す"]);
+        // A ZWJ emoji cluster is one grapheme and is never split.
+        assert_eq!(wrap_text("👨‍👩‍👧‍👦ab", 4), vec!["👨‍👩‍👧‍👦", "ab"]);
     }
 }

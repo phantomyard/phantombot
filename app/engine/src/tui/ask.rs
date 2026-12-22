@@ -17,6 +17,9 @@
 use super::canvas::Canvas;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
+use super::text_input::apply_text_chunk;
+#[cfg(test)]
+use super::text_input::TextChunkResult;
 use super::theme::*;
 
 /// One guidance block under the title (`src/tui/components/personaQuestions.tsx`).
@@ -90,42 +93,6 @@ pub enum AskAction {
     Edited(String),
     /// A submit with the trimmed value.
     Answer(String),
-}
-
-/// The result of applying one keystroke chunk to a text field
-/// (`src/tui/textInput.ts`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextChunkResult {
-    pub text: String,
-    /// Present when the chunk held a newline: the value to submit.
-    pub submit: Option<String>,
-}
-
-/// One keystroke chunk, applied to a text field.
-///
-/// A chunk can carry a newline inside it (a paste, or a terminal that batched
-/// keystrokes under load); there the text before the FIRST newline completes
-/// the value and is submitted, and the remainder stays in the box.
-pub fn apply_text_chunk(current: &str, chunk: &str) -> TextChunkResult {
-    let normalised = chunk.replace("\r\n", "\n").replace('\r', "\n");
-    if !normalised.contains('\n') {
-        return TextChunkResult {
-            text: format!("{current}{chunk}"),
-            submit: None,
-        };
-    }
-    let mut parts = normalised.split('\n');
-    let head = parts.next().unwrap_or("");
-    let rest = crate::js::trim(&parts.collect::<Vec<_>>().join(" ")).to_string();
-    let submit = crate::js::trim(&format!("{current}{head}")).to_string();
-    TextChunkResult {
-        text: rest,
-        submit: if submit.is_empty() {
-            None
-        } else {
-            Some(submit)
-        },
-    }
 }
 
 /// `submit()` of the screen: a trimmed value, refused when empty unless the

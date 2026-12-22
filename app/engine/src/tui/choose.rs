@@ -9,7 +9,7 @@
 
 use super::canvas::Canvas;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
-use super::system::wrap_words;
+use super::layout::wrap_text;
 use super::theme::*;
 
 /// One option row: the stored value, its label and an optional dim hint.
@@ -160,7 +160,7 @@ pub fn render_choose(
     y += 1;
 
     if let Some(description) = &request.description {
-        for line in wrap_words(description, width) {
+        for line in wrap_text(description, width) {
             if y >= body.bottom {
                 break;
             }

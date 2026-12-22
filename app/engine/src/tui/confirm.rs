@@ -12,7 +12,7 @@
 
 use super::canvas::Canvas;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
-use super::system::wrap_words;
+use super::layout::wrap_text;
 use super::theme::*;
 
 /// What a confirm is ABOUT to do, stated on the screen (`Consequence` in
@@ -209,7 +209,7 @@ pub fn render_confirm(
     if let Some(detail) = &request.consequence.detail {
         // marginTop 1
         y += 1;
-        for line in wrap_words(detail, width) {
+        for line in wrap_text(detail, width) {
             if y >= body.bottom {
                 break;
             }

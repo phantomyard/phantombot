@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use super::canvas::Canvas;
 use super::choose::ChooseOption;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
-use super::system::wrap_words;
+use super::layout::wrap_text;
 use super::theme::*;
 
 /// The question: title, options, the values checked on open and an optional
@@ -140,7 +140,7 @@ pub fn render_multi_choose(
     y += 1;
 
     if let Some(description) = &request.description {
-        for line in wrap_words(description, width) {
+        for line in wrap_text(description, width) {
             if y >= body.bottom {
                 break;
             }

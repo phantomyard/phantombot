@@ -16,6 +16,7 @@
 use super::canvas::Canvas;
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
 use super::layout::truncate_ellipsis;
+use super::markdown;
 use super::theme::*;
 
 /// Columns every body row is indented by (`ROW_INDENT` in `transcript.ts`).
@@ -179,24 +180,27 @@ pub fn too_narrow(columns: usize) -> bool {
 }
 
 /// Hard-wrap one logical line to `width` columns, keeping at least one row
-/// (`wrap` in `transcript.ts`): the raw-text path wraps rather than truncating.
+/// (`wrap` in `transcript.ts`): the raw-text path wraps rather than
+/// truncating, measured in terminal columns and cut between grapheme
+/// clusters.
 fn hard_wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
     let mut out = Vec::new();
     for line in text.split('\n') {
-        if line.chars().count() <= width {
+        if markdown::text_width(line) <= width {
             out.push(line.to_string());
             continue;
         }
         let mut row = String::new();
         let mut used = 0usize;
-        for c in line.chars() {
-            if used + 1 > width && !row.is_empty() {
+        for g in markdown::graphemes(line) {
+            let w = markdown::text_width(g);
+            // A too-wide grapheme keeps a row of its own rather than looping.
+            if used + w > width && !row.is_empty() {
                 out.push(std::mem::take(&mut row));
                 used = 0;
             }
-            row.push(c);
-            used += 1;
+            row.push_str(g);
+            used += w;
         }
         if !row.is_empty() {
             out.push(row);
@@ -208,77 +212,35 @@ fn hard_wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Plain-prose wrapping for an assistant line (`wrapSpans` in `markdown.ts`):
-/// words wrap on whitespace, and trailing whitespace never starts a row.
+/// Plain-prose wrapping for an assistant line (`wrapSpans` in
+/// `markdown.ts`): words wrap on JavaScript whitespace, measured in terminal
+/// columns, and trailing whitespace never starts a row.
 fn prose_rows(text: &str, width: usize) -> Vec<String> {
-    let limit = width.max(1);
-    let mut rows: Vec<String> = Vec::new();
-    for para in text.split('\n') {
-        let mut row = String::new();
-        let mut used = 0usize;
-        for piece in split_ws_runs(para) {
-            if piece.chars().all(char::is_whitespace) {
-                if used > 0 && used < limit {
-                    let take = piece.chars().count().min(limit - used);
-                    row.extend(piece.chars().take(take));
-                    used += take;
-                }
-                continue;
-            }
-            let mut word: Vec<char> = piece.chars().collect();
-            while !word.is_empty() {
-                let room = limit.saturating_sub(used);
-                if word.len() <= room {
-                    row.extend(&word);
-                    used += word.len();
-                    break;
-                }
-                if used > 0 {
-                    rows.push(std::mem::take(&mut row));
-                    used = 0;
-                    continue;
-                }
-                // Longer than a whole row: hard-split it.
-                row.extend(word.iter().take(limit));
-                word.drain(..limit);
-                rows.push(std::mem::take(&mut row));
-                used = 0;
-            }
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let span = markdown::Span {
+            text: line.to_string(),
+            bold: false,
+            italic: false,
+            code: false,
+            underline: false,
+            tone: None,
+        };
+        for row in markdown::wrap_spans(&[span], width) {
+            rows.push(row.into_iter().map(|s| s.text).collect::<String>());
         }
-        rows.push(row);
     }
     rows
 }
 
-/// Split into alternating word and whitespace runs (`split(/(\s+)/)`).
-fn split_ws_runs(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut cur_ws: Option<bool> = None;
-    for c in text.chars() {
-        let ws = c.is_whitespace();
-        if let Some(prev) = cur_ws {
-            if prev != ws {
-                out.push(std::mem::take(&mut cur));
-            }
-        }
-        cur_ws = Some(ws);
-        cur.push(c);
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
 /// ` name ` badge plus `  HH:MM`, as the header row draws it.
 fn header_width(name: &str, time: &str) -> usize {
-    name.chars().count()
+    markdown::text_width(name)
         + 2
         + if time.is_empty() {
             0
         } else {
-            2 + time.chars().count()
+            2 + markdown::text_width(time)
         }
 }
 
@@ -292,24 +254,20 @@ fn fit_name(name: &str, time: &str, columns: usize) -> String {
         return String::new();
     }
     let keep = columns - fixed - 1;
-    let mut out: String = name.chars().take(keep).collect();
-    out.push('…');
-    out
+    format!("{}…", markdown::slice_to_width(name, keep))
 }
 
 /// A tool title cut to what the row can actually draw (`fitToolTitle`).
 fn fit_tool_title(title: &str, duration: &str, width: usize) -> String {
-    let dur_w = duration.chars().count();
+    let dur_w = markdown::text_width(duration);
     if width <= 2 + dur_w {
         return String::new();
     }
     let budget = width - 2 - dur_w;
-    if title.chars().count() <= budget {
+    if markdown::text_width(title) <= budget {
         return title.to_string();
     }
-    let mut out: String = title.chars().take(budget.saturating_sub(1)).collect();
-    out.push('…');
-    out
+    format!("{}…", markdown::slice_to_width(title, budget - 1))
 }
 
 /// Every row of the conversation, oldest first (`transcriptLines`).
@@ -406,7 +364,7 @@ fn layout_prompt_line(line: &str, text_cols: usize) -> Vec<String> {
     let mut used = 0usize;
     let mut i = 0usize;
     while i < gs.len() {
-        if gs[i].is_whitespace() {
+        if super::markdown::js_space(gs[i]) {
             rows.last_mut().unwrap().push(gs[i]);
             used += 1;
             i += 1;
@@ -414,7 +372,7 @@ fn layout_prompt_line(line: &str, text_cols: usize) -> Vec<String> {
         }
         let mut j = i;
         let mut word_w = 0usize;
-        while j < gs.len() && !gs[j].is_whitespace() {
+        while j < gs.len() && !super::markdown::js_space(gs[j]) {
             word_w += 1;
             j += 1;
         }
@@ -545,7 +503,7 @@ fn draw_transcript_line(
             let head = format!("{pad}› {title}");
             canvas.put(left, y, &head);
             if !duration.is_empty() {
-                let x = left + width.saturating_sub(duration.chars().count());
+                let x = left + width.saturating_sub(markdown::text_width(duration));
                 canvas.put(x, y, duration);
             }
         }
@@ -831,5 +789,17 @@ mod tests {
         assert_eq!(rows.lines.len(), 3);
         assert!(rows.above > 0);
         assert_eq!(rows.below, 0);
+    }
+
+    #[test]
+    fn hard_wrap_measures_wide_glyphs_in_columns() {
+        assert_eq!(hard_wrap("日本語abc", 4), vec!["日本", "語ab", "c"]);
+    }
+
+    #[test]
+    fn fit_name_and_tool_title_cut_wide_text_to_columns() {
+        assert_eq!(fit_name("日本語", "", 6), "日…");
+        assert_eq!(fit_tool_title("日本語です", "", 4), "…");
+        assert_eq!(fit_tool_title("日本語です", "", 5), "日…");
     }
 }
