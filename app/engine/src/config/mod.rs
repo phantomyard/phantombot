@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use crate::memory::api::{MemError, Result};
 
+pub mod pi_custom_provider;
+
 /// `PiRoutingConfig` (src/lib/piRouting.ts).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PiRouting {
