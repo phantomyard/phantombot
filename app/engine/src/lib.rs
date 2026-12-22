@@ -54,6 +54,8 @@ pub mod config;
 pub mod decision_model;
 pub mod device;
 pub mod embedding_models;
+pub mod engine_embeddings;
+pub mod engine_errors;
 pub mod engine_scope;
 pub mod env;
 pub mod env_file;

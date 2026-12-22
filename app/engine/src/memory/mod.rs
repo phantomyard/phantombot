@@ -35,7 +35,7 @@ pub mod drawer_ingest;
 pub mod drawer_retire;
 pub mod drawer_sync;
 pub mod drawers;
-mod embed;
+pub(crate) mod embed;
 pub mod embed_job;
 pub mod heartbeat;
 pub mod index;
