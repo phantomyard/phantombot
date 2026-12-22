@@ -584,6 +584,8 @@ impl RelayTransport {
                         if control.membership.is_some()
                             && configured_principal(persona_dir, &rumor.pubkey)
                             && is_human(&rumor.pubkey).await?
+                            // The relay lookup can outlast an edit to the trust list.
+                            && configured_principal(persona_dir, &rumor.pubkey)
                         {
                             persist_control(persona_dir, control, Some(&rumor.pubkey), &own_key)
                                 .map_err(|_| Error::Io)?;
