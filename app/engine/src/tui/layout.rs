@@ -99,6 +99,58 @@ pub fn truncate(text: &str, width: usize) -> String {
     out
 }
 
+/// Greedy word wrap the way Ink's `wrap-ansi` breaks a `<Text>` node.
+///
+/// Ink fills a line up to `width` columns and breaks at the last space that
+/// still reaches it; the space itself stays on the line when it fits and is
+/// carried to the front of the continuation line when the line is already
+/// full. That one column is visible in the wizard frames
+/// (`app/tui-frames/wizard-name.txt` row 4 starts with two spaces), so the
+/// wrap has to reproduce it exactly.
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut rest = text;
+    loop {
+        if rest.chars().count() <= width {
+            lines.push(rest.to_string());
+            break;
+        }
+        // Column index of each character, to find the last space at or before
+        // `width` (a space AT `width` is the one that gets carried over).
+        let mut space_at: Option<usize> = None;
+        for (i, c) in rest.chars().enumerate() {
+            if i > width {
+                break;
+            }
+            if c == ' ' {
+                space_at = Some(i);
+            }
+        }
+        match space_at {
+            Some(p) if p == width => {
+                lines.push(rest.chars().take(p).collect::<String>());
+                rest = &rest[char_byte_index(rest, p)..];
+            }
+            Some(p) => {
+                lines.push(rest.chars().take(p).collect::<String>());
+                rest = &rest[char_byte_index(rest, p + 1)..];
+            }
+            // No space fits: hard break at the width.
+            None => {
+                lines.push(rest.chars().take(width).collect::<String>());
+                rest = &rest[char_byte_index(rest, width)..];
+            }
+        }
+    }
+    lines
+}
+
+/// Byte offset of character index `n` in `s` (or the end of the string).
+fn char_byte_index(s: &str, n: usize) -> usize {
+    s.char_indices().nth(n).map(|(i, _)| i).unwrap_or(s.len())
+}
+
 /// Draw `text` clipped to the box `[x, x + width)` on `canvas` row `y`,
 /// offset by the frame's body origin (`left` = 1 for the bare frame).
 pub fn put_cell(canvas: &mut Canvas, left: usize, y: usize, slot: Slot, text: &str) {
@@ -139,5 +191,18 @@ mod tests {
         assert_eq!(truncate("claude", 4), "clau");
         assert_eq!(truncate("ok", 4), "ok");
         assert_eq!(truncate("claude", 0), "");
+    }
+
+    #[test]
+    fn wrap_text_carries_the_space_only_when_the_line_is_full() {
+        // "two" ends at column 7: a 7-col line is full, so the break space
+        // is carried onto the continuation line.
+        assert_eq!(wrap_text("one two three", 7), vec!["one two", " three"]);
+        // One more column and the space is consumed by the end of the line.
+        assert_eq!(wrap_text("one two three", 8), vec!["one two", "three"]);
+        // A line that fits entirely is left alone.
+        assert_eq!(wrap_text("one two", 7), vec!["one two"]);
+        // No space inside the width: hard break.
+        assert_eq!(wrap_text("abcdefgh", 3), vec!["abc", "def", "gh"]);
     }
 }
