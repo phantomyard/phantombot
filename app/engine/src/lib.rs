@@ -46,6 +46,7 @@ pub mod device;
 pub mod embedding_models;
 pub mod env;
 pub mod group;
+pub mod importer;
 pub mod install;
 pub mod js;
 pub mod judge;
