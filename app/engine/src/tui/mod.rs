@@ -10,6 +10,7 @@
 //! frames stay reproducible.
 
 pub mod brain_flow;
+pub mod brain_test;
 pub mod canvas;
 pub mod chrome;
 pub mod configure;
