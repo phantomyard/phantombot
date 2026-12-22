@@ -225,10 +225,16 @@ function dbSnapshot(c: Ctx): string[] {
 }
 
 const AMS = { TZ: "Europe/Amsterdam" };
+/** Plain output everywhere: consola colors on Windows by default. */
+const PLAIN = { ...AMS, NO_COLOR: "1" };
 const MAC = process.platform === "darwin";
 /** On macOS every local time is TypeScript's (app/engine/src/localtime.rs). */
 const macHandsOver = (cs: Suite["cases"]): Suite["cases"] => (MAC ? cs.map((c) => (c.unixOnly ? { ...c, fallback: true } : c)) : cs);
-const step = (args: string[], env: Record<string, string> = AMS) => ({ args: () => ["task", ...args], env });
+const step = (args: string[], env: Record<string, string> = AMS, color?: boolean) => ({
+  args: () => ["task", ...args],
+  env,
+  ...(color === undefined ? {} : { color }),
+});
 
 export const tasksSuite: Suite = {
   area: "tasks",
@@ -471,6 +477,49 @@ export const tasksSuite: Suite = {
       steps: [
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
       ],
+    },
+    {
+      name: "help and subcommand help",
+      steps: [
+        step(["--help"], PLAIN),
+        step(["-h"], PLAIN),
+        step(["add", "--help"], PLAIN),
+        step(["list", "-h"], PLAIN),
+        step(["show", "--help"], PLAIN),
+        step(["cancel", "--help"], PLAIN),
+        step(["log", "--help"], PLAIN),
+        step(["selftest", "--help"], PLAIN),
+        step(["add", "--help"], { FORCE_COLOR: "1" }, true),
+      ],
+    },
+    {
+      name: "usage errors",
+      setup: prime,
+      steps: [
+        step(["show"], PLAIN),
+        step(["add"], PLAIN),
+        step(["add", "only a prompt"], PLAIN),
+        step(["bogus"], PLAIN),
+        step(["show", "-1"], PLAIN),
+        step(["show"], { FORCE_COLOR: "1" }, true),
+      ],
+    },
+    {
+      name: "parser corner cases: extra positionals, --all=, repeated and unknown flags",
+      setup: prime,
+      steps: [
+        step(["list", "x"]),
+        step(["list", "--all=true"]),
+        step(["list", "--no-all"]),
+        step(["log", "1", "--all"]),
+        step(["show", "1", "2"]),
+      ],
+    },
+    {
+      name: "number-coerced ids hand over to TypeScript",
+      fallback: true,
+      setup: prime,
+      steps: [step(["show", "0x10"]), step(["show", "1.5"]), step(["show", "1e3"])],
     },
   ]),
 };

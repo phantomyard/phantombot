@@ -428,6 +428,11 @@
         "exit": 0,
         "stdout": "quick\n",
         "stderr": ""
+      },
+      {
+        "exit": 124,
+        "stdout": "",
+        "stderr": "vault exec: killed after 1s\n"
       }
     ],
     "files": {
@@ -461,6 +466,74 @@
         "  ONLY_PHANTOM = \"p\" (nonce 12, <TIME>)",
         "  SHARED = \"from-phantom\" (nonce 12, <TIME>)"
       ],
+      "legacy": []
+    }
+  },
+  "help: the command tree, every subcommand, and the usage errors": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "List secret names in the vault (values not printed). (vault list)\n\nUSAGE vault list [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Print the value of NAME from the vault. (vault get)\n\nUSAGE vault get [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to read    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add or update the NAME=value entry in the vault. (vault set)\n\nUSAGE vault set [OPTIONS] <NAME> [VALUE]\n\nARGUMENTS\n\n   NAME    Secret name (e.g. GITHUB_TOKEN)            \n  VALUE    Value to store; omit to read from stdin    \n\nOPTIONS\n\n  --allowEmpty    Allow omitted-value stdin to store an empty value                            \n     --persona    Persona whose vault to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Remove NAME from the vault. (vault unset)\n\nUSAGE vault unset [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to remove    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run COMMAND with only the named secrets in its env; prints its output, never the values. (vault exec)\n\nUSAGE vault exec [OPTIONS] <COMMAND>\n\nARGUMENTS\n\n  COMMAND    Shell command (quoted), run with bash -c    \n\nOPTIONS\n\n  --secrets    Comma-separated secret names to expose, e.g. GITHUB_CLASSIC_TOKEN\n  --timeout    Seconds before the command is killed (default 120, max 600)      \n  --persona    Persona whose vault to use.                                      \n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Print the value of NAME from the vault. (vault get)\n\nUSAGE vault get [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to read    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: NAME\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Remove NAME from the vault. (vault unset)\n\nUSAGE vault unset [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to remove    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: NAME\n\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "Print the value of NAME from the vault. (vault get)\n\nUSAGE vault get [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to read    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [],
       "legacy": []
     }
   },
