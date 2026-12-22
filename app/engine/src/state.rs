@@ -149,6 +149,20 @@ fn load_state_for_audit(path: &Path) -> State {
     load_state_in(path).unwrap_or_default()
 }
 
+/// Parent PID for the audit entry. `process.ppid` exists on every platform
+/// in Node; `libc::getppid` is unix-only, so Windows records 0 rather than
+/// guessing.
+fn parent_pid() -> i64 {
+    #[cfg(unix)]
+    {
+        (unsafe { libc::getppid() }) as i64
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
 /// Append-only forensic log of every `default_persona` change. Best-effort:
 /// an audit failure never blocks the actual state write.
 fn audit_persona_change(state_path: &Path, prev: &State, next: &State) {
@@ -160,7 +174,7 @@ fn audit_persona_change(state_path: &Path, prev: &State, next: &State) {
     let entry = serde_json::json!({
         "ts": crate::js::iso(crate::js::now_ms()),
         "pid": std::process::id(),
-        "ppid": unsafe { libc::getppid() } as i64,
+        "ppid": parent_pid(),
         "argv": std::env::args().skip(1).collect::<Vec<String>>().join(" "),
         "from": before,
         "to": after,
@@ -389,6 +403,14 @@ mod tests {
         let last = audit.last().unwrap();
         assert_eq!(last["to"], "kai");
         assert!(last["from"].is_null());
+    }
+
+    #[test]
+    fn parent_pid_is_recorded_on_unix_and_zero_elsewhere() {
+        #[cfg(unix)]
+        assert!(parent_pid() > 0);
+        #[cfg(not(unix))]
+        assert_eq!(parent_pid(), 0);
     }
 
     #[test]
