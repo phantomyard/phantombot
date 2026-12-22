@@ -344,11 +344,34 @@ pub trait ModelsRefreshSpawner {
 }
 
 /// The real spawner: `std::process::Command` with stdio ignored and a hidden
-/// console window on Windows. A detached child is simply dropped — dropping a
-/// `Child` never kills it.
+/// console window on Windows.
+///
+/// A `detached` child is started in its OWN session (`setsid` on unix, a new
+/// process group on Windows — Node's `spawn(..., { detached: true })`), so a
+/// Ctrl-C or group signal aimed at the TUI does not reach it. Node reaps the
+/// detached child through SIGCHLD; Rust has no child reaper, so the `Child` is
+/// handed to a thread that `wait()`s on it — dropping it would leave a zombie
+/// for the lifetime of the process.
 pub struct ProcessModelsRefreshSpawner;
 
 struct ProcessRefreshChild(std::process::Child);
+
+/// Handle for a detached child: the reaper thread owns the `Child` and sends
+/// its success once it exits.
+struct ReapedRefreshChild {
+    exit: Option<std::sync::mpsc::Receiver<bool>>,
+}
+
+impl RefreshChild for ReapedRefreshChild {
+    fn wait(&mut self, timeout_ms: u64) -> bool {
+        match self.exit.take() {
+            Some(rx) => rx
+                .recv_timeout(Duration::from_millis(timeout_ms))
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+}
 
 impl RefreshChild for ProcessRefreshChild {
     fn wait(&mut self, timeout_ms: u64) -> bool {
@@ -375,7 +398,7 @@ impl ModelsRefreshSpawner for ProcessModelsRefreshSpawner {
         &mut self,
         cmd: &[String],
         env: &BTreeMap<String, String>,
-        _detached: bool,
+        detached: bool,
     ) -> Result<Box<dyn RefreshChild>, String> {
         let Some(first) = cmd.first() else {
             return Err("empty command".into());
@@ -390,13 +413,40 @@ impl ModelsRefreshSpawner for ProcessModelsRefreshSpawner {
         c.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        if detached {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: setsid is async-signal-safe and touches no Rust state.
+            unsafe {
+                c.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            c.creation_flags(CREATE_NO_WINDOW);
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            let flags = if detached {
+                CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+            } else {
+                CREATE_NO_WINDOW
+            };
+            c.creation_flags(flags);
         }
-        let child = c.spawn().map_err(|e| e.to_string())?;
+        let mut child = c.spawn().map_err(|e| e.to_string())?;
+        if detached {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let ok = child.wait().map(|status| status.success()).unwrap_or(false);
+                let _ = tx.send(ok);
+            });
+            return Ok(Box::new(ReapedRefreshChild { exit: Some(rx) }));
+        }
         Ok(Box::new(ProcessRefreshChild(child)))
     }
 }
@@ -488,9 +538,9 @@ pub fn sync_pi_models(
     }
     match spawn_models_refresh(rt, &agent_dir, &data_home, env, persona, spawner, true) {
         Ok(_child) => {
-            // The child is dropped (detached). A launch failure is the Err
-            // arm above, so the mark is only ever set for a child that
-            // started — the ONE clear the latch allows.
+            // The detached child is not awaited here; the spawner reaps it. A
+            // launch failure is the Err arm above, so the mark is only ever
+            // set for a child that started — the ONE clear the latch allows.
             if let Ok(mut latch) = pi_models_sync_in_flight().lock() {
                 latch.insert(key);
             }
@@ -1345,6 +1395,49 @@ mod tests {
             let cmd = vec!["/bin/false".to_string()];
             let mut child = spawner.spawn(&cmd, &BTreeMap::new(), false).unwrap();
             assert!(!child.wait(5_000));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_spawner_detaches_into_a_new_session_and_reaps_the_child() {
+        let tmp = TempDir::new().unwrap();
+        let pidfile = tmp.path().join("pid");
+        let script = format!(
+            "[ \"$(ps -o sid= -p $$ | tr -d ' ')\" = \"$$\" ] && echo $$ > \"{}\"",
+            pidfile.display()
+        );
+        let mut spawner = ProcessModelsRefreshSpawner;
+        let cmd = vec!["/bin/sh".to_string(), "-c".to_string(), script];
+        let child = spawner.spawn(&cmd, &BTreeMap::new(), true).unwrap();
+        // The detached child is reaped by the spawner's thread, never awaited.
+        drop(child);
+
+        let pid: i32 = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(text) = fs::read_to_string(&pidfile) {
+                    if let Ok(pid) = text.trim().parse() {
+                        break pid;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "detached child never ran as a session leader (sid != pid)"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // A dropped, un-reaped Child would linger as a zombie: kill(pid, 0)
+        // keeps succeeding until the OS reaps it. The reaper thread wait()s,
+        // so the pid disappears once the child exits.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "detached child was never reaped (zombie)"
+            );
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
