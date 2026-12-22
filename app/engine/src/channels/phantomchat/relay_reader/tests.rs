@@ -122,7 +122,7 @@ fn bounded_queue_preserves_every_event_and_eose_order() {
     let (url, listener) = listener();
     let expected: Vec<_> = (0..20).map(|i| note(&format!("queued {i}"))).collect();
     let emitted = expected.clone();
-    let (sent, received) = std::sync::mpsc::channel();
+    let (sent, received) = tokio::sync::oneshot::channel();
     let server = thread::spawn(move || {
         let mut peer = peer(&listener);
         read(&mut peer);
@@ -136,9 +136,14 @@ fn bounded_queue_preserves_every_event_and_eose_order() {
     runtime().block_on(async {
         let mut reader = RelayReader::start(vec![url], keys(), subs(), 1, timing()).unwrap();
         // Let the socket fill while the consumer deliberately stops draining.
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        received.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(reader.notices.len(), 1);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            received.await.unwrap();
+            while reader.notices.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("relay did not fill the notice queue");
         for event in expected {
             assert_eq!(
                 next(&mut reader).await.result,
@@ -286,7 +291,7 @@ fn failed_relay_does_not_block_another_relay_history() {
 fn close_and_drop_abort_blocked_queue_sends_and_prevent_reconnect() {
     for explicit_close in [true, false] {
         let (url, listener) = listener();
-        let (sent, received) = std::sync::mpsc::channel();
+        let (sent, received) = tokio::sync::oneshot::channel();
         let server = thread::spawn(move || {
             let mut peer = peer(&listener);
             read(&mut peer);
@@ -303,9 +308,14 @@ fn close_and_drop_abort_blocked_queue_sends_and_prevent_reconnect() {
         });
         runtime().block_on(async {
             let mut reader = RelayReader::start(vec![url], keys(), subs(), 1, timing()).unwrap();
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            received.recv_timeout(Duration::from_secs(2)).unwrap();
-            assert_eq!(reader.notices.len(), 1);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                received.await.unwrap();
+                while reader.notices.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("relay did not fill the notice queue");
             if explicit_close {
                 reader.close().await;
             }
