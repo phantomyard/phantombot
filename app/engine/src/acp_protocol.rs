@@ -367,14 +367,49 @@ fn is_win_sep(c: u8) -> bool {
     c == b'/' || c == b'\\'
 }
 
-/// Split `C:rest` into `("C:", "rest")`; `None` when there is no drive prefix.
+/// Split `C:rest` into `("C:", "rest")` or a UNC `\\server\share\rest`
+/// into `("\\server\share", "\rest")`; `None` when there is no device
+/// prefix.
 fn win_split_drive(path: &str) -> Option<(&str, &str)> {
     let b = path.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        Some((&path[..2], &path[2..]))
-    } else {
-        None
+        return Some((&path[..2], &path[2..]));
     }
+    if b.len() >= 2 && is_win_sep(b[0]) && is_win_sep(b[1]) {
+        let mut i = 2;
+        while i < b.len() && !is_win_sep(b[i]) {
+            i += 1;
+        }
+        if i == 2 || i >= b.len() {
+            return None;
+        }
+        i += 1;
+        let share_start = i;
+        while i < b.len() && !is_win_sep(b[i]) {
+            i += 1;
+        }
+        if i == share_start {
+            return None;
+        }
+        return Some((&path[..i], &path[i..]));
+    }
+    None
+}
+
+/// Compare two Windows device prefixes (`C:` or UNC) case-insensitively with
+/// separator-normalised halves, like `path.win32`.
+fn win_device_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .all(|(x, y)| x.eq_ignore_ascii_case(&y) || (is_win_sep(x) && is_win_sep(y)))
+}
+
+/// The device a rooted path keeps: the cwd's device, else the process cwd's.
+fn win_device_for<'a>(cwd: &'a str, process_cwd: &'a str) -> Option<&'a str> {
+    win_split_drive(cwd)
+        .map(|(d, _)| d)
+        .or_else(|| win_split_drive(process_cwd).map(|(d, _)| d))
 }
 
 /// Windows `path.win32.resolve(cwd, path)` parity for the branches
@@ -385,10 +420,14 @@ fn win_split_drive(path: &str) -> Option<(&str, &str)> {
 /// elsewhere.
 fn win_resolve(cwd: &str, path: &str, process_cwd: &str) -> String {
     let same_drive = |candidate: &str, device: &str| {
-        win_split_drive(candidate).is_some_and(|(d, _)| d.eq_ignore_ascii_case(device))
+        win_split_drive(candidate).is_some_and(|(d, _)| win_device_eq(d, device))
     };
     match win_split_drive(path) {
         Some((device, rest)) => {
+            // Absolute (drive-rooted or UNC-rooted) bypasses the cwd entirely.
+            if rest.as_bytes().first().is_some_and(|c| is_win_sep(*c)) {
+                return win_normalize(&format!("{device}\\{rest}"));
+            }
             let base = if same_drive(cwd, device) {
                 cwd.to_string()
             } else if same_drive(process_cwd, device) {
@@ -403,7 +442,24 @@ fn win_resolve(cwd: &str, path: &str, process_cwd: &str) -> String {
             );
             win_normalize(&joined)
         }
-        None => win_normalize(&format!("{cwd}\\{path}")),
+        None => {
+            // Root-relative paths reset to the device root, keeping the cwd's
+            // device or the process cwd's device.
+            if path.as_bytes().first().is_some_and(|c| is_win_sep(*c)) {
+                return match win_device_for(cwd, process_cwd) {
+                    Some(device) => win_normalize(&format!("{device}\\{path}")),
+                    None => win_normalize(path),
+                };
+            }
+            if win_split_drive(cwd).is_none()
+                && cwd.as_bytes().first().is_some_and(|c| is_win_sep(*c))
+            {
+                if let Some(device) = win_device_for(cwd, process_cwd) {
+                    return win_normalize(&format!("{device}\\{cwd}\\{path}"));
+                }
+            }
+            win_normalize(&format!("{cwd}\\{path}"))
+        }
     }
 }
 
@@ -427,7 +483,9 @@ fn win_normalize(path: &str) -> String {
     }
     let mut result = String::new();
     if !device.is_empty() {
-        result.push_str(device);
+        for ch in device.chars() {
+            result.push(if ch == '/' { '\\' } else { ch });
+        }
         result.push('\\');
     } else if rooted {
         result.push('\\');
@@ -638,6 +696,25 @@ mod tests {
         assert_eq!(
             win_resolve("D:\\work", "C:foo", "C:\\proc"),
             "C:\\proc\\foo"
+        );
+        // UNC paths keep their `\\server\share` device.
+        assert_eq!(
+            win_resolve("\\\\server\\share\\w", "x\\..\\y", "C:\\proc"),
+            "\\\\server\\share\\w\\y"
+        );
+        assert_eq!(
+            win_resolve(
+                "\\\\server\\share\\w",
+                "\\\\server\\share\\a\\..\\b",
+                "C:\\proc"
+            ),
+            "\\\\server\\share\\b"
+        );
+        // Root-relative cwd/path gain the process cwd device.
+        assert_eq!(win_resolve("/work", "x", "C:\\proc"), "C:\\work\\x");
+        assert_eq!(
+            win_resolve("C:\\users\\a", "\\work\\x", "C:\\proc"),
+            "C:\\work\\x"
         );
     }
 
