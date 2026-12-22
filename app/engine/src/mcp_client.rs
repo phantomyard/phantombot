@@ -72,7 +72,16 @@ pub fn default_environment_from(
     };
     let mut env = BTreeMap::new();
     for key in allow {
-        if let Some(value) = vars.get(*key) {
+        // Windows env lookups are case-insensitive in Node (`Path` vs `PATH`);
+        // emit the allowlist spelling so the child env carries the documented key.
+        let value = if windows {
+            vars.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v)
+        } else {
+            vars.get(*key)
+        };
+        if let Some(value) = value {
             if value.starts_with("()") {
                 continue;
             }
@@ -462,6 +471,18 @@ mod tests {
         assert_eq!(env.get("HOME").unwrap(), "/home/x");
         assert!(!env.contains_key("SHELL"));
         assert!(!env.contains_key("SECRET_TOKEN"));
+    }
+
+    #[test]
+    fn default_env_windows_matches_keys_case_insensitively() {
+        let vars: BTreeMap<String, String> = [("Path", r"C:\Windows"), ("UserName", "omar")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let env = default_environment_from(&vars, true);
+        assert_eq!(env.get("PATH").map(String::as_str), Some(r"C:\Windows"));
+        assert_eq!(env.get("USERNAME").map(String::as_str), Some("omar"));
+        assert!(!env.contains_key("Path"));
     }
 
     #[test]
