@@ -27,6 +27,7 @@
 
 pub mod acp;
 pub mod binary_identity;
+pub mod browser_discovery;
 pub mod call_name;
 pub mod cli;
 pub mod completion;
