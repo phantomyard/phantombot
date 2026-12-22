@@ -33,6 +33,7 @@ pub mod acp_install;
 pub mod acp_jsonc_bom;
 pub mod acp_protocol;
 pub mod acp_session;
+pub mod acp_turn_bridge;
 pub mod acp_vscode_argv;
 pub mod binary_identity;
 pub mod browser_broker;
