@@ -66,6 +66,7 @@ pub mod p2p;
 pub mod paths;
 pub mod pbot_tools;
 pub mod persona;
+pub mod redact;
 pub mod registry;
 pub mod reply_mode;
 pub mod root_help;
