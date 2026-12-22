@@ -2,8 +2,9 @@
 //! (src/lib/processGroup.ts: `spawnInNewSession` + the `KillTarget` surface).
 //!
 //! The child is started in its OWN session (`setsid`), so its pid is also its
-//! process group and a kill reaches every tool it spawned. The runner thread
-//! drives stdin/stdout/stderr; the kill coordinator signals the group through
+//! process group and a kill reaches every tool it spawned (Windows: owned by a
+//! kill-on-close Job Object, see [`windows_job`]). The runner thread drives
+//! stdin/stdout/stderr; the kill coordinator signals the group through
 //! [`KillTarget::signal_group`] from its timer thread.
 
 use std::io::{self, Read, Write};
@@ -13,6 +14,7 @@ use std::sync::Mutex;
 
 use crate::turn::killer::KillTarget;
 use crate::turn::runner::{ExitInfo, HarnessProcess};
+use crate::turn::windows_job::{self, WindowsJob};
 
 /// The child's stdio plus its exit wait, wrapped for the harness runner.
 pub struct SpawnedProcess {
@@ -23,6 +25,19 @@ pub struct SpawnedProcess {
     stdout: Mutex<ChildStdout>,
     stderr: Mutex<ChildStderr>,
     exit: Mutex<Option<ExitInfo>>,
+    /// Windows: the kill-on-close Job Object owning this child's tree.
+    /// Closed once the child has exited (or on drop).
+    job: Option<WindowsJob>,
+}
+
+impl SpawnedProcess {
+    /// Release the Job Object handle once the child is reaped (closing a job
+    /// still holding a live process kills that process).
+    fn close_job(&self) {
+        if let Some(job) = &self.job {
+            job.close();
+        }
+    }
 }
 
 /// Spawn a command in a new session with piped stdio (`spawnInNewSession`).
@@ -60,8 +75,44 @@ pub fn spawn_in_new_session(
             });
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // `windowsHide: true` — suppress the console window Windows opens for
+        // every child of a GUI/service process (issue #271).
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = cmd.spawn()?;
     let pid = child.id();
+    // Windows has no process groups. Own the entire descendant tree with the
+    // kernel instead of relying solely on the racy taskkill PID walk.
+    let job = match windows_job::create_windows_job() {
+        Some(job) => {
+            if job.assign(pid) {
+                Some(job)
+            } else {
+                job.close();
+                crate::log::warn(
+                    "processGroup: could not assign child to a Windows Job Object",
+                    &[("pid", serde_json::json!(pid))],
+                );
+                None
+            }
+        }
+        None => {
+            // TS `spawnInNewSession`: `createWindowsJob()` returning null is
+            // falsy, so `job?.assign(...)` is undefined and the else branch
+            // logs the same warning as an assign failure. Off Windows there is
+            // no job object to lose, and TS never enters the block at all.
+            #[cfg(windows)]
+            crate::log::warn(
+                "processGroup: could not assign child to a Windows Job Object",
+                &[("pid", serde_json::json!(pid))],
+            );
+            None
+        }
+    };
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -73,6 +124,7 @@ pub fn spawn_in_new_session(
         stdout: Mutex::new(stdout),
         stderr: Mutex::new(stderr),
         exit: Mutex::new(None),
+        job,
     })
 }
 
@@ -137,6 +189,7 @@ impl KillTarget for SpawnedProcess {
                     *self.exit.lock().unwrap() = Some(info);
                     *guard = None;
                     self.exited.store(true, Ordering::SeqCst);
+                    self.close_job();
                     return true;
                 }
             }
@@ -166,11 +219,8 @@ impl KillTarget for SpawnedProcess {
         }
         #[cfg(not(unix))]
         {
-            let mut guard = self.child.lock().unwrap();
-            match guard.as_mut() {
-                Some(child) => child.kill().is_ok(),
-                None => false,
-            }
+            let _ = graceful;
+            windows_job::windows_kill_tree(self.pid)
         }
     }
 }
@@ -220,6 +270,7 @@ impl HarnessProcess for SpawnedProcess {
         };
         *self.exit.lock().unwrap() = Some(info.clone());
         self.exited.store(true, Ordering::SeqCst);
+        self.close_job();
         info
     }
 }

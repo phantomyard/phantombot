@@ -52,3 +52,4 @@ pub mod threat_judge;
 pub mod tool_activity;
 pub mod tool_note;
 pub mod turn_digest;
+pub mod windows_job;
