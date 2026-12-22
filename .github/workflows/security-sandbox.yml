@@ -12,6 +12,12 @@ jobs:
         os: [ubuntu-24.04, macos-15, macos-26, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    # Per-job concurrency: a new push to the same PR supersedes this job's
+    # in-flight or queued run (one group per OS), so old heads stop holding
+    # the macOS pool. Same shape as the ci.yml jobs.
+    concurrency:
+      group: security-sandbox-${{ github.head_ref }}-${{ matrix.os }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
