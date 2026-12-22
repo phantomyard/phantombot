@@ -13,12 +13,12 @@
 //!     directory that is not `memory/` or `kb/`.
 //!
 //! Error messages, skip annotations and `copied`/`skipped` entries (in
-//! directory-listing order, with `/`-joined relative paths) match the
+//! directory-listing order, with `relative()`-shaped paths) match the
 //! TypeScript.
 
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 const RECOGNIZED_FILES: [&str; 6] = [
     "BOOT.md",
@@ -264,40 +264,123 @@ fn extname(name: &str) -> String {
     }
 }
 
-/// Node `path.basename` (POSIX): the last non-empty segment of `path`.
+/// Node `path.basename` for the host platform: the last non-empty segment of
+/// `path` (POSIX splits on `/`; Windows splits on `/` and `\`, and a bare
+/// drive root such as `C:` or `C:\` has basename `""`).
 fn js_basename(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    let trimmed = s.trim_end_matches('/');
+    js_basename_str(&path.to_string_lossy(), cfg!(windows))
+}
+
+fn is_sep(c: char, windows: bool) -> bool {
+    c == '/' || (windows && c == '\\')
+}
+
+fn js_basename_str(path: &str, windows: bool) -> String {
+    let trimmed = path.trim_end_matches(|c| is_sep(c, windows));
     if trimmed.is_empty() {
         return String::new();
     }
-    match trimmed.rsplit('/').next() {
-        Some(part) => part.to_string(),
-        None => trimmed.to_string(),
+    let mut base = match trimmed.rfind(|c| is_sep(c, windows)) {
+        Some(i) => &trimmed[i + 1..],
+        None => trimmed,
+    };
+    // win32: a drive prefix (`C:`) is not part of the basename, so a bare
+    // device root (`C:`) has none and `C:foo` is `foo`.
+    if windows {
+        let b = base.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            base = &base[2..];
+        }
     }
+    base.to_string()
 }
 
-/// Node `path.relative(base, target)` with `/` separators, over lexically
-/// normalized absolute paths. Used only for paths under `base` in this module.
+/// Node `path.relative(base, target)` for the host platform, over lexically
+/// normalized absolute paths: `/`-joined on POSIX, `\`-joined on Windows
+/// (where the root and each segment compare case-insensitively, and a
+/// different root yields the target path itself). Used only for paths under
+/// `base` in this module.
 fn js_relative(base: &Path, target: &Path) -> String {
-    let base_parts: Vec<Component<'_>> = base.components().collect();
-    let target_parts: Vec<Component<'_>> = target.components().collect();
+    js_relative_str(
+        &base.to_string_lossy(),
+        &target.to_string_lossy(),
+        cfg!(windows),
+    )
+}
+
+fn split_segments(s: &str) -> Vec<String> {
+    s.split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .map(str::to_string)
+        .collect()
+}
+
+/// `(root, segments)` the way `path.win32.parse` splits a path: the drive
+/// letter (`C:`) or UNC share (`\\server\share`) is the root, and both `/`
+/// and `\` separate segments.
+fn split_win32(s: &str) -> (String, Vec<String>) {
+    let b = s.as_bytes();
+    let is_sep_b = |c: u8| c == b'/' || c == b'\\';
+    if b.len() >= 2 && is_sep_b(b[0]) && is_sep_b(b[1]) {
+        let rest = &s[2..];
+        let mut parts = rest.splitn(3, ['/', '\\']);
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        let tail = parts.next().unwrap_or("");
+        return (format!("\\\\{server}\\{share}"), split_win32_segments(tail));
+    }
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let rest = &s[2..];
+        let tail = rest.trim_start_matches(['/', '\\']);
+        return (s[..2].to_string(), split_win32_segments(tail));
+    }
+    (String::new(), split_win32_segments(s))
+}
+
+fn split_win32_segments(s: &str) -> Vec<String> {
+    s.split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+        .map(str::to_string)
+        .collect()
+}
+
+fn js_relative_str(base: &str, target: &str, windows: bool) -> String {
+    if windows {
+        let (base_root, base_segs) = split_win32(base);
+        let (target_root, target_segs) = split_win32(target);
+        if !base_root.eq_ignore_ascii_case(&target_root) {
+            let mut parts = vec![target_root];
+            parts.extend(target_segs);
+            return parts.join("\\");
+        }
+        let mut common = 0;
+        while common < base_segs.len()
+            && common < target_segs.len()
+            && base_segs[common].eq_ignore_ascii_case(&target_segs[common])
+        {
+            common += 1;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for _ in common..base_segs.len() {
+            parts.push("..".to_string());
+        }
+        parts.extend(target_segs[common..].iter().cloned());
+        return parts.join("\\");
+    }
+    let base_segs = split_segments(base);
+    let target_segs = split_segments(target);
     let mut common = 0;
-    while common < base_parts.len()
-        && common < target_parts.len()
-        && base_parts[common] == target_parts[common]
+    while common < base_segs.len()
+        && common < target_segs.len()
+        && base_segs[common] == target_segs[common]
     {
         common += 1;
     }
     let mut parts: Vec<String> = Vec::new();
-    for _ in common..base_parts.len() {
+    for _ in common..base_segs.len() {
         parts.push("..".to_string());
     }
-    for c in &target_parts[common..] {
-        if let Some(s) = c.as_os_str().to_str() {
-            parts.push(s.to_string());
-        }
-    }
+    parts.extend(target_segs[common..].iter().cloned());
     parts.join("/")
 }
 
@@ -320,6 +403,76 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, text).unwrap();
+    }
+
+    /// `path.relative` output shape on the host platform.
+    fn rel(parts: &[&str]) -> String {
+        parts.join(std::path::MAIN_SEPARATOR_STR)
+    }
+
+    #[test]
+    fn basename_and_relative_match_node_path_on_both_platforms() {
+        // path.win32 ground truth from node:path.
+        for (input, want) in [
+            ("C:\\Users\\me\\openclaw", "openclaw"),
+            ("C:\\Users\\me\\openclaw\\", "openclaw"),
+            ("C:\\", ""),
+            ("C:", ""),
+            ("C:foo", "foo"),
+            ("C:/Users/me/openclaw", "openclaw"),
+            ("\\\\server\\share\\dir", "dir"),
+            ("openclaw", "openclaw"),
+            ("", ""),
+        ] {
+            assert_eq!(js_basename_str(input, true), want, "win32 basename {input}");
+        }
+        for (input, want) in [
+            ("/home/me/openclaw", "openclaw"),
+            ("/home/me/openclaw/", "openclaw"),
+            ("/", ""),
+            ("", ""),
+            ("openclaw", "openclaw"),
+        ] {
+            assert_eq!(
+                js_basename_str(input, false),
+                want,
+                "posix basename {input}"
+            );
+        }
+        for (a, b, want) in [
+            (
+                "C:\\a\\b",
+                "C:\\a\\b\\memory\\decisions.md",
+                "memory\\decisions.md",
+            ),
+            ("C:/a/b", "C:\\a\\b\\memory\\x.md", "memory\\x.md"),
+            ("C:\\a\\b", "c:\\a\\b\\x.md", "x.md"),
+            ("C:\\a\\b", "C:\\a\\b", ""),
+            ("C:\\a\\b\\", "C:\\a\\b\\kb\\n.md", "kb\\n.md"),
+            ("C:\\a\\b\\c", "C:\\a\\b", ".."),
+            ("C:\\a\\b", "C:\\a\\bc\\d.md", "..\\bc\\d.md"),
+            ("\\\\srv\\sh\\a", "\\\\SRV\\SH\\a\\x.md", "x.md"),
+            ("D:\\a", "C:\\b", "C:\\b"),
+        ] {
+            assert_eq!(
+                js_relative_str(a, b, true),
+                want,
+                "win32 relative {a} -> {b}"
+            );
+        }
+        for (a, b, want) in [
+            ("/a/b", "/a/b/memory/decisions.md", "memory/decisions.md"),
+            ("/a/b", "/a/b", ""),
+            ("/a/b/", "/a/b/kb/n.md", "kb/n.md"),
+            ("/a/b/c", "/a/b", ".."),
+            ("/a/b", "/a/bc/d.md", "../bc/d.md"),
+        ] {
+            assert_eq!(
+                js_relative_str(a, b, false),
+                want,
+                "posix relative {a} -> {b}"
+            );
+        }
     }
 
     #[test]
@@ -479,12 +632,12 @@ mod tests {
         .unwrap();
 
         assert!(r.copied.contains(&"BOOT.md".to_string()));
-        assert!(r.copied.contains(&"memory/decisions.md".to_string()));
-        assert!(r.copied.contains(&"memory/2026-05-02.md".to_string()));
-        assert!(r.copied.contains(&"kb/Home.md".to_string()));
+        assert!(r.copied.contains(&rel(&["memory", "decisions.md"])));
+        assert!(r.copied.contains(&rel(&["memory", "2026-05-02.md"])));
+        assert!(r.copied.contains(&rel(&["kb", "Home.md"])));
         assert!(r
             .copied
-            .contains(&"kb/concepts/DeyeInverter.md".to_string()));
+            .contains(&rel(&["kb", "concepts", "DeyeInverter.md"])));
         let dec = fs::read_to_string(personas.join("x/memory/decisions.md")).unwrap();
         assert_eq!(dec, "we chose X");
         let inv = fs::read_to_string(personas.join("x/kb/concepts/DeyeInverter.md")).unwrap();
@@ -507,11 +660,17 @@ mod tests {
         })
         .unwrap();
 
-        assert!(r.copied.contains(&"kb/Note.md".to_string()));
+        assert!(r.copied.contains(&rel(&["kb", "Note.md"])));
         assert!(!r.copied.iter().any(|c| c.contains("data.json")));
         assert!(!r.copied.iter().any(|c| c.contains(".secret")));
-        assert!(r.skipped.iter().any(|s| s == "kb/data.json (not markdown)"));
-        assert!(r.skipped.iter().any(|s| s == "kb/.secret (dotfile)"));
+        assert!(r
+            .skipped
+            .iter()
+            .any(|s| *s == format!("{} (not markdown)", rel(&["kb", "data.json"]))));
+        assert!(r
+            .skipped
+            .iter()
+            .any(|s| *s == format!("{} (dotfile)", rel(&["kb", ".secret"]))));
     }
 
     #[test]
