@@ -50,6 +50,7 @@ pub mod device;
 pub mod embedding_models;
 pub mod engine_scope;
 pub mod env;
+pub mod env_file;
 pub mod file_permissions;
 pub mod group;
 pub mod install;
