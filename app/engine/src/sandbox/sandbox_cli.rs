@@ -235,11 +235,20 @@ impl<'a> JscParser<'a> {
                     b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => self.i += 1,
                     b'u' => {
                         let hex = self.i + 1;
-                        if hex + 4 > self.b.len() {
+                        // JS reads 4 UTF-16 code units here, and its error
+                        // quotes them verbatim: a multi-byte character among
+                        // them must neither panic the byte slice nor change
+                        // the wording (an unpaired surrogate becomes U+FFFD
+                        // through `from_utf16_lossy`, as JSC prints it).
+                        let units: Vec<u16> = self.text[hex..].encode_utf16().take(4).collect();
+                        if units.len() < 4 {
                             return Err("\\u must be followed by 4 hex digits".into());
                         }
-                        if !self.b[hex..hex + 4].iter().all(|c| c.is_ascii_hexdigit()) {
-                            let got = &self.text[hex..hex + 4];
+                        let is_hex = units
+                            .iter()
+                            .all(|u| *u < 0x80 && (*u as u8 as char).is_ascii_hexdigit());
+                        if !is_hex {
+                            let got = String::from_utf16_lossy(&units);
                             return Err(format!("\"\\u{got}\" is not a valid unicode escape"));
                         }
                         self.i = hex + 4;
@@ -590,6 +599,33 @@ mod tests {
                 "\"\\u123g\"",
                 "JSON Parse error: \"\\u123g\" is not a valid unicode escape",
             ),
+            // Multi-byte characters after \u: JS counts 4 UTF-16 units, not
+            // bytes; the message quotes them and never panics.
+            (
+                "\"\\u123\u{e9}\"",
+                "JSON Parse error: \"\\u123\u{e9}\" is not a valid unicode escape",
+            ),
+            (
+                "\"\\u12\u{e9}\"",
+                "JSON Parse error: \"\\u12\u{e9}\"\" is not a valid unicode escape",
+            ),
+            (
+                "\"\\u123\u{1F600}\"",
+                "JSON Parse error: \"\\u123\u{FFFD}\" is not a valid unicode escape",
+            ),
+            (
+                "\"\\u12\\u00e9\"",
+                "JSON Parse error: \"\\u12\\u\" is not a valid unicode escape",
+            ),
+            (
+                "\"\\u12\u{e9}",
+                "JSON Parse error: \\u must be followed by 4 hex digits",
+            ),
+            (
+                "\"\\u123",
+                "JSON Parse error: \\u must be followed by 4 hex digits",
+            ),
+            ("\"\\u1234", "JSON Parse error: Unterminated string"),
             ("{} {}", "JSON Parse error: Unable to parse JSON string"),
             ("nullx", "JSON Parse error: Unable to parse JSON string"),
         ];
