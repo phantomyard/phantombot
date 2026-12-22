@@ -57,6 +57,7 @@ pub mod install;
 pub mod js;
 pub mod js_json;
 pub mod judge;
+pub mod launch_cwd;
 pub mod lifecycle_lock;
 pub mod liveness;
 pub mod localtime;
