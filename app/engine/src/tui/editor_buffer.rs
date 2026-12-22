@@ -539,7 +539,7 @@ mod tests {
         let moved = editor_move(&b, EditorMoveKey::End, 10);
         let v = editor_viewport(&moved, 0, 0, 10, 80);
         assert!(v.first_col > 0);
-        assert!(v.first_col + 80 >= moved.col + 1);
+        assert!(v.first_col + 80 > moved.col);
         // Edge-following puts the cursor on the last visible column, so the
         // last row shows 79 characters (first_col 121 → slice 121..200).
         assert_eq!(v.first_col, 121);
