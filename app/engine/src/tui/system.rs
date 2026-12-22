@@ -128,8 +128,8 @@ fn task_summary(host: &SystemHostSnapshot) -> TaskSummary {
         let statuses = (|| -> rusqlite::Result<Vec<String>> {
             let mut stmt =
                 conn.prepare("SELECT status FROM task_runs ORDER BY fired_at DESC LIMIT 12")?;
-            stmt.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()
         })();
         let Ok(statuses) = statuses else { continue };
         failures += statuses.iter().filter(|s| s.as_str() == "error").count() as u64;
