@@ -3,6 +3,7 @@
 //! Events and EOSE enter one bounded ordered queue; downstream owns deduplication,
 //! ingestion and success-only catch-up bookkeeping. Connecting is not catch-up.
 use super::relay_session::{Error, Incoming, RelaySession, OPERATION_TIMEOUT};
+use futures_util::future::{select, Either};
 use nostr::{Filter, Keys, RelayUrl};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::{
@@ -112,13 +113,22 @@ impl RelayReader {
         if self.closed {
             return Err(Error::Closed);
         }
-        while let Some(done) = self.workers.try_join_next() {
-            done.map_err(|_| Error::Io)?;
-        }
-        tokio::time::timeout(wait, self.notices.recv())
-            .await
-            .map_err(|_| Error::Timeout)?
-            .ok_or(Error::Closed)
+        tokio::time::timeout(wait, async {
+            loop {
+                if self.workers.is_empty() {
+                    return self.notices.recv().await.ok_or(Error::Closed);
+                }
+                let done = std::pin::pin!(self.workers.join_next());
+                let notice = std::pin::pin!(self.notices.recv());
+                match select(done, notice).await {
+                    Either::Left((Some(result), _)) => result.map_err(|_| Error::Io)?,
+                    Either::Left((None, _)) => continue,
+                    Either::Right((notice, _)) => return notice.ok_or(Error::Closed),
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
     }
 
     pub async fn close(&mut self) {

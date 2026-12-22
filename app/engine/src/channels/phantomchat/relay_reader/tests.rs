@@ -466,3 +466,31 @@ fn successful_handshakes_without_read_progress_keep_exponential_backoff() {
     });
     server.join().unwrap();
 }
+
+#[test]
+fn worker_failure_interrupts_an_idle_read() {
+    runtime().block_on(async {
+        let (sender, notices) = mpsc::channel(1);
+        let mut reader = RelayReader {
+            workers: JoinSet::new(),
+            notices,
+            closed: false,
+        };
+        let (fail, wait_for_failure) = tokio::sync::oneshot::channel();
+        reader.workers.spawn(async move {
+            wait_for_failure.await.unwrap();
+            panic!("test relay worker failure");
+        });
+        let mut read = Box::pin(reader.next(Duration::from_secs(30)));
+        assert!(matches!(
+            futures_util::poll!(&mut read),
+            std::task::Poll::Pending
+        ));
+        fail.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .expect("an idle read should wake when a worker fails");
+        assert_eq!(result, Err(Error::Io));
+        drop(sender);
+    });
+}
