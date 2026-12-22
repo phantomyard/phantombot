@@ -22,6 +22,7 @@ pub mod log_viewport;
 pub mod mcp;
 pub mod new_persona;
 pub mod prompts;
+pub mod stdin;
 pub mod system;
 pub mod terminal;
 pub mod text_input;
