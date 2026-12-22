@@ -83,6 +83,7 @@ pub mod p2p;
 pub mod paths;
 pub mod pbot_host;
 pub mod pbot_tools;
+pub mod persisted_counters;
 pub mod persona;
 pub mod persona_complete;
 pub mod persona_default;
