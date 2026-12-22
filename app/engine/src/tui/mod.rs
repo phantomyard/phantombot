@@ -12,5 +12,6 @@
 pub mod canvas;
 pub mod dashboard;
 pub mod frame;
+pub mod image_drop;
 pub mod layout;
 pub mod theme;
