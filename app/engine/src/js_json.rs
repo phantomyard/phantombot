@@ -17,11 +17,19 @@ pub fn json_parse(text: &str) -> Result<Value, String> {
     }
 }
 
+/// Nesting cap for the error scanner. serde rejects past 128 levels and
+/// falls through to here, so the scanner must bound its own recursion: an
+/// input of ~100k `[` would otherwise overflow an 8 MB Rust stack and abort
+/// the process (an uncatchable crash from reading a config file). Bun parses
+/// deeper nesting, so this only rejects inputs no real config has.
+const MAX_DEPTH: usize = 256;
+
 fn jsc_json_error(text: &str) -> String {
     let mut p = JscParser {
         b: text.as_bytes(),
         i: 0,
         text,
+        depth: 0,
     };
     if let Err(e) = p.parse_document() {
         return e;
@@ -35,6 +43,7 @@ struct JscParser<'a> {
     b: &'a [u8],
     i: usize,
     text: &'a str,
+    depth: usize,
 }
 
 impl<'a> JscParser<'a> {
@@ -181,7 +190,22 @@ impl<'a> JscParser<'a> {
         }
     }
 
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err("Maximum nesting depth exceeded".into());
+        }
+        Ok(())
+    }
+
     fn parse_object(&mut self) -> Result<(), String> {
+        self.enter()?;
+        let r = self.parse_object_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_object_inner(&mut self) -> Result<(), String> {
         self.i += 1;
         self.skip_ws();
         let Some(&c) = self.b.get(self.i) else {
@@ -240,6 +264,13 @@ impl<'a> JscParser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<(), String> {
+        self.enter()?;
+        let r = self.parse_array_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_array_inner(&mut self) -> Result<(), String> {
         self.i += 1;
         self.skip_ws();
         match self.b.get(self.i) {
@@ -373,6 +404,19 @@ mod tests {
             let err = json_parse(text).unwrap_err();
             assert_eq!(err, expected, "{text:?}");
         }
+    }
+
+    #[test]
+    fn deeply_nested_input_errors_instead_of_overflowing_the_stack() {
+        // serde rejects past 128 levels and hands the text to this scanner;
+        // without a depth bound, ~100k `[` overflows the stack and aborts.
+        let err = json_parse(&"[".repeat(100_000)).unwrap_err();
+        assert_eq!(err, "JSON Parse error: Maximum nesting depth exceeded");
+        let err = json_parse(&"{\"a\":".repeat(50_000)).unwrap_err();
+        assert_eq!(err, "JSON Parse error: Maximum nesting depth exceeded");
+        // The cap is well past anything a real config nests.
+        let depth_ok = format!("{}1{}", "[".repeat(50), "]".repeat(50));
+        assert_eq!(json_parse(&depth_ok).unwrap().as_array().unwrap().len(), 1);
     }
 
     #[test]
