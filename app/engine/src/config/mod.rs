@@ -14,6 +14,7 @@ use crate::memory::api::{MemError, Result};
 
 pub mod pi_custom_provider;
 pub mod pi_routing;
+pub mod provider_key_probe;
 
 /// `PiRoutingConfig` (src/lib/piRouting.ts).
 #[derive(Debug, Clone, Default, PartialEq)]
