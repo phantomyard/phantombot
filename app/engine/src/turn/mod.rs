@@ -18,6 +18,7 @@ pub mod decision_model_health;
 pub mod decision_model_judge;
 pub mod decision_model_router;
 pub mod durable_facts;
+pub mod embedded_pi;
 pub mod env;
 pub mod fallback;
 pub mod harness;
