@@ -177,8 +177,11 @@ impl ReleaseFetch for ReqwestReleaseFetch {
             .build()
             .map_err(|e| e.to_string())?;
         rt.block_on(async {
+            // GitHub rejects UA-less requests with 403; set one explicitly
+            // (`build_headers` keeps its parity shape, so the client carries it).
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
+                .user_agent(format!("phantombot/{}", crate::version::VERSION))
                 .build()
                 .map_err(|e| e.to_string())?;
             let mut req = client.get(url);
