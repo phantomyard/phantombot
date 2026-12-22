@@ -30,6 +30,7 @@ pub mod acp_briefing;
 pub mod acp_commands;
 pub mod acp_jsonc_bom;
 pub mod binary_identity;
+pub mod browser_daemon;
 pub mod browser_discovery;
 pub mod call_name;
 pub mod cli;
