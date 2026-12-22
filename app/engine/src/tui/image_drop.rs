@@ -64,6 +64,10 @@ fn is_absolute_path(p: &str) -> bool {
     }
 }
 
+/// Node's `os.homedir()` on Windows prefers `USERPROFILE` (then
+/// `HOMEDRIVE` + `HOMEPATH`); this reads `HOME` first then `USERPROFILE`, which
+/// differs only on a Windows box where both are set to different directories
+/// (common under Git Bash). On POSIX `HOME` is what Node reads first.
 fn home_dir() -> String {
     std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -114,10 +118,7 @@ pub fn split_dropped_paths(chunk: &str) -> Option<Vec<String>> {
             }
         }
         if let Some(rest) = path.strip_prefix("~/") {
-            path = PathBuf::from(home_dir())
-                .join(rest)
-                .to_string_lossy()
-                .into_owned();
+            path = join_path(&home_dir(), rest);
         }
         if !is_absolute_path(&path) {
             return None;
@@ -131,10 +132,65 @@ pub fn split_dropped_paths(chunk: &str) -> Option<Vec<String>> {
     }
 }
 
+/// Node's `path.join(a, b)` for a tilde target: join with the platform
+/// separator and normalise — repeated separators collapse, `.` and `..`
+/// segments resolve, and a trailing separator is dropped. `PathBuf::join` only
+/// concatenates, so `~//x.png` or `~/a/../b.png` would keep the raw segments
+/// where Node gives `<home>/x.png` / `<home>/b.png`.
+///
+/// Platform-dependent exactly as Node's is (`/` on POSIX, `\` on Windows).
+fn join_path(base: &str, rest: &str) -> String {
+    let windows = cfg!(windows);
+    let sep = if windows { '\\' } else { '/' };
+    let is_sep = |c: char| c == '/' || (windows && c == '\\');
+    let combined = format!("{base}{sep}{rest}");
+    let (prefix, tail) = if windows
+        && combined.len() >= 2
+        && combined.as_bytes()[0].is_ascii_alphabetic()
+        && combined.as_bytes()[1] == b':'
+    {
+        combined.split_at(2)
+    } else {
+        ("", combined.as_str())
+    };
+    let rooted = tail.starts_with(is_sep);
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in tail.split(is_sep) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if matches!(segs.last(), Some(last) if *last != "..") {
+                    segs.pop();
+                } else if !rooted {
+                    segs.push("..");
+                }
+            }
+            other => segs.push(other),
+        }
+    }
+    let mut out = String::from(prefix);
+    if rooted {
+        out.push(sep);
+    }
+    out.push_str(&segs.join(&sep.to_string()));
+    if out.is_empty() {
+        out.push('.');
+    }
+    out
+}
+
 /// Node's `path.extname`: the suffix from the last dot in the final segment,
-/// or "" when there is none (a dotfile like `.png` has no extension).
+/// or "" when there is none (a dotfile like `.png` has no extension). Node
+/// steps back over trailing path separators first, so `x.png/` still has the
+/// extension `.png`.
+///
+/// Node's `extname` is platform-dependent (POSIX splits on `/` only); this
+/// port splits on both `/` and `\` everywhere, so a path like `a.b\c` gets
+/// `""` here and `.b\c` on POSIX. That is deliberate: a drop parses the same
+/// way whatever platform runs it.
 fn extname(path: &str) -> String {
-    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
     if base.is_empty() || base == "." || base == ".." {
         return String::new();
     }
@@ -289,11 +345,47 @@ mod tests {
 
     #[test]
     fn tilde_is_the_home_directory() {
-        let expected = PathBuf::from(home_dir())
-            .join("Desktop/a.png")
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(split_dropped_paths("~/Desktop/a.png"), Some(vec![expected]));
+        let home = home_dir();
+        assert_eq!(
+            split_dropped_paths("~/Desktop/a.png"),
+            Some(vec![join_path(&home, "Desktop/a.png")])
+        );
+        // Node's `path.join` normalises: repeated separators, `.`, `..` and a
+        // leading separator in the remainder all resolve under the home dir.
+        assert_eq!(
+            split_dropped_paths("~//x.png"),
+            Some(vec![join_path(&home, "x.png")])
+        );
+        assert_eq!(
+            split_dropped_paths("~/a/../b.png"),
+            Some(vec![join_path(&home, "b.png")])
+        );
+        assert_eq!(
+            split_dropped_paths("~/a//b.png"),
+            Some(vec![join_path(&home, "a/b.png")])
+        );
+        assert_eq!(
+            split_dropped_paths("~/./a.png"),
+            Some(vec![join_path(&home, "a.png")])
+        );
+        assert_eq!(
+            split_dropped_paths("~/\u{e9}/../x.png"),
+            Some(vec![join_path(&home, "x.png")])
+        );
+        assert_eq!(
+            split_dropped_paths("~/\\/x"),
+            Some(vec![join_path(&home, "x")])
+        );
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_hide_the_extension() {
+        assert_eq!(extname("/a/x.png/"), ".png");
+        assert_eq!(extname("/a/x.png//"), ".png");
+        assert!(is_droppable_image("/a/x.png/"));
+        assert!(is_droppable_image("/a/x.png//"));
+        assert!(!is_droppable_image("/a/x.png/."));
+        assert_eq!(extname("/"), "");
     }
 
     #[test]
