@@ -180,43 +180,50 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
         .max(1);
     let heights = vec![1usize; n];
     let view = scroll_window(&heights, budget, cursor);
-    for (i, p) in host
-        .personas
-        .iter()
-        .enumerate()
-        .take(view.end)
-        .skip(view.start)
-    {
-        let selected = i == cursor;
-        canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
-        let cells = fit_pct_row((width - 1) as f64, &ROW_PCTS);
-        let brain = p.brain.clone().unwrap_or_else(|| "—".to_string());
-        let status = if p.complete {
-            format!("{GLYPH_OK} ready")
-        } else {
-            format!("{GLYPH_WARN} setup")
-        };
-        let channels = p.channels.join(", ");
-        let boot = if p.autostart || p.is_default {
-            GLYPH_OK
-        } else {
-            GLYPH_BAD
-        };
-        let memory = human_bytes(p.memory_db_bytes);
-        let last = if p.is_default { "default" } else { "" };
-        let texts = [
-            p.name.as_str(),
-            status.as_str(),
-            brain.as_str(),
-            channels.as_str(),
-            boot,
-            memory.as_str(),
-            last,
-        ];
-        for (slot, text) in cells.iter().zip(texts.iter()) {
-            put_cell(&mut canvas, left + 4, y, *slot, text);
-        }
+    if n == 0 {
+        // Dashboard.tsx renders this line in place of the persona rows on a
+        // fresh host (or one with every phantom archived).
+        canvas.put(left, y, "No phantoms yet — press n to make one.");
         y += 1;
+    } else {
+        for (i, p) in host
+            .personas
+            .iter()
+            .enumerate()
+            .take(view.end)
+            .skip(view.start)
+        {
+            let selected = i == cursor;
+            canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
+            let cells = fit_pct_row((width - 1) as f64, &ROW_PCTS);
+            let brain = p.brain.clone().unwrap_or_else(|| "—".to_string());
+            let status = if p.complete {
+                format!("{GLYPH_OK} ready")
+            } else {
+                format!("{GLYPH_WARN} setup")
+            };
+            let channels = p.channels.join(", ");
+            let boot = if p.autostart || p.is_default {
+                GLYPH_OK
+            } else {
+                GLYPH_BAD
+            };
+            let memory = human_bytes(p.memory_db_bytes);
+            let last = if p.is_default { "default" } else { "" };
+            let texts = [
+                p.name.as_str(),
+                status.as_str(),
+                brain.as_str(),
+                channels.as_str(),
+                boot,
+                memory.as_str(),
+                last,
+            ];
+            for (slot, text) in cells.iter().zip(texts.iter()) {
+                put_cell(&mut canvas, left + 4, y, *slot, text);
+            }
+            y += 1;
+        }
     }
     if view.above > 0 || view.below > 0 {
         let mark = format!(
@@ -309,6 +316,33 @@ mod tests {
             personas_dir: format!("{root}/data/phantombot/personas"),
             personas: vec![persona("alice", true), persona("bob", false)],
         }
+    }
+
+    #[test]
+    fn dashboard_empty_host_prompts_to_create_a_phantom() {
+        let root = "/tmp/pb-tui-AAAAAA";
+        let mut host = fixture_host(root);
+        host.personas.clear();
+        let canvas = render_dashboard(&host, 100, 40, 0);
+        let screen = canvas.screen();
+        assert!(
+            screen.contains("No phantoms yet — press n to make one."),
+            "empty host must show the create prompt:\n{screen}"
+        );
+        // The prompt sits on the first row after the header rule and the
+        // following rule closes the table (same geometry as Dashboard.tsx).
+        let rows: Vec<&str> = screen.lines().collect();
+        let prompt = rows
+            .iter()
+            .position(|l| l.contains("No phantoms yet"))
+            .expect("prompt row");
+        assert!(
+            rows[prompt + 1].trim_start().starts_with('─'),
+            "rule must follow the prompt:\n{screen}"
+        );
+        // No persona rows: neither phantom is listed (the HOST block still
+        // names the configured default, which is not a row).
+        assert!(!screen.contains("setup"));
     }
 
     #[test]
