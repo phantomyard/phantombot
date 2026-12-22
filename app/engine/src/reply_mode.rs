@@ -68,8 +68,10 @@ pub fn run(args: &[String]) -> Option<i32> {
     ))
 }
 
+/// `process.env.<name>` in the `||` chain: an empty value is falsy in
+/// JavaScript and falls through to the missing-value error.
 fn env_value(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
 /// `normalizeReplyModeRequest(String(mode).toLowerCase())`: `Some("text")`,
@@ -97,24 +99,30 @@ fn apply(a: &Parsed) -> i32 {
         return fail("mode must be one of: text, voice, default, disable");
     };
     let path = state_path();
-    let mut entries = match load(&path) {
+    let mut state = match load(&path) {
         Ok(e) => e,
         Err(e) => return fail(&e),
     };
     let key = format!("{persona}\u{0}{conversation}");
-    if mode == "default" {
-        entries.retain(|(k, _)| *k != key);
-    } else {
-        let entry = Json::Obj(vec![
-            ("mode".into(), Json::Str(mode.into())),
-            ("touchedAt".into(), Json::Str(js::iso(js::now_ms()))),
-        ]);
-        match entries.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, old)) => *old = entry,
-            None => entries.push((key.clone(), entry)),
+    // A state file holding a JSON array is kept as that array by TypeScript
+    // (`typeof [] === "object"`): assigning or deleting a named key on it is
+    // invisible to JSON.stringify, so the file stays as it was and the
+    // command still reports success.
+    if let State::Map(entries) = &mut state {
+        if mode == "default" {
+            entries.retain(|(k, _)| *k != key);
+        } else {
+            let entry = Json::Obj(vec![
+                ("mode".into(), Json::Str(mode.into())),
+                ("touchedAt".into(), Json::Str(js::iso(js::now_ms()))),
+            ]);
+            match entries.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, old)) => *old = entry,
+                None => entries.push((key.clone(), entry)),
+            }
         }
     }
-    if let Err(e) = save(&path, &entries) {
+    if let Err(e) = save(&path, &state) {
         return fail(&e);
     }
     if mode == "default" {
@@ -278,27 +286,41 @@ impl<'de> serde::Deserialize<'de> for Ordered {
     }
 }
 
+/// The state file as JavaScript holds it: an object map, or a JSON array
+/// (which `typeof === "object"` keeps as-is and which JSON.stringify writes
+/// back without named-key edits).
+#[derive(Clone, Debug)]
+enum State {
+    Map(Vec<(String, Json)>),
+    Seq(Vec<Json>),
+}
+
 /// `load(path)`: the override map, `{}` when the file does not exist. Any
 /// other read or parse failure is an error (the reader would throw too).
-fn load(path: &Path) -> Result<Vec<(String, Json)>, String> {
+fn load(path: &Path) -> Result<State, String> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(State::Map(Vec::new())),
         Err(e) => return Err(e.to_string()),
     };
     let Ordered(v) = serde_json::from_str::<Ordered>(&text).map_err(|e| e.to_string())?;
     Ok(match v {
-        Json::Obj(entries) => entries,
+        Json::Obj(entries) => State::Map(entries),
+        Json::Arr(items) => State::Seq(items),
         // TypeScript casts whatever JSON.parse returned and writes back only
         // what JSON.stringify sees; anything but an object reads as empty.
-        _ => Vec::new(),
+        _ => State::Map(Vec::new()),
     })
 }
 
 /// `save`: `mkdir -p`, write a sibling temp file, fsync, rename over the
 /// target (writeFileAtomic in src/lib/io.ts).
-fn save(path: &Path, entries: &[(String, Json)]) -> Result<(), String> {
-    let body = format!("{}\n", Json::Obj(entries.to_vec()));
+fn save(path: &Path, state: &State) -> Result<(), String> {
+    let root = match state {
+        State::Map(entries) => Json::Obj(entries.clone()),
+        State::Seq(items) => Json::Arr(items.clone()),
+    };
+    let body = format!("{}\n", root);
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -370,8 +392,10 @@ mod tests {
                 ]),
             ),
         ];
-        save(&path, &entries).unwrap();
-        let got = load(&path).unwrap();
+        save(&path, &State::Map(entries)).unwrap();
+        let State::Map(got) = load(&path).unwrap() else {
+            panic!("object file must load as a map");
+        };
         let names: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, vec!["p\u{0}z", "p\u{0}a"]);
         let body = fs::read_to_string(&path).unwrap();
@@ -380,6 +404,24 @@ mod tests {
             "{body}"
         );
         assert!(body.ends_with("}\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_file_holding_an_array_loads_and_saves_as_that_array() {
+        let dir = std::env::temp_dir().join(format!("reply-mode-arr-{}", std::process::id()));
+        let path = dir.join("reply-mode-overrides.json");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, "[1, \"two\"]").unwrap();
+        let state = load(&path).unwrap();
+        assert!(matches!(state, State::Seq(_)));
+        save(&path, &state).unwrap();
+        // JSON.stringify([1, "two"], null, 2) keeps the array untouched.
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[\n  1,\n  \"two\"\n]\n"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

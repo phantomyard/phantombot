@@ -64,27 +64,23 @@ fn notice() {
 }
 
 fn set_run(a: &Parsed) -> i32 {
-    notice();
     let name = a.text("name").unwrap_or_default();
     let value = a.text("value");
-    vault::alias_set(&name, value.as_deref()).unwrap_or(HAND_OVER)
+    vault::alias_set(&name, value.as_deref(), &notice).unwrap_or(HAND_OVER)
 }
 
 fn get_run(a: &Parsed) -> i32 {
-    notice();
     let name = a.text("name").unwrap_or_default();
-    vault::alias_get(&name).unwrap_or(HAND_OVER)
+    vault::alias_get(&name, &notice).unwrap_or(HAND_OVER)
 }
 
 fn list_run(_a: &Parsed) -> i32 {
-    notice();
-    vault::alias_list().unwrap_or(HAND_OVER)
+    vault::alias_list(&notice).unwrap_or(HAND_OVER)
 }
 
 fn unset_run(a: &Parsed) -> i32 {
-    notice();
     let name = a.text("name").unwrap_or_default();
-    vault::alias_unset(&name).unwrap_or(HAND_OVER)
+    vault::alias_unset(&name, &notice).unwrap_or(HAND_OVER)
 }
 
 const SET: CommandDef = CommandDef {

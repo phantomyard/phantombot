@@ -16,7 +16,7 @@
  * again. Only the messages and the badge are part of the contract.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Ctx, Suite } from "./runner.ts";
@@ -133,6 +133,30 @@ export const replyModeSuite: Suite = {
       steps: [
         { args: () => ["reply-mode", "text", "--persona=p", "--conversation=c", "--bogus"] },
         { args: () => ["reply-mode", "--persona", "p", "--conversation", "c", "voice"] },
+      ],
+    },
+    {
+      name: "an empty PHANTOMBOT_PERSONA or PHANTOMBOT_CONVERSATION is falsy and errors",
+      steps: [
+        {
+          env: { PHANTOMBOT_PERSONA: "", PHANTOMBOT_CONVERSATION: "phantomchat:dm:seed" },
+          args: () => ["reply-mode", "text"],
+        },
+        {
+          env: { PHANTOMBOT_PERSONA: "lena", PHANTOMBOT_CONVERSATION: "" },
+          args: () => ["reply-mode", "text"],
+        },
+      ],
+    },
+    {
+      name: "an override file holding a JSON array is kept as that array",
+      setup: (c) => {
+        mkdirSync(join(c.stateDir, "phantombot"), { recursive: true });
+        writeFileSync(join(c.stateDir, "phantombot", "reply-mode-overrides.json"), "[\"x\"]");
+      },
+      steps: [
+        { args: () => ["reply-mode", "text", "--persona", "p", "--conversation", "c"] },
+        { args: () => ["reply-mode", "default", "--persona", "p", "--conversation", "c"] },
       ],
     },
     {

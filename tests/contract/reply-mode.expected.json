@@ -207,6 +207,42 @@
       ]
     }
   },
+  "an empty PHANTOMBOT_PERSONA or PHANTOMBOT_CONVERSATION is falsy and errors": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      }
+    ],
+    "files": {
+      "state": []
+    }
+  },
+  "an override file holding a JSON array is kept as that array": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "state/phantombot/reply-mode-overrides.json [\n  \"x\"\n]\n"
+      ]
+    }
+  },
   "PHANTOMBOT_REPLY_MODE_STATE moves the override file": {
     "steps": [
       {
