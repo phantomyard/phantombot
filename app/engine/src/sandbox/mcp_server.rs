@@ -159,7 +159,7 @@ pub fn invoke_session(
             .body(body.to_string())
             .send()
             .await
-            .map_err(|e| format!("send: {e}"))?;
+            .map_err(|e| bun_fetch_error(&e))?;
         let ok = res.status().is_success();
         let text = res.text().await.map_err(|e| format!("read: {e}"))?;
         if signal.is_some_and(AbortSignal::is_aborted) {
@@ -167,6 +167,25 @@ pub fn invoke_session(
         }
         Ok(SessionInvokeResponse { text, ok })
     })
+}
+
+/// Bun's `fetch` rejection text, which is what the JS reference's
+/// `invokeSession` surfaces (the forwarder's stderr prints the message).
+fn bun_fetch_error(e: &reqwest::Error) -> String {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
+    while let Some(s) = source {
+        if let Some(io) = s.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::ConnectionRefused {
+                return "ECONNREFUSED: Unable to connect. Is the computer able to access the url?"
+                    .to_string();
+            }
+        }
+        source = s.source();
+    }
+    if e.is_connect() {
+        return "Unable to connect. Is the computer able to access the url?".to_string();
+    }
+    format!("send: {e}")
 }
 
 /// `SECURITY_MCP_TOOLS`: the two tools and their JSON schemas.
