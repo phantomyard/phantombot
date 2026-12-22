@@ -17,6 +17,7 @@
 use super::canvas::Canvas;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
+use super::markdown;
 use super::text_input::apply_text_chunk;
 #[cfg(test)]
 use super::text_input::TextChunkResult;
@@ -212,14 +213,18 @@ fn draw_example(
     for line in std::iter::once(label).chain(rows.iter().map(String::as_str)) {
         lines.extend(wrap_text(line, max_content));
     }
-    let content = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let content = lines
+        .iter()
+        .map(|l| markdown::text_width(l))
+        .max()
+        .unwrap_or(0);
     let inner = content + 4;
     let bar: String = std::iter::repeat_n('─', inner).collect();
 
     canvas.put(left, y, &format!("╭{bar}╮"));
     y += 1;
     for line in &lines {
-        let pad = " ".repeat(content.saturating_sub(line.chars().count()));
+        let pad = " ".repeat(content.saturating_sub(markdown::text_width(line)));
         canvas.put(left, y, &format!("│  {line}{pad}  │"));
         y += 1;
     }
@@ -312,13 +317,13 @@ pub fn render_ask(
 
     if y < body.bottom {
         let shown = if request.masked {
-            "•".repeat(state.value.chars().count())
+            "•".repeat(state.value.encode_utf16().count())
         } else {
             state.value.clone()
         };
         canvas.put(left, y, "› ");
         canvas.put(left + 2, y, &shown);
-        canvas.put(left + 2 + shown.chars().count(), y, "▌");
+        canvas.put(left + 2 + markdown::text_width(&shown), y, "▌");
     }
 
     canvas
@@ -561,5 +566,33 @@ mod tests {
         let chunk = apply_text_chunk("x", "\n\u{feff} ");
         assert_eq!(chunk.text, "");
         assert_eq!(chunk.submit, Some("x".to_string()));
+    }
+
+    #[test]
+    fn masked_dots_count_utf16_units_and_wide_carets_use_columns() {
+        let request = AskRequest {
+            title: "API key".to_string(),
+            description: None,
+            hint: None,
+            masked: true,
+            initial: Some("\u{1D518}a".to_string()),
+            allow_empty: false,
+        };
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        // An astral char is two UTF-16 units: two dots, like JS value.length.
+        assert_eq!(canvas.line(3), " › •••▌");
+        let request = AskRequest {
+            title: "Name".to_string(),
+            description: None,
+            hint: None,
+            masked: false,
+            initial: Some("日本語".to_string()),
+            allow_empty: false,
+        };
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        // Three 2-column glyphs: the caret sits 6 columns past the prefix.
+        assert_eq!(canvas.line(3), " › 日本語   ▌");
     }
 }

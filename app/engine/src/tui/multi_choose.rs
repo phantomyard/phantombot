@@ -11,6 +11,7 @@ use super::canvas::Canvas;
 use super::choose::ChooseOption;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
+use super::markdown;
 use super::theme::*;
 
 /// The question: title, options, the values checked on open and an optional
@@ -161,11 +162,11 @@ pub fn render_multi_choose(
         let mut x = left + 2;
         let box_text = if on { "[✓]" } else { "[ ]" };
         canvas.put(x, y, box_text);
-        x += box_text.chars().count();
+        x += markdown::text_width(box_text);
         // Box marginRight 1 between the checkbox and the label.
         x += 1;
         canvas.put(x, y, &option.label);
-        x += option.label.chars().count();
+        x += markdown::text_width(&option.label);
         if let Some(hint) = &option.hint {
             let text = format!(" ({hint})");
             canvas.put(x, y, &text);
@@ -326,5 +327,21 @@ mod tests {
         };
         let canvas = render_multi_choose(&req, 0, &checked, VERSION, 100, 40);
         assert!(canvas.line(2).contains("Empty"));
+    }
+
+    #[test]
+    fn wide_labels_advance_the_hint_by_columns() {
+        let req = MultiChooseRequest {
+            title: "Pick".to_string(),
+            description: None,
+            options: vec![ChooseOption {
+                value: "jp".to_string(),
+                label: "日本語".to_string(),
+                hint: Some("hint".to_string()),
+            }],
+            initial: vec![],
+        };
+        let canvas = render_multi_choose(&req, 0, &HashSet::new(), VERSION, 100, 40);
+        assert_eq!(canvas.line(4).trim_end(), " ▸ [ ] 日本語    (hint)");
     }
 }

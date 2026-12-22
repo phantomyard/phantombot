@@ -79,25 +79,10 @@ pub fn fit_pct_row(basis: f64, pcts: &[f64]) -> Vec<Slot> {
     resolve_row(basis, &bases, false)
 }
 
-fn char_width(_c: char) -> usize {
-    // The TUI's own glyphs and text are single-width; the frames are the
-    // contract and are measured in columns.
-    1
-}
-
-/// Clip `text` to at most `width` columns (Ink's `wrap="truncate"`).
+/// Clip `text` to at most `width` columns (Ink's `wrap="truncate"`): measured
+/// in terminal columns and cut between grapheme clusters.
 pub fn truncate(text: &str, width: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0usize;
-    for c in text.chars() {
-        let w = char_width(c);
-        if used + w > width {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out
+    markdown::slice_to_width(text, width)
 }
 
 /// Clip `text` to `width` columns with a trailing ellipsis when it does not
@@ -264,5 +249,12 @@ mod tests {
         assert_eq!(wrap_text("日本語です", 4), vec!["日本", "語で", "す"]);
         // A ZWJ emoji cluster is one grapheme and is never split.
         assert_eq!(wrap_text("👨‍👩‍👧‍👦ab", 4), vec!["👨‍👩‍👧‍👦", "ab"]);
+    }
+
+    #[test]
+    fn truncate_measures_wide_glyphs_in_columns() {
+        assert_eq!(truncate("日本語abc", 4), "日本");
+        assert_eq!(truncate("日本語", 5), "日本");
+        assert_eq!(truncate("日本語", 6), "日本語");
     }
 }

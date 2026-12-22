@@ -15,6 +15,23 @@ use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
 use super::theme::*;
 
+/// The longest prefix of `s` whose UTF-16 length is at most `units` — JS
+/// `s.slice(0, units)`. A surrogate pair is never split: Rust strings hold no
+/// lone surrogates, so a cut that would land mid-pair drops the whole char.
+fn take_utf16(s: &str, units: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in s.chars() {
+        let w = c.len_utf16();
+        if used + w > units {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out
+}
+
 /// What a confirm is ABOUT to do, stated on the screen (`Consequence` in
 /// `src/tui/actions.ts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,7 +145,7 @@ pub fn apply_key(
             }
             ConfirmKey::Char(c) if c >= ' ' => {
                 state.typed.push(c);
-                let clamped: String = state.typed.chars().take(64).collect();
+                let clamped: String = take_utf16(&state.typed, 64);
                 state.typed = clamped;
                 return Some(ConfirmAction::Typed);
             }
@@ -417,5 +434,16 @@ store (pi-native/personas/bob) is removed so a persona re-created under this nam
             apply_key(&mut state, &req, ConfirmKey::DownArrow),
             Some(ConfirmAction::Cursor(1))
         );
+    }
+
+    #[test]
+    fn typed_name_clamp_counts_utf16_units() {
+        let emoji = "\u{1F600}";
+        let s = format!("{}{}", "a".repeat(63), emoji);
+        assert_eq!(take_utf16(&s, 64), "a".repeat(63));
+        let s2 = format!("{}{}", "a".repeat(64), emoji);
+        assert_eq!(take_utf16(&s2, 64), "a".repeat(64));
+        assert_eq!(take_utf16(emoji, 2), emoji);
+        assert_eq!(take_utf16(emoji, 1), "");
     }
 }

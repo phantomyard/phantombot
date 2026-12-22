@@ -10,6 +10,7 @@
 use super::canvas::Canvas;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
+use super::markdown;
 use super::theme::*;
 
 /// One option row: the stored value, its label and an optional dim hint.
@@ -180,11 +181,11 @@ pub fn render_choose(
         canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
         let mut x = left + 2;
         canvas.put(x, y, &option.label);
-        x += option.label.chars().count();
+        x += markdown::text_width(&option.label);
         if current == Some(option.value.as_str()) {
             let marker = " (current)";
             canvas.put(x, y, marker);
-            x += marker.chars().count();
+            x += markdown::text_width(marker);
         }
         if let Some(hint) = &option.hint {
             // Box marginLeft 1 before the parenthesised hint — one column
@@ -356,5 +357,21 @@ mod tests {
         assert_eq!(apply_key(ChooseKey::CtrlQ, 0, 3, true, false, opts), None);
         // An empty list has nothing to answer with.
         assert_eq!(apply_key(ChooseKey::Return, 0, 0, false, false, &[]), None);
+    }
+
+    #[test]
+    fn wide_labels_advance_the_hint_by_columns() {
+        let req = ChooseRequest {
+            title: "Pick".to_string(),
+            description: None,
+            initial: Some("jp".to_string()),
+            options: vec![ChooseOption {
+                value: "jp".to_string(),
+                label: "日本語".to_string(),
+                hint: Some("hint".to_string()),
+            }],
+        };
+        let canvas = render_choose(&req, 0, false, false, VERSION, 100, 40);
+        assert_eq!(canvas.line(4).trim_end(), " ▸ 日本語    (current) (hint)");
     }
 }
