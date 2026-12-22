@@ -302,7 +302,7 @@ where
                 break;
             }
             let line = String::from_utf8_lossy(&buf);
-            let line = line.trim();
+            let line = crate::js::trim(&line);
             if line.is_empty() {
                 continue;
             }
@@ -736,7 +736,9 @@ mod tests {
             "not json\n",
             "{\"method\":\"notifications/initialized\"}\n",
             "{\"id\":2,\"method\":\"tools/list\"}\n",
-            "{\"id\":3,\"method\":\"ping\"}" // no trailing newline: dropped
+            "\u{FEFF}{\"id\":4,\"method\":\"ping\"}\n", // BOM trimmed like JS
+            "\u{85}{\"id\":5,\"method\":\"ping\"}\n",   // NEL kept like JS -> parse error
+            "{\"id\":3,\"method\":\"ping\"}"            // no trailing newline: dropped
         );
         let writer = Mutex::new(Vec::new());
         run_security_mcp_server(
@@ -751,10 +753,26 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 3, "{out}");
-        let parse_error = lines.iter().find(|l| l["error"]["code"] == -32700).unwrap();
-        assert_eq!(parse_error["id"], Value::Null);
-        assert_eq!(parse_error["error"]["message"], "parse error");
+        assert_eq!(lines.len(), 5, "{out}");
+        let parse_errors: Vec<&Value> = lines
+            .iter()
+            .filter(|l| l["error"]["code"] == -32700)
+            .collect();
+        assert_eq!(parse_errors.len(), 2, "{out}");
+        for parse_error in parse_errors {
+            assert_eq!(parse_error["id"], Value::Null);
+            assert_eq!(parse_error["error"]["message"], "parse error");
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|l| l["id"] == 4 && l["result"] == json!({})),
+            "BOM-prefixed line must be answered: {out}"
+        );
+        assert!(
+            !lines.iter().any(|l| l["id"] == 5),
+            "NEL-prefixed line must not be trimmed: {out}"
+        );
         assert!(lines
             .iter()
             .any(|l| l["id"] == 1 && l["result"] == json!({})));
