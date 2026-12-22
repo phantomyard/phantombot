@@ -13,6 +13,9 @@ pub fn home() -> PathBuf {
 
 /// `xdgStateHome()`: a non-empty `XDG_STATE_HOME`, else `~/.local/state`.
 pub fn xdg_state_home() -> PathBuf {
+    if let Some(scoped) = crate::engine_scope::scoped_state_home() {
+        return PathBuf::from(scoped);
+    }
     match std::env::var_os("XDG_STATE_HOME") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => home().join(".local").join("state"),
@@ -21,6 +24,9 @@ pub fn xdg_state_home() -> PathBuf {
 
 /// `xdgConfigHome()`: a non-empty `XDG_CONFIG_HOME`, else `~/.config`.
 pub fn xdg_config_home() -> PathBuf {
+    if let Some(scoped) = crate::engine_scope::scoped_config_home() {
+        return PathBuf::from(scoped);
+    }
     match std::env::var_os("XDG_CONFIG_HOME") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => home().join(".config"),
@@ -29,6 +35,9 @@ pub fn xdg_config_home() -> PathBuf {
 
 /// `xdgDataHome()`: a non-empty `XDG_DATA_HOME`, else `~/.local/share`.
 pub fn xdg_data_home() -> PathBuf {
+    if let Some(scoped) = crate::engine_scope::scoped_data_home() {
+        return PathBuf::from(scoped);
+    }
     match std::env::var_os("XDG_DATA_HOME") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => home().join(".local").join("share"),
@@ -37,6 +46,9 @@ pub fn xdg_data_home() -> PathBuf {
 
 /// `hostLocationEnv(name) ?? <default>`: set (even to empty) wins.
 pub fn host_location(name: &str, default: impl FnOnce() -> PathBuf) -> PathBuf {
+    if crate::engine_scope::in_engine_scope() {
+        return default();
+    }
     std::env::var_os(name)
         .map(PathBuf::from)
         .unwrap_or_else(default)
@@ -110,5 +122,46 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(resolve("a/b"), format!("{}/a/b", cwd.display()));
         assert_eq!(resolve(""), cwd.display().to_string());
+    }
+
+    #[test]
+    fn xdg_homes_and_host_locations_follow_an_engine_scope() {
+        let scope = crate::engine_scope::EngineScope {
+            config_home: "/engine/cfg".into(),
+            data_home: "/engine/data".into(),
+            state_home: "/engine/state".into(),
+            log_sink: None,
+            persona: None,
+        };
+        std::env::set_var("PHANTOMBOT_STATE_AUDIT", "/host/audit");
+        std::env::set_var("XDG_STATE_HOME", "/host/state");
+        crate::engine_scope::run_in_engine_scope(scope, || {
+            assert_eq!(
+                super::xdg_config_home(),
+                std::path::PathBuf::from("/engine/cfg")
+            );
+            assert_eq!(
+                super::xdg_data_home(),
+                std::path::PathBuf::from("/engine/data")
+            );
+            assert_eq!(
+                super::xdg_state_home(),
+                std::path::PathBuf::from("/engine/state")
+            );
+            assert_eq!(
+                super::host_location("PHANTOMBOT_STATE_AUDIT", || "/fallback".into()),
+                std::path::PathBuf::from("/fallback")
+            );
+        });
+        assert_eq!(
+            super::host_location("PHANTOMBOT_STATE_AUDIT", || "/fallback".into()),
+            std::path::PathBuf::from("/host/audit")
+        );
+        assert_eq!(
+            super::xdg_state_home(),
+            std::path::PathBuf::from("/host/state")
+        );
+        std::env::remove_var("PHANTOMBOT_STATE_AUDIT");
+        std::env::remove_var("XDG_STATE_HOME");
     }
 }
