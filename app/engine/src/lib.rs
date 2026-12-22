@@ -26,6 +26,7 @@
 //! on the TypeScript engine.
 
 pub mod acp;
+pub mod acp_auto_install;
 pub mod binary_identity;
 pub mod browser_discovery;
 pub mod call_name;
