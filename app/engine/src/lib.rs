@@ -39,6 +39,7 @@ pub mod config;
 pub mod decision_model;
 pub mod device;
 pub mod env;
+pub mod file_permissions;
 pub mod group;
 pub mod install;
 pub mod js;
