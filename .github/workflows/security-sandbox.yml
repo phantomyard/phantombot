@@ -2,6 +2,15 @@ name: Security sandbox
 on:
   pull_request:
     branches: [main, rust]
+  push:
+    branches: [rust]
+
+concurrency:
+  # Same shape as ci.yml: one live run per PR branch / pushed ref, newer push
+  # cancels the older pipeline instead of queueing it behind the macOS pool.
+  group: ${{ github.event_name == 'push' && format('sandbox-push-{0}', github.ref_name) || format('sandbox-pr-{0}', github.head_ref) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
@@ -9,15 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, macos-26, windows-2022]
+        # Cost split (2026-12-22): a PR gets the ubuntu leg as its smoke gate;
+        # the full 4-OS matrix (two macOS + one Windows runner) runs once per
+        # merged `rust` tip on push. Per-PR macOS legs were ~2 of the 4 per PR
+        # that queued ~320 jobs on a 2-slot macOS pool.
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-24.04","macos-15","macos-26","windows-2022"]') || fromJSON('["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    # Per-job concurrency: a new push to the same PR supersedes this job's
-    # in-flight or queued run (one group per OS), so old heads stop holding
-    # the macOS pool. Same shape as the ci.yml jobs.
-    concurrency:
-      group: security-sandbox-${{ github.head_ref }}-${{ matrix.os }}
-      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
