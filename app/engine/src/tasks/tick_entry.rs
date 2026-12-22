@@ -299,15 +299,29 @@ pub fn run_host_tick(config: &Config) -> i32 {
                 .map_err(|e| e.to_string())?;
         Ok(Box::new(server))
     };
-    // `healMaintenanceUnits` is not ported (R7 install/services): the gate
-    // runs only once a heal dispatch is injected.
+    // The R7 service-manager dispatch (`healMaintenanceUnits`, source
+    // `tick`): the stale gate in `run_tick_with` calls this only when a
+    // served persona's heartbeat marker is stale and the throttle allows it.
+    let heal_personas = crate::maintenance_heal::served_personas(
+        &config.default_persona,
+        config.autostart_personas.as_deref().unwrap_or(&[]),
+    );
+    let mut heal = |_stale: &[String]| {
+        crate::maintenance_heal::heal_maintenance_units(
+            crate::maintenance_heal::HealPlatform::current(),
+            &crate::maintenance_heal::current_binary_path(),
+            &heal_personas,
+            Some(&config.default_persona),
+            crate::maintenance_heal::MaintenanceHealSource::Tick,
+        );
+    };
     let mut host = TickHost {
         ambient_env: &ambient,
         load_persona_config: &load,
         spawner: &mut spawner,
         out: &mut out,
         capability: Some(&mut capability),
-        heal: None,
+        heal: Some(&mut heal),
         is_installed: &crate::binary_identity::is_current_phantombot_binary,
         vault_tracked: &[],
         vault_loaded_persona_dir: false,
