@@ -236,7 +236,6 @@ mod tests {
     use std::cell::RefCell;
 
     fn fake(status: u16, body: &str) -> impl GetMeFetch {
-        let status = status;
         let body = body.to_string();
         struct Fake(u16, String);
         impl GetMeFetch for Fake {
