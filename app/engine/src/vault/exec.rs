@@ -16,6 +16,84 @@ use std::io::Read;
 pub const DEFAULT_TIMEOUT_S: u64 = 120;
 pub const MAX_TIMEOUT_S: u64 = 600;
 
+/// JavaScript `Number(s)` for the `--timeout` string: trimmed, empty is 0,
+/// `0x`/`0o`/`0b` and exponent forms accepted, `Infinity` and `NaN` as JS.
+pub(super) fn js_number(s: &str) -> f64 {
+    let t = crate::js::trim(s);
+    if t.is_empty() {
+        return 0.0;
+    }
+    if t == "Infinity" || t == "+Infinity" {
+        return f64::INFINITY;
+    }
+    if t == "-Infinity" {
+        return f64::NEG_INFINITY;
+    }
+    let lower = t.to_ascii_lowercase();
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(body) = lower.strip_prefix(prefix) {
+            return u64::from_str_radix(body, radix)
+                .map(|n| n as f64)
+                .unwrap_or(f64::NAN);
+        }
+    }
+    // Rust's parse accepts "inf"/"NaN"; JavaScript's Number() does not.
+    let bytes = t.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let mut digits = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+        digits += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return f64::NAN;
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let mut exp = 0;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            exp += 1;
+        }
+        if exp == 0 {
+            return f64::NAN;
+        }
+    }
+    if i != bytes.len() {
+        return f64::NAN;
+    }
+    t.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// `Math.min(MAX, Math.max(1, Math.trunc(Number(timeout) ?? DEFAULT)))`:
+/// NaN propagates (TypeScript's `setTimeout(NaN)` fires immediately).
+pub(super) fn timeout_seconds(timeout: Option<&str>) -> f64 {
+    match timeout {
+        None => DEFAULT_TIMEOUT_S as f64,
+        Some(t) => {
+            let n = js_number(t).trunc();
+            if n.is_nan() {
+                n
+            } else {
+                n.max(1.0).min(MAX_TIMEOUT_S as f64)
+            }
+        }
+    }
+}
+
 /// `redactSecretValues`: every non-empty value, longest first, to `«NAME»`.
 pub fn redact(text: &str, secrets: &[(String, String)]) -> String {
     let mut pairs: Vec<&(String, String)> = secrets.iter().filter(|(_, v)| !v.is_empty()).collect();
@@ -52,10 +130,7 @@ pub fn run(
         err("vault exec: empty command\n");
         return Some(2);
     }
-    let timeout_s = timeout
-        .map(|t| t.parse::<u64>().unwrap_or(MAX_TIMEOUT_S))
-        .unwrap_or(DEFAULT_TIMEOUT_S)
-        .clamp(1, MAX_TIMEOUT_S);
+    let timeout_s = timeout_seconds(timeout);
     let vault = host.target(persona)?;
     let all = match vault.list() {
         Ok(all) => all,
@@ -90,7 +165,7 @@ fn spawn(
     command: &str,
     all: &[String],
     values: &[(String, String)],
-    timeout_s: u64,
+    timeout_s: f64,
 ) -> Option<i32> {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, Stdio};
@@ -133,7 +208,11 @@ fn spawn(
     // the deadline holds until the output closes too: a background child
     // (`sleep 3 &`) keeps the pipes open after bash itself has exited, and is
     // still killed at the deadline (exit 124).
-    let deadline = Instant::now() + Duration::from_secs(timeout_s);
+    let deadline = if timeout_s.is_nan() {
+        Instant::now()
+    } else {
+        Instant::now() + Duration::from_secs(timeout_s as u64)
+    };
     let mut timed_out = false;
     let mut status: Option<std::process::ExitStatus> = None;
     let mut wait_failed = false;
@@ -175,7 +254,12 @@ fn spawn(
         err(&redact(&stderr, values));
     }
     if timed_out {
-        err(&format!("vault exec: killed after {timeout_s}s\n"));
+        let label = if timeout_s.is_nan() {
+            "NaN".to_string()
+        } else {
+            format!("{timeout_s:.0}")
+        };
+        err(&format!("vault exec: killed after {label}s\n"));
         return Some(124);
     }
     Some(match status {
@@ -190,7 +274,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[cfg(not(unix))]
-fn spawn(_: &str, _: &[String], _: &[(String, String)], _: u64) -> Option<i32> {
+fn spawn(_: &str, _: &[String], _: &[(String, String)], _: f64) -> Option<i32> {
     unreachable!("vault exec is not taken natively off Unix")
 }
 

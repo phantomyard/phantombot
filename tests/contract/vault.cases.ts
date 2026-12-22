@@ -146,6 +146,9 @@ function legacySnapshot(c: Ctx): string[] {
 
 const P = (persona: string) => ({ PHANTOMBOT_PERSONA: persona });
 
+/** Plain output everywhere: consola colors on Windows by default. */
+const PLAIN = { NO_COLOR: "1" };
+
 export const vaultSuite: Suite = {
   area: "vault",
   logPrefix: "vault",
@@ -302,6 +305,9 @@ export const vaultSuite: Suite = {
         // deadline must still fire (TypeScript: 124 at 1s, not 0 at 3s).
         { args: () => ["vault", "exec", "echo started; sleep 3 &", "--timeout", "1"] },
         { args: () => ["vault", "exec", "echo quick", "--timeout=0"] },
+        // mri's `--no-timeout` sets timeout = false, Number(false) = 0 → the
+        // 1s floor, the same as --timeout=0.
+        { args: () => ["vault", "exec", "sleep 2", "--no-timeout"] },
       ],
     },
     {
@@ -316,6 +322,23 @@ export const vaultSuite: Suite = {
           args: () => ["vault", "exec", 'echo "${SHARED-unset} ${ONLY_PHANTOM-unset}"', "--persona", "kai", "--secrets", "SHARED"],
         },
         { args: () => ["vault", "exec", 'echo "${SHARED-unset} ${ONLY_PHANTOM-unset}"', "--persona", "kai"] },
+      ],
+    },
+    {
+      name: "help: the command tree, every subcommand, and the usage errors",
+      steps: [
+        { env: PLAIN, args: () => ["vault", "--help"] },
+        { env: PLAIN, args: () => ["vault", "-h"] },
+        { env: PLAIN, args: () => ["vault", "list", "--help"] },
+        { env: PLAIN, args: () => ["vault", "get", "--help"] },
+        { env: PLAIN, args: () => ["vault", "set", "-h"] },
+        { env: PLAIN, args: () => ["vault", "unset", "--help"] },
+        { env: PLAIN, args: () => ["vault", "exec", "--help"] },
+        { env: PLAIN, args: () => ["vault"] },
+        { env: PLAIN, args: () => ["vault", "bogus"] },
+        { env: PLAIN, args: () => ["vault", "get"] },
+        { env: PLAIN, args: () => ["vault", "unset"] },
+        { env: { FORCE_COLOR: "1" }, args: () => ["vault", "get", "--help"] },
       ],
     },
     // ── handed to TypeScript on purpose ──────────────────────────────────

@@ -62,6 +62,15 @@ pub struct Parent {
     pub version: Option<&'static str>,
 }
 
+/// One option's value when the caller needs the exact string it was given:
+/// absent, a single string, or some other parsed shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RawStr<'a> {
+    Absent,
+    Str(&'a str),
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Bool(bool),
@@ -95,19 +104,115 @@ impl Value {
     }
 }
 
+/// citty's `splitByCase`: split on `-`, `_`, `/`, `.` and on camelCase
+/// word boundaries, keeping acronym runs together, like the original.
+fn split_by_case(input: &str) -> Vec<String> {
+    const SPLITTERS: [char; 4] = ['-', '_', '/', '.'];
+    let mut parts: Vec<String> = Vec::new();
+    let mut buff = String::new();
+    let mut previous_upper: Option<bool> = None;
+    let mut previous_splitter = false;
+    for ch in input.chars() {
+        let is_splitter = SPLITTERS.contains(&ch);
+        if is_splitter {
+            parts.push(std::mem::take(&mut buff));
+            previous_upper = None;
+            previous_splitter = true;
+            continue;
+        }
+        // citty's isUppercase: digits are "undefined" (neither upper nor lower).
+        let is_upper: Option<bool> = if ch.is_ascii_digit() {
+            None
+        } else {
+            Some(ch != ch.to_lowercase().next().unwrap_or(ch))
+        };
+        if !previous_splitter {
+            if previous_upper == Some(false) && is_upper == Some(true) {
+                parts.push(std::mem::take(&mut buff));
+                buff.push(ch);
+                previous_upper = is_upper;
+                previous_splitter = false;
+                continue;
+            }
+            if previous_upper == Some(true) && is_upper == Some(false) && buff.chars().count() > 1 {
+                let mut chars: Vec<char> = buff.chars().collect();
+                let last = chars.pop().unwrap();
+                parts.push(chars.into_iter().collect());
+                buff = String::new();
+                buff.push(last);
+                buff.push(ch);
+                previous_upper = is_upper;
+                previous_splitter = false;
+                continue;
+            }
+        }
+        buff.push(ch);
+        previous_upper = is_upper;
+        previous_splitter = false;
+    }
+    parts.push(buff);
+    parts
+}
+
+/// citty's `camelCase` (`lowerFirst(pascalCase(str))`).
+fn camel_case(input: &str) -> String {
+    let joined: String = split_by_case(input)
+        .iter()
+        .map(|p| {
+            let mut c = p.chars();
+            match c.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    let mut c = joined.chars();
+    match c.next() {
+        Some(first) => first.to_lowercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// citty's `kebabCase`.
+fn kebab_case(input: &str) -> String {
+    split_by_case(input)
+        .iter()
+        .map(|p| p.to_lowercase())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// The values parsed for a leaf command, addressed by argument name.
+#[derive(Debug)]
 pub struct Parsed {
     values: Vec<(String, Value)>,
 }
 
 impl Parsed {
+    /// citty reads `args[prop] ?? args[camelCase(prop)] ?? args[kebabCase(prop)]`,
+    /// so a definition written `allowEmpty` also finds the `--allow-empty` key.
     fn raw(&self, name: &str) -> Option<&Value> {
-        self.values.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+        let exact = self.values.iter().find(|(k, _)| k == name);
+        if let Some((_, v)) = exact {
+            return Some(v);
+        }
+        for alt in [camel_case(name), kebab_case(name)] {
+            if let Some((_, v)) = self.values.iter().find(|(k, _)| *k == alt) {
+                return Some(v);
+            }
+        }
+        None
     }
 
     /// JavaScript truthiness of the value (`args.x ? ...`).
     pub fn truthy(&self, name: &str) -> bool {
         self.raw(name).map(Value::truthy).unwrap_or(false)
+    }
+
+    /// JavaScript `args.x === true`: a repeated flag parses as a list, which
+    /// is truthy but not `=== true`.
+    pub fn is_true(&self, name: &str) -> bool {
+        matches!(self.raw(name), Some(Value::Bool(true)))
     }
 
     /// JavaScript `String(args.x)`; `None` when the argument is undefined.
@@ -121,6 +226,23 @@ impl Parsed {
             self.text(name)
         } else {
             None
+        }
+    }
+
+    /// True when the flag was given as `--no-x` (mri's `x = false`).
+    pub fn is_false_flag(&self, name: &str) -> bool {
+        matches!(self.raw(name), Some(Value::Bool(false)))
+    }
+
+    /// The raw value when it is a single string (a string-typed option keeps
+    /// its exact text); [`RawStr::Absent`] when not given; [`RawStr::Other`]
+    /// for any other shape (bool, number, list), which the caller may hand
+    /// back to the engine.
+    pub fn str_value(&self, name: &str) -> RawStr<'_> {
+        match self.raw(name) {
+            None => RawStr::Absent,
+            Some(Value::Str(s)) => RawStr::Str(s),
+            Some(_) => RawStr::Other,
         }
     }
 }
@@ -432,19 +554,34 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
     let mut take = 0usize;
     for d in defs {
         if d.kind == ArgKind::Positional {
-            if take < positionals.len() {
-                put(&mut values, d.name, positionals[take].clone());
-                take += 1;
-            } else if let Some(default) = d.default {
-                put(&mut values, d.name, Value::Str(default.to_string()));
-            } else if d.required {
-                return Err(format!(
-                    "Missing required positional argument: {}",
-                    d.name.to_uppercase()
-                ));
+            let next = positionals.get(take).cloned();
+            match next {
+                Some(v) => {
+                    // citty: `parsedArgsProxy[arg.name] = nextPositionalArgument`
+                    // — a direct assignment that replaces any same-named option.
+                    set(&mut values, d.name, v);
+                    take += 1;
+                }
+                None if d.default.is_none() && d.required => {
+                    return Err(format!(
+                        "Missing required positional argument: {}",
+                        d.name.to_uppercase()
+                    ));
+                }
+                None => match d.default {
+                    // citty assigns the default (undefined included), clearing
+                    // any same-named option.
+                    Some(def) => set(&mut values, d.name, Value::Str(def.to_string())),
+                    None => values.retain(|(k, _)| k != d.name),
+                },
             }
-        } else if d.required && d.default.is_none() && !values.iter().any(|(k, _)| k == d.name) {
-            return Err(format!("Missing required argument: --{}", d.name));
+        } else if d.required {
+            let found = values
+                .iter()
+                .any(|(k, _)| k == d.name || *k == camel_case(d.name) || *k == kebab_case(d.name));
+            if !found {
+                return Err(format!("Missing required argument: --{}", d.name));
+            }
         }
     }
     // mri's `defaults` pass: an absent flag takes its default (a boolean
@@ -542,10 +679,7 @@ pub fn render_usage(cmd: &CommandDef, parent: Option<Parent>, color: bool) -> St
             ArgKind::Positional => {
                 let name = arg.name.to_uppercase();
                 let required = arg.required && arg.default.is_none();
-                let default_hint = match arg.default {
-                    Some(d) if !d.is_empty() => format!("=\"{d}\""),
-                    _ => String::new(),
-                };
+                let default_hint = arg.default.map(|d| format!("=\"{d}\"")).unwrap_or_default();
                 pos_lines.push(vec![
                     format!("`{name}{default_hint}`"),
                     arg.description.to_string(),
@@ -983,6 +1117,65 @@ mod tests {
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// citty's positional assignment is a direct assignment
+    /// (`parsedArgsProxy[arg.name] = ...`): it replaces an earlier option of
+    /// the same name, and a missing optional positional clears one.
+    #[test]
+    fn a_positional_overwrites_a_same_named_option() {
+        const ARGS: &[ArgDef] = &[
+            ArgDef {
+                name: "name",
+                kind: ArgKind::Positional,
+                required: false,
+                description: "Name",
+                default: None,
+                alias: None,
+            },
+            ArgDef {
+                name: "value",
+                kind: ArgKind::Positional,
+                required: false,
+                description: "Value",
+                default: None,
+                alias: None,
+            },
+        ];
+        // citty@0.1.6: parseArgs(["--name", "x", "NAME"]) -> name = "NAME";
+        // the option value does not join it into a list.
+        let p = parse_args(&a(&["--name", "x", "NAME"]), ARGS).unwrap();
+        assert_eq!(p.text("name").as_deref(), Some("NAME"));
+        // parseArgs(["NAME", "--value", "VAL"]): the absent positional clears
+        // the same-named option, so value is undefined (vault reads stdin).
+        let p = parse_args(&a(&["NAME", "--value", "VAL"]), ARGS).unwrap();
+        assert_eq!(p.text("name").as_deref(), Some("NAME"));
+        assert_eq!(p.str_value("value"), RawStr::Absent);
+        // Both positionals fill in order; a later option does not overwrite.
+        let p = parse_args(&a(&["NAME", "VAL"]), ARGS).unwrap();
+        assert_eq!(p.text("name").as_deref(), Some("NAME"));
+        assert_eq!(p.str_value("value"), RawStr::Str("VAL"));
+    }
+
+    /// A positional default is assigned when no value is left (citty's
+    /// `parsedArgsProxy[arg.name] = arg.default`).
+    #[test]
+    fn a_missing_positional_takes_its_default() {
+        const ARGS: &[ArgDef] = &[ArgDef {
+            name: "mode",
+            kind: ArgKind::Positional,
+            required: false,
+            description: "Mode",
+            default: Some("fast"),
+            alias: None,
+        }];
+        let p = parse_args(&a(&[]), ARGS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("fast"));
+        let p = parse_args(&a(&["slow"]), ARGS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("slow"));
+        // A same-named option is replaced by the default as well.
+        let p = parse_args(&a(&["--mode", "other"]), ARGS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("fast"));
     }
 
     /// `--no-x` is a direct assignment (`out[key] = false`), so it replaces

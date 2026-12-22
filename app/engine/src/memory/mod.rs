@@ -14,8 +14,15 @@
 //! memory|kb|turns|all` and `--limit <digits>`. Everything else goes to the
 //! `PHANTOMYARD_CONTRACT_ROUTE=memory` (R1 writes, app/PLAN.md): `memory
 //! capture`, `memory backup` and `memory restore` are built alongside
-//! TypeScript but not routed until R9. Everything else `memory` (`get`,
-//! `list`, `today`, `index`, `drawers`, ...) is not ported yet.
+//! TypeScript but not routed until R9.
+//!
+//! Since R7 the `memory` command tree, its help, usage errors and argument
+//! parser live in Rust (`crate::cli`). Ported with it: `get`, `list` and
+//! `today`, the read-only commands that touch only the persona directory (and,
+//! for a `drawers/<kind>/<id>.md` path, the drawer rows). Every other
+//! subcommand — `search`, `journal`, `index`, `drawers` — hands the run over
+//! to TypeScript after the parse, and the R1 writes (`capture`, `backup`,
+//! `restore`) keep their raw-argv paths under the contract-route gate.
 
 pub mod api;
 pub mod backup;
@@ -47,21 +54,706 @@ pub mod turn_index;
 #[path = "heartbeat_tests.rs"]
 mod heartbeat_tests;
 
-use crate::vault::{out, parse, resolve};
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
+use crate::vault::{err, out, parse, resolve};
+use crate::version;
+
+const HAND_OVER: i32 = i32::MIN;
 
 pub fn run(args: &[String]) -> Option<i32> {
-    let (sub, rest) = args.split_first()?;
-    // R1 writes are not live until R9: the front door routes them to Rust only
-    // under the contract runner's gate (app/PLAN.md).
-    let r1 = crate::contract_route("memory");
-    match sub.as_str() {
-        "search" => search_command(rest),
-        "capture" if r1 => capture::run(rest),
-        "backup" if r1 => backup::backup_command(rest),
-        "restore" if r1 => backup::restore_command(rest),
-        _ => None,
+    // `search` keeps the raw-argv path of its port: it hands over on shapes
+    // the native parser does not take, and reads the flags itself. Help still
+    // renders from the tree below.
+    let help = args.iter().any(|a| a == "--help" || a == "-h");
+    if !help {
+        if let Some((sub, rest)) = args.split_first() {
+            if sub == "search" {
+                return search_command(rest);
+            }
+            // R1 writes are not live until R9: the front door routes them to
+            // Rust only under the contract runner's gate (app/PLAN.md).
+            if crate::contract_route("memory") {
+                match sub.as_str() {
+                    "capture" => return capture::run(rest),
+                    "backup" => return backup::backup_command(rest),
+                    "restore" => return backup::restore_command(rest),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let code = cli::run_command(
+        &MEMORY,
+        args,
+        Some(Parent {
+            name: "phantombot",
+            version: Some(version::VERSION),
+        }),
+    );
+    if code == HAND_OVER {
+        None
+    } else {
+        Some(code)
     }
 }
+
+fn hand_over(_: &Parsed) -> i32 {
+    HAND_OVER
+}
+
+/// `resolvePersonaDir`: the persona and its directory, or `None` when
+/// TypeScript has to resolve it (a host or config it would act on or warn
+/// about, or a persona name Rust may not join onto `personasDir`).
+fn context(p: &Parsed) -> Option<(String, std::path::PathBuf, config::SearchConfig)> {
+    let host = resolve::host()?;
+    let cfg = config::resolve(&host)?;
+    let explicit = match p.str_value("persona") {
+        RawStr::Other => return None,
+        RawStr::Str(s) if !s.is_empty() => Some(s.to_string()),
+        _ => None,
+    };
+    let persona = explicit
+        .or(host.env_persona.clone())
+        .unwrap_or_else(|| host.default_persona.clone());
+    if !resolve::plain_name(&persona) {
+        return None;
+    }
+    let dir = host.personas_dir.join(&persona);
+    Some((persona, dir, cfg))
+}
+
+/// `safeJoin`: refuse absolute paths and anything that escapes the persona
+/// directory, and keep the normalised relative form the "not found" message
+/// and the drawer lookup read.
+fn safe_join(dir: &std::path::Path, rel: &str) -> Option<(std::path::PathBuf, String)> {
+    // `path.isAbsolute` is platform-specific: only Windows treats a leading
+    // backslash or a `C:` drive as absolute; on Unix `C:foo` is a plain name.
+    let absolute = rel.starts_with('/')
+        || (cfg!(windows) && (rel.starts_with('\\') || rel.as_bytes().get(1) == Some(&b':')));
+    if absolute {
+        return None;
+    }
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rel.split(|c| c == '/' || (cfg!(windows) && c == '\\')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            p => parts.push(p),
+        }
+    }
+    let shown = parts.join(&sep.to_string());
+    // TypeScript: `relative(dir, target).startsWith("..")`.
+    if shown.starts_with("..") {
+        return None;
+    }
+    let mut target = dir.to_path_buf();
+    for p in &parts {
+        target.push(p);
+    }
+    Some((target, shown))
+}
+
+fn get_run(p: &Parsed) -> i32 {
+    let Some((persona, dir, cfg)) = context(p) else {
+        return HAND_OVER;
+    };
+    let Some(rel) = p.text("path") else {
+        return HAND_OVER;
+    };
+    let Some((target, shown)) = safe_join(&dir, &rel) else {
+        err(&format!("refusing path outside persona dir: {rel}\n"));
+        return 2;
+    };
+    if !target.exists() {
+        // `drawers/<kind>/<id>.md` is what search returns for a drawer row,
+        // and it exists only in the index — read the row itself.
+        let slashed = shown.replace('\\', "/");
+        if let Some(text) = read_drawer_path(&cfg.memory_db, &persona, &slashed) {
+            out(&text);
+            return 0;
+        }
+        err(&format!("not found: {shown}\n"));
+        return 1;
+    }
+    let bytes = match std::fs::read(&target) {
+        Ok(b) => b,
+        // A directory, or an unreadable file: TypeScript's thrown error and
+        // its exit are the contract there.
+        Err(_) => return HAND_OVER,
+    };
+    out(&String::from_utf8_lossy(&bytes));
+    0
+}
+
+/// `readDrawerPath` + `renderDrawerEntry`: the row a `drawers/...` path names,
+/// as `memory get` prints it, or `None` when the path names no row of this
+/// persona.
+fn read_drawer_path(db: &std::path::Path, persona: &str, rel: &str) -> Option<String> {
+    let rest = rel.strip_prefix("drawers/")?;
+    let (kind, file) = rest.split_once('/')?;
+    if kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    let id = file.strip_suffix(".md")?;
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    let kind = api::DrawerKind::parse(kind)?;
+    // TypeScript's `if (!existsSync(dbPath)) return undefined;`: a read must
+    // not create the host database (or its -wal/-shm sidecars).
+    if !db.exists() {
+        return None;
+    }
+    let st = store::open(db).ok()?;
+    let entry = st.drawer_get(id).ok()??;
+    if entry.persona != persona || entry.kind != kind {
+        return None;
+    }
+    let body = format!(
+        "{} [{}]\n\n{}\n",
+        entry.kind.as_str(),
+        entry.id,
+        crate::js::trim(&entry.content)
+    );
+    Some(format!(
+        "{}\n\nstatus: {}\n",
+        body.trim_end(),
+        entry.status.as_str()
+    ))
+}
+
+fn list_run(p: &Parsed) -> i32 {
+    let Some((_persona, dir, _cfg)) = context(p) else {
+        return HAND_OVER;
+    };
+    let Some(rel) = p.text("path") else {
+        return HAND_OVER;
+    };
+    let Some((target, shown)) = safe_join(&dir, &rel) else {
+        err(&format!("refusing path outside persona dir: {rel}\n"));
+        return 2;
+    };
+    if !target.exists() {
+        err(&format!("not found: {shown}\n"));
+        return 1;
+    }
+    let rd = match std::fs::read_dir(&target) {
+        Ok(r) => r,
+        Err(_) => return HAND_OVER,
+    };
+    let mut text = String::new();
+    for entry in rd {
+        let Ok(e) = entry else {
+            return HAND_OVER;
+        };
+        let name = e.file_name();
+        let Some(name) = name.to_str() else {
+            return HAND_OVER;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(ft) = e.file_type() else {
+            return HAND_OVER;
+        };
+        text.push_str(if ft.is_dir() { "d  " } else { "f  " });
+        text.push_str(name);
+        text.push('\n');
+    }
+    out(&text);
+    0
+}
+
+fn today_run(p: &Parsed) -> i32 {
+    let Some((persona, dir, _cfg)) = context(p) else {
+        return HAND_OVER;
+    };
+    if !dir.is_dir() {
+        err(&format!(
+            "persona '{persona}' not found at {}\n",
+            dir.display()
+        ));
+        return 2;
+    }
+    let iso = crate::js::iso(crate::js::now_ms());
+    let date = &iso[..10];
+    let mem_dir = dir.join("memory");
+    if std::fs::create_dir_all(&mem_dir).is_err() {
+        return HAND_OVER;
+    }
+    out(&format!(
+        "{}\n",
+        mem_dir.join(format!("{date}.md")).display()
+    ));
+    0
+}
+
+const SEARCH_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "query",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "What to search for.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description:
+            "Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "scope",
+        kind: ArgKind::String,
+        required: false,
+        description: "memory | kb | all (default: all)",
+        default: Some("all"),
+        alias: None,
+    },
+    ArgDef {
+        name: "limit",
+        kind: ArgKind::String,
+        required: false,
+        description: "max results (default 5)",
+        default: Some("5"),
+        alias: None,
+    },
+];
+
+const PATH_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "path",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Persona-relative path.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona name.",
+        default: None,
+        alias: None,
+    },
+];
+
+const LIST_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "path",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Persona-relative subdir.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona name.",
+        default: None,
+        alias: None,
+    },
+];
+
+const PERSONA_ARGS: &[ArgDef] = &[ArgDef {
+    name: "persona",
+    kind: ArgKind::String,
+    required: false,
+    description: "Persona name.",
+    default: None,
+    alias: None,
+}];
+
+const JOURNAL_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona name.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "date",
+        kind: ArgKind::String,
+        required: false,
+        description: "Day to print (YYYY-MM-DD). Default today.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "export",
+        kind: ArgKind::String,
+        required: false,
+        description: "Write every day back out as markdown into this directory.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "absorb",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Absorb memory/<date>.md into rows now (default today).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "render",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Render + prune closed days now instead of waiting for the nightly.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "json",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "JSON output.",
+        default: None,
+        alias: None,
+    },
+];
+
+const INDEX_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona name.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "rebuild",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Drop and re-index from scratch.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "no-embed",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Skip embedding pass (FTS only).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "turns",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Force-flush unindexed conversation turn tails (all conversations) instead of the notes/KB index.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "reembed",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Clear and rebuild only note/turn embeddings; preserve source files, raw turns, and FTS.",
+        default: None,
+        alias: None,
+    },
+];
+
+const CAPTURE_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "text",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "The thing worth keeping.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "tag",
+        kind: ArgKind::String,
+        required: true,
+        description: "Tag (decision | lesson | person | commitment | norm). Repeatable for multi-tag. `norm` records what is ROUTINE in the owner's world — it briefs the threat judge so it doesn't cry wolf on normal operations.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona name.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "conversation",
+        kind: ArgKind::String,
+        required: false,
+        description: "Conversation key this capture belongs to (default cli:default).",
+        default: None,
+        alias: None,
+    },
+];
+
+const BACKUP_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "list",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "List restore points with each one's integrity verdict.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "keep",
+        kind: ArgKind::String,
+        required: false,
+        description: "How many restore points to keep.",
+        default: None,
+        alias: None,
+    },
+];
+
+const RESTORE_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "from",
+        kind: ArgKind::String,
+        required: false,
+        description: "Restore point to restore from.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "list",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "List restore points instead of restoring.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "yes",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Confirm the swap. Without it, nothing is written.",
+        default: None,
+        alias: None,
+    },
+];
+
+const DRAWERS_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona name.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "kind",
+        kind: ArgKind::String,
+        required: false,
+        description: "One drawer (people | decisions | lessons | commitments | norms). Default: all five.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "limit",
+        kind: ArgKind::String,
+        required: false,
+        description: "Max entries per drawer.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "offset",
+        kind: ArgKind::String,
+        required: false,
+        description: "Skip this many ranked entries per drawer (page with --limit).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "sync",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Project the markdown drawers into rows before listing.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "force",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Re-ingest even when a drawer's content hash is unchanged.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "file",
+        kind: ArgKind::String,
+        required: false,
+        description: "File one entry into the drawer named by --kind. Idempotent: re-filing the same text reaffirms it.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "discharge",
+        kind: ArgKind::String,
+        required: false,
+        description: "Close the commitment with this id as MET. It stays queryable but stops being injected.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "expire",
+        kind: ArgKind::String,
+        required: false,
+        description: "Close the commitment with this id as MISSED (its window passed unmet).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "export",
+        kind: ArgKind::String,
+        required: false,
+        description: "Render the drawer(s) back to markdown into this directory, or '-' for stdout.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "with-id",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "With --export: append a <!-- id: kind:hexid --> marker to every entry, so the file can be hand-edited and re-filed with --import.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "import",
+        kind: ArgKind::String,
+        required: false,
+        description: "Read drawer markdown back in from this directory (as produced by --export --with-id), or '-' for stdin. Unmarked or unchanged lines file/reaffirm as usual; a changed marked line supersedes the row it names.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "retire",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Archive and remove the markdown drawer file(s) whose content is proven filed and re-renderable.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "json",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "JSON output.",
+        default: None,
+        alias: None,
+    },
+];
+
+const SEARCH: CommandDef = CommandDef {
+    name: "search",
+    description: "Search memory/ and kb/: hybrid BM25+vector when an embedding provider is set, else OKF field-weighted BM25 with link-graph expansion.",
+    args: SEARCH_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const GET: CommandDef = CommandDef {
+    name: "get",
+    description: "Cat a persona-relative file.",
+    args: PATH_ARGS,
+    subcommands: &[],
+    run: Some(get_run),
+};
+
+const LIST: CommandDef = CommandDef {
+    name: "list",
+    description: "List files in a persona-relative subdir.",
+    args: LIST_ARGS,
+    subcommands: &[],
+    run: Some(list_run),
+};
+
+const TODAY: CommandDef = CommandDef {
+    name: "today",
+    description: "Print today's daily-file path (creates memory/ if absent).",
+    args: PERSONA_ARGS,
+    subcommands: &[],
+    run: Some(today_run),
+};
+
+const JOURNAL: CommandDef = CommandDef {
+    name: "journal",
+    description: "The daily journal table: print a day, --export it as markdown, --absorb a hand-edited daily file, or --render closed days now.",
+    args: JOURNAL_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const INDEX: CommandDef = CommandDef {
+    name: "index",
+    description: "Refresh FTS5 + embeddings (incremental by default; --rebuild for from-scratch; --reembed for a full derived-vector rebuild; --no-embed to skip vectors).",
+    args: INDEX_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const CAPTURE: CommandDef = CommandDef {
+    name: "capture",
+    description: "Append a tagged line to today's daily file and record the capture (decision | lesson | person | commitment | norm).",
+    args: CAPTURE_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const BACKUP: CommandDef = CommandDef {
+    name: "backup",
+    description:
+        "Take a verified snapshot of the memory database, or --list the restore points that exist.",
+    args: BACKUP_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const RESTORE: CommandDef = CommandDef {
+    name: "restore",
+    description: "Restore the memory database from a snapshot (stop phantombot first).",
+    args: RESTORE_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const DRAWERS: CommandDef = CommandDef {
+    name: "drawers",
+    description: "Show the ranked drawer rows every turn is shown; file, close (--discharge/--expire), export or import entries.",
+    args: DRAWERS_ARGS,
+    subcommands: &[],
+    run: Some(hand_over),
+};
+
+const MEMORY: CommandDef = CommandDef {
+    name: "memory",
+    description: "Search, read, capture, list, index or back up this persona's memory.",
+    args: &[],
+    subcommands: &[
+        SEARCH, GET, LIST, TODAY, JOURNAL, INDEX, CAPTURE, DRAWERS, BACKUP, RESTORE,
+    ],
+    run: None,
+};
 
 /// `memoryIndexPath(persona)`.
 pub(crate) fn index_path(persona: &str) -> std::path::PathBuf {
@@ -172,12 +864,20 @@ mod tests {
             vec!["search", "q", "--limit", "-1"],
             vec!["search", "q", "x"],
             vec!["search", "007"],
-            vec!["search", "--help"],
             vec!["search", "q", "--json"],
-            vec!["get", "MEMORY.md"],
+            vec!["journal"],
+            vec!["drawers", "--json"],
             vec!["index"],
         ] {
             assert!(run(&a(&args)).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn help_renders_from_the_tree() {
+        // citty renders usage for the deepest named subcommand; the exit is 0.
+        for args in [vec!["--help"], vec!["get", "--help"], vec!["search", "-h"]] {
+            assert_eq!(run(&a(&args)), Some(0), "{args:?}");
         }
     }
 }

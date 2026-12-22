@@ -689,5 +689,159 @@
         "task_runs: 0"
       ]
     }
+  },
+  "help and subcommand help": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Add, list, inspect or cancel scheduled tasks that survive restarts. (phantombot task v0.1.0-dev)\n\nUSAGE phantombot task add|list|show|cancel|log|selftest\n\nCOMMANDS\n\n       add    Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY.\n      list    List active tasks for a persona.                                                                                                                                                                                                                                                                                                                                                                                            \n      show    Show full detail of one task.                                                                                                                                                                                                                                                                                                                                                                                               \n    cancel    Deactivate a task by id.                                                                                                                                                                                                                                                                                                                                                                                                    \n       log    Show fire history for one task.                                                                                                                                                                                                                                                                                                                                                                                             \n  selftest    Create a 60s self-test task that fires and verifies the scheduler is working.                                                                                                                                                                                                                                                                                                                                               \n\nUse phantombot task <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add, list, inspect or cancel scheduled tasks that survive restarts. (phantombot task v0.1.0-dev)\n\nUSAGE phantombot task add|list|show|cancel|log|selftest\n\nCOMMANDS\n\n       add    Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY.\n      list    List active tasks for a persona.                                                                                                                                                                                                                                                                                                                                                                                            \n      show    Show full detail of one task.                                                                                                                                                                                                                                                                                                                                                                                               \n    cancel    Deactivate a task by id.                                                                                                                                                                                                                                                                                                                                                                                                    \n       log    Show fire history for one task.                                                                                                                                                                                                                                                                                                                                                                                             \n  selftest    Create a 60s self-test task that fires and verifies the scheduler is working.                                                                                                                                                                                                                                                                                                                                               \n\nUse phantombot task <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "List active tasks for a persona. (task list)\n\nUSAGE task list [OPTIONS] \n\nOPTIONS\n\n      --all    Include inactive (cancelled / stopped) tasks too.                                            \n  --persona    Persona whose tasks to list. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Deactivate a task by id. (task cancel)\n\nUSAGE task cancel [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show fire history for one task. (task log)\n\nUSAGE task log [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create a 60s self-test task that fires and verifies the scheduler is working. (task selftest)\n\nUSAGE task selftest [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to run the selftest under. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ]
+    }
+  },
+  "usage errors": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: PROMPT\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: DESCRIPTION\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Add, list, inspect or cancel scheduled tasks that survive restarts. (phantombot task v0.1.0-dev)\n\nUSAGE phantombot task add|list|show|cancel|log|selftest\n\nCOMMANDS\n\n       add    Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY.\n      list    List active tasks for a persona.                                                                                                                                                                                                                                                                                                                                                                                            \n      show    Show full detail of one task.                                                                                                                                                                                                                                                                                                                                                                                               \n    cancel    Deactivate a task by id.                                                                                                                                                                                                                                                                                                                                                                                                    \n       log    Show fire history for one task.                                                                                                                                                                                                                                                                                                                                                                                             \n  selftest    Create a 60s self-test task that fires and verifies the scheduler is working.                                                                                                                                                                                                                                                                                                                                               \n\nUse phantombot task <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "parser corner cases: extra positionals, --all=, repeated and unknown flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1 not found\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "number-coerced ids hand over to TypeScript": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 16 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1.5 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1000 not found\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
   }
 }
