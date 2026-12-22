@@ -243,7 +243,7 @@ fn error_or(r: &SpawnResult, fallback: impl FnOnce() -> String) -> String {
 fn current_username() -> String {
     match std::env::var("USER") {
         Ok(u) if !u.is_empty() => u,
-        _ => task_scheduler::current_user_name().unwrap_or_default(),
+        _ => crate::file_permissions::current_user_name().unwrap_or_default(),
     }
 }
 

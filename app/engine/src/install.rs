@@ -617,7 +617,7 @@ fn run_install_windows(
 fn whoami_with(seams: &LogonSeams<'_>) -> Result<String, String> {
     match seams.whoami {
         Some(f) => f(),
-        None => task_scheduler::current_user_name(),
+        None => crate::file_permissions::current_user_name(),
     }
 }
 
