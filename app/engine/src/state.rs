@@ -113,7 +113,7 @@ pub fn audit_path() -> PathBuf {
 }
 
 fn audit_path_for(state_path: &Path) -> PathBuf {
-    if let Some(explicit) = std::env::var_os("PHANTOMBOT_STATE_AUDIT") {
+    if let Some(explicit) = std::env::var_os("PHANTOMBOT_STATE_AUDIT").filter(|v| !v.is_empty()) {
         return PathBuf::from(explicit);
     }
     match state_path.parent() {
@@ -396,6 +396,15 @@ mod tests {
         let dir = TempDir::new("auditpath");
         let path = dir.path().join("state.json");
         assert_eq!(audit_path_for(&path), dir.path().join("state-audit.log"));
+    }
+
+    #[test]
+    fn empty_audit_env_falls_back_to_the_state_file_path() {
+        let dir = TempDir::new("auditempty");
+        let path = dir.path().join("state.json");
+        std::env::set_var("PHANTOMBOT_STATE_AUDIT", "");
+        assert_eq!(audit_path_for(&path), dir.path().join("state-audit.log"));
+        std::env::remove_var("PHANTOMBOT_STATE_AUDIT");
     }
 
     #[test]

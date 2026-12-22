@@ -309,7 +309,7 @@ pub fn default_persona_provenance_in(
     {
         return Ok("state");
     }
-    if config_layer_default_persona(config).is_some() {
+    if config_layer_default_persona(config).is_some_and(|v| !v.is_empty()) {
         return Ok("config");
     }
     Ok("builtin")
@@ -769,6 +769,17 @@ mod tests {
             "config"
         );
         fs::remove_file(&toml_path).unwrap();
+        assert_eq!(
+            default_persona_provenance_in(&config, &f.state_path).unwrap(),
+            "builtin"
+        );
+    }
+
+    #[test]
+    fn empty_config_layer_default_persona_reports_builtin() {
+        let f = Fixture::new();
+        let config = f.config("phantom");
+        fs::write(config.config_path.clone(), "default_persona = \"\"\n").unwrap();
         assert_eq!(
             default_persona_provenance_in(&config, &f.state_path).unwrap(),
             "builtin"
