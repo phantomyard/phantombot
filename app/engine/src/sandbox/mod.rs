@@ -23,6 +23,7 @@ pub mod linux_notify;
 pub mod mcp_server;
 pub mod policy;
 pub mod runner;
+pub mod sandbox_cli;
 pub mod session;
 pub mod task_capability;
 pub mod windows;
