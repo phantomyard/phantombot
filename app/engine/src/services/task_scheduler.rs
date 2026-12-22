@@ -648,6 +648,171 @@ pub trait ProcessManager {
     fn kill(&mut self, pid: u32);
 }
 
+/// Hide the console window a child spawn would otherwise flash on Windows
+/// (`windowsHide: true` in TS).
+fn hide_console(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// The `Get-CimInstance Win32_Process` query. CIM gives the full CommandLine
+/// (`tasklist` does not), which separates the daemon (`... run`) from the CLI
+/// invoker (`... restart`), plus ParentProcessId/CreationDate for tree-walking.
+/// CreationDate is projected to a round-trip ISO string so the shape does not
+/// vary by PowerShell version.
+pub const CIM_PROCESS_SCRIPT: &str = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{N='Created';E={$_.CreationDate.ToUniversalTime().ToString('o')}} | ConvertTo-Json -Compress";
+
+/// Spawn seam for [`WindowsProcessManager`] so tests can feed CIM JSON.
+pub trait ProcessCommandRunner {
+    /// Run `program` with `args` hidden; `Ok((exit_code, stdout))`, or `Err`
+    /// when the process could not be spawned at all.
+    fn run(&mut self, program: &str, args: &[String]) -> Result<(i32, String), String>;
+    /// Fire-and-forget hidden spawn (`taskkill`); any failure is swallowed.
+    fn spawn_quiet(&mut self, program: &str, args: &[String]);
+}
+
+/// Real PowerShell/taskkill spawns, inheriting the process environment.
+pub struct SystemProcessCommandRunner;
+
+impl ProcessCommandRunner for SystemProcessCommandRunner {
+    fn run(&mut self, program: &str, args: &[String]) -> Result<(i32, String), String> {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        hide_console(&mut cmd);
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        Ok((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ))
+    }
+
+    fn spawn_quiet(&mut self, program: &str, args: &[String]) {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        hide_console(&mut cmd);
+        // Wait for exit, like `await proc.exited`.
+        let _ = cmd.output();
+    }
+}
+
+/// `Number(v)` for the JSON values the CIM rows carry.
+fn js_number(v: Option<&Value>) -> Option<f64> {
+    match v {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                Some(0.0)
+            } else {
+                t.parse::<f64>().ok().filter(|x| x.is_finite())
+            }
+        }
+        Some(Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
+        Some(Value::Null) => Some(0.0),
+        _ => None,
+    }
+}
+
+/// Parse the `ConvertTo-Json -Compress` output of [`CIM_PROCESS_SCRIPT`].
+/// Fail-closed: empty output is an error (Win32_Process always contains at
+/// least the querying PowerShell), as is malformed JSON.
+pub fn parse_cim_processes(stdout: &str) -> Result<Vec<RunningProcess>, String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Err("powershell produced no output".to_string());
+    }
+    let parsed: Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("malformed JSON: {e}"))?;
+    let rows = match parsed {
+        Value::Array(rows) => rows,
+        other => vec![other],
+    };
+    let text = |row: &Value, key: &str| -> String {
+        match row.get(key) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        }
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        let pid = js_number(row.get("ProcessId"));
+        let Some(pid) = pid.filter(|p| p.is_finite() && *p > 0.0) else {
+            continue;
+        };
+        let parent = js_number(row.get("ParentProcessId")).filter(|p| p.is_finite());
+        let created = row
+            .get("Created")
+            .and_then(Value::as_str)
+            .and_then(crate::js::parse_iso);
+        out.push(RunningProcess {
+            pid: pid as u32,
+            command_line: text(&row, "CommandLine"),
+            name: Some(text(&row, "Name")),
+            parent_pid: parent.map(|p| p as u32),
+            created_ms: created.map(|c| c as i64),
+        });
+    }
+    Ok(out)
+}
+
+/// Production process manager: `BunProcessManager` ported — CIM enumeration
+/// plus best-effort `taskkill /F /PID` (no `/T`: [`daemon_kill_order`] already
+/// enumerated the tree minus our own subtree, and `/T` would sweep up the CLI
+/// invoker that still has to call `schtasks /Run`).
+pub struct WindowsProcessManager<R: ProcessCommandRunner = SystemProcessCommandRunner> {
+    runner: R,
+}
+
+impl Default for WindowsProcessManager<SystemProcessCommandRunner> {
+    fn default() -> Self {
+        Self {
+            runner: SystemProcessCommandRunner,
+        }
+    }
+}
+
+impl<R: ProcessCommandRunner> WindowsProcessManager<R> {
+    pub fn new(runner: R) -> Self {
+        Self { runner }
+    }
+}
+
+impl<R: ProcessCommandRunner> ProcessManager for WindowsProcessManager<R> {
+    fn list_all(&mut self) -> Result<Vec<RunningProcess>, String> {
+        let args: Vec<String> = [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            CIM_PROCESS_SCRIPT,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (exit_code, stdout) = self
+            .runner
+            .run("powershell", &args)
+            .map_err(|e| format!("could not spawn powershell: {e}"))?;
+        if exit_code != 0 {
+            return Err(format!("powershell exited {exit_code}"));
+        }
+        parse_cim_processes(&stdout)
+    }
+
+    fn kill(&mut self, pid: u32) {
+        let args = vec!["/F".to_string(), "/PID".to_string(), pid.to_string()];
+        self.runner.spawn_quiet("taskkill", &args);
+    }
+}
+
 /// Is this command line the always-on daemon (`phantombot run`)?
 pub fn is_daemon_command_line(command_line: &str) -> bool {
     let re = Regex::new(r#"^\s*(?:"[^"]*"|\S+)\s+(.*)$"#).unwrap();
@@ -1463,9 +1628,10 @@ impl PatchAction for ProcessPatchAction {
             powershell_single_quote(folder),
             powershell_single_quote(new_arguments)
         );
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output();
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        hide_console(&mut cmd);
+        let out = cmd.output();
         match out {
             Ok(o) => {
                 let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -1765,10 +1931,10 @@ impl DefaultTaskSchedulerServiceControl {
             powershell_single_quote(&out),
             powershell_single_quote(&err),
         );
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        hide_console(&mut cmd);
+        let out = cmd.output().map_err(|e| e.to_string())?;
         if out.status.success() {
             Ok(())
         } else {
@@ -1996,6 +2162,7 @@ impl RelaunchSpawn for ProcessRelaunchSpawn {
     fn spawn(&mut self, argv: &[String]) -> ServiceControlResult {
         let mut cmd = std::process::Command::new(&argv[0]);
         cmd.args(&argv[1..]);
+        hide_console(&mut cmd);
         match cmd.output() {
             Ok(o) => {
                 let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -3413,6 +3580,145 @@ mod tests {
             real_runner: false,
         };
         assert!(!ctl.is_active());
+    }
+
+    struct FakeCimRunner {
+        run_result: Result<(i32, String), String>,
+        calls: Vec<(String, Vec<String>)>,
+        quiet: Vec<(String, Vec<String>)>,
+    }
+
+    impl FakeCimRunner {
+        fn ok(stdout: &str) -> Self {
+            FakeCimRunner {
+                run_result: Ok((0, stdout.to_string())),
+                calls: Vec::new(),
+                quiet: Vec::new(),
+            }
+        }
+    }
+
+    impl ProcessCommandRunner for FakeCimRunner {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<(i32, String), String> {
+            self.calls.push((program.to_string(), args.to_vec()));
+            self.run_result.clone()
+        }
+        fn spawn_quiet(&mut self, program: &str, args: &[String]) {
+            self.quiet.push((program.to_string(), args.to_vec()));
+        }
+    }
+
+    #[test]
+    fn cim_manager_parses_a_single_object_and_maps_fields() {
+        // ConvertTo-Json emits a bare object (not an array) for one row.
+        let json = r#"{"ProcessId":4242,"ParentProcessId":4,"Name":"phantombot.exe","CommandLine":"C:\\Program Files\\phantombot.exe run","Created":"2026-12-22T01:02:03.456Z"}"#;
+        let procs = parse_cim_processes(json).unwrap();
+        assert_eq!(procs.len(), 1);
+        let p = &procs[0];
+        assert_eq!(p.pid, 4242);
+        assert_eq!(p.parent_pid, Some(4));
+        assert_eq!(p.name.as_deref(), Some("phantombot.exe"));
+        assert_eq!(p.command_line, "C:\\Program Files\\phantombot.exe run");
+        assert_eq!(
+            p.created_ms,
+            crate::js::parse_iso("2026-12-22T01:02:03.456Z").map(|c| c as i64)
+        );
+    }
+
+    #[test]
+    fn cim_manager_skips_rows_without_a_positive_pid_and_nulls() {
+        let json = r#"[{"ProcessId":null,"Name":"x"},{"ProcessId":0},{"ProcessId":"77","ParentProcessId":null,"Name":null,"CommandLine":null,"Created":null}]"#;
+        let procs = parse_cim_processes(json).unwrap();
+        assert_eq!(procs.len(), 1);
+        assert_eq!(procs[0].pid, 77);
+        // TS: `Number(null)` is 0 and passes Number.isFinite, so a null
+        // ParentProcessId maps to 0 (an absent key stays None).
+        assert_eq!(procs[0].parent_pid, Some(0));
+        assert_eq!(procs[0].name.as_deref(), Some(""));
+        assert_eq!(procs[0].command_line, "");
+        assert_eq!(procs[0].created_ms, None);
+    }
+
+    #[test]
+    fn cim_manager_fails_closed_on_empty_or_malformed_output() {
+        assert_eq!(
+            parse_cim_processes("  \n").unwrap_err(),
+            "powershell produced no output"
+        );
+        assert!(parse_cim_processes("not json")
+            .unwrap_err()
+            .starts_with("malformed JSON:"));
+    }
+
+    #[test]
+    fn cim_manager_maps_spawn_and_exit_failures_to_errors() {
+        let mut pm = WindowsProcessManager::new(FakeCimRunner {
+            run_result: Err("ENOENT".to_string()),
+            calls: Vec::new(),
+            quiet: Vec::new(),
+        });
+        assert_eq!(
+            pm.list_all().unwrap_err(),
+            "could not spawn powershell: ENOENT"
+        );
+
+        let mut pm = WindowsProcessManager::new(FakeCimRunner {
+            run_result: Ok((3, String::new())),
+            calls: Vec::new(),
+            quiet: Vec::new(),
+        });
+        assert_eq!(pm.list_all().unwrap_err(), "powershell exited 3");
+    }
+
+    #[test]
+    fn cim_manager_queries_cim_and_kills_with_plain_taskkill() {
+        let mut pm = WindowsProcessManager::new(FakeCimRunner::ok("[]"));
+        assert!(pm.list_all().unwrap().is_empty());
+        assert_eq!(pm.runner.calls.len(), 1);
+        let (program, args) = &pm.runner.calls[0];
+        assert_eq!(program, "powershell");
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_eq!(
+            arg_refs,
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                CIM_PROCESS_SCRIPT
+            ]
+        );
+        assert!(CIM_PROCESS_SCRIPT.starts_with("Get-CimInstance Win32_Process"));
+
+        pm.kill(4242);
+        assert_eq!(
+            pm.runner.quiet,
+            vec![(
+                "taskkill".to_string(),
+                vec!["/F".to_string(), "/PID".to_string(), "4242".to_string()]
+            )]
+        );
+    }
+
+    struct EchoRunner;
+    impl SchtasksRunner for EchoRunner {
+        fn run(&mut self, _args: &[&str]) -> SchtasksResult {
+            SchtasksResult::ok("")
+        }
+    }
+
+    #[test]
+    fn cim_manager_satisfies_the_service_control_process_manager_field() {
+        // The production manager must fit DefaultTaskSchedulerServiceControl's
+        // `Box<dyn ProcessManager>` field (the gap Robbie flagged).
+        let ctl = DefaultTaskSchedulerServiceControl {
+            runner: Box::new(EchoRunner),
+            process_manager: Box::new(WindowsProcessManager::default()),
+            self_pid: 1,
+            wait_deps: WaitDeps::default(),
+            persona: Some("omar".into()),
+            real_runner: false,
+        };
+        assert_eq!(ctl.persona.as_deref(), Some("omar"));
     }
 
     // Keep Rc available if a test needs shared capture later.
