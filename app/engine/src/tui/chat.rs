@@ -790,10 +790,7 @@ mod tests {
         // when it is wider than the text area.
         let rows = prompt_rows("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", 5);
         assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0],
-            format!("› \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}")
-        );
+        assert_eq!(rows[0], "› \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}");
     }
 
     #[test]
