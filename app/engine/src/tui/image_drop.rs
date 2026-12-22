@@ -134,9 +134,11 @@ pub fn split_dropped_paths(chunk: &str) -> Option<Vec<String>> {
 
 /// Node's `path.join(a, b)` for a tilde target: join with the platform
 /// separator and normalise — repeated separators collapse, `.` and `..`
-/// segments resolve, and a trailing separator is dropped. `PathBuf::join` only
-/// concatenates, so `~//x.png` or `~/a/../b.png` would keep the raw segments
-/// where Node gives `<home>/x.png` / `<home>/b.png`.
+/// segments resolve, and a trailing separator in the remainder is PRESERVED
+/// (`path.posix.join('/home/u', 'a/') === '/home/u/a/'`; an empty remainder
+/// stays `<home>` with no slash). `PathBuf::join` only concatenates, so
+/// `~//x.png` or `~/a/../b.png` would keep the raw segments where Node gives
+/// `<home>/x.png` / `<home>/b.png`.
 ///
 /// Platform-dependent exactly as Node's is (`/` on POSIX, `\` on Windows).
 fn join_path(base: &str, rest: &str) -> String {
@@ -173,6 +175,9 @@ fn join_path(base: &str, rest: &str) -> String {
         out.push(sep);
     }
     out.push_str(&segs.join(&sep.to_string()));
+    if !rest.is_empty() && rest.ends_with(is_sep) && !out.ends_with(sep) {
+        out.push(sep);
+    }
     if out.is_empty() {
         out.push('.');
     }
@@ -376,6 +381,27 @@ mod tests {
             split_dropped_paths("~/\\/x"),
             Some(vec![join_path(&home, "x")])
         );
+    }
+
+    #[test]
+    fn a_trailing_separator_survives_join_like_node() {
+        let home = home_dir();
+        // Node keeps the trailing slash: path.posix.join('/home/u', 'x.png/')
+        // is '/home/u/x.png/', and statSync on it throws ENOTDIR so the drop
+        // stays text — the stripped path would attach the image instead.
+        assert_eq!(
+            split_dropped_paths("~/x.png/"),
+            Some(vec![join_path(&home, "x.png/")])
+        );
+        if !cfg!(windows) {
+            assert_eq!(join_path("/home/u", "x.png/"), "/home/u/x.png/");
+            assert_eq!(join_path("/home/u", "a//"), "/home/u/a/");
+            assert_eq!(join_path("/home/u", "a/./"), "/home/u/a/");
+            assert_eq!(join_path("/home/u", "../"), "/home/");
+            assert_eq!(join_path("/home/u", "/"), "/home/u/");
+            // An empty remainder gets no slash: `~/` is the home dir itself.
+            assert_eq!(join_path("/home/u", ""), "/home/u");
+        }
     }
 
     #[test]
