@@ -12,3 +12,4 @@ pub mod relays_source;
 pub mod stream_segmenter;
 pub mod telegram_format;
 pub mod telegram_parse;
+pub mod vault_secret;
