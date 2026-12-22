@@ -15,7 +15,7 @@ pub(crate) mod store;
 #[cfg(test)]
 mod testvec;
 
-use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::version;
 use std::io::{IsTerminal, Read, Write};
 
@@ -298,7 +298,15 @@ fn exec_run(a: &Parsed) -> i32 {
         Some(h) => h,
         None => return HAND_OVER,
     };
-    let timeout = a.text("timeout");
+    // TypeScript: `args.timeout !== undefined ? Number(args.timeout) : undefined`.
+    // mri parses `--no-timeout` as `timeout = false` and Number(false) is 0,
+    // which the [1, MAX] clamp turns into a 1s timeout.
+    let timeout = match a.str_value("timeout") {
+        RawStr::Absent => None,
+        RawStr::Str(s) => Some(s.to_string()),
+        RawStr::Other if a.is_false_flag("timeout") => Some("0".to_string()),
+        RawStr::Other => return HAND_OVER,
+    };
     match exec::run(
         &host,
         &command,

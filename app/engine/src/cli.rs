@@ -223,6 +223,11 @@ impl Parsed {
         }
     }
 
+    /// True when the flag was given as `--no-x` (mri's `x = false`).
+    pub fn is_false_flag(&self, name: &str) -> bool {
+        matches!(self.raw(name), Some(Value::Bool(false)))
+    }
+
     /// The raw value when it is a single string (a string-typed option keeps
     /// its exact text); [`RawStr::Absent`] when not given; [`RawStr::Other`]
     /// for any other shape (bool, number, list), which the caller may hand
@@ -485,14 +490,26 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
     let mut take = 0usize;
     for d in defs {
         if d.kind == ArgKind::Positional {
-            if take < positionals.len() {
-                put(&mut values, d.name, positionals[take].clone());
-                take += 1;
-            } else if d.required {
-                return Err(format!(
-                    "Missing required positional argument: {}",
-                    d.name.to_uppercase()
-                ));
+            let next = positionals.get(take).cloned();
+            match next {
+                Some(v) => {
+                    // citty: `parsedArgsProxy[arg.name] = nextPositionalArgument`
+                    // — a direct assignment that replaces any same-named option.
+                    set(&mut values, d.name, v);
+                    take += 1;
+                }
+                None if d.default.is_none() && d.required => {
+                    return Err(format!(
+                        "Missing required positional argument: {}",
+                        d.name.to_uppercase()
+                    ));
+                }
+                None => match d.default {
+                    // citty assigns the default (undefined included), clearing
+                    // any same-named option.
+                    Some(def) => set(&mut values, d.name, Value::Str(def.to_string())),
+                    None => values.retain(|(k, _)| k != d.name),
+                },
             }
         } else if d.required {
             let found = values
@@ -981,6 +998,62 @@ mod tests {
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// citty's positional assignment is a direct assignment
+    /// (`parsedArgsProxy[arg.name] = ...`): it replaces an earlier option of
+    /// the same name, and a missing optional positional clears one.
+    #[test]
+    fn a_positional_overwrites_a_same_named_option() {
+        const ARGS: &[ArgDef] = &[
+            ArgDef {
+                name: "name",
+                kind: ArgKind::Positional,
+                required: false,
+                description: "Name",
+                default: None,
+            },
+            ArgDef {
+                name: "value",
+                kind: ArgKind::Positional,
+                required: false,
+                description: "Value",
+                default: None,
+            },
+        ];
+        // citty@0.1.6: parseArgs(["--name", "x", "NAME"]) -> name = "NAME";
+        // the option value does not join it into a list.
+        let p = parse_args(&a(&["--name", "x", "NAME"]), ARGS).unwrap();
+        assert_eq!(p.text("name").as_deref(), Some("NAME"));
+        // parseArgs(["NAME", "--value", "VAL"]): the absent positional clears
+        // the same-named option, so value is undefined (vault reads stdin).
+        let p = parse_args(&a(&["NAME", "--value", "VAL"]), ARGS).unwrap();
+        assert_eq!(p.text("name").as_deref(), Some("NAME"));
+        assert_eq!(p.str_value("value"), RawStr::Absent);
+        // Both positionals fill in order; a later option does not overwrite.
+        let p = parse_args(&a(&["NAME", "VAL"]), ARGS).unwrap();
+        assert_eq!(p.text("name").as_deref(), Some("NAME"));
+        assert_eq!(p.str_value("value"), RawStr::Str("VAL"));
+    }
+
+    /// A positional default is assigned when no value is left (citty's
+    /// `parsedArgsProxy[arg.name] = arg.default`).
+    #[test]
+    fn a_missing_positional_takes_its_default() {
+        const ARGS: &[ArgDef] = &[ArgDef {
+            name: "mode",
+            kind: ArgKind::Positional,
+            required: false,
+            description: "Mode",
+            default: Some("fast"),
+        }];
+        let p = parse_args(&a(&[]), ARGS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("fast"));
+        let p = parse_args(&a(&["slow"]), ARGS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("slow"));
+        // A same-named option is replaced by the default as well.
+        let p = parse_args(&a(&["--mode", "other"]), ARGS).unwrap();
+        assert_eq!(p.text("mode").as_deref(), Some("fast"));
     }
 
     /// `--no-x` is a direct assignment (`out[key] = false`), so it replaces

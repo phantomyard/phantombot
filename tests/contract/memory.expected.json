@@ -45,6 +45,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -89,6 +92,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -133,6 +139,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -182,6 +191,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -221,6 +233,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -255,6 +270,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -292,6 +310,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -341,6 +362,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -365,6 +389,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -394,6 +421,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -423,6 +453,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -453,6 +486,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -482,6 +518,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -514,6 +553,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -538,6 +580,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -562,6 +607,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -586,6 +634,9 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
     }
   },
@@ -673,7 +724,8 @@
       }
     ],
     "files": {
-      "index": []
+      "index": [],
+      "db": []
     }
   },
   "get, list and today read the persona directory and refuse escapes": {
@@ -772,7 +824,38 @@
         "  kb/runbooks/restart.md",
         "  memory/2026-12-01.md",
         "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
       ]
+    }
+  },
+  "a read on a host without memory.sqlite creates nothing": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not found: drawers/lessons/aaaa000000000001.md\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not found: C:foo\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "List files in a persona-relative subdir. (memory list)\n\nUSAGE memory list [OPTIONS] <PATH>\n\nARGUMENTS\n\n  PATH    Persona-relative subdir.    \n\nOPTIONS\n\n  --persona    Persona name.\n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: PATH\n\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "persona 'phantom' not found at <HOME>/data/phantombot/personas/phantom\n"
+      }
+    ],
+    "files": {
+      "index": [],
+      "db": []
     }
   }
 }

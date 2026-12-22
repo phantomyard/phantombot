@@ -232,7 +232,9 @@ const PLAIN = { NO_COLOR: "1" };
 export const memorySuite: Suite = {
   area: "memory",
   logPrefix: "memory index",
-  files: (c) => ({ index: indexSnapshot(c) }),
+  // `db`: whether the host memory.sqlite exists after the case — a read
+  // command must never create it (TS guards existsSync before opening).
+  files: (c) => ({ index: indexSnapshot(c), db: existsSync(memoryDb(c)) ? ["memory.sqlite"] : [] }),
   normText: (t) =>
     t
       .replace(/\x1b\[[0-9;]*m/g, "")
@@ -444,6 +446,17 @@ export const memorySuite: Suite = {
         { args: () => ["memory", "list", "nope"] },
         { args: () => ["memory", "list", "../../../etc"] },
         { args: () => ["memory", "today", "--persona", "ghost"] },
+      ],
+    },
+    {
+      // No setup: a host with no memory.sqlite yet. A read must answer "not
+      // found" and create nothing (files.db stays empty).
+      name: "a read on a host without memory.sqlite creates nothing",
+      steps: [
+        { env: PLAIN, args: () => ["memory", "get", "drawers/lessons/aaaa000000000001.md"] },
+        { env: PLAIN, args: () => ["memory", "get", "C:foo"] },
+        { env: PLAIN, args: () => ["memory", "list"] },
+        { env: PLAIN, args: () => ["memory", "today"] },
       ],
     },
   ],

@@ -125,7 +125,11 @@ fn context(p: &Parsed) -> Option<(String, std::path::PathBuf, config::SearchConf
 /// directory, and keep the normalised relative form the "not found" message
 /// and the drawer lookup read.
 fn safe_join(dir: &std::path::Path, rel: &str) -> Option<(std::path::PathBuf, String)> {
-    if rel.starts_with('/') || rel.starts_with('\\') || rel.as_bytes().get(1) == Some(&b':') {
+    // `path.isAbsolute` is platform-specific: only Windows treats a leading
+    // backslash or a `C:` drive as absolute; on Unix `C:foo` is a plain name.
+    let absolute = rel.starts_with('/')
+        || (cfg!(windows) && (rel.starts_with('\\') || rel.as_bytes().get(1) == Some(&b':')));
+    if absolute {
         return None;
     }
     let sep = if cfg!(windows) { '\\' } else { '/' };
@@ -197,6 +201,11 @@ fn read_drawer_path(db: &std::path::Path, persona: &str, rel: &str) -> Option<St
         return None;
     }
     let kind = api::DrawerKind::parse(kind)?;
+    // TypeScript's `if (!existsSync(dbPath)) return undefined;`: a read must
+    // not create the host database (or its -wal/-shm sidecars).
+    if !db.exists() {
+        return None;
+    }
     let st = store::open(db).ok()?;
     let entry = st.drawer_get(id).ok()??;
     if entry.persona != persona || entry.kind != kind {
