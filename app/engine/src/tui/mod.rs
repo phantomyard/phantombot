@@ -18,6 +18,7 @@ pub mod confirm;
 pub mod dashboard;
 pub mod doctor;
 pub mod frame;
+pub mod keys;
 pub mod layout;
 pub mod mcp;
 pub mod multi_choose;

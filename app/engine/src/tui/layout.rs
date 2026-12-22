@@ -165,6 +165,100 @@ fn char_byte_index(s: &str, n: usize) -> usize {
     s.char_indices().nth(n).map(|(i, _)| i).unwrap_or(s.len())
 }
 
+/// Column width of a glyph the way wrap-ansi measures text (`string-width`
+/// 7.2.0): the symbol glyphs that render double-width in a terminal take two
+/// cells (`⚠ ⚙ ↕ ▶ ✖ ✉`), everything else the TUI prints takes one.
+pub fn symbol_width(c: char) -> usize {
+    match c {
+        '⚠' | '⚙' | '↕' | '▶' | '✖' | '✉' => 2,
+        _ => 1,
+    }
+}
+
+/// Visible column width of `text` under [`symbol_width`].
+fn column_width(text: &str) -> usize {
+    text.chars().map(symbol_width).sum()
+}
+
+/// Break a word that does not fit on a row, character by character
+/// (`wrapWord` in wrap-ansi).
+fn wrap_long_word(rows: &mut Vec<String>, word: &str, columns: usize) {
+    let chars: Vec<char> = word.chars().collect();
+    let mut visible = rows.last().map(|r| column_width(r)).unwrap_or(0);
+    for (index, &character) in chars.iter().enumerate() {
+        let width = symbol_width(character);
+        if visible + width <= columns {
+            if let Some(last) = rows.last_mut() {
+                last.push(character);
+            }
+        } else {
+            rows.push(character.to_string());
+            visible = 0;
+        }
+        visible += width;
+        if visible == columns && index < chars.len() - 1 {
+            rows.push(String::new());
+            visible = 0;
+        }
+    }
+}
+
+/// wrap-ansi in Ink's `<Text>` configuration: `trim: false, hard: true`.
+///
+/// Words are split on single spaces and rejoined greedily; because trimming is
+/// off, a row that already fills the width (`rowWidth >= columns`) starts the
+/// next row with a space, and a row that overflows carries the break space as
+/// a trailing space instead. Plain text only (no ANSI escapes).
+fn wrap_ansi_hard(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(1);
+    let mut rows: Vec<String> = vec![String::new()];
+    for (index, word) in text.split(' ').enumerate() {
+        let mut row_width = rows.last().map(|r| column_width(r)).unwrap_or(0);
+        if index != 0 {
+            if row_width >= columns {
+                rows.push(String::new());
+                row_width = 0;
+            }
+            if let Some(last) = rows.last_mut() {
+                last.push(' ');
+            }
+            row_width += 1;
+        }
+        let word_width = column_width(word);
+        if word_width > columns {
+            wrap_long_word(&mut rows, word, columns);
+            continue;
+        }
+        if row_width + word_width > columns && row_width > 0 && word_width > 0 {
+            rows.push(String::new());
+        }
+        if let Some(last) = rows.last_mut() {
+            last.push_str(word);
+        }
+    }
+    rows
+}
+
+/// Wrap `text` the way Ink renders a wrapped `<Text>` node.
+///
+/// Ink wraps twice: the Yoga measure pass wraps at the container width and
+/// reports the widest line measured with string-width 8 (where every symbol
+/// in [`symbol_width`] is ONE column), then the render pass re-wraps the
+/// original text at that measured width. For ASCII text the two widths agree;
+/// for a line whose widest line carries `⚠` the render pass wraps one column
+/// earlier and the continuation line starts with a space (the recorded Ink
+/// screen of the Vault warning line).
+pub fn wrap_ink_text(text: &str, width: usize) -> Vec<String> {
+    let first = wrap_ansi_hard(text, width);
+    let measured = first
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    wrap_ansi_hard(text, measured)
+}
+
 /// Draw `text` clipped to the box `[x, x + width)` on `canvas` row `y`,
 /// offset by the frame's body origin (`left` = 1 for the bare frame).
 pub fn put_cell(canvas: &mut Canvas, left: usize, y: usize, slot: Slot, text: &str) {
@@ -213,6 +307,36 @@ mod tests {
         assert_eq!(truncate_ellipsis("update", 5), "upda…");
         assert_eq!(truncate_ellipsis("update", 1), "…");
         assert_eq!(truncate_ellipsis("update", 0), "");
+    }
+
+    #[test]
+    fn wrap_ink_text_matches_the_recorded_warning_line() {
+        // The Vault screen's warning line: the widest first-pass line holds
+        // ⚠ (2 columns in wrap-ansi, 1 in the measure pass), so Ink's render
+        // pass wraps at 97 and the continuation carries a leading space.
+        let text = "⚠  ELEVENLABS_API_KEY, GEMINI_API_KEY, TELEGRAM_BOT_TOKEN — configured but not set. That feature will be skipped.";
+        assert_eq!(
+            wrap_ink_text(text, 98),
+            vec![
+                "⚠  ELEVENLABS_API_KEY, GEMINI_API_KEY, TELEGRAM_BOT_TOKEN — configured but not set. That feature",
+                " will be skipped.",
+            ]
+        );
+        // A longer list widens the first-pass line to 90 measured columns.
+        let long = "⚠  MY_VOICE_KEY, OPENAI_API_KEY, PHANTOMBOT_PI_API_KEY, PHANTOMBOT_PI_API_KEY_PI_PRIMARY, TELEGRAM_BOT_TOKEN — configured but not set. That feature will be skipped.";
+        assert_eq!(
+            wrap_ink_text(long, 98),
+            vec![
+                "⚠  MY_VOICE_KEY, OPENAI_API_KEY, PHANTOMBOT_PI_API_KEY, PHANTOMBOT_PI_API_KEY_PI_PRIMARY,",
+                " TELEGRAM_BOT_TOKEN — configured but not set. That feature will be skipped.",
+            ]
+        );
+        // Plain ASCII text is unaffected: one pass, no carried space.
+        assert_eq!(wrap_ink_text("one two three", 8), vec!["one two ", "three"]);
+        assert_eq!(
+            wrap_ink_text("Old vectors are kept until this finishes; recall stays on lexical in the meantime.", 98),
+            vec!["Old vectors are kept until this finishes; recall stays on lexical in the meantime."]
+        );
     }
 
     #[test]
