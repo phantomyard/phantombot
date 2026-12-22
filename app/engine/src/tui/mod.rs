@@ -27,6 +27,7 @@ pub mod frame;
 pub mod keys;
 pub mod layout;
 pub mod mcp;
+pub mod mcp_flow;
 pub mod multi_choose;
 pub mod new_persona;
 pub mod reembed;
