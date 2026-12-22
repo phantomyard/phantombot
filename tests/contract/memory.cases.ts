@@ -454,9 +454,17 @@ export const memorySuite: Suite = {
       name: "a read on a host without memory.sqlite creates nothing",
       steps: [
         { env: PLAIN, args: () => ["memory", "get", "drawers/lessons/aaaa000000000001.md"] },
-        { env: PLAIN, args: () => ["memory", "get", "C:foo"] },
         { env: PLAIN, args: () => ["memory", "list"] },
         { env: PLAIN, args: () => ["memory", "today"] },
+      ],
+    },
+    {
+      // A Windows drive path is not absolute on Unix, so the read answers "not
+      // found" there; on Windows both engines refuse it as an escape.
+      name: "a drive-letter path is not absolute on Unix: read answers not found",
+      unixOnly: true,
+      steps: [
+        { env: PLAIN, args: () => ["memory", "get", "C:foo"] },
       ],
     },
   ],
