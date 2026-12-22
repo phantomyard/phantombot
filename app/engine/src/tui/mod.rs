@@ -9,6 +9,7 @@
 //! engine, no GUI crates, no terminal library — the engine stays lean and the
 //! frames stay reproducible.
 
+pub mod ask;
 pub mod canvas;
 pub mod choose;
 pub mod configure;
