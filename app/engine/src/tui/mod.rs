@@ -20,6 +20,7 @@ pub mod doctor;
 pub mod frame;
 pub mod layout;
 pub mod mcp;
+pub mod multi_choose;
 pub mod new_persona;
 pub mod slash;
 pub mod system;
