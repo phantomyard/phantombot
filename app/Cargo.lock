@@ -2950,6 +2950,7 @@ dependencies = [
  "aes-gcm",
  "hkdf",
  "icu_normalizer",
+ "icu_properties",
  "libc",
  "rand 0.9.5",
  "regex",
