@@ -24,8 +24,7 @@
 //!     its persona-briefed judge and hold notifications land next;
 //!   - sandbox / security session (R4);
 //!   - prompt-cache epochs (promptCache.ts, R3 follow-up);
-//!   - scratch workspace, tool-call audit and harness-failure sinks,
-//!     workspace-lock notice overlay;
+//!   - scratch workspace, tool-call audit and harness-failure sinks;
 //!   - chunk-by-chunk streaming: the iterator is collected (the fallback
 //!     layer already returns a Vec).
 
@@ -813,7 +812,38 @@ fn run_turn_body(
                 ),
             ],
         );
-        // Workspace-lock overlay (#405) lands with workspaceLockNotice.
+        // Workspace claims (#405): only meaningful while a sibling is in
+        // flight. A lock outliving its turn is pruned as stale, and a lock this
+        // turn holds is not news to it.
+        let sibling_ids: Vec<String> = siblings
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let locks = crate::workspace_lock::list();
+        let held_elsewhere = crate::workspace_lock::held_by_other_turns(
+            input.persona,
+            turn_id,
+            &sibling_ids,
+            &locks,
+        );
+        if let Some(notice) = crate::workspace_lock::workspace_lock_notice(&held_elsewhere) {
+            overlays.push(notice);
+            log::info(
+                "turn: workspaces held by sibling",
+                &[
+                    ("persona", Value::String(input.persona.into())),
+                    (
+                        "workspaces",
+                        Value::Array(
+                            held_elsewhere
+                                .iter()
+                                .filter_map(|l| l.get("workspace").cloned())
+                                .collect(),
+                        ),
+                    ),
+                ],
+            );
+        }
     }
     // Post-turn digests (#405). Background turns reply into their own
     // transcripts, which the principal never opens; this is the only moment
@@ -2386,6 +2416,65 @@ mod tests {
             .contains("# Durable facts\n\n- fact: likes rust"));
         assert!(req.system_prompt.contains("# Concurrent turn in progress"));
         assert!(req.system_prompt.contains("`telegram:1`"));
+        sibling.release(None);
+    }
+
+    #[test]
+    fn sibling_workspace_claim_is_named_in_the_prompt() {
+        let fx = fixture();
+        let sibling = registry::register(
+            "omar",
+            "telegram:1",
+            "channel",
+            Some(&fx.registry_dir),
+            Some(1_699_999_999_000.0),
+        );
+        let lock_dir = fx.dir.path().join("locks");
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        let record = serde_json::json!({
+            "workspace": "/tmp/phantombot-inspect",
+            "persona": "omar",
+            "conversation": "tick:42",
+            "pid": 1,
+            "acquired_at": crate::js::iso(crate::js::now_ms()),
+            "turn_id": sibling.id,
+            "purpose": "rebasing #405",
+        });
+        std::fs::write(
+            lock_dir.join(crate::workspace_lock::lock_file_name(
+                "/tmp/phantombot-inspect",
+            )),
+            serde_json::to_string(&record).unwrap(),
+        )
+        .unwrap();
+        let previous = std::env::var("PHANTOMBOT_WORKSPACE_LOCK_DIR").ok();
+        std::env::set_var("PHANTOMBOT_WORKSPACE_LOCK_DIR", &lock_dir);
+        let h = MockHarness::new("mock-claude-lock", |_| done("ok"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "question?",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let result = run_turn(&input);
+        match previous {
+            Some(v) => std::env::set_var("PHANTOMBOT_WORKSPACE_LOCK_DIR", v),
+            None => std::env::remove_var("PHANTOMBOT_WORKSPACE_LOCK_DIR"),
+        }
+        result.unwrap();
+        let prompt = &h.last_request().system_prompt;
+        assert!(prompt.contains("# Working copies claimed by another turn"));
+        assert!(prompt.contains("/tmp/phantombot-inspect"));
+        assert!(prompt.contains("rebasing #405"));
         sibling.release(None);
     }
 
