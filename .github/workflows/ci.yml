@@ -29,7 +29,10 @@ name: PR checks
 # combined tree. Scope is same-repo head=rust base=main, so a fork branch that
 # happens to be named `rust` (or any other PR) always gets smoke.
 # `ready_for_review` is in the pull_request types so that run starts the moment
-# the draft is marked ready.
+# the draft is marked ready. A ready promotion PR is never path-classified: the
+# classifier forces runtime=true for a same-repo rust->main PR, so a docs-only
+# or app-only promotion still runs `typecheck` and `test` on the merge tree
+# instead of reporting both required checks as skipped.
 #
 # The heavy matrix is NEVER path-filtered on push:rust. Workflow-level
 # concurrency cancels the superseded tip's run whenever a newer merge lands; if
@@ -39,10 +42,12 @@ name: PR checks
 # matrix on every surviving rust push is the invariant that makes cancellation
 # safe. Path classes only apply to the pull_request light smoke.
 #
-# Concurrency is workflow-level (one group per PR branch, one per pushed ref,
+# Concurrency is workflow-level (one group per PR NUMBER, one per pushed ref,
 # cancel-in-progress): a new push supersedes the previous run entirely, and on
 # `rust` a new merged tip cancels the superseded tip's matrix, so the number of
-# live pipelines is ~1 instead of one per open PR.
+# live pipelines is ~1 instead of one per open PR. Keying PR runs on the PR
+# number rather than the branch name stops a fork PR named `rust` from
+# cancelling the promotion PR's smoke.
 #
 # Branch protection on main wires `typecheck` and `test` as required status
 # checks — both are on pull_request (and on push, for the merged tip), so PR
@@ -66,9 +71,11 @@ on:
     branches: [rust]
 
 concurrency:
-  # One live run per PR branch (PR events) and per pushed ref (push events);
+  # One live run per PR NUMBER (PR events) and per pushed ref (push events);
   # a newer push cancels the older pipeline outright instead of queueing it.
-  group: ${{ github.event_name == 'push' && format('ci-push-{0}', github.ref_name) || format('ci-pr-{0}', github.head_ref) }}
+  # Keying PR runs on the number, not the branch name, keeps a fork PR whose
+  # branch is called `rust` from cancelling the promotion PR's smoke.
+  group: ${{ github.event_name == 'push' && format('ci-push-{0}', github.ref_name) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 
 # Explicit least-privilege scope. `pull_request` defaults to read-only
@@ -99,6 +106,9 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           # Fail closed: a listing/API/parser failure runs everything.
@@ -108,6 +118,16 @@ jobs:
             # covers the whole matrix (see header).
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             echo "Push to rust: running the full matrix"
+            exit 0
+          fi
+          # Never path-filter the PROMOTION PR: it lands `rust` onto `main`, and
+          # the merge tree is what those required checks must cover. A docs-only
+          # or app-only diff there would otherwise skip BOTH `typecheck` and
+          # `test` and the required checks would report skipped. Scoped to a
+          # same-repo rust->main PR, so a fork branch named `rust` is unaffected.
+          if [ "${HEAD_REPO:-}" = "$REPO" ] && [ "${HEAD_REF:-}" = rust ] && [ "${BASE_REF:-}" = main ]; then
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            echo "Promotion PR (rust -> main): running the full smoke on the merge tree"
             exit 0
           fi
           if ! files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
