@@ -106,7 +106,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o400)).unwrap();
-        let listable = std::fs::read_dir(&dir).is_ok();
+        // `read_dir` still succeeds on a 0400 directory (read bit is set); the
+        // probe also needs search permission to resolve `.` inside it, which
+        // only a privileged user has here.
+        let listable = std::fs::read_dir(&dir).is_ok() && std::fs::metadata(dir.join(".")).is_ok();
         let got = launch_working_dir_with(|| Some(dir.clone()), home);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
