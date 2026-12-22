@@ -359,40 +359,55 @@ pub fn transcript_window(lines: &[TranscriptLine], rows: usize, offset: usize) -
 /// whitespace (hanging spaces are never drawn), text columns leave one cell
 /// free for the caret.
 fn layout_prompt_line(line: &str, text_cols: usize) -> Vec<String> {
-    let gs: Vec<char> = line.chars().collect();
-    let mut rows: Vec<Vec<char>> = vec![Vec::new()];
+    let gs = super::markdown::graphemes(line);
+    let is_space = |g: &str| g.chars().all(super::markdown::js_space);
+    let mut rows: Vec<Vec<&str>> = vec![Vec::new()];
     let mut used = 0usize;
     let mut i = 0usize;
     while i < gs.len() {
-        if super::markdown::js_space(gs[i]) {
+        if is_space(gs[i]) {
             rows.last_mut().unwrap().push(gs[i]);
-            used += 1;
+            used += super::markdown::text_width(gs[i]);
             i += 1;
             continue;
         }
         let mut j = i;
         let mut word_w = 0usize;
-        while j < gs.len() && !super::markdown::js_space(gs[j]) {
-            word_w += 1;
+        while j < gs.len() && !is_space(gs[j]) {
+            word_w += super::markdown::text_width(gs[j]);
             j += 1;
         }
         if used > 0 && used + word_w > text_cols {
             rows.push(Vec::new());
             used = 0;
         }
-        for &c in &gs[i..j] {
-            if used > 0 && used + 1 > text_cols {
+        for &g in &gs[i..j] {
+            let w = super::markdown::text_width(g);
+            // Hard split; a lone cluster wider than a whole row is taken anyway.
+            if used > 0 && used + w > text_cols {
                 rows.push(Vec::new());
                 used = 0;
             }
-            rows.last_mut().unwrap().push(c);
-            used += 1;
+            rows.last_mut().unwrap().push(g);
+            used += w;
         }
         i = j;
     }
     // drawRow stops at the text columns: hanging whitespace is not drawn.
     rows.into_iter()
-        .map(|r| r.into_iter().take(text_cols).collect::<String>())
+        .map(|r| {
+            let mut used = 0usize;
+            let mut out = String::new();
+            for g in r {
+                let w = super::markdown::text_width(g);
+                if used > 0 && used + w > text_cols {
+                    break;
+                }
+                used += w;
+                out.push_str(g);
+            }
+            out
+        })
         .collect()
 }
 
@@ -764,6 +779,21 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], format!("› {}", "a".repeat(93)));
         assert_eq!(rows[1], format!("  {}", "a".repeat(7)));
+    }
+
+    #[test]
+    fn prompt_rows_measure_wide_glyphs_in_columns() {
+        // width 7 -> text area of 4 columns: 日本語 wraps 2 columns at a time.
+        let rows = prompt_rows("日本語", 7);
+        assert_eq!(rows, vec!["› 日本".to_string(), "  語".to_string()]);
+        // A ZWJ cluster is one grapheme and is never split across rows, even
+        // when it is wider than the text area.
+        let rows = prompt_rows("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", 5);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0],
+            format!("› \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}")
+        );
     }
 
     #[test]
