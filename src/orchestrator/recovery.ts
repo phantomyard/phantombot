@@ -56,7 +56,7 @@ export interface RecoveryReplyInput {
   signal?: AbortSignal;
 }
 
-function recoverySystemPrompt(personaName?: string): string {
+export function recoverySystemPrompt(personaName?: string): string {
   const who = personaName
     ? `You are ${personaName}, the user's personal assistant.`
     : `You are the user's personal assistant.`;
