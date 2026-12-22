@@ -10,6 +10,7 @@ pub mod media_caption_coalescer;
 pub mod message_delete;
 pub mod ogg_opus;
 pub mod openui;
+pub mod prompts;
 pub mod reactions;
 pub mod relay_envelope;
 pub mod relays_source;

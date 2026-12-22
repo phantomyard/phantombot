@@ -327,6 +327,20 @@ impl SqliteMemoryStore {
         )?)
     }
 
+    /// `countUserTurnsSince`: user-role turns strictly after `since`.
+    pub fn count_user_turns_since(
+        &self,
+        persona: &str,
+        conversation: &str,
+        since: &str,
+    ) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) AS n FROM turns WHERE persona = ? AND conversation = ? AND role = 'user' AND created_at > ?",
+            params![persona, conversation, since],
+            |r| r.get(0),
+        )?)
+    }
+
     /// `lastCaptureAt`.
     pub fn last_capture_at(&self, persona: &str, conversation: &str) -> Result<Option<String>> {
         Ok(self
@@ -989,5 +1003,36 @@ mod tests {
         };
         assert_eq!(s.prune_expired_durable_facts("p", &cut).unwrap(), 1);
         assert_eq!(s.top_durable_facts("p", 10, 0.0).unwrap()[0].fact, "a");
+    }
+
+    #[test]
+    fn count_user_turns_since_counts_strictly_after_the_stamp() {
+        let (_d, s) = store();
+        s.append_turn(&turn(Role::User, "a")).unwrap();
+        s.append_turn(&turn(Role::User, "b")).unwrap();
+        s.append_turn(&turn(Role::Assistant, "c")).unwrap();
+        s.db.execute_batch(
+            "UPDATE turns SET created_at = '2026-01-01T00:00:00.000Z' WHERE text = 'a'",
+        )
+        .unwrap();
+        s.db.execute_batch(
+            "UPDATE turns SET created_at = '2026-02-01T00:00:00.000Z' WHERE text = 'b'",
+        )
+        .unwrap();
+        assert_eq!(
+            s.count_user_turns_since("p", "c", "2026-01-01T00:00:00.000Z")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.count_user_turns_since("p", "c", "1970-01-01T00:00:00.000Z")
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            s.count_user_turns_since("p", "c", "2026-02-01T00:00:00.000Z")
+                .unwrap(),
+            0
+        );
     }
 }
