@@ -143,12 +143,50 @@ fn render(counts: &[(String, f64)]) -> String {
     out
 }
 
+/// `JSON.stringify`'s number rendering (ECMAScript `Number::toString`): plain
+/// decimal inside 1e-6 <= |n| < 1e21, exponent form outside that range.
 fn json_number(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e21 {
-        format!("{n:.0}")
-    } else {
-        format!("{n}")
+    if !n.is_finite() {
+        return "null".into();
     }
+    if n == 0.0 {
+        return "0".into();
+    }
+    let sign = if n < 0.0 { "-" } else { "" };
+    // Rust's Display is the shortest round-trip decimal — the same digits JS
+    // prints, only the layout (decimal point, exponent form) differs.
+    let plain = format!("{}", n.abs());
+    let (int_part, frac_part) = plain.split_once('.').unwrap_or((&plain, ""));
+    let digits: Vec<u8> = int_part.bytes().chain(frac_part.bytes()).collect();
+    let lead = digits
+        .iter()
+        .position(|&c| c != b'0')
+        .unwrap_or(digits.len());
+    let mut end = digits.len();
+    while end > lead && digits[end - 1] == b'0' {
+        end -= 1;
+    }
+    let d = &digits[lead..end];
+    let k = d.len() as i32;
+    let n_exp = int_part.len() as i32 - lead as i32;
+    let s = String::from_utf8_lossy(d);
+    let out = if k <= n_exp && n_exp <= 21 {
+        let mut x = s.to_string();
+        x.push_str(&"0".repeat((n_exp - k) as usize));
+        x
+    } else if 0 < n_exp && n_exp <= 21 {
+        format!("{}.{}", &s[..n_exp as usize], &s[n_exp as usize..])
+    } else if -6 < n_exp && n_exp <= 0 {
+        format!("0.{}{}", "0".repeat((-n_exp) as usize), s)
+    } else {
+        let esign = if n_exp - 1 < 0 { "-" } else { "+" };
+        if k == 1 {
+            format!("{s}e{esign}{}", (n_exp - 1).abs())
+        } else {
+            format!("{}.{}e{esign}{}", &s[..1], &s[1..], (n_exp - 1).abs())
+        }
+    };
+    format!("{sign}{out}")
 }
 
 /// Counts as parsed from disk, in member order. `JSON.parse` keeps insertion
@@ -373,6 +411,30 @@ mod tests {
         bump_counters_at(&p, &[("a.second", 1.0)]);
         let text = fs::read_to_string(&p).unwrap();
         assert_eq!(text, "{\n  \"z.first\": 1,\n  \"a.second\": 1\n}\n");
+    }
+
+    #[test]
+    fn numbers_are_rendered_the_way_json_stringify_does() {
+        for (n, expected) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.0, "1"),
+            (42.0, "42"),
+            (1.5, "1.5"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (1e-6, "0.000001"),
+            (1e-7, "1e-7"),
+            (1e20, "100000000000000000000"),
+            (1e21, "1e+21"),
+            (123456789012345680000.0, "123456789012345680000"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (-1e21, "-1e+21"),
+        ] {
+            assert_eq!(json_number(n), expected, "for {n:e}");
+        }
+        let rendered = render(&[("count".to_string(), 1e21)]);
+        assert_eq!(rendered.as_str(), "{\n  \"count\": 1e+21\n}\n");
     }
 
     #[test]
