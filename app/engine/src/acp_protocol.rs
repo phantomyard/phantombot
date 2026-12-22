@@ -623,10 +623,7 @@ mod tests {
             win_resolve("C:\\work", "foo\\bar", "C:\\proc"),
             "C:\\work\\foo\\bar"
         );
-        assert_eq!(
-            win_resolve("C:\\work", "..\\x", "C:\\proc"),
-            "C:\\x"
-        );
+        assert_eq!(win_resolve("C:\\work", "..\\x", "C:\\proc"), "C:\\x");
         // Drive-relative `C:foo` resolves against the cwd of that drive, and
         // falls back to the process cwd of that drive otherwise.
         assert_eq!(
@@ -637,10 +634,7 @@ mod tests {
             win_resolve("C:\\work", "c:bar", "D:\\proc"),
             "c:\\work\\bar"
         );
-        assert_eq!(
-            win_resolve("D:\\work", "E:z", "C:\\proc"),
-            "E:\\z"
-        );
+        assert_eq!(win_resolve("D:\\work", "E:z", "C:\\proc"), "E:\\z");
         assert_eq!(
             win_resolve("D:\\work", "C:foo", "C:\\proc"),
             "C:\\proc\\foo"
