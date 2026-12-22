@@ -23,7 +23,9 @@ pub(crate) fn load_channel_config(persona_dir: &Path) -> Option<Value> {
     read_channel_config(persona_dir).ok().flatten()
 }
 
-fn read_channel_config(persona_dir: &Path) -> Result<Option<Value>, relay_session::Error> {
+pub(crate) fn read_channel_config(
+    persona_dir: &Path,
+) -> Result<Option<Value>, relay_session::Error> {
     use relay_session::Error;
 
     let bytes = match std::fs::read(persona_dir.join("phantomchat.json")) {

@@ -232,8 +232,10 @@ fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str
         Ok(_) => return fail("unknown-group", "no member list for group"),
         Err(_) => return fail("send-failed", "could not read group membership"),
     };
-    let Some(channel) = phantomchat::load_channel_config(&dir) else {
-        return fail("no-channel", "PhantomChat channel config unavailable");
+    let channel = match phantomchat::read_channel_config(&dir) {
+        Ok(Some(channel)) => channel,
+        Ok(None) => return fail("no-channel", "PhantomChat channel config unavailable"),
+        Err(_) => return fail("send-failed", "could not read PhantomChat channel config"),
     };
     let Some(keys) = phantomchat::channel_keys(&dir, &channel) else {
         return fail("no-channel", "PhantomChat identity unavailable");
@@ -691,7 +693,7 @@ pub fn run_wake_with(config: &Config, task_id: i64, host: &mut WakeHost<'_>) -> 
             drawers: memory.as_ref(),
         },
         working_dir: &working_dir,
-        now_ms: None,
+        now_ms: Some(&crate::js::now_ms),
         registry_dir: None,
         digest_dir: None,
         index_path: None,
