@@ -1,0 +1,42 @@
+{
+  "tick help prints the command usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Fire the scheduled tasks that are due. Runs every minute; safe to run by hand. (phantombot tick v0.1.0-dev)\n\nUSAGE phantombot tick [OPTIONS] \n\nOPTIONS\n\n  --run-task    INTERNAL (issue #631): run one already-claimed task in this process. Tick dispatches agent wakes as detached children with this flag; it is not for interactive use.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Fire the scheduled tasks that are due. Runs every minute; safe to run by hand. (phantombot tick v0.1.0-dev)\n\nUSAGE phantombot tick [OPTIONS] \n\nOPTIONS\n\n  --run-task    INTERNAL (issue #631): run one already-claimed task in this process. Tick dispatches agent wakes as detached children with this flag; it is not for interactive use.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in tick's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Fire the scheduled tasks that are due. Runs every minute; safe to run by hand. (phantombot tick v0.1.0-dev)\n\nUSAGE phantombot tick [OPTIONS] \n\nOPTIONS\n\n  --run-task    INTERNAL (issue #631): run one already-claimed task in this process. Tick dispatches agent wakes as detached children with this flag; it is not for interactive use.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "tick usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Fire the scheduled tasks that are due. Runs every minute; safe to run by hand. (phantombot tick v0.1.0-dev)\n\nUSAGE phantombot tick [OPTIONS] \n\nOPTIONS\n\n  --run-task    INTERNAL (issue #631): run one already-claimed task in this process. Tick dispatches agent wakes as detached children with this flag; it is not for interactive use.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[log] Fire the scheduled tasks that are due. Runs every minute; safe to run by hand. (phantombot tick v0.1.0-dev)\n\nUSAGE `phantombot tick [OPTIONS] `\n\nOPTIONS\n\n  `--run-task`    INTERNAL (issue #631): run one already-claimed task in this process. Tick dispatches agent wakes as detached children with this flag; it is not for interactive use.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}

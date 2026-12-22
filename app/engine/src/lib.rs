@@ -61,6 +61,7 @@ pub mod schedule;
 pub mod service;
 pub mod setup;
 pub mod tasks;
+pub mod tick_cli;
 pub mod timer_health;
 pub mod turn;
 pub mod tz;
@@ -93,7 +94,9 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         "task" => tasks::run(rest),
         // S-last b (app/PLAN.md): the migration entry is unrouted until R9.
         "migrate" if contract_route("migrate") => migrate::cli::run(rest),
-        "tick" if contract_route("tick") => tasks::tick_entry::run(rest),
+        "tick" if contract_route("tick") => {
+            tick_cli::check(rest).or_else(|| tasks::tick_entry::run(rest))
+        }
         "reply-mode" if contract_route("reply-mode") => reply_mode::run(rest),
         "env" if contract_route("env") => env::run(rest),
         "judge" if contract_route("judge") => judge::run(rest),

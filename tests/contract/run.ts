@@ -36,6 +36,7 @@ import { rootHelpSuite } from "./root-help.cases.ts";
 import { serviceSuite } from "./service.cases.ts";
 import { setupSuite } from "./setup.cases.ts";
 import { tasksSuite } from "./tasks.cases.ts";
+import { tickSuite } from "./tick.cases.ts";
 import { vaultSuite } from "./vault.cases.ts";
 import { workspaceSuite } from "./workspace.cases.ts";
 
@@ -46,6 +47,7 @@ export const SUITES: Suite[] = [
   memorySuite,
   memoryWritesSuite,
   tasksSuite,
+  tickSuite,
   rootHelpSuite,
   replyModeSuite,
   judgeSuite,
