@@ -312,18 +312,22 @@ fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str
         for delay in [0, 8, 20, 45] {
             if delay != 0 {
                 tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-                let state = match group_control::load_membership(&dir, id) {
-                    Ok(Some(state)) if state.left => return Err("left"),
-                    Ok(Some(state)) if !state.live_members().is_empty() => state,
-                    Ok(_) => return Err("unknown-group"),
-                    Err(_) => return Err("send-failed"),
-                };
-                pending.retain(|(recipient, _)| {
-                    *recipient == keys.public_key()
-                        || state.live_members().iter().any(|member| {
-                            PublicKey::from_hex(member).ok().as_ref() == Some(recipient)
-                        })
-                });
+            }
+            // Recheck after relay setup as well as after each retry delay.
+            let state = match group_control::load_membership(&dir, id) {
+                Ok(Some(state)) if state.left => return Err("left"),
+                Ok(Some(state)) if !state.live_members().is_empty() => state,
+                Ok(_) => return Err("unknown-group"),
+                Err(_) => return Err("send-failed"),
+            };
+            pending.retain(|(recipient, _)| {
+                *recipient == keys.public_key()
+                    || state
+                        .live_members()
+                        .iter()
+                        .any(|member| PublicKey::from_hex(member).ok().as_ref() == Some(recipient))
+            });
+            if delay != 0 {
                 for (recipient, event) in &mut pending {
                     let Ok(seal) = crypto::create_seal(&group.rumor, &keys, recipient, now) else {
                         return Err("send-failed");
@@ -367,8 +371,11 @@ fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str
     });
     match outcome {
         Ok(()) => delivered,
-        Err("left") => fail("left", "removed from group during relay retry"),
-        Err("unknown-group") => fail("unknown-group", "group disappeared during relay retry"),
+        Err("left") => fail("left", "removed from group before relay publication"),
+        Err("unknown-group") => fail(
+            "unknown-group",
+            "group disappeared before relay publication",
+        ),
         Err(reason) => fail(reason, "relay publication failed for the group report"),
     }
 }
