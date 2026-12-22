@@ -239,13 +239,16 @@ fn resolve_repo(opts: &FindLatestOpts) -> String {
 /// that matches the requested target + the SHA256SUMS file beside it, and
 /// return everything `phantombot update` needs to download and verify.
 ///
-/// Resolves the active persona's `GITHUB_TOKEN` from its vault (with the
-/// ambient env fallback). See [`find_latest_release_with`] to inject a token.
+/// Resolves the active persona's `GITHUB_TOKEN` from its vault, falling back
+/// to the ambient env only when `provenance` says the value may stand in
+/// (`getPersonaSecret` / `ambientEnvKeyAllowed`). See
+/// [`find_latest_release_with`] to inject a token.
 pub fn find_latest_release(
     opts: &FindLatestOpts,
     fetch: &dyn ReleaseFetch,
+    provenance: VaultProvenance,
 ) -> Result<LatestRelease, String> {
-    let token = default_github_token();
+    let token = default_github_token(provenance);
     find_latest_release_with(opts, fetch, token.as_deref())
 }
 
@@ -311,8 +314,13 @@ pub fn find_latest_release_with(
         return Err(format!("GitHub API HTTP {status} from {url}"));
     }
 
-    let payload: Value =
-        serde_json::from_str(&text).map_err(|e| format!("GitHub API returned non-JSON: {e}"))?;
+    let payload: Value = if text.is_empty() {
+        // `Response.json()` reports an empty body differently from `JSON.parse`.
+        return Err("GitHub API returned non-JSON: Unexpected end of JSON input".to_string());
+    } else {
+        crate::js_json::json_parse(&text)
+            .map_err(|e| format!("GitHub API returned non-JSON: {e}"))?
+    };
 
     // Preview: pick the newest non-draft PHANTOMBOT entry off the list. A
     // DRAFT has no public assets and no tag on the repo, so installing one is
@@ -393,12 +401,15 @@ pub fn find_latest_release_with(
     let Some(binary) = find_asset(&wanted_binary_name) else {
         let have: Vec<&str> = assets
             .iter()
-            .map(|a| a.get("name").and_then(Value::as_str).unwrap_or("undefined"))
+            .map(|a| a.get("name").and_then(Value::as_str).unwrap_or(""))
             .collect();
+        // `have || "(none)"`: an empty list AND a list of blank names both
+        // render "(none)".
+        let have = have.join(", ");
         let have = if have.is_empty() {
             "(none)".to_string()
         } else {
-            have.join(", ")
+            have
         };
         return Err(format!(
             "release {tag} has no asset named {wanted_binary_name} (have: {have})"
@@ -432,18 +443,39 @@ pub fn find_latest_release_with(
     })
 }
 
+/// Which vault secrets THIS process injected into its env, and whether the
+/// last injection was the persona whose secret is being resolved. Mirrors the
+/// `TickInput` provenance (`vault_tracked` / `vault_loaded_persona_dir`) and
+/// `vaultEnvTracking.ts`: an ambient `GITHUB_TOKEN` may stand in only when it
+/// was NOT injected from a vault, or was injected from this same persona.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VaultProvenance<'a> {
+    pub vault_tracked: &'a [String],
+    pub vault_loaded_persona_dir: bool,
+}
+
+/// May the ambient `GITHUB_TOKEN` stand in for missing vault rows?
+/// `ambientEnvKeyAllowed(config, "GITHUB_TOKEN", persona)`.
+pub fn ambient_github_token_allowed(provenance: VaultProvenance) -> bool {
+    let injected = provenance.vault_tracked.iter().any(|k| k == "GITHUB_TOKEN");
+    !injected || provenance.vault_loaded_persona_dir
+}
+
 /// Resolve release auth like every other internal secret: the active persona's
-/// vault first, then a host-wide ambient value (`process.env`). A vault
-/// failure degrades to the public unauthenticated API rather than blocking an
-/// update check.
+/// vault first, then a host-wide ambient value (`process.env`) only when
+/// [`ambient_github_token_allowed`] passes. A vault failure degrades to the
+/// public unauthenticated API rather than blocking an update check.
 ///
 /// `config::load` is not ported yet (R1), so the persona dir is resolved the
 /// same way `loadConfig` resolves it from env/state/global config.toml.
-pub fn default_github_token() -> Option<String> {
+pub fn default_github_token(provenance: VaultProvenance) -> Option<String> {
     if let Some(dir) = default_persona_dir() {
         if let Some(secret) = read_persona_secret(&dir, "GITHUB_TOKEN") {
             return Some(secret);
         }
+    }
+    if !ambient_github_token_allowed(provenance) {
+        return None;
     }
     std::env::var("GITHUB_TOKEN")
         .ok()
@@ -1114,5 +1146,70 @@ mod tests {
     fn no_vault_means_no_secret_from_vault() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(read_persona_secret(dir.path(), "GITHUB_TOKEN"), None);
+    }
+
+    struct RawBody(&'static str);
+    impl ReleaseFetch for RawBody {
+        fn get(&self, _: &str, _: &[(String, String)]) -> Result<(u16, String), String> {
+            Ok((200, self.0.to_string()))
+        }
+    }
+
+    #[test]
+    fn non_json_body_reports_the_runtime_parse_error() {
+        // `Response.json()` in Bun: JSC parse wording, empty body special-cased.
+        let err = find_latest_release_with(&opts("linux-x64"), &RawBody("<html>nope</html>"), None)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "GitHub API returned non-JSON: JSON Parse error: Unrecognized token '<'"
+        );
+        let err = find_latest_release_with(&opts("linux-x64"), &RawBody(""), None).unwrap_err();
+        assert_eq!(
+            err,
+            "GitHub API returned non-JSON: Unexpected end of JSON input"
+        );
+        let err = find_latest_release_with(&opts("linux-x64"), &RawBody("  "), None).unwrap_err();
+        assert_eq!(
+            err,
+            "GitHub API returned non-JSON: JSON Parse error: Unexpected EOF"
+        );
+    }
+
+    #[test]
+    fn missing_asset_names_join_as_empty_strings() {
+        let mut body = sample_release();
+        body["assets"] = json!([
+            { "browser_download_url": "https://example/unnamed", "size": 1 },
+            { "name": "SHA256SUMS", "browser_download_url": "https://example/SHA256SUMS", "size": 1 },
+        ]);
+        let fetch = MockFetch::json(200, &body);
+        let err = find_latest_release_with(&opts("linux-x64"), &fetch, None).unwrap_err();
+        assert!(err.contains("(have: , SHA256SUMS)"), "{err}");
+
+        // `have || "(none)"`: a list of blank names renders "(none)" too.
+        body["assets"] = json!([{ "browser_download_url": "https://example/unnamed", "size": 1 }]);
+        let fetch = MockFetch::json(200, &body);
+        let err = find_latest_release_with(&opts("linux-x64"), &fetch, None).unwrap_err();
+        assert!(err.contains("(have: (none))"), "{err}");
+    }
+
+    #[test]
+    fn ambient_token_is_blocked_only_when_injected_by_another_persona() {
+        let tracked = vec!["GITHUB_TOKEN".to_string()];
+        assert!(ambient_github_token_allowed(VaultProvenance::default()));
+        assert!(ambient_github_token_allowed(VaultProvenance {
+            vault_tracked: &tracked,
+            vault_loaded_persona_dir: true,
+        }));
+        assert!(!ambient_github_token_allowed(VaultProvenance {
+            vault_tracked: &tracked,
+            vault_loaded_persona_dir: false,
+        }));
+        let other = vec!["OTHER_SECRET".to_string()];
+        assert!(ambient_github_token_allowed(VaultProvenance {
+            vault_tracked: &other,
+            vault_loaded_persona_dir: false,
+        }));
     }
 }
