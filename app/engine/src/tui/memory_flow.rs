@@ -322,13 +322,13 @@ fn openai_flow(
         ),
         allow_empty: false,
     })?;
-    if base_url.trim().is_empty() {
+    if crate::js::trim(&base_url).is_empty() {
         return Some(MemoryFlowResult::Rejected {
             rejected: "base URL is required".to_string(),
         });
     }
 
-    let stored = deps.find_openai_credential(base_url.trim());
+    let stored = deps.find_openai_credential(crate::js::trim(&base_url));
     let mut api_key = stored;
     if api_key.is_some() {
         let use_ = q.choose(ChooseInput {
@@ -357,8 +357,8 @@ fn openai_flow(
 
     // The model is asked AFTER the key: the list comes from the endpoint's
     // Models API, which needs the credential the user just confirmed.
-    let trimmed_base = base_url.trim().to_string();
-    let trimmed_key = api_key.as_deref().unwrap_or("").trim().to_string();
+    let trimmed_base = crate::js::trim(&base_url).to_string();
+    let trimmed_key = crate::js::trim(api_key.as_deref().unwrap_or("")).to_string();
     let endpoint = EmbeddingEndpoint {
         base_url: &trimmed_base,
         api_key: &trimmed_key,
@@ -407,8 +407,8 @@ fn openai_flow(
         model,
         api_key: Some(trimmed_key),
         dims: None,
-        query_prefix: Some(query_prefix.trim().to_string()),
-        document_prefix: Some(document_prefix.trim().to_string()),
+        query_prefix: Some(crate::js::trim(&query_prefix).to_string()),
+        document_prefix: Some(crate::js::trim(&document_prefix).to_string()),
         max_chunk_chars: cur.as_ref().and_then(|c| c.max_chunk_chars),
     };
     let dims = match deps.validate_openai(&settings) {
@@ -458,7 +458,7 @@ fn ask_embedding_model(
         };
         let picked = picked?;
         if picked != OTHER_EMBEDDING_MODEL {
-            return Some(picked.trim().to_string());
+            return Some(crate::js::trim(&picked).to_string());
         }
     }
     let typed = q.value(ValueInput {
@@ -468,7 +468,7 @@ fn ask_embedding_model(
         initial: Some(current.unwrap_or("").to_string()),
         allow_empty: false,
     })?;
-    Some(typed.trim().to_string())
+    Some(crate::js::trim(&typed).to_string())
 }
 
 fn gemini_flow(
@@ -512,12 +512,12 @@ fn gemini_flow(
             initial: None,
             allow_empty: false,
         })?;
-        if typed.trim().is_empty() {
+        if crate::js::trim(&typed).is_empty() {
             return Some(MemoryFlowResult::Rejected {
                 rejected: "key is required".to_string(),
             });
         }
-        api_key = Some(typed.trim().to_string());
+        api_key = Some(crate::js::trim(&typed).to_string());
     }
 
     let api_key = api_key.unwrap_or_default();
@@ -1192,6 +1192,49 @@ mod tests {
                 rejected: "key is required".to_string()
             })
         );
+    }
+
+    #[test]
+    fn js_trim_semantics_on_bom_and_nel() {
+        // U+FEFF is whitespace to JS: a BOM-only base URL is empty.
+        let mut q = StubQuestions::new()
+            .pick(PROVIDER_TITLE, Some("openai-compatible"))
+            .value_answer(URL_TITLE, Some("\u{FEFF}"));
+        let mut deps = StubDeps::new();
+        assert_eq!(
+            configure_memory("phantom", &mut q, &mut deps),
+            Some(MemoryFlowResult::Rejected {
+                rejected: "base URL is required".to_string()
+            })
+        );
+
+        // U+0085 is not whitespace to JS: a NEL-only base URL is kept.
+        let mut q = StubQuestions::new()
+            .pick(PROVIDER_TITLE, Some("openai-compatible"))
+            .pick(MODEL_TITLE, Some(LIVE[0]))
+            .value_answer(URL_TITLE, Some("\u{85}"))
+            .value_answer(KEY_TITLE, Some("k"));
+        let mut deps = StubDeps::new().models(&LIVE);
+        let _ = configure_memory("phantom", &mut q, &mut deps);
+        assert_eq!(deps.fetched, vec!["\u{85}|k"]);
+
+        // Gemini typed key: BOM-only is rejected, NEL is kept.
+        let mut q = StubQuestions::new()
+            .pick(PROVIDER_TITLE, Some("gemini"))
+            .value_answer("Gemini API key for phantom", Some("\u{FEFF}"));
+        let mut deps = StubDeps::new();
+        assert_eq!(
+            configure_memory("phantom", &mut q, &mut deps),
+            Some(MemoryFlowResult::Rejected {
+                rejected: "key is required".to_string()
+            })
+        );
+        let mut q = StubQuestions::new()
+            .pick(PROVIDER_TITLE, Some("gemini"))
+            .value_answer("Gemini API key for phantom", Some("k\u{85}"));
+        let mut deps = StubDeps::new();
+        let _ = configure_memory("phantom", &mut q, &mut deps);
+        assert_eq!(deps.validated_gemini, vec!["k\u{85}"]);
     }
 
     #[test]
