@@ -55,8 +55,12 @@ function snapshot(c: Ctx): string[] {
         "SELECT id, persona, kind, content, status, supersedes, source, origin, asserted_at, last_reaffirmed_at FROM drawer_entries ORDER BY persona, kind, content",
       )
       .all() as Array<Record<string, unknown>>;
+    // Sort the normalised rows, not the raw SQL content: the content carries
+    // the run's minute, so two rulings recorded a minute apart would sort
+    // backwards relative to one recorded in the same minute.
+    const drawers: string[] = [];
     for (const r of rows) {
-      out.push(
+      drawers.push(
         `drawer ${JSON.stringify({
           id: norm(r.id),
           persona: r.persona,
@@ -71,6 +75,8 @@ function snapshot(c: Ctx): string[] {
         })}`,
       );
     }
+    drawers.sort();
+    out.push(...drawers);
     const dir = join(dataDir(c), "memory-index");
     let names: string[] = [];
     try {
