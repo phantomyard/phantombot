@@ -65,6 +65,7 @@ pub mod services;
 pub mod setup;
 pub mod tasks;
 pub mod timer_health;
+pub mod tool_activity;
 pub mod tui;
 pub mod turn;
 pub mod tz;
