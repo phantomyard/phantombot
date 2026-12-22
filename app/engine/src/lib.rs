@@ -39,6 +39,7 @@ pub mod root_help;
 pub mod run_lock;
 pub mod sandbox;
 pub mod schedule;
+pub mod services;
 pub mod tasks;
 pub mod timer_health;
 pub mod turn;
