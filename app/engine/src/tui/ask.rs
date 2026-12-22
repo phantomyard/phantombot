@@ -1,0 +1,564 @@
+//! Screen — the single-value input (`src/tui/screens/Ask.tsx`), R8.
+//!
+//! One typed answer with the app's own chrome: a title, an optional guidance
+//! block (prose plus the rounded example card), a hint that doubles as the
+//! validation line, and the input row with the accent `› ` lead-in and the
+//! `▌` cursor. `esc` is a first-class CANCEL — it answers `undefined`, never
+//! the empty string — and `↵` submits the trimmed value, refusing an empty
+//! box unless the caller allowed it (`allow_empty`).
+//!
+//! A pasted chunk can carry newlines; [`apply_text_chunk`] mirrors
+//! `src/tui/textInput.ts`: the text before the first newline completes the
+//! value and submits, whatever follows stays in the box.
+//!
+//! The golden frames `app/tui-frames/wizard-name.txt` and
+//! `app/tui-frames/wizard-identity.txt` (100x40) are the contract.
+
+use super::canvas::Canvas;
+use super::frame::{draw_frame, FooterKey, FrameSpec};
+use super::layout::wrap_text;
+use super::theme::*;
+
+/// One guidance block under the title (`src/tui/components/personaQuestions.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskBlock {
+    /// Body prose, wrapped at the body width in the foreground colour.
+    Para(String),
+    /// A dim footnote paragraph.
+    Dim(String),
+    /// The rounded example card (`ExampleBox`): an accent label and content
+    /// rows inside a rounded border, padded two columns each side.
+    Example { label: String, rows: Vec<String> },
+}
+
+/// The description slot: a plain string (the legacy dim text, box margin
+/// below) or composed guidance blocks (the blocks carry their own margins).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskDescription {
+    Plain(String),
+    Blocks(Vec<AskBlock>),
+}
+
+/// One question: title, guidance, hint, masking and starting value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AskRequest {
+    pub title: String,
+    pub description: Option<AskDescription>,
+    pub hint: Option<String>,
+    /// Credentials: the value is never rendered back, only its length as dots.
+    pub masked: bool,
+    pub initial: Option<String>,
+    /// When true an empty box IS an answer (resolves `""`).
+    pub allow_empty: bool,
+}
+
+/// The screen state: the value in the box.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AskState {
+    pub value: String,
+}
+
+impl AskState {
+    pub fn for_request(request: &AskRequest) -> Self {
+        AskState {
+            value: request.initial.clone().unwrap_or_default(),
+        }
+    }
+}
+
+/// `useStableInput` key class for this screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskKey {
+    Escape,
+    Return,
+    Backspace,
+    Delete,
+    CtrlQ,
+    /// A printable chunk carrying no ctrl/meta modifier.
+    Char(String),
+    Other,
+}
+
+/// What a keypress asks the caller to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskAction {
+    /// `esc`: the caller's `onAnswer(undefined)` — a cancel, not an empty answer.
+    Cancel,
+    /// ctrl+q on a noBack flow with an onQuit handler: app exit.
+    Quit,
+    /// The box changed (the caller re-renders).
+    Edited(String),
+    /// A submit with the trimmed value.
+    Answer(String),
+}
+
+/// The result of applying one keystroke chunk to a text field
+/// (`src/tui/textInput.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextChunkResult {
+    pub text: String,
+    /// Present when the chunk held a newline: the value to submit.
+    pub submit: Option<String>,
+}
+
+/// One keystroke chunk, applied to a text field.
+///
+/// A chunk can carry a newline inside it (a paste, or a terminal that batched
+/// keystrokes under load); there the text before the FIRST newline completes
+/// the value and is submitted, and the remainder stays in the box.
+pub fn apply_text_chunk(current: &str, chunk: &str) -> TextChunkResult {
+    let normalised = chunk.replace("\r\n", "\n").replace('\r', "\n");
+    if !normalised.contains('\n') {
+        return TextChunkResult {
+            text: format!("{current}{chunk}"),
+            submit: None,
+        };
+    }
+    let mut parts = normalised.split('\n');
+    let head = parts.next().unwrap_or("");
+    let rest = parts.collect::<Vec<_>>().join(" ").trim().to_string();
+    let submit = format!("{current}{head}").trim().to_string();
+    TextChunkResult {
+        text: rest,
+        submit: if submit.is_empty() {
+            None
+        } else {
+            Some(submit)
+        },
+    }
+}
+
+/// `submit()` of the screen: a trimmed value, refused when empty unless the
+/// caller allowed an empty answer.
+fn submit(request: &AskRequest, text: &str) -> Option<AskAction> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() && !request.allow_empty {
+        return None;
+    }
+    Some(AskAction::Answer(trimmed.to_string()))
+}
+
+/// Apply one keypress exactly as `Ask.tsx`'s `useStableInput` does.
+pub fn apply_key(
+    state: &mut AskState,
+    request: &AskRequest,
+    no_back: bool,
+    on_quit: bool,
+    key: AskKey,
+) -> Option<AskAction> {
+    match key {
+        AskKey::CtrlQ => {
+            if no_back && on_quit {
+                return Some(AskAction::Quit);
+            }
+            None
+        }
+        AskKey::Escape => Some(AskAction::Cancel),
+        AskKey::Return => submit(request, &state.value),
+        AskKey::Backspace | AskKey::Delete => {
+            state.value.pop();
+            Some(AskAction::Edited(state.value.clone()))
+        }
+        AskKey::Char(chunk) => {
+            let applied = apply_text_chunk(&state.value, &chunk);
+            state.value = applied.submit.clone().unwrap_or(applied.text);
+            match applied.submit {
+                Some(value) => submit(request, &value),
+                None => Some(AskAction::Edited(state.value.clone())),
+            }
+        }
+        AskKey::Other => None,
+    }
+}
+
+/// `nameDescription()`: the persona-name guidance — where the name is used
+/// and the Examples card.
+pub fn name_description() -> AskDescription {
+    AskDescription::Blocks(vec![
+        AskBlock::Para(
+            "This is the name your phantom will be called — in chat conversations, in the phantoms list, and on disk. Choose something memorable and easy to type."
+                .to_string(),
+        ),
+        AskBlock::Example {
+            label: "✦ Examples".to_string(),
+            rows: vec!["lena · study-buddy · ops-bot".to_string()],
+        },
+    ])
+}
+
+/// `identityDescription(name)`: the one-line identity guidance — the sentence
+/// shape, the Examples card and the "change it later" footnote.
+pub fn identity_description(name: &str) -> AskDescription {
+    let who = if name.is_empty() { "…" } else { name };
+    AskDescription::Blocks(vec![
+        AskBlock::Para(format!(
+            "The defining core sentence that shapes who this phantom is. It opens every conversation as \"You are {who}, ___\" and guides how it thinks, writes, and solves problems."
+        )),
+        AskBlock::Example {
+            label: "✦ Examples".to_string(),
+            rows: vec![
+                "▸ a senior software engineer who cares about correctness and testing".to_string(),
+                "▸ a patient tutor who explains complex technical concepts simply".to_string(),
+                "▸ a concise editor who eliminates ambiguity and wasted words".to_string(),
+            ],
+        },
+        AskBlock::Dim(
+            "Leave the default, or edit it to fit. You can change this anytime in Configure."
+                .to_string(),
+        ),
+    ])
+}
+
+const FOOTER_SAVE: FooterKey = FooterKey {
+    icon: Some(BADGE_SAVE),
+    key: "↵",
+    label: "Save",
+};
+const FOOTER_BACK: FooterKey = FooterKey {
+    icon: Some(BADGE_BACK),
+    key: "esc",
+    label: "Back",
+};
+const FOOTER_QUIT: FooterKey = FooterKey {
+    icon: Some(BADGE_QUIT),
+    key: "ctrl+q",
+    label: "Quit",
+};
+
+/// Draw the rounded example card at `(left, y)`; returns the row below it.
+///
+/// `ExampleBox` in `personaQuestions.tsx`: round border, `paddingX 2`,
+/// `alignSelf: flex-start`, so the card is as wide as its widest row plus the
+/// padding and the two border columns.
+fn draw_example(
+    canvas: &mut Canvas,
+    left: usize,
+    mut y: usize,
+    width: usize,
+    label: &str,
+    rows: &[String],
+) -> usize {
+    // Content wraps inside the card at the widest it may be: the body width
+    // minus two border columns and two columns of padding each side.
+    let max_content = width.saturating_sub(6).max(1);
+    let mut lines: Vec<String> = Vec::new();
+    for line in std::iter::once(label).chain(rows.iter().map(String::as_str)) {
+        lines.extend(wrap_text(line, max_content));
+    }
+    let content = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let inner = content + 4;
+    let bar: String = std::iter::repeat_n('─', inner).collect();
+
+    canvas.put(left, y, &format!("╭{bar}╮"));
+    y += 1;
+    for line in &lines {
+        let pad = " ".repeat(content.saturating_sub(line.chars().count()));
+        canvas.put(left, y, &format!("│  {line}{pad}  │"));
+        y += 1;
+    }
+    canvas.put(left, y, &format!("╰{bar}╯"));
+    y + 1
+}
+
+/// Render the input screen into a fresh `cols` x `rows` canvas.
+pub fn render_ask(
+    request: &AskRequest,
+    state: &AskState,
+    no_back: bool,
+    on_quit: bool,
+    version: &str,
+    cols: usize,
+    rows: usize,
+) -> Canvas {
+    let mut canvas = Canvas::new(cols, rows);
+    let mut footer: Vec<FooterKey> = vec![FOOTER_SAVE];
+    if no_back {
+        if on_quit {
+            footer.push(FOOTER_QUIT);
+        }
+    } else {
+        footer.push(FOOTER_BACK);
+    }
+    let crumbs = if request.masked { "secret" } else { "value" };
+    let spec = FrameSpec {
+        title: &["configure", crumbs],
+        status: None,
+        footer: &footer,
+    };
+    let body = draw_frame(&mut canvas, rows, &spec, version);
+    let left = body.left;
+    let width = body.width;
+    let mut y = body.top;
+
+    canvas.put(left, y, &request.title);
+    y += 1;
+
+    match &request.description {
+        Some(AskDescription::Plain(text)) => {
+            for line in wrap_text(text, width) {
+                if y >= body.bottom {
+                    break;
+                }
+                canvas.put(left, y, &line);
+                y += 1;
+            }
+            // A plain string description carries its own bottom margin 1.
+            y += 1;
+        }
+        Some(AskDescription::Blocks(blocks)) => {
+            for block in blocks {
+                match block {
+                    AskBlock::Para(text) | AskBlock::Dim(text) => {
+                        for line in wrap_text(text, width) {
+                            if y >= body.bottom {
+                                break;
+                            }
+                            canvas.put(left, y, &line);
+                            y += 1;
+                        }
+                    }
+                    AskBlock::Example { label, rows: lines } => {
+                        // ExampleBox: marginTop 1, marginBottom 1.
+                        y += 1;
+                        if y < body.bottom {
+                            y = draw_example(&mut canvas, left, y, width, label, lines);
+                        }
+                        y += 1;
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+
+    if let Some(hint) = &request.hint {
+        for line in wrap_text(hint, width) {
+            if y >= body.bottom {
+                break;
+            }
+            canvas.put(left, y, &line);
+            y += 1;
+        }
+        // The hint's Box carries marginBottom 1.
+        y += 1;
+    }
+
+    if y < body.bottom {
+        let shown = if request.masked {
+            "•".repeat(state.value.chars().count())
+        } else {
+            state.value.clone()
+        };
+        canvas.put(left, y, "› ");
+        canvas.put(left + 2, y, &shown);
+        canvas.put(left + 2 + shown.chars().count(), y, "▌");
+    }
+
+    canvas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const VERSION: &str = "0.1.0-dev";
+
+    fn golden(name: &str) -> Vec<String> {
+        let path: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../app/tui-frames")
+            .join(format!("{name}.txt"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        text.split('\n').map(|s| s.to_string()).collect()
+    }
+
+    fn wizard_name_request() -> AskRequest {
+        AskRequest {
+            title: "Persona Name".to_string(),
+            description: Some(name_description()),
+            hint: Some(
+                "Lowercase letters, digits, hyphens (-), or underscores (_), starting with a letter or digit."
+                    .to_string(),
+            ),
+            masked: false,
+            initial: Some(String::new()),
+            allow_empty: false,
+        }
+    }
+
+    fn wizard_identity_request() -> AskRequest {
+        AskRequest {
+            title: "One-Line Identity".to_string(),
+            description: Some(identity_description("carol")),
+            hint: Some("You are carol, ___".to_string()),
+            masked: false,
+            initial: Some("a helpful, no-nonsense assistant".to_string()),
+            allow_empty: false,
+        }
+    }
+
+    #[test]
+    fn wizard_name_frame_matches_the_ink_golden() {
+        let request = wizard_name_request();
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let want: Vec<String> = golden("wizard-name")
+            .into_iter()
+            .map(|l| l.replace("<VERSION>", VERSION))
+            .collect();
+        for y in 0..40 {
+            assert_eq!(
+                canvas.line(y),
+                want.get(y).cloned().unwrap_or_default(),
+                "row {y} differs from the recorded frame"
+            );
+        }
+    }
+
+    #[test]
+    fn wizard_identity_frame_matches_the_ink_golden() {
+        let request = wizard_identity_request();
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let want: Vec<String> = golden("wizard-identity")
+            .into_iter()
+            .map(|l| l.replace("<VERSION>", VERSION))
+            .collect();
+        for y in 0..40 {
+            assert_eq!(
+                canvas.line(y),
+                want.get(y).cloned().unwrap_or_default(),
+                "row {y} differs from the recorded frame"
+            );
+        }
+    }
+
+    #[test]
+    fn masked_values_render_only_dots() {
+        let request = AskRequest {
+            title: "API key".to_string(),
+            description: None,
+            hint: None,
+            masked: true,
+            initial: Some("sk-secret".to_string()),
+            allow_empty: false,
+        };
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        assert_eq!(
+            canvas.line(0),
+            format!(" phantombot v{VERSION} ▸ configure ▸ secret")
+        );
+        assert_eq!(canvas.line(3), " › •••••••••▌");
+        assert!(!canvas.screen().contains("sk-secret"));
+    }
+
+    #[test]
+    fn submit_trims_and_refuses_an_empty_box() {
+        let request = wizard_name_request();
+        let mut state = AskState::default();
+        // An empty box is not an answer by default.
+        assert_eq!(
+            apply_key(&mut state, &request, false, false, AskKey::Return),
+            None
+        );
+        // Typing edits the value; enter answers the trimmed text.
+        for c in " carol ".chars() {
+            let action = apply_key(
+                &mut state,
+                &request,
+                false,
+                false,
+                AskKey::Char(c.to_string()),
+            );
+            assert_eq!(action, Some(AskAction::Edited(state.value.clone())));
+        }
+        assert_eq!(
+            apply_key(&mut state, &request, false, false, AskKey::Return),
+            Some(AskAction::Answer("carol".to_string()))
+        );
+        // Backspace removes the last character.
+        assert_eq!(
+            apply_key(&mut state, &request, false, false, AskKey::Backspace),
+            Some(AskAction::Edited(" carol".to_string()))
+        );
+        // Escape is a cancel, never an empty answer.
+        assert_eq!(
+            apply_key(&mut state, &request, false, false, AskKey::Escape),
+            Some(AskAction::Cancel)
+        );
+        // allow_empty turns an empty box into a real answer.
+        let mut request = request;
+        request.allow_empty = true;
+        let mut state = AskState::default();
+        assert_eq!(
+            apply_key(&mut state, &request, false, false, AskKey::Return),
+            Some(AskAction::Answer(String::new()))
+        );
+    }
+
+    #[test]
+    fn ctrl_q_quits_only_on_a_noback_flow_with_a_quit_handler() {
+        let request = wizard_name_request();
+        let mut state = AskState::default();
+        assert_eq!(
+            apply_key(&mut state, &request, true, true, AskKey::CtrlQ),
+            Some(AskAction::Quit)
+        );
+        assert_eq!(
+            apply_key(&mut state, &request, false, false, AskKey::CtrlQ),
+            None
+        );
+        assert_eq!(
+            apply_key(&mut state, &request, true, false, AskKey::CtrlQ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_chunk_with_a_newline_submits_before_it_and_keeps_the_rest() {
+        let applied = apply_text_chunk("car", "ol\r\nnext");
+        assert_eq!(
+            applied,
+            TextChunkResult {
+                text: "next".to_string(),
+                submit: Some("carol".to_string()),
+            }
+        );
+        // A newline alone on an empty field submits nothing and keeps the rest.
+        let applied = apply_text_chunk("", "\r\nnext");
+        assert_eq!(
+            applied,
+            TextChunkResult {
+                text: "next".to_string(),
+                submit: None,
+            }
+        );
+        // No newline: plain append, including the raw chunk.
+        assert_eq!(
+            apply_text_chunk("car", "ol"),
+            TextChunkResult {
+                text: "carol".to_string(),
+                submit: None,
+            }
+        );
+        // The screen autosubmits when the chunk carried a newline.
+        let request = wizard_name_request();
+        let mut state = AskState {
+            value: "car".to_string(),
+        };
+        assert_eq!(
+            apply_key(
+                &mut state,
+                &request,
+                false,
+                false,
+                AskKey::Char("ol\n".to_string())
+            ),
+            Some(AskAction::Answer("carol".to_string()))
+        );
+        // The box keeps the submitted text, exactly as `ref.current = submit ?? text`.
+        assert_eq!(state.value, "carol");
+    }
+}
