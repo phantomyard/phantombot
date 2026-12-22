@@ -2935,6 +2935,15 @@ name = "phantomyard-ai-console"
 version = "0.1.0"
 
 [[package]]
+name = "phantomyard-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "phantomyard-engine"
 version = "0.1.0"
 dependencies = [
