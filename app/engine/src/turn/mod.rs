@@ -30,6 +30,7 @@ pub mod nightly;
 pub mod nightly_commitment_review;
 pub mod nightly_compact;
 pub mod nightly_driver;
+pub mod nightly_trigger;
 pub mod orchestrator;
 pub mod payload;
 pub mod pi;
