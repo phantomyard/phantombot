@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 
 pub mod prompt;
+pub mod template;
 
 const SOUL_FILE: &str = "SOUL.md";
 const FACTS_FILES: &[&str] = &["BOOT.md", "IDENTITY.md"];
