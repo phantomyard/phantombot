@@ -11,6 +11,7 @@
 
 pub mod ask;
 pub mod brain_flow;
+pub mod brain_onboarding;
 pub mod brain_test;
 pub mod canvas;
 pub mod chat;
