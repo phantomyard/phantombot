@@ -172,18 +172,18 @@ pub fn parse_launch_flags(argv: &[String]) -> Option<Result<LaunchFlags, String>
             return Some(Err(format!("{name} was given more than once.")));
         }
         let value = match value {
-            Some(v) if !v.trim().is_empty() => v,
+            Some(v) if !crate::js::trim(&v).is_empty() => v,
             _ => return Some(Err(format!("{name} needs a non-empty value."))),
         };
         // The persona name becomes a directory under personas/ (and picks whose
         // vault is decrypted), so it is held to the same rule `persona new` uses.
-        if is_persona && !valid_persona_name(value.trim()) {
+        if is_persona && !valid_persona_name(crate::js::trim(&value)) {
             return Some(Err(format!(
                 "{name} '{value}' is not a valid persona name."
             )));
         }
         if is_persona {
-            out.persona = Some(value.trim().to_string());
+            out.persona = Some(crate::js::trim(&value).to_string());
         } else {
             out.prompt = Some(value);
         }
@@ -247,7 +247,7 @@ pub fn resolve_launch_persona(
             source: LaunchPersonaSource::Flag,
         };
     }
-    let from_env = env_persona.map(str::trim).filter(|s| !s.is_empty());
+    let from_env = env_persona.map(crate::js::trim).filter(|s| !s.is_empty());
     if let Some(name) = from_env {
         return LaunchPersona {
             name: name.to_string(),
@@ -756,6 +756,52 @@ mod tests {
         match target {
             LaunchTarget::Refusal(msg) => assert!(msg.contains("PHANTOMBOT_PERSONA")),
             other => panic!("expected refusal, got {other:?}"),
+        }
+    }
+
+    /// ECMAScript `String.prototype.trim` parity: JS strips U+FEFF and keeps
+    /// U+0085, so a BOM-only prompt is empty for TS and a NEL keeps a name
+    /// non-empty there.
+    #[test]
+    fn trim_matches_ecmascript_whitespace() {
+        let args = vec![
+            "/usr/bin/bun".to_string(),
+            "phantombot".to_string(),
+            "--prompt=\u{FEFF}".to_string(),
+        ];
+        match parse_launch_flags(&args) {
+            Some(Err(msg)) => assert!(msg.contains("non-empty value")),
+            other => panic!("expected refusal, got {other:?}"),
+        }
+
+        let args = vec![
+            "/usr/bin/bun".to_string(),
+            "phantombot".to_string(),
+            "--prompt=\u{85}".to_string(),
+        ];
+        match parse_launch_flags(&args) {
+            Some(Ok(flags)) => assert_eq!(flags.prompt.as_deref(), Some("\u{85}")),
+            other => panic!("expected acceptance, got {other:?}"),
+        }
+
+        let args = vec![
+            "/usr/bin/bun".to_string(),
+            "phantombot".to_string(),
+            "--persona=kai\u{85}".to_string(),
+        ];
+        match parse_launch_flags(&args) {
+            Some(Err(msg)) => assert!(msg.contains("not a valid persona name")),
+            other => panic!("expected refusal, got {other:?}"),
+        }
+
+        let args = vec![
+            "/usr/bin/bun".to_string(),
+            "phantombot".to_string(),
+            "--persona=\u{FEFF}kai\u{FEFF}".to_string(),
+        ];
+        match parse_launch_flags(&args) {
+            Some(Ok(flags)) => assert_eq!(flags.persona.as_deref(), Some("kai")),
+            other => panic!("expected acceptance, got {other:?}"),
         }
     }
 }
