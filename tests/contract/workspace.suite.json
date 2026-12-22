@@ -1,0 +1,1185 @@
+{
+  "area": "workspace",
+  "logPrefix": "workspaceLock:",
+  "files": "snapshot",
+  "cases": [
+    {
+      "name": "lock, list, query and release a fresh workspace",
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a",
+            "--purpose",
+            "fix the tests"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "relative and unnormalised paths are one lock",
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "../rel/./"
+          ],
+          "cwd": "ws/rel"
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/rel/"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "rel"
+          ],
+          "cwd": "ws"
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the caller's persona, conversation and turn are recorded",
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": "  lena ",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:group:abc",
+            "PHANTOMBOT_TURN_ID": "t-1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/b",
+            "--persona=jake",
+            "--purpose=review"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": "lena"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/c"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": " ",
+            "PHANTOMBOT_CONVERSATION": ""
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a running turn can re-claim its own workspace",
+      "setup": [
+        {
+          "op": "seedTurn",
+          "id": "t-1",
+          "state": "running"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a",
+            "--purpose",
+            "first"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_ID": "t-1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a",
+            "--purpose",
+            "second"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_ID": "t-1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a claim held by a running turn refuses everyone else",
+      "setup": [
+        {
+          "op": "seedTurn",
+          "id": "t-1",
+          "state": "running"
+        },
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "t-1",
+            "purpose": "rebase onto main"
+          },
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_ID": "t-2"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a finished turn's claim is taken over",
+      "setup": [
+        {
+          "op": "seedTurn",
+          "id": "t-1",
+          "state": "finished"
+        },
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "t-1"
+          },
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_ID": "t-2"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a crashed turn's claim is free, and status prunes it",
+      "setup": [
+        {
+          "op": "seedTurn",
+          "id": "t-1",
+          "state": "dead"
+        },
+        {
+          "op": "seedTurn",
+          "id": "t-old",
+          "state": "expired"
+        },
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "t-1"
+          },
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a turn whose pid was recycled is not running",
+      "setup": [
+        {
+          "op": "write",
+          "dir": "turnDir",
+          "name": "t-1.json",
+          "body": "{\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"x\",\"origin\":\"channel\",\"pid\":<SELF_PID>,\"pid_start\":\"not-the-real-start\",\"started_at\":\"<ISO:60000>\"}"
+        },
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "t-1"
+          },
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a turn the registry does not know is held until an hour passes",
+      "setup": [
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "ghost"
+          },
+          "agoMs": 1800000
+        },
+        {
+          "op": "seedLock",
+          "label": "b",
+          "fields": {
+            "turn_id": "ghost"
+          },
+          "agoMs": 3660000
+        },
+        {
+          "op": "seedLock",
+          "label": "c",
+          "fields": {},
+          "agoMs": 3540000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/b"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "with the registry off, a finished turn's claim stays held by age",
+      "setup": [
+        {
+          "op": "seedTurn",
+          "id": "t-1",
+          "state": "finished"
+        },
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "t-1"
+          },
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_REGISTRY": "off"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_REGISTRY": "yes"
+          }
+        }
+      ]
+    },
+    {
+      "name": "only the holding turn (or --force) may release",
+      "setup": [
+        {
+          "op": "seedTurn",
+          "id": "t-1",
+          "state": "running"
+        },
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "t-1"
+          },
+          "agoMs": 60000
+        },
+        {
+          "op": "seedLock",
+          "label": "b",
+          "fields": {
+            "turn_id": "t-1"
+          },
+          "agoMs": 60000
+        },
+        {
+          "op": "seedLock",
+          "label": "c",
+          "fields": {},
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_ID": "t-2"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_ID": "t-1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/b",
+            "--force"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/c"
+          ],
+          "env": {
+            "PHANTOMBOT_TURN_ID": "t-2"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/c"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "status lists live claims oldest first, with purposes",
+      "setup": [
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "purpose": "middle"
+          },
+          "agoMs": 1200000
+        },
+        {
+          "op": "seedLock",
+          "label": "b",
+          "fields": {
+            "persona": "jake"
+          },
+          "agoMs": 2400000
+        },
+        {
+          "op": "seedLock",
+          "label": "c",
+          "fields": {
+            "purpose": "newest",
+            "conversation": "telegram:42"
+          },
+          "agoMs": 300000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "corrupt and malformed records read as free and are pruned",
+      "setup": [
+        {
+          "op": "write",
+          "dir": "lockDir",
+          "name": "<LOCK:a>",
+          "body": "{not json"
+        },
+        {
+          "op": "write",
+          "dir": "lockDir",
+          "name": "<LOCK:b>",
+          "body": "{\"workspace\":5,\"acquired_at\":\"<ISO:0>\"}"
+        },
+        {
+          "op": "write",
+          "dir": "lockDir",
+          "name": "<LOCK:c>",
+          "body": "{\"workspace\":\"<HOME>/ws/c\",\"acquired_at\":\"yesterday\"}"
+        },
+        {
+          "op": "write",
+          "dir": "lockDir",
+          "name": "notes.txt",
+          "body": "left alone"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a guard ticket held by a live process means contended",
+      "setup": [
+        {
+          "op": "seedTicket",
+          "label": "a",
+          "owner": "live"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a dead holder's ticket is ignored and removed",
+      "setup": [
+        {
+          "op": "seedTicket",
+          "label": "a",
+          "owner": "dead"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an ownerless ticket blocks for a minute, then is removed",
+      "setup": [
+        {
+          "op": "seedTicket",
+          "label": "a",
+          "owner": "none"
+        },
+        {
+          "op": "seedTicket",
+          "label": "b",
+          "owner": "none-old"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pruning a stale claim waits for the guard",
+      "setup": [
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {},
+          "agoMs": 7200000
+        },
+        {
+          "op": "seedTicket",
+          "label": "a",
+          "owner": "live"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an unwritable lock directory fails open, and says so",
+      "posixOnly": true,
+      "setup": [
+        {
+          "op": "write",
+          "dir": "lockDir",
+          "name": ".keep",
+          "body": ""
+        },
+        {
+          "op": "seedLock",
+          "label": "b",
+          "fields": {},
+          "agoMs": 60000
+        },
+        {
+          "op": "chmod",
+          "dir": "lockDir",
+          "mode": 365
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/b"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "PHANTOMBOT_WORKSPACE_LOCKS=0 switches locking off",
+      "setup": [
+        {
+          "op": "seedLock",
+          "label": "b",
+          "fields": {},
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a",
+            "--purpose",
+            "x"
+          ],
+          "env": {
+            "PHANTOMBOT_WORKSPACE_LOCKS": " OFF "
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ],
+          "env": {
+            "PHANTOMBOT_WORKSPACE_LOCKS": "no"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/b"
+          ],
+          "env": {
+            "PHANTOMBOT_WORKSPACE_LOCKS": "0"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "<HOME>/ws/b"
+          ],
+          "env": {
+            "PHANTOMBOT_WORKSPACE_LOCKS": "false"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ],
+          "env": {
+            "PHANTOMBOT_WORKSPACE_LOCKS": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PHANTOMBOT_WORKSPACE_LOCK_DIR moves the lock files",
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/a"
+          ],
+          "env": {
+            "PHANTOMBOT_WORKSPACE_LOCK_DIR": "elsewhere"
+          },
+          "cwd": "ws"
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ],
+          "env": {
+            "PHANTOMBOT_WORKSPACE_LOCK_DIR": "elsewhere"
+          },
+          "cwd": "ws"
+        }
+      ]
+    },
+    {
+      "name": "help prints the command tree and each subcommand's usage",
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "-h",
+            "lock"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "status",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    },
+    {
+      "name": "usage errors exit 1 with the usage text and the error message",
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "lock"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "bogus"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "workspace",
+            "lock"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    },
+    {
+      "name": "colour and reporter follow consola's environment probes",
+      "steps": [
+        {
+          "args": [
+            "workspace"
+          ],
+          "env": {
+            "GITHUB_ACTIONS": "false",
+            "TERM": "dumb"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "workspace"
+          ],
+          "env": {
+            "CI": "1",
+            "TERM": "dumb"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "workspace"
+          ],
+          "env": {
+            "CI": "1",
+            "GITHUB_ACTIONS": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "workspace"
+          ],
+          "env": {
+            "FORCE_COLOR": ""
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "workspace"
+          ],
+          "env": {
+            "CI": "1",
+            "GITHUB_ACTIONS": "1",
+            "NO_COLOR": ""
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "workspace"
+          ],
+          "env": {
+            "FORCE_COLOR": "1",
+            "TERM": "dumb"
+          },
+          "color": true
+        }
+      ]
+    },
+    {
+      "name": "parser corner cases: --, --no- overwrite, unknown flags",
+      "setup": [
+        {
+          "op": "seedTurn",
+          "id": "t-1",
+          "state": "running"
+        },
+        {
+          "op": "seedLock",
+          "label": "a",
+          "fields": {
+            "turn_id": "t-1"
+          },
+          "agoMs": 60000
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "status",
+            "--",
+            "<HOME>/ws/a"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/b",
+            "--purpose",
+            "a",
+            "--no-purpose"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/c",
+            "--purpose",
+            "a",
+            "--bogus",
+            "x"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "lock",
+            "<HOME>/ws/rel",
+            "--purpose=a",
+            "--purpose=b"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/a",
+            "--force",
+            "--no-force"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "<HOME>/ws/a",
+            "--no-force",
+            "--force"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "status"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a boolean flag's word value is number-coerced into a positional (JS String(number))",
+      "steps": [
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "--force",
+            "1e21"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "--force",
+            "1e-7"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "--force",
+            "123456789012345678901"
+          ]
+        },
+        {
+          "args": [
+            "workspace",
+            "unlock",
+            "--force",
+            "007"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -16,11 +16,15 @@
 //! file). `--alt` runs every other step on a second binary. Exits 1 on any
 //! mismatch.
 //!
-//! Slice 1 (R7): step-only suites with `"files": "none"`. A suite that needs
-//! a setup hook, seeded state or the default workspace/turn snapshot is
-//! refused by name — it still runs under `tests/contract/run.ts` until the
-//! data format grows those pieces. The skip flags (`engineOnly`, `fallback`,
-//! `unixOnly`, `posixOnly`) are honoured the same way as the TS runner.
+//! Slice 1 (R7): step-only suites with `"files": "none"`. Slice 2 (R7): the
+//! default workspace/turn snapshot (`"files": "snapshot"`, the default) and a
+//! declarative `setup` (seed a turn, a lock record or a guard ticket; write or
+//! chmod a file under the case home), so the workspace suite runs as data too.
+//! Anything the format cannot express yet (a setup hook that runs the engine
+//! itself, a custom `files` or `normText` function) is refused by name — it
+//! still runs under `tests/contract/run.ts`. The skip flags (`engineOnly`,
+//! `fallback`, `unixOnly`, `posixOnly`) are honoured the same way as the TS
+//! runner.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 /// How long one step may run before it is killed and the case fails — the TS
@@ -46,6 +50,7 @@ const LABELS: &[&str] = &["a", "b", "c", "rel"];
 /// features unify across the workspace: enabling it here flips the engine's
 /// `serde_json::Map` from BTreeMap to IndexMap and changes its output. The
 /// runner keeps its own ordered view instead.
+#[derive(Clone)]
 enum OJson {
     Object(Vec<(String, OJson)>),
     Array(Vec<OJson>),
@@ -152,6 +157,62 @@ impl OJson {
             OJson::Value(v) => out.push_str(&json_scalar(v)),
         }
     }
+
+    fn get(&self, key: &str) -> Option<&OJson> {
+        match self {
+            OJson::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            OJson::Value(Value::String(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            OJson::Value(Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            OJson::Value(Value::Number(n)) => n.as_u64(),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[OJson]> {
+        match self {
+            OJson::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn as_object(&self) -> Option<&[(String, OJson)]> {
+        match self {
+            OJson::Object(entries) => Some(entries),
+            _ => None,
+        }
+    }
+
+    fn from_str(s: &str) -> OJson {
+        OJson::Value(Value::String(s.to_string()))
+    }
+
+    fn from_u64(n: u64) -> OJson {
+        OJson::Value(Value::from(n))
+    }
+
+    fn to_json(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
 }
 
 impl std::fmt::Display for OJson {
@@ -216,12 +277,39 @@ struct Step {
     color: Option<bool>,
 }
 
+/// A declarative setup step: the state a case starts from, written as data
+/// (the TypeScript runner's ctx seeder helpers, spelled out).
+#[derive(Clone)]
+enum SetupOp {
+    /// `seedTurn(id, state)`: a turn registry record for a live, finished,
+    /// crashed or expired turn.
+    SeedTurn { id: String, state: String },
+    /// `seedLock(label, fields, agoMs)`: a workspace lock record whose pid is
+    /// a process that has already exited.
+    SeedLock {
+        label: String,
+        fields: Vec<(String, OJson)>,
+        ago_ms: u64,
+    },
+    /// `seedTicket(label, owner)`: a guard ticket next to a lock record.
+    SeedTicket { label: String, owner: String },
+    /// `write(dir, name, body)`: a raw file under the case home.
+    Write {
+        dir: String,
+        name: String,
+        body: String,
+    },
+    /// `chmod(dir, mode)`: a permission change on a directory under the home.
+    Chmod { dir: String, mode: u32 },
+}
+
 struct Case {
     name: String,
     engine_only: bool,
     fallback: bool,
     unix_only: bool,
     posix_only: bool,
+    setup: Vec<SetupOp>,
     steps: Vec<Step>,
 }
 
@@ -233,86 +321,142 @@ struct Suite {
     cases: Vec<Case>,
 }
 
-fn str_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    obj.get(key).and_then(|v| v.as_str())
+fn require<'a>(obj: &'a OJson, key: &str, what: &str) -> Result<&'a OJson, String> {
+    obj.get(key)
+        .ok_or_else(|| format!("{what}: {key} is required"))
 }
 
-fn str_map(v: Option<&Value>) -> Result<BTreeMap<String, String>, String> {
+fn str_of<'a>(obj: &'a OJson, key: &str, what: &str) -> Result<&'a str, String> {
+    require(obj, key, what)?
+        .as_str()
+        .ok_or_else(|| format!("{what}: {key} must be a string"))
+}
+
+fn str_map(v: Option<&OJson>, what: &str) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     let Some(v) = v else { return Ok(out) };
-    let obj = v.as_object().ok_or("env must be an object")?;
-    for (k, val) in obj {
+    let entries = v
+        .as_object()
+        .ok_or_else(|| format!("{what}: env must be an object"))?;
+    for (k, val) in entries {
         out.insert(
             k.clone(),
             val.as_str()
-                .ok_or("env values must be strings")?
+                .ok_or_else(|| format!("{what}: env values must be strings"))?
                 .to_string(),
         );
     }
     Ok(out)
 }
 
+fn parse_setup(v: Option<&OJson>, area: &str, name: &str) -> Result<Vec<SetupOp>, String> {
+    let mut out = Vec::new();
+    let Some(v) = v else { return Ok(out) };
+    let what = format!("{area}: case \"{name}\": setup");
+    let list = v
+        .as_array()
+        .ok_or_else(|| format!("{what} must be an array"))?;
+    for item in list {
+        let op = str_of(item, "op", &what)?;
+        let parsed = match op {
+            "seedTurn" => SetupOp::SeedTurn {
+                id: str_of(item, "id", &what)?.to_string(),
+                state: str_of(item, "state", &what)?.to_string(),
+            },
+            "seedLock" => SetupOp::SeedLock {
+                label: str_of(item, "label", &what)?.to_string(),
+                fields: match item.get("fields") {
+                    None => Vec::new(),
+                    Some(f) => f
+                        .as_object()
+                        .ok_or_else(|| format!("{what}: seedLock fields must be an object"))?
+                        .to_vec(),
+                },
+                ago_ms: item.get("agoMs").and_then(|v| v.as_u64()).unwrap_or(60_000),
+            },
+            "seedTicket" => SetupOp::SeedTicket {
+                label: str_of(item, "label", &what)?.to_string(),
+                owner: str_of(item, "owner", &what)?.to_string(),
+            },
+            "write" => SetupOp::Write {
+                dir: str_of(item, "dir", &what)?.to_string(),
+                name: str_of(item, "name", &what)?.to_string(),
+                body: str_of(item, "body", &what)?.to_string(),
+            },
+            "chmod" => SetupOp::Chmod {
+                dir: str_of(item, "dir", &what)?.to_string(),
+                mode: item
+                    .get("mode")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| format!("{what}: chmod mode must be a number"))?
+                    as u32,
+            },
+            other => return Err(format!("{what}: unknown op \"{other}\"")),
+        };
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
 fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
-    let root: Value = serde_json::from_str(text).map_err(|e| format!("{path:?}: {e}"))?;
-    let obj = root.as_object().ok_or("suite must be an object")?;
-    let area = str_field(obj, "area")
-        .ok_or("suite: area is required")?
+    let root: OJson = serde_json::from_str(text).map_err(|e| format!("{path:?}: {e}"))?;
+    if root.as_object().is_none() {
+        return Err("suite must be an object".to_string());
+    }
+    let area = str_of(&root, "area", "suite")?.to_string();
+    let route = root
+        .get("route")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&area)
         .to_string();
-    let route = str_field(obj, "route").unwrap_or(&area).to_string();
-    let log_prefix = str_field(obj, "logPrefix")
-        .ok_or("suite: logPrefix is required")?
+    let log_prefix = str_of(&root, "logPrefix", "suite")?.to_string();
+    let files = root
+        .get("files")
+        .and_then(|v| v.as_str())
+        .unwrap_or("snapshot")
         .to_string();
-    let files = str_field(obj, "files").unwrap_or("snapshot").to_string();
-    if files != "none" {
+    if files != "none" && files != "snapshot" {
         return Err(format!(
-            "{area}: files \"{files}\" is not supported by the Rust runner yet (step-only suites with \"files\": \"none\")"
+            "{area}: files \"{files}\" is not supported by the Rust runner yet (\"none\" or \"snapshot\")"
         ));
     }
-    let cases = obj
-        .get("cases")
-        .and_then(|v| v.as_array())
-        .ok_or("suite: cases is required")?;
+    let cases_v = require(&root, "cases", "suite")?
+        .as_array()
+        .ok_or("suite: cases must be an array")?;
     let mut out = Vec::new();
-    for c in cases {
-        let c = c.as_object().ok_or("case must be an object")?;
-        let name = str_field(c, "name")
-            .ok_or("case: name is required")?
-            .to_string();
-        // The skip flags (engineOnly, fallback, unixOnly, posixOnly) are part
-        // of the data format; a setup/teardown hook is not yet.
-        for unsupported in ["setup", "teardown"] {
-            if c.contains_key(unsupported) {
-                return Err(format!(
-                    "{area}: case \"{name}\" uses \"{unsupported}\", not in the data format yet"
-                ));
-            }
+    for c in cases_v {
+        let name = str_of(c, "name", "case")?.to_string();
+        if c.get("teardown").is_some() {
+            return Err(format!(
+                "{area}: case \"{name}\" uses \"teardown\", not in the data format yet"
+            ));
         }
-        let steps_v = c
-            .get("steps")
-            .and_then(|v| v.as_array())
-            .ok_or("case: steps is required")?;
+        let what = format!("{area}: case \"{name}\"");
+        let steps_v = require(c, "steps", &what)?
+            .as_array()
+            .ok_or_else(|| format!("{what}: steps must be an array"))?;
         let mut steps = Vec::new();
-        for s in steps_v {
-            let s = s.as_object().ok_or("step must be an object")?;
-            let args = s
-                .get("args")
-                .and_then(|v| v.as_array())
-                .ok_or("step: args is required")?
+        for (i, s) in steps_v.iter().enumerate() {
+            let step_what = format!("{what} step {}", i + 1);
+            let args = require(s, "args", &step_what)?
+                .as_array()
+                .ok_or_else(|| format!("{step_what}: args must be an array"))?
                 .iter()
                 .map(|a| {
                     a.as_str()
                         .map(str::to_string)
-                        .ok_or("step: args must be strings".to_string())
+                        .ok_or_else(|| format!("{step_what}: args must be strings"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             steps.push(Step {
                 args,
-                env: str_map(s.get("env")).map_err(|e| format!("{area}: case \"{name}\": {e}"))?,
-                cwd: str_field(s, "cwd").map(str::to_string),
-                stdin: str_field(s, "stdin").map(str::to_string),
+                env: str_map(s.get("env"), &step_what)?,
+                cwd: s.get("cwd").and_then(|v| v.as_str()).map(str::to_string),
+                stdin: s.get("stdin").and_then(|v| v.as_str()).map(str::to_string),
                 color: s.get("color").and_then(|v| v.as_bool()),
             });
         }
+        let setup = parse_setup(c.get("setup"), &area, &name)?;
         out.push(Case {
             name,
             engine_only: c
@@ -325,6 +469,7 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
                 .get("posixOnly")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            setup,
             steps,
         });
     }
@@ -335,6 +480,482 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
         files,
         cases: out,
     })
+}
+
+/// A pid that is certainly not running: the runner's own binary, asked to
+/// exit at once (the TypeScript runner spawns a short-lived node).
+fn dead_pid() -> u32 {
+    let exe = std::env::current_exe().expect("current exe");
+    let mut child = Command::new(exe)
+        .arg("--dead-pid")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn dead-pid child");
+    let pid = child.id();
+    let _ = child.wait();
+    pid
+}
+
+/// The start token of a pid — the same string the engine's liveness probe
+/// produces (lib/processLiveness.ts), so a seeded `running` turn this runner
+/// wrote reads as live to both engines. Linux: field 22 of /proc/<pid>/stat;
+/// macOS: `ps -o lstart=`; Windows: the GetProcessTimes creation time in the
+/// ISO shape (start tokens compare by instant, so the wmic shape is not
+/// needed).
+fn pid_start_token(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let tail = stat.get(stat.rfind(')').map_or(0, |i| i + 2)..)?;
+        tail.split(' ').nth(19).map(str::to_string)
+    }
+    #[cfg(windows)]
+    {
+        win_start_token(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!t.is_empty()).then_some(t)
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn win_start_token(pid: u32) -> Option<String> {
+    type Handle = *mut core::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        millis: u16,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn GetProcessTimes(
+            process: Handle,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            tz: *const core::ffi::c_void,
+            utc: *const SystemTime,
+            local: *mut SystemTime,
+        ) -> i32;
+        fn SystemTimeToFileTime(st: *const SystemTime, ft: *mut FileTime) -> i32;
+    }
+
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    let mut times = [FileTime::default(); 4];
+    // SAFETY: plain Win32 calls on a handle we own and close.
+    let (ok, created) = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let [c, e, k, u] = &mut times;
+        let ok = GetProcessTimes(h, c, e, k, u);
+        CloseHandle(h);
+        (ok, times[0])
+    };
+    let raw = (u64::from(created.high) << 32) | u64::from(created.low);
+    if ok == 0 || raw == 0 {
+        return None;
+    }
+    let mut st = SystemTime::default();
+    let mut local = SystemTime::default();
+    let mut lft = FileTime::default();
+    // SAFETY: out-pointers to locals; a NULL zone means the active one.
+    let offset = unsafe {
+        if FileTimeToSystemTime(&created, &mut st) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &st, &mut local) == 0
+            || SystemTimeToFileTime(&local, &mut lft) == 0
+        {
+            return None;
+        }
+        let lr = (u64::from(lft.high) << 32) | u64::from(lft.low);
+        let diff = lr as i64 - raw as i64;
+        i32::try_from((diff + 300_000_000).div_euclid(600_000_000)).ok()?
+    };
+    // PowerShell's round-trip shape: 2026-12-19T17:20:04.069169+01:00.
+    let micros = (raw as i64 - FILETIME_UNIX_EPOCH as i64).div_euclid(10);
+    let local_us = micros + i64::from(offset) * 60_000_000;
+    let secs = local_us.div_euclid(1_000_000);
+    let frac = local_us.rem_euclid(1_000_000);
+    let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
+    let t = secs.rem_euclid(86_400);
+    let (h, mi, se) = (t / 3600, t / 60 % 60, t % 60);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let a = offset.unsigned_abs();
+    Some(format!(
+        "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{se:02}.{frac:06}0{sign}{:02}:{:02}",
+        a / 60,
+        a % 60
+    ))
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (civil_from_days).
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if m <= 2 {
+            yoe + era * 400 + 1
+        } else {
+            yoe + era * 400
+        },
+        m,
+        d,
+    )
+}
+
+/// `new Date(Date.now() - agoMs).toISOString()`.
+fn iso_ago(ago_ms: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let ms = now.as_millis() as i64 - ago_ms as i64;
+    let secs = ms.div_euclid(1000);
+    let millis = ms.rem_euclid(1000);
+    let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
+    let t = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    )
+}
+
+fn hex_run(b: &[u8], i: usize, n: usize) -> Option<usize> {
+    let end = i + n;
+    (end <= b.len()
+        && b[i..end]
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(end)
+}
+
+fn uuid_at(b: &[u8], i: usize) -> Option<usize> {
+    let mut p = hex_run(b, i, 8)?;
+    for n in [4, 4, 4, 12] {
+        if b.get(p) != Some(&b'-') {
+            return None;
+        }
+        p = hex_run(b, p + 1, n)?;
+    }
+    Some(p)
+}
+
+/// Replace UUIDs with `<UUID>` (runner.ts snapshot).
+fn replace_uuids(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(end) = uuid_at(b, i) {
+            out.push_str("<UUID>");
+            i = end;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Replace the data-format tokens in an argument, env value, path or file
+/// body: `<HOME>` the case home, `<SELF_PID>` this runner's pid, `<ISO:n>`
+/// the ISO instant n ms ago, `<LOCK:label>` the lock file name for a named
+/// workspace.
+fn subst_tokens(text: &str, home: &str) -> String {
+    let mut out = text.replace("<HOME>", home);
+    out = out.replace("<SELF_PID>", &std::process::id().to_string());
+    for label in LABELS {
+        let token = format!("<LOCK:{label}>");
+        if out.contains(&token) {
+            out = out.replace(&token, &lock_file_name(home, label));
+        }
+    }
+    while let Some(start) = out.find("<ISO:") {
+        let rest = &out[start + 5..];
+        let Some(end) = rest.find('>') else { break };
+        let Ok(ago) = rest[..end].parse::<u64>() else {
+            break;
+        };
+        out.replace_range(start..start + 5 + end + 1, &iso_ago(ago));
+    }
+    out
+}
+
+/// A named directory under the case home that setup can write to.
+fn setup_dir(home: &str, name: &str) -> Result<PathBuf, String> {
+    let base = Path::new(home);
+    match name {
+        "home" => Ok(base.to_path_buf()),
+        "stateDir" => Ok(base.join("state")),
+        "lockDir" => Ok(base.join("state").join("phantombot").join("workspaces")),
+        "turnDir" => Ok(base.join("state").join("phantombot").join("turns")),
+        "configDir" => Ok(base.join("config")),
+        "dataDir" => Ok(base.join("data")),
+        other => Err(format!("unknown setup dir \"{other}\"")),
+    }
+}
+
+fn write_file(dir: &Path, name: &str, body: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("setup write {:?}: {e}", dir))?;
+    let path = dir.join(name);
+    fs::write(&path, body).map_err(|e| format!("setup write {:?}: {e}", path))?;
+    Ok(path)
+}
+
+/// This runner's own process record (runner.ts `me()`), as ordered JSON
+/// entries: pid, and the start token when the platform can tell.
+fn me_entries() -> Vec<(String, OJson)> {
+    let pid = std::process::id();
+    let mut v = vec![("pid".to_string(), OJson::from_u64(u64::from(pid)))];
+    if let Some(t) = pid_start_token(pid) {
+        v.push(("pid_start".to_string(), OJson::from_str(&t)));
+    }
+    v
+}
+
+/// Apply a case's declarative setup before its first step.
+fn apply_setup(case: &Case, home: &Path) -> Result<(), String> {
+    let home_s = home.to_string_lossy().into_owned();
+    for op in &case.setup {
+        match op {
+            SetupOp::SeedTurn { id, state } => {
+                let mut rec: Vec<(String, OJson)> = vec![
+                    ("id".into(), OJson::from_str(id)),
+                    ("persona".into(), OJson::from_str("kai")),
+                    (
+                        "conversation".into(),
+                        OJson::from_str("phantomchat:dm:seed"),
+                    ),
+                    ("origin".into(), OJson::from_str("channel")),
+                ];
+                match state.as_str() {
+                    "running" => {
+                        rec.extend(me_entries());
+                        rec.push(("started_at".into(), OJson::from_str(&iso_ago(60_000))));
+                    }
+                    "finished" => {
+                        rec.extend(me_entries());
+                        rec.push(("started_at".into(), OJson::from_str(&iso_ago(120_000))));
+                        rec.push(("finished_at".into(), OJson::from_str(&iso_ago(60_000))));
+                        rec.push(("status".into(), OJson::from_str("succeeded")));
+                    }
+                    "dead" => {
+                        rec.push(("pid".into(), OJson::from_u64(u64::from(dead_pid()))));
+                        rec.push(("started_at".into(), OJson::from_str(&iso_ago(60_000))));
+                    }
+                    // "expired" — runner.ts's remaining branch: a dead pid
+                    // started three hours ago.
+                    _ => {
+                        rec.push(("pid".into(), OJson::from_u64(u64::from(dead_pid()))));
+                        rec.push((
+                            "started_at".into(),
+                            OJson::from_str(&iso_ago(3 * 3_600_000)),
+                        ));
+                    }
+                }
+                let dir = setup_dir(&home_s, "turnDir")?;
+                write_file(&dir, &format!("{id}.json"), &OJson::Object(rec).to_json())?;
+            }
+            SetupOp::SeedLock {
+                label,
+                fields,
+                ago_ms,
+            } => {
+                let ws = Path::new(&home_s).join("ws").join(label);
+                let ws_s = ws.to_string_lossy().into_owned();
+                let mut rec: Vec<(String, OJson)> = vec![
+                    ("workspace".into(), OJson::from_str(&ws_s)),
+                    ("persona".into(), OJson::from_str("kai")),
+                    (
+                        "conversation".into(),
+                        OJson::from_str("phantomchat:dm:seed"),
+                    ),
+                    ("pid".into(), OJson::from_u64(u64::from(dead_pid()))),
+                    ("acquired_at".into(), OJson::from_str(&iso_ago(*ago_ms))),
+                ];
+                // `{...fields}` keeps an existing key's place and appends new
+                // ones, as the TypeScript object spread does.
+                for (k, v) in fields {
+                    if let Some(e) = rec.iter_mut().find(|(ek, _)| ek == k) {
+                        e.1 = v.clone();
+                    } else {
+                        rec.push((k.clone(), v.clone()));
+                    }
+                }
+                let dir = setup_dir(&home_s, "lockDir")?;
+                write_file(
+                    &dir,
+                    &lock_file_name(&home_s, label),
+                    &OJson::Object(rec).to_json(),
+                )?;
+            }
+            SetupOp::SeedTicket { label, owner } => {
+                let dir = setup_dir(&home_s, "lockDir")?;
+                let n = match owner.as_str() {
+                    "live" => 1,
+                    "dead" => 2,
+                    "none" => 3,
+                    "none-old" => 4,
+                    other => return Err(format!("unknown seedTicket owner \"{other}\"")),
+                };
+                let name = format!(
+                    "{}.guard.00000000-0000-4000-8000-00000000000{n}",
+                    lock_file_name(&home_s, label)
+                );
+                let body = match owner.as_str() {
+                    "live" => {
+                        let mut rec: Vec<(String, OJson)> =
+                            vec![("token".into(), OJson::from_str("seed"))];
+                        rec.extend(me_entries());
+                        rec.push(("at".into(), OJson::from_str(&iso_ago(0))));
+                        OJson::Object(rec).to_json()
+                    }
+                    "dead" => {
+                        let rec: Vec<(String, OJson)> = vec![
+                            ("token".into(), OJson::from_str("seed")),
+                            ("pid".into(), OJson::from_u64(u64::from(dead_pid()))),
+                            ("at".into(), OJson::from_str(&iso_ago(0))),
+                        ];
+                        OJson::Object(rec).to_json()
+                    }
+                    _ => "not a ticket".to_string(),
+                };
+                let path = write_file(&dir, &name, &body)?;
+                if owner == "none-old" {
+                    let old = SystemTime::now() - Duration::from_secs(120);
+                    if let Ok(f) = fs::File::options().write(true).open(&path) {
+                        let _ = f.set_times(fs::FileTimes::new().set_modified(old));
+                    }
+                }
+            }
+            SetupOp::Write { dir, name, body } => {
+                let d = setup_dir(&home_s, dir)?;
+                let name = subst_tokens(name, &home_s);
+                let body = subst_tokens(body, &home_s);
+                write_file(&d, &name, &body)?;
+            }
+            SetupOp::Chmod { dir, mode } => {
+                let d = setup_dir(&home_s, dir)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&d, fs::Permissions::from_mode(*mode))
+                        .map_err(|e| format!("setup chmod {:?}: {e}", d))?;
+                }
+                #[cfg(not(unix))]
+                let _ = (d, mode);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One file body as runner.ts `normFileBody` prints it: JSON in the order the
+/// writer wrote it, with pid, start token, ticket token, home and timestamps
+/// folded; anything that is not a JSON object is left raw.
+fn norm_file_body(body: &str, home: &str) -> String {
+    let Ok(parsed) = serde_json::from_str::<OJson>(body) else {
+        return format!("<raw> {body}");
+    };
+    let OJson::Object(entries) = parsed else {
+        return format!("<json> {body}");
+    };
+    let mut out: Vec<(String, OJson)> = Vec::new();
+    for (k, v) in entries {
+        let nv = if k == "pid" && matches!(v, OJson::Value(Value::Number(_))) {
+            OJson::from_str("<PID>")
+        } else if k == "pid_start" && v.as_str().is_some() {
+            OJson::from_str("<START>")
+        } else if k == "token" && v.as_str().is_some() {
+            if v.as_str() == Some("seed") {
+                v
+            } else {
+                OJson::from_str("<UUID>")
+            }
+        } else if let Some(s) = v.as_str() {
+            let s = replace_iso(&s.replace(home, "<HOME>"));
+            OJson::from_str(&s.replace('\\', "/"))
+        } else {
+            v
+        };
+        out.push((k, nv));
+    }
+    OJson::Object(out).to_json()
+}
+
+/// One state directory as the default snapshot lists it, sorted: file names
+/// with lock hashes and UUIDs folded, then the normalised body.
+fn snapshot_dir(dir: &Path, home: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let mut shown = name;
+        for label in LABELS {
+            let hash = lock_file_name(home, label);
+            if let Some(rest) = shown.strip_prefix(&hash) {
+                shown = format!("lock:{label}.json{rest}");
+            }
+        }
+        shown = replace_uuids(&shown);
+        let body = fs::read_to_string(entry.path()).unwrap_or_else(|_| "<unreadable>".to_string());
+        out.push(format!("{shown} {}", norm_file_body(&body, home)));
+    }
+    out.sort();
+    out
 }
 
 /// Strip ANSI SGR/CSI sequences (the TS runner's `\x1b\[[0-9;?]*[A-Za-z]`).
@@ -662,7 +1283,7 @@ fn child_env(home: &Path, imp: &Impl, step: &Step, route: &str) -> BTreeMap<Stri
         env.insert(k.clone(), v.clone());
     }
     for (k, v) in &step.env {
-        env.insert(k.clone(), v.replace("<HOME>", &home_s));
+        env.insert(k.clone(), subst_tokens(v, &home_s));
     }
     env
 }
@@ -715,11 +1336,18 @@ fn run_step(
     // Node's `join(home, step.cwd)` appends cwd as a segment even when it
     // starts with a separator; `Path::join` would replace the home.
     let cwd = match &step.cwd {
-        Some(c) => home.join(c.trim_start_matches(['/', '\\'])),
+        Some(c) => {
+            let c = subst_tokens(c, &home.to_string_lossy());
+            home.join(c.trim_start_matches(['/', '\\']))
+        }
         None => home.to_path_buf(),
     };
+    let home_s = home.to_string_lossy().into_owned();
     let mut cmd = Command::new(&imp.argv[0]);
-    cmd.args(&imp.argv[1..]).args(&step.args);
+    cmd.args(&imp.argv[1..]);
+    for a in &step.args {
+        cmd.arg(subst_tokens(a, &home_s));
+    }
     cmd.current_dir(&cwd);
     cmd.env_clear();
     for (k, v) in &env {
@@ -789,7 +1417,6 @@ fn run_step(
             ));
         }
     }
-    let home_s = home.to_string_lossy().into_owned();
     Ok(json!({
         "exit": status.code().map(Value::from).unwrap_or(Value::Null),
         "stdout": norm_text(&stdout, &home_s, log_prefix),
@@ -805,15 +1432,15 @@ fn read_all<R: Read>(pipe: Option<R>) -> Vec<u8> {
     buf
 }
 
-/// One case: fresh home, every step in order, then the files it left.
+/// One case: fresh home, the declarative setup, every step in order, then
+/// the files it left (the default workspace/turn snapshot, or none).
 fn run_case(suite: &Suite, case: &Case, imp: &Impl, alt: Option<&Impl>) -> Result<Value, String> {
-    if suite.files != "none" {
-        return Err(format!(
-            "suite files mode \"{}\" is not supported by the Rust runner yet",
-            suite.files
-        ));
-    }
     let home = temp_home(&suite.area);
+    let home_s = home.to_string_lossy().into_owned();
+    if let Err(e) = apply_setup(case, &home) {
+        let _ = fs::remove_dir_all(&home);
+        return Err(e);
+    }
     let mut steps: Vec<Value> = Vec::new();
     let mut failure: Option<String> = None;
     for (i, step) in case.steps.iter().enumerate() {
@@ -837,11 +1464,34 @@ fn run_case(suite: &Suite, case: &Case, imp: &Impl, alt: Option<&Impl>) -> Resul
             }
         }
     }
+    let files = if suite.files == "none" {
+        json!({})
+    } else {
+        json!({
+            "workspaces": snapshot_dir(
+                &home.join("state").join("phantombot").join("workspaces"),
+                &home_s,
+            ),
+            "turns": snapshot_dir(
+                &home.join("state").join("phantombot").join("turns"),
+                &home_s,
+            ),
+        })
+    };
+    // A setup chmod can leave the lock dir read-only; make cleanup possible.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(
+            home.join("state").join("phantombot").join("workspaces"),
+            fs::Permissions::from_mode(0o755),
+        );
+    }
     let _ = fs::remove_dir_all(&home);
     if let Some(e) = failure {
         return Err(e);
     }
-    Ok(json!({ "steps": steps, "files": {} }))
+    Ok(json!({ "steps": steps, "files": files }))
 }
 
 fn pretty(v: &Value) -> String {
@@ -850,6 +1500,11 @@ fn pretty(v: &Value) -> String {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Asked for by dead_pid(): exit at once so the parent holds a pid that
+    // is certainly not running.
+    if args.len() == 1 && args[0] == "--dead-pid" {
+        std::process::exit(0);
+    }
     let opt = |name: &str| -> Option<String> {
         args.iter()
             .position(|a| a == name)
@@ -1091,5 +1746,129 @@ mod tests {
             Err(e) => e,
         };
         assert!(err.contains("setup"), "{err}");
+    }
+
+    #[test]
+    fn workspace_suite_parses_as_data_with_declarative_setup() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/contract");
+        let path = dir.join("workspace.suite.json");
+        let suite = parse_suite(&fs::read_to_string(&path).unwrap(), &path).unwrap();
+        assert_eq!(suite.files, "snapshot");
+        let expected: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("workspace.expected.json")).unwrap())
+                .unwrap();
+        let mut keys: Vec<String> = expected.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        let mut names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
+        names.sort();
+        assert_eq!(names, keys);
+        assert!(suite.cases.iter().any(|c| c
+            .setup
+            .iter()
+            .any(|op| matches!(op, SetupOp::SeedLock { .. }))));
+    }
+
+    #[test]
+    fn snapshot_defaults_and_unknown_files_are_handled() {
+        let text = r#"{"area":"x","logPrefix":"x:","cases":[{"name":"c","steps":[]}]}"#;
+        let suite = parse_suite(text, Path::new("x.suite.json")).unwrap();
+        assert_eq!(suite.files, "snapshot");
+        assert_eq!(suite.route, "x");
+        let bad = r#"{"area":"x","logPrefix":"x:","files":"custom","cases":[]}"#;
+        let err = parse_suite(bad, Path::new("x.suite.json")).err().unwrap();
+        assert!(err.contains("custom"), "{err}");
+        let td = r#"{"area":"x","logPrefix":"x:","files":"none","cases":[{"name":"c","teardown":true,"steps":[]}]}"#;
+        assert!(parse_suite(td, Path::new("x.suite.json")).is_err());
+        let op = r#"{"area":"x","logPrefix":"x:","cases":[{"name":"c","setup":[{"op":"bogus"}],"steps":[]}]}"#;
+        assert!(parse_suite(op, Path::new("x.suite.json")).is_err());
+    }
+
+    #[test]
+    fn iso_instants_and_token_substitution() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+        let now = iso_ago(0);
+        assert_eq!(now.len(), 24, "{now}");
+        assert!(now.ends_with('Z'));
+        let out = subst_tokens("<HOME>/ws/a <SELF_PID> <LOCK:a> <ISO:0>", "/h");
+        assert!(out.starts_with("/h/ws/a "), "{out}");
+        assert!(out.contains(&std::process::id().to_string()));
+        assert!(out.contains(&lock_file_name("/h", "a")));
+        assert!(out.ends_with('Z'));
+        assert_eq!(
+            replace_uuids("x.guard.00000000-0000-4000-8000-000000000001"),
+            "x.guard.<UUID>"
+        );
+        assert_eq!(replace_uuids("not-a-uuid-00000000"), "not-a-uuid-00000000");
+    }
+
+    #[test]
+    fn file_bodies_normalise_like_the_ts_runner() {
+        let body = r#"{"workspace":"/h/ws/a","persona":"kai","pid":42,"acquired_at":"2026-12-21T23:00:00.000Z"}"#;
+        assert_eq!(
+            norm_file_body(body, "/h"),
+            r#"{"workspace":"<HOME>/ws/a","persona":"kai","pid":"<PID>","acquired_at":"<TIME>"}"#
+        );
+        let turn = r#"{"id":"t-1","pid":7,"pid_start":"12345","status":"succeeded"}"#;
+        assert_eq!(
+            norm_file_body(turn, "/h"),
+            r#"{"id":"t-1","pid":"<PID>","pid_start":"<START>","status":"succeeded"}"#
+        );
+        assert_eq!(
+            norm_file_body(r#"{"token":"seed"}"#, "/h"),
+            r#"{"token":"seed"}"#
+        );
+        assert_eq!(
+            norm_file_body(r#"{"token":"abc"}"#, "/h"),
+            r#"{"token":"<UUID>"}"#
+        );
+        assert_eq!(norm_file_body("{not json", "/h"), "<raw> {not json");
+        assert_eq!(norm_file_body("[1,2]", "/h"), "<json> [1,2]");
+    }
+
+    #[test]
+    fn a_declarative_setup_writes_its_state_before_the_steps() {
+        let case = Case {
+            name: "c".into(),
+            engine_only: false,
+            fallback: false,
+            unix_only: false,
+            posix_only: false,
+            setup: vec![
+                SetupOp::SeedTurn {
+                    id: "t-1".into(),
+                    state: "running".into(),
+                },
+                SetupOp::SeedLock {
+                    label: "a".into(),
+                    fields: vec![("turn_id".into(), OJson::from_str("t-1"))],
+                    ago_ms: 60_000,
+                },
+            ],
+            steps: vec![],
+        };
+        let home = temp_home("setup-test");
+        let home_s = home.to_string_lossy().into_owned();
+        apply_setup(&case, &home).unwrap();
+        let turn = fs::read_to_string(home.join("state/phantombot/turns/t-1.json")).unwrap();
+        assert!(
+            turn.starts_with(
+                "{\"id\":\"t-1\",\"persona\":\"kai\",\"conversation\":\"phantomchat:dm:seed\",\"origin\":\"channel\",\"pid\":"
+            ),
+            "{turn}"
+        );
+        assert!(turn.contains("\"started_at\":\""), "{turn}");
+        let lock_path = home
+            .join("state/phantombot/workspaces")
+            .join(lock_file_name(&home_s, "a"));
+        let lock = fs::read_to_string(&lock_path).unwrap();
+        assert!(lock.contains("\"turn_id\":\"t-1\""), "{lock}");
+        let snap = snapshot_dir(&home.join("state/phantombot/workspaces"), &home_s);
+        assert!(
+            snap[0].starts_with("lock:a.json {\"workspace\":\"<HOME>/ws/a\""),
+            "{snap:?}"
+        );
+        assert!(snap[0].contains("\"pid\":\"<PID>\""), "{snap:?}");
+        let _ = fs::remove_dir_all(&home);
     }
 }
