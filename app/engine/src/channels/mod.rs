@@ -2,4 +2,5 @@
 //! Ported from `src/channels/core/` (R5/R6).
 
 pub mod backlog;
+pub mod group_context;
 pub mod telegram_format;
