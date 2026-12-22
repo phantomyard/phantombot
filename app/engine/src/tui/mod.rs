@@ -31,3 +31,4 @@ pub mod search_list;
 pub mod slash;
 pub mod system;
 pub mod theme;
+pub mod wizard;
