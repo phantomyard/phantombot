@@ -13,6 +13,11 @@ name = "phantomyard-contract"
 path = "src/main.rs"
 
 [dependencies]
-# preserve_order: a log line's keys stay in the order the engine wrote them,
-# which is the order the recorded expectations carry.
-serde_json = { version = "1", features = ["preserve_order"] }
+# No serde_json `preserve_order` here: features unify across the workspace, so
+# enabling it would flip the engine's own `serde_json::Map` from BTreeMap to
+# IndexMap and change what it prints (cargo test --workspace proved it). The
+# runner keeps its own ordered JSON view (OJson in src/main.rs) for the log
+# lines that have to be re-emitted in the order the engine wrote them.
+serde = "1"
+serde_json = "1"
+sha2 = "0.10"

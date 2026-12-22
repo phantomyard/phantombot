@@ -24,12 +24,157 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+/// How long one step may run before it is killed and the case fails — the TS
+/// runner's `spawnSync(..., timeout: 120_000)`.
+const STEP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The named workspaces every case gets under `<HOME>/ws` (runner.ts LABELS).
+const LABELS: &[&str] = &["a", "b", "c", "rel"];
+
+/// A JSON value that remembers the order its object keys were written in.
+/// A log line is parsed and re-emitted for the comparison, and the recorded
+/// expectations come from `JSON.stringify`, which keeps insertion order.
+/// serde_json's `preserve_order` feature would give the same thing, but
+/// features unify across the workspace: enabling it here flips the engine's
+/// `serde_json::Map` from BTreeMap to IndexMap and changes its output. The
+/// runner keeps its own ordered view instead.
+enum OJson {
+    Object(Vec<(String, OJson)>),
+    Array(Vec<OJson>),
+    Value(Value),
+}
+
+impl<'de> serde::Deserialize<'de> for OJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::Bool(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::from(v)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::from(v)))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::from(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::String(v.to_string())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::String(v)))
+            }
+            fn visit_unit<E>(self) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::Null))
+            }
+            fn visit_none<E>(self) -> Result<OJson, E> {
+                Ok(OJson::Value(Value::Null))
+            }
+            fn visit_some<D2>(self, d: D2) -> Result<OJson, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                <OJson as serde::Deserialize>::deserialize(d)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<OJson, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut out = Vec::new();
+                while let Some(v) = seq.next_element::<OJson>()? {
+                    out.push(v);
+                }
+                Ok(OJson::Array(out))
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<OJson, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out: Vec<(String, OJson)> = Vec::new();
+                while let Some(k) = map.next_key::<String>()? {
+                    let v = map.next_value::<OJson>()?;
+                    // JSON.parse keeps the last value at the first key's place.
+                    if let Some(e) = out.iter_mut().find(|(ek, _)| *ek == k) {
+                        e.1 = v;
+                    } else {
+                        out.push((k, v));
+                    }
+                }
+                Ok(OJson::Object(out))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+impl OJson {
+    fn write(&self, out: &mut String) {
+        match self {
+            OJson::Object(entries) => {
+                out.push('{');
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                    out.push(':');
+                    v.write(out);
+                }
+                out.push('}');
+            }
+            OJson::Array(items) => {
+                out.push('[');
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    v.write(out);
+                }
+                out.push(']');
+            }
+            OJson::Value(v) => out.push_str(&json_scalar(v)),
+        }
+    }
+}
+
+impl std::fmt::Display for OJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = String::new();
+        self.write(&mut s);
+        f.write_str(&s)
+    }
+}
+
+/// The compact form `JSON.stringify` would print for a scalar: a whole float
+/// prints without its `.0` (`1.0` -> `1`), which serde_json does not do.
+fn json_scalar(v: &Value) -> String {
+    if let Value::Number(n) = v {
+        if let Some(f) = n.as_f64() {
+            if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 && n.to_string().contains('.')
+            {
+                return format!("{}", f as i64);
+            }
+        }
+    }
+    v.to_string()
+}
 
 /// Variables a child needs to run at all; nothing phantombot-specific leaks
 /// in. Same list as tests/contract/runner.ts PASS_ENV.
@@ -292,12 +437,33 @@ fn iso_at(b: &[u8], i: usize) -> Option<usize> {
     (b.get(p) == Some(&b'Z')).then_some(p + 1)
 }
 
-/// The same text with the case's home shown as `<HOME>` (both separators).
+/// The lock file name the engine derives for a named workspace: the first 32
+/// hex chars of sha256 of its absolute path + ".json" (runner.ts lockName).
+fn lock_file_name(home: &str, label: &str) -> String {
+    let ws = Path::new(home).join("ws").join(label);
+    let mut hasher = Sha256::new();
+    hasher.update(ws.to_string_lossy().as_bytes());
+    let mut hex = String::new();
+    for b in hasher.finalize() {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    format!("{}.json", &hex[..32])
+}
+
+/// The same text with the case's home shown as `<HOME>` (both separators) and
+/// a named workspace's lock file as `lock:<label>.json`.
 fn norm_path(v: &str, home: &str) -> String {
     let mut out = v.replace(home, "<HOME>");
     let slashed = home.replace('\\', "/");
     if slashed != home {
         out = out.replace(&slashed, "<HOME>");
+    }
+    for label in LABELS {
+        let name = lock_file_name(home, label);
+        if out.contains(&name) {
+            out = out.replace(&name, &format!("lock:{label}.json"));
+        }
     }
     out
 }
@@ -310,24 +476,36 @@ fn norm_text(text: &str, home: &str, log_prefix: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in stripped.split('\n') {
         if line.starts_with('{') {
-            if let Ok(Value::Object(mut parsed)) = serde_json::from_str::<Value>(line) {
-                let is_log = matches!(parsed.get("level"), Some(Value::String(_)))
-                    && matches!(parsed.get("msg"), Some(Value::String(_)));
+            if let Ok(OJson::Object(mut parsed)) = serde_json::from_str::<OJson>(line) {
+                let is_log = parsed
+                    .iter()
+                    .any(|(k, v)| k == "level" && matches!(v, OJson::Value(Value::String(_))))
+                    && parsed
+                        .iter()
+                        .any(|(k, v)| k == "msg" && matches!(v, OJson::Value(Value::String(_))));
                 if is_log {
-                    let msg = parsed.get("msg").and_then(|v| v.as_str()).unwrap_or("");
+                    let msg = parsed
+                        .iter()
+                        .find(|(k, _)| k == "msg")
+                        .and_then(|(_, v)| match v {
+                            OJson::Value(Value::String(s)) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .unwrap_or("");
                     if !msg.starts_with(log_prefix) {
                         continue;
                     }
-                    parsed.shift_remove("ts");
-                    let keys: Vec<String> = parsed.keys().cloned().collect();
-                    for k in keys {
+                    parsed.retain(|(k, _)| k != "ts");
+                    for (k, v) in parsed.iter_mut() {
                         if k == "error" {
-                            parsed.insert(k, Value::String("<ERROR>".to_string()));
-                        } else if let Some(Value::String(s)) = parsed.get(&k).cloned() {
-                            parsed.insert(k, Value::String(norm_path(&s, home)));
+                            *v = OJson::Value(Value::String("<ERROR>".to_string()));
+                        } else if let OJson::Value(Value::String(s)) = v {
+                            *s = norm_path(s, home);
                         }
                     }
-                    let body = Value::Object(parsed).to_string();
+                    // Re-emitted in the order the engine wrote its keys (the
+                    // recorded expectations carry JSON.stringify's order).
+                    let body = OJson::Object(parsed).to_string();
                     lines.push(replace_iso(&format!("[log] {body}")));
                     continue;
                 }
@@ -440,7 +618,11 @@ fn skipped(case: &Case, imp: &Impl, alt: Option<&Impl>) -> bool {
 
 fn child_env(home: &Path, imp: &Impl, step: &Step, route: &str) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = BTreeMap::new();
-    for (k, v) in std::env::vars() {
+    for (k, v) in std::env::vars_os() {
+        // Non-Unicode env values (rare) are skipped rather than panicking.
+        let (Ok(k), Ok(v)) = (k.into_string(), v.into_string()) else {
+            continue;
+        };
         if PASS_ENV.iter().any(|w| w.eq_ignore_ascii_case(&k)) {
             env.insert(k, v);
         }
@@ -496,7 +678,28 @@ fn temp_home(tag: &str) -> PathBuf {
         nanos
     ));
     fs::create_dir_all(base.join("ws").join("rel")).expect("create home");
-    base
+    // TS canonicalises the temp home (`realpathSync.native(mkdtempSync(...))`):
+    // on macOS /var/folders is a symlink to /private/var, and HOME must be the
+    // path engine code that canonicalises prints, or `<HOME>` misses.
+    let base = fs::canonicalize(&base).unwrap_or(base);
+    strip_verbatim(base)
+}
+
+/// `std::fs::canonicalize` returns the Windows verbatim form `\\?\C:\...`,
+/// which Node's realpathSync never prints; stripping it keeps HOME, `<HOME>`
+/// and the lock-name hashes identical to the TS runner.
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p
 }
 
 fn run_step(
@@ -509,8 +712,10 @@ fn run_step(
     idx: usize,
 ) -> Result<Value, String> {
     let env = child_env(home, imp, step, route);
+    // Node's `join(home, step.cwd)` appends cwd as a segment even when it
+    // starts with a separator; `Path::join` would replace the home.
     let cwd = match &step.cwd {
-        Some(c) => home.join(c),
+        Some(c) => home.join(c.trim_start_matches(['/', '\\'])),
         None => home.to_path_buf(),
     };
     let mut cmd = Command::new(&imp.argv[0]);
@@ -533,16 +738,42 @@ fn run_step(
             imp.argv[0]
         )
     })?;
+    // Drain stdout/stderr and feed stdin from threads, as spawnSync does: a
+    // child that writes more than a pipe buffer while its stdin is still being
+    // written must not deadlock the runner.
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || read_all(out_pipe));
+    let err_thread = std::thread::spawn(move || read_all(err_pipe));
     if let Some(input) = &step.stdin {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(input.as_bytes());
+            let data = input.as_bytes().to_vec();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(&data);
+            });
         }
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("case \"{case}\" step {}: {e}", idx + 1))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let deadline = Instant::now() + STEP_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "case \"{case}\" step {}: timed out after {}s",
+                        idx + 1,
+                        STEP_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("case \"{case}\" step {}: {e}", idx + 1)),
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
     if let Some(want_color) = step.color {
         let got = has_color(&stdout) || has_color(&stderr);
         if got != want_color {
@@ -560,10 +791,18 @@ fn run_step(
     }
     let home_s = home.to_string_lossy().into_owned();
     Ok(json!({
-        "exit": out.status.code().map(Value::from).unwrap_or(Value::Null),
+        "exit": status.code().map(Value::from).unwrap_or(Value::Null),
         "stdout": norm_text(&stdout, &home_s, log_prefix),
         "stderr": norm_text(&stderr, &home_s, log_prefix),
     }))
+}
+
+fn read_all<R: Read>(pipe: Option<R>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if let Some(mut pipe) = pipe {
+        let _ = pipe.read_to_end(&mut buf);
+    }
+    buf
 }
 
 /// One case: fresh home, every step in order, then the files it left.
@@ -733,6 +972,36 @@ mod tests {
     }
 
     #[test]
+    fn log_lines_keep_the_engines_key_order() {
+        // JSON.stringify keeps insertion order; the key order here is neither
+        // input order (ts removed) nor alphabetical.
+        let text = "{\"msg\":\"service: started\",\"pid\":7,\"level\":\"info\",\"ts\":\"2026-12-21T23:00:00Z\",\"error\":\"boom\",\"nested\":{\"z\":1,\"a\":2}}\n";
+        let out = norm_text(text, "/home/x", "service:");
+        assert_eq!(
+            out,
+            "[log] {\"msg\":\"service: started\",\"pid\":7,\"level\":\"info\",\"error\":\"<ERROR>\",\"nested\":{\"z\":1,\"a\":2}}\n"
+        );
+    }
+
+    #[test]
+    fn whole_floats_print_like_json_stringify() {
+        let out = OJson::Object(vec![
+            ("a".to_string(), OJson::Value(Value::from(1.0))),
+            ("b".to_string(), OJson::Value(Value::from(1.5))),
+        ]);
+        assert_eq!(out.to_string(), "{\"a\":1,\"b\":1.5}");
+    }
+
+    #[test]
+    fn lock_file_names_become_lock_labels() {
+        // Same values runner.ts computes for /home/x (sha256, first 32 hex).
+        let text =
+            "lock /home/x/state/phantombot/workspaces/b815906dbd24a0e5fb1b915d60ebf2bf.json\n";
+        let out = norm_text(text, "/home/x", "service:");
+        assert_eq!(out, "lock <HOME>/state/phantombot/workspaces/lock:a.json\n");
+    }
+
+    #[test]
     fn log_lines_keep_only_the_suites_prefix() {
         let text = concat!(
             "{\"level\":\"info\",\"msg\":\"service: started\",\"ts\":\"2026-12-21T23:00:00Z\",\"n\":1}\n",
@@ -772,8 +1041,12 @@ mod tests {
         let expected: Value =
             serde_json::from_str(&fs::read_to_string(dir.join("root-help.expected.json")).unwrap())
                 .unwrap();
-        let keys: Vec<String> = expected.as_object().unwrap().keys().cloned().collect();
-        let names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
+        // Both sides sorted: the expectation file's key order is not part of
+        // the contract (the suite's own order is the source of truth).
+        let mut keys: Vec<String> = expected.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        let mut names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
+        names.sort();
         assert_eq!(names, keys);
     }
 

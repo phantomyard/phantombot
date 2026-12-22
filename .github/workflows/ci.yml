@@ -423,6 +423,7 @@ jobs:
             "$runner" --impl ts "$suite"
             "$runner" --impl app/target/debug/phantomyard-native "$suite"
             "$runner" --impl app/target/debug/phantomyard-native --alt ts "$suite"
+            "$runner" --impl ts --alt app/target/debug/phantomyard-native "$suite"
           done
 
   app-bundle:
