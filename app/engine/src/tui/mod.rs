@@ -11,6 +11,7 @@
 
 pub mod ask;
 pub mod canvas;
+pub mod chat;
 pub mod choose;
 pub mod configure;
 pub mod confirm;
