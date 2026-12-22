@@ -17,10 +17,10 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-/// A log sink receiving every structured log line emitted inside the scope.
-pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+/// A log sink receiving every structured log line emitted inside the scope —
+/// the same type [`crate::log_sink`] installs process-wide.
+pub use crate::log_sink::LogSink;
 
 /// `EngineScope`.
 #[derive(Clone, Default)]
@@ -83,6 +83,11 @@ pub fn run_in_engine_scope<T>(scope: EngineScope, f: impl FnOnce() -> T) -> T {
     SCOPES.with(|s| s.borrow_mut().push(scope));
     let _guard = ScopeGuard;
     f()
+}
+
+/// The active scope's log sink (`currentEngineScope()?.logSink`).
+pub(crate) fn scoped_log_sink() -> Option<LogSink> {
+    SCOPES.with(|s| s.borrow().last().and_then(|x| x.log_sink.clone()))
 }
 
 /// The active scope's XDG override for `$XDG_CONFIG_HOME`.

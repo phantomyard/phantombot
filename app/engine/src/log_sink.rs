@@ -12,9 +12,9 @@
 //! being fixed here, not a feature. `set_log_sink` returns a restore closure
 //! holding the previous destination, exactly like TypeScript's returned thunk.
 //!
-//! TypeScript's `writeLogLine` first consults `currentEngineScope()?.logSink`
-//! (an embedding application's per-call destination). Rust's `EngineScope`
-//! does not carry a sink yet — the field is added with the engine-scope port.
+//! Like TypeScript's `writeLogLine`, an active engine scope's `log_sink` (an
+//! embedding application's per-call destination) wins over the process-wide
+//! sink; outside a scope the process-wide sink applies exactly as before.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -42,6 +42,10 @@ pub fn set_log_sink(sink: impl Fn(&str) + Send + Sync + 'static) -> impl FnOnce(
 
 /// Route one already-formatted, already-redacted line.
 pub fn write_log_line(line: &str) {
+    if let Some(scoped) = crate::engine_scope::scoped_log_sink() {
+        scoped(line);
+        return;
+    }
     let sink = {
         let slot = current().lock().unwrap_or_else(|e| e.into_inner());
         slot.clone()
@@ -167,5 +171,26 @@ mod tests {
                     && l.starts_with('{')),
             "expected the emitted JSON line in {lines:?}"
         );
+    }
+
+    #[test]
+    fn a_scope_sink_captures_over_the_process_sink_and_restores_after() {
+        use crate::engine_scope::{run_in_engine_scope, EngineScope};
+        let _g = lock();
+        let process = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let scoped = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let p = process.clone();
+        let restore = set_log_sink(move |line| p.lock().unwrap().push(line.to_string()));
+        let s = scoped.clone();
+        let sink: LogSink = Arc::new(move |line: &str| s.lock().unwrap().push(line.to_string()));
+        let scope = EngineScope {
+            log_sink: Some(sink),
+            ..EngineScope::default()
+        };
+        run_in_engine_scope(scope, || write_log_line("inner\n"));
+        write_log_line("outer\n");
+        restore();
+        assert_eq!(ours(&scoped), vec!["inner\n".to_string()]);
+        assert_eq!(ours(&process), vec!["outer\n".to_string()]);
     }
 }
