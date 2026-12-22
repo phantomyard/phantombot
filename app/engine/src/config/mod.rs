@@ -18,6 +18,8 @@ pub mod harness_config_repair;
 pub mod harness_reconcile;
 pub mod native_key_copy;
 pub mod pi_custom_provider;
+pub mod pi_extension_assets;
+pub mod pi_extension_provision;
 pub mod pi_models;
 pub mod pi_routing;
 pub mod provider_key_probe;
