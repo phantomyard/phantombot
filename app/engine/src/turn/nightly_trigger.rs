@@ -109,18 +109,22 @@ fn safe_unit_part(persona: &str, max_units: usize) -> String {
     let mut out = String::new();
     let mut used = 0usize;
     for ch in persona.chars() {
-        let units = ch.len_utf16();
-        if used + units > max_units {
+        if used >= max_units {
             break;
         }
+        let units = ch.len_utf16();
+        // TS replaces first, then slices: a pair straddling the cap keeps the
+        // dashes that fit, so take `min(units, max_units - used)` units.
+        let take = units.min(max_units - used);
         if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-') {
             out.push(ch);
+            used += 1;
         } else {
-            for _ in 0..units {
+            for _ in 0..take {
                 out.push('-');
             }
+            used += take;
         }
-        used += units;
     }
     out
 }
@@ -289,9 +293,14 @@ impl NightlySpawner for SystemSpawner {
             // Node's `detached: true`: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP.
             cmd.creation_flags(0x0000_0008 | 0x0000_0200);
         }
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
-        // Node's `child.unref()`: drop the handle; the child outlives us.
-        drop(child);
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        // Node's `child.unref()` lets the child outlive us, but libuv still
+        // reaps it on SIGCHLD; Rust only reaps in `wait()`. Reap on a helper
+        // thread (the `ProcessWakeSpawner` pattern) so a long-lived daemon
+        // does not collect one zombie per sweep.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 }
@@ -647,6 +656,52 @@ mod tests {
     #[test]
     fn the_safe_part_caps_at_48_utf16_units() {
         assert_eq!(safe_unit_part(&"y".repeat(60), 48), "y".repeat(48));
+    }
+
+    #[test]
+    fn an_astral_character_straddling_the_cap_keeps_one_dash() {
+        // TS replaces first (two dashes), then slices to 48 units: 47 x + one
+        // dash, then the name's own `-` separator.
+        let persona = format!("{}😀tail", "x".repeat(47));
+        let name = nightly_unit_name(&persona, ms("2026-08-21T00:00:40Z"), 42);
+        assert_eq!(
+            name,
+            format!("phantombot-nightly-{}--20260821T000040-42", "x".repeat(47))
+        );
+    }
+
+    #[test]
+    fn a_detached_child_is_reaped_and_not_left_a_zombie() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exit 0", pidfile.display());
+        SystemSpawner
+            .spawn_detached("/bin/sh", &["-c".to_string(), script])
+            .expect("spawn detached");
+        let mut pid = None;
+        for _ in 0..500 {
+            if let Ok(s) = std::fs::read_to_string(&pidfile) {
+                if let Ok(p) = s.trim().parse::<u32>() {
+                    pid = Some(p);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let pid = pid.expect("child wrote its pid");
+        // The reap thread calls wait(), which clears the zombie: its /proc
+        // entry disappears. An unreaped child would stay as state Z.
+        if std::path::Path::new("/proc").exists() {
+            let mut reaped = false;
+            for _ in 0..500 {
+                if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                    reaped = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(reaped, "detached child {pid} was not reaped");
+        }
     }
 
     #[test]
