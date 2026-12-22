@@ -174,7 +174,7 @@ pub fn filter_auth_env(source: &BTreeMap<String, String>) -> BTreeMap<String, St
         .iter()
         .filter(|(k, _)| {
             let in_auth = AUTH_ENV_PREFIXES.iter().any(|p| k.starts_with(p));
-            !(in_auth && !AUTH_ENV_ALLOW.contains(&k.as_str()))
+            !in_auth || AUTH_ENV_ALLOW.contains(&k.as_str())
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()

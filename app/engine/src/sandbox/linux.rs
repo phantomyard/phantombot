@@ -8,8 +8,6 @@
 //! installing the notification filter and handing the listener over: an open
 //! without a supervisor blocks on our own notification.
 
-#![cfg(target_os = "linux")]
-
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
