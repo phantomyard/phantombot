@@ -366,17 +366,21 @@ impl RelayTransport {
     }
 
     /// Drive the channel until its owner signals shutdown or the reader stops.
-    /// Shutdown cancels pending delivery or catch-up before joining relay workers.
+    /// Shutdown cancels pending delivery, catch-up, or reporting before joining relay workers.
     pub async fn run(
         mut self,
         shutdown: impl Future<Output = ()>,
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
-        mut report: impl FnMut(TransportStep),
+        mut report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
         let mut shutdown = pin!(shutdown);
         let result = loop {
             let step = {
-                let mut service = pin!(self.service_next(&mut sink));
+                let mut service = pin!(async {
+                    let step = self.service_next(&mut sink).await?;
+                    report(step).await;
+                    Ok::<(), Error>(())
+                });
                 poll_fn(|cx| {
                     if shutdown.as_mut().poll(cx).is_ready() {
                         return Poll::Ready(None);
@@ -387,7 +391,7 @@ impl RelayTransport {
             };
             match step {
                 None => break Ok(()),
-                Some(Ok(step)) => report(step),
+                Some(Ok(())) => {}
                 Some(Err(error)) => break Err(error),
             }
         };
@@ -493,7 +497,7 @@ impl RelayTransport {
         configured_names: &[String],
         mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
-        report: impl FnMut(TransportStep),
+        report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
         let own_public_key = PublicKey::from_hex(own_key).map_err(|_| Error::InvalidRequest)?;
         let canonical_own_key = own_public_key.to_hex();
@@ -567,7 +571,7 @@ impl RelayTransport {
         own_key: &str,
         mut is_human: impl AsyncFnMut(&str) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
-        report: impl FnMut(TransportStep),
+        report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
         let own_key = PublicKey::from_hex(own_key)
             .map_err(|_| Error::InvalidRequest)?
@@ -763,7 +767,7 @@ mod tests {
                 let run = transport.run(
                     async { shutdown.await.unwrap() },
                     async |_| panic!("idle relay delivered an event"),
-                    |_| {},
+                    async |_| {},
                 );
                 tokio::time::timeout(Duration::from_secs(5), async {
                     run.await.unwrap();
@@ -984,7 +988,7 @@ mod tests {
                         delivered += 1;
                         Ok(())
                     },
-                    |step| {
+                    async |step| {
                         if let TransportStep::Read { result, .. } = step {
                             reads += 1;
                             if reads == 4 {
@@ -995,6 +999,7 @@ mod tests {
                             if reads == 8 {
                                 assert!(path.exists());
                                 stop.take().unwrap().send(()).unwrap();
+                                std::future::pending::<()>().await;
                             }
                         }
                     },
