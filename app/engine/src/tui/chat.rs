@@ -104,6 +104,24 @@ pub struct ToolCall {
     pub duration: String,
 }
 
+/// One entry of an assistant message's ordered timeline
+/// (`ChatMessagePart` in `chatSession.ts`).
+///
+/// Narration text runs and tool calls, in the order they actually happened.
+/// The flat `tools` + `text` model loses that order at the data-model level,
+/// so the streaming path records `parts` instead and the transcript walks
+/// them in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatMessagePart {
+    /// A narration text run, rendered as prose rows.
+    Text { text: String },
+    /// A tool call; `duration_ms` is `None` while the call is still running.
+    Tool {
+        title: String,
+        duration_ms: Option<u64>,
+    },
+}
+
 /// One message of the conversation, as far as the transcript rows need it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -118,6 +136,10 @@ pub struct ChatMessage {
     pub error: Option<String>,
     /// Tool notes that ran for this message (shown above the body).
     pub tools: Vec<ToolCall>,
+    /// Assistant only: the ordered narration/tool timeline. History replayed
+    /// from the memory store carries only `text` + `tools` and renders via
+    /// the legacy tools-then-text path.
+    pub parts: Vec<ChatMessagePart>,
 }
 
 impl ChatMessage {
@@ -129,6 +151,7 @@ impl ChatMessage {
             notice: false,
             error: None,
             tools: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -140,7 +163,17 @@ impl ChatMessage {
             notice: false,
             error: None,
             tools: Vec::new(),
+            parts: Vec::new(),
         }
+    }
+}
+
+/// How `Chat.tsx` formats a tool's duration: `…` while the call is running,
+/// `humanDuration(ms)` once it finished.
+pub fn format_duration(duration_ms: Option<u64>) -> String {
+    match duration_ms {
+        None => "\u{2026}".to_string(),
+        Some(ms) => human_duration(ms as f64),
     }
 }
 
@@ -353,7 +386,41 @@ pub fn transcript_lines(
                     error: false,
                 });
             }
+        } else if !message.parts.is_empty() {
+            // The ordered timeline: narration text runs and tool calls in the
+            // order they happened. A gap row between two consecutive text
+            // runs keeps separate narration sentences from jamming into one
+            // block; a tool row between two runs already separates them.
+            let mut prev_was_text = false;
+            for part in &message.parts {
+                match part {
+                    ChatMessagePart::Tool { title, duration_ms } => {
+                        let duration = format_duration(*duration_ms);
+                        for title in title.split('\n') {
+                            lines.push(TranscriptLine::Tool {
+                                title: fit_tool_title(title, &duration, width),
+                                duration: duration.clone(),
+                            });
+                        }
+                        prev_was_text = false;
+                    }
+                    ChatMessagePart::Text { text } => {
+                        if prev_was_text {
+                            lines.push(TranscriptLine::Gap);
+                        }
+                        for row in prose_rows(text, width) {
+                            lines.push(TranscriptLine::Rich {
+                                indent: 0,
+                                text: row,
+                            });
+                        }
+                        prev_was_text = true;
+                    }
+                }
+            }
         } else {
+            // Legacy shape (history replayed from the store): tools above the
+            // body.
             for tool in &message.tools {
                 for title in tool.title.split('\n') {
                     lines.push(TranscriptLine::Tool {
@@ -831,5 +898,148 @@ mod tests {
         assert_eq!(rows.lines.len(), 3);
         assert!(rows.above > 0);
         assert_eq!(rows.below, 0);
+    }
+
+    /// A message with an ordered `parts` timeline (the streaming shape).
+    fn timeline(parts: Vec<ChatMessagePart>) -> ChatMessage {
+        let mut m = ChatMessage::assistant("", "");
+        m.parts = parts;
+        m
+    }
+
+    /// The kind of every row, in order, as a short tag.
+    fn kinds(lines: &[TranscriptLine]) -> Vec<&'static str> {
+        lines
+            .iter()
+            .map(|l| match l {
+                TranscriptLine::Header { .. } => "header",
+                TranscriptLine::Tool { .. } => "tool",
+                TranscriptLine::Text { .. } => "text",
+                TranscriptLine::Rich { .. } => "rich",
+                TranscriptLine::Gap => "gap",
+            })
+            .collect()
+    }
+
+    /// The plain text of the body rows, whichever kind.
+    fn texts(lines: &[TranscriptLine]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|l| match l {
+                TranscriptLine::Text { text, .. } => Some(text.clone()),
+                TranscriptLine::Rich { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The durations of the tool rows, in order.
+    fn tool_durations(lines: &[TranscriptLine]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|l| match l {
+                TranscriptLine::Tool { duration, .. } => Some(duration.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parts_timeline_renders_narration_and_tools_in_order() {
+        let lines = transcript_lines(
+            &[timeline(vec![
+                ChatMessagePart::Text {
+                    text: "Looking now".to_string(),
+                },
+                ChatMessagePart::Tool {
+                    title: "Bash(ls)".to_string(),
+                    duration_ms: Some(1500),
+                },
+                ChatMessagePart::Text {
+                    text: "Found it".to_string(),
+                },
+            ])],
+            80,
+            "lab",
+        );
+        assert_eq!(kinds(&lines), vec!["header", "rich", "tool", "rich", "gap"]);
+        assert_eq!(texts(&lines), vec!["Looking now", "Found it"]);
+    }
+
+    #[test]
+    fn consecutive_narration_runs_get_a_gap_row_between_them() {
+        let lines = transcript_lines(
+            &[timeline(vec![
+                ChatMessagePart::Text {
+                    text: "one".to_string(),
+                },
+                ChatMessagePart::Text {
+                    text: "two".to_string(),
+                },
+            ])],
+            80,
+            "lab",
+        );
+        assert_eq!(kinds(&lines), vec!["header", "rich", "gap", "rich", "gap"]);
+    }
+
+    #[test]
+    fn a_tool_part_carries_its_own_duration() {
+        let lines = transcript_lines(
+            &[timeline(vec![
+                ChatMessagePart::Tool {
+                    title: "Bash(ls)".to_string(),
+                    duration_ms: Some(1500),
+                },
+                ChatMessagePart::Tool {
+                    title: "Read(x)".to_string(),
+                    duration_ms: None,
+                },
+            ])],
+            80,
+            "lab",
+        );
+        // 1500ms rounds to 2s through humanDuration; a running call shows ….
+        assert_eq!(tool_durations(&lines), vec!["2s", "\u{2026}"]);
+        assert_eq!(format_duration(Some(65_000)), "1m 05s");
+        assert_eq!(format_duration(Some(0)), "0s");
+    }
+
+    #[test]
+    fn an_error_still_overrides_the_timeline_and_stays_raw() {
+        let mut msg = timeline(vec![ChatMessagePart::Text {
+            text: "**not markdown**".to_string(),
+        }]);
+        msg.error = Some("boom".to_string());
+        let lines = transcript_lines(&[msg], 80, "lab");
+        assert_eq!(kinds(&lines), vec!["header", "text", "gap"]);
+        assert_eq!(texts(&lines), vec!["boom"]);
+    }
+
+    #[test]
+    fn history_without_parts_still_renders_tools_above_the_body() {
+        // Turns replayed from the memory store carry only `text` + `tools`;
+        // they keep the legacy layout rather than collapsing to nothing.
+        let mut msg = ChatMessage::assistant("done", "");
+        msg.tools = vec![ToolCall {
+            title: "ls".to_string(),
+            duration: "\u{2026}".to_string(),
+        }];
+        let lines = transcript_lines(&[msg], 80, "lab");
+        assert_eq!(kinds(&lines), vec!["header", "tool", "rich", "gap"]);
+    }
+
+    #[test]
+    fn a_tool_part_title_with_newlines_gets_one_row_per_line() {
+        let lines = transcript_lines(
+            &[timeline(vec![ChatMessagePart::Tool {
+                title: "first\nsecond".to_string(),
+                duration_ms: Some(3000),
+            }])],
+            80,
+            "lab",
+        );
+        assert_eq!(kinds(&lines), vec!["header", "tool", "tool", "gap"]);
+        assert_eq!(tool_durations(&lines), vec!["3s", "3s"]);
     }
 }
