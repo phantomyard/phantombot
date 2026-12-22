@@ -58,6 +58,7 @@ pub mod misc;
 pub mod notify;
 pub mod p2p;
 pub mod paths;
+pub mod pbot_tools;
 pub mod persona;
 pub mod registry;
 pub mod reply_mode;
