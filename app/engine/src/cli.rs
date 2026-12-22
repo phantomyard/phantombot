@@ -302,7 +302,7 @@ fn js_finite_number(s: &str) -> Option<f64> {
 /// its exponent boundaries (plain from 1e-6 up to just below 1e21,
 /// otherwise `d[.ddd]e[+-]d`). The shortest round-trip digits come from
 /// Rust's LowerExp formatting; only the notation is JS's.
-fn js_number_string(n: f64) -> String {
+pub(crate) fn js_number_string(n: f64) -> String {
     if n.is_nan() {
         return "NaN".into();
     }
