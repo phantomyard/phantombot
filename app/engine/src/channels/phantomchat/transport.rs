@@ -264,7 +264,7 @@ pub struct RelayTransport {
 impl RelayTransport {
     /// Open the receive transport for a configured persona.
     pub fn start_configured(persona_dir: &Path, now_seconds: u64) -> Result<Option<Self>, Error> {
-        let Some(config) = super::load_channel_config(persona_dir) else {
+        let Some(config) = super::read_channel_config(persona_dir)? else {
             return Ok(None);
         };
         let keys = super::channel_keys(persona_dir, &config).ok_or(Error::InvalidRequest)?;
@@ -666,6 +666,30 @@ impl RelayTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_start_distinguishes_absent_and_invalid_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(RelayTransport::start_configured(dir.path(), 0)
+            .unwrap()
+            .is_none());
+
+        let path = dir.path().join("phantomchat.json");
+        for content in ["{", "[]", "{}"] {
+            std::fs::write(&path, content).unwrap();
+            assert!(matches!(
+                RelayTransport::start_configured(dir.path(), 0),
+                Err(Error::InvalidRequest)
+            ));
+        }
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            RelayTransport::start_configured(dir.path(), 0),
+            Err(Error::Io)
+        ));
+    }
 
     #[test]
     fn live_delivery_carries_one_pause_notice_per_handoff_budget() {

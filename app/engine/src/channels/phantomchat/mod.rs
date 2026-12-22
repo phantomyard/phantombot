@@ -20,10 +20,22 @@ use nostr::{Filter, Keys, Kind, PublicKey, SecretKey, Timestamp};
 use serde_json::Value;
 
 pub(crate) fn load_channel_config(persona_dir: &Path) -> Option<Value> {
-    let bytes = std::fs::read(persona_dir.join("phantomchat.json")).ok()?;
-    serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .filter(Value::is_object)
+    read_channel_config(persona_dir).ok().flatten()
+}
+
+fn read_channel_config(persona_dir: &Path) -> Result<Option<Value>, relay_session::Error> {
+    use relay_session::Error;
+
+    let bytes = match std::fs::read(persona_dir.join("phantomchat.json")) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error::Io),
+    };
+    let config: Value = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
+    if !config.is_object() {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(Some(config))
 }
 
 pub(crate) fn channel_keys(persona_dir: &Path, channel: &Value) -> Option<Keys> {
