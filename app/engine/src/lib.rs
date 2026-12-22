@@ -83,6 +83,7 @@ pub mod paths;
 pub mod pbot_host;
 pub mod pbot_tools;
 pub mod persona;
+pub mod persona_complete;
 pub mod persona_default;
 pub mod registry;
 pub mod reply_mode;
