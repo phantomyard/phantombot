@@ -1,0 +1,87 @@
+{
+  "one-shot and configuration commands print their usage and flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run one prompt through the persona and harness chain and print the reply. (phantombot ask v0.1.0-dev)\n\nUSAGE phantombot ask [OPTIONS] [PROMPT]\n\nARGUMENTS\n\n  PROMPT    The prompt to send. Quote it if it has spaces. Pass \"-\" (or pipe stdin and omit it) to read from stdin instead.    \n\nOPTIONS\n\n       --persona    Persona name to use. Default: PHANTOMBOT_PERSONA env, then the configured default persona.\n  --conversation    Conversation key for history scoping (default: \"cli:ask\"). Only meaningful with --history.\n       --history    Persist this turn and load prior turns for the conversation. Default off (stateless).     \n        --stream    Stream assistant text to stdout as chunks arrive (lower latency for downstream consumers).\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run one prompt through the persona and harness chain and print the reply. (phantombot ask v0.1.0-dev)\n\nUSAGE phantombot ask [OPTIONS] [PROMPT]\n\nARGUMENTS\n\n  PROMPT    The prompt to send. Quote it if it has spaces. Pass \"-\" (or pipe stdin and omit it) to read from stdin instead.    \n\nOPTIONS\n\n       --persona    Persona name to use. Default: PHANTOMBOT_PERSONA env, then the configured default persona.\n  --conversation    Conversation key for history scoping (default: \"cli:ask\"). Only meaningful with --history.\n       --history    Persist this turn and load prior turns for the conversation. Default off (stateless).     \n        --stream    Stream assistant text to stdout as chunks arrive (lower latency for downstream consumers).\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Browse rendered pages with Chrome: text, screenshots, clicks and typing via Bun.WebView. (phantombot browser v0.1.0-dev)\n\nUSAGE phantombot browser [OPTIONS] <ACTION> [VALUE]\n\nARGUMENTS\n\n  ACTION    open | read | screenshot | click | type | press | scroll | resize | close | stop | list | use    \n   VALUE    URL for open, CSS selector for click, text for type, key for press, browser for use.             \n\nOPTIONS\n\n     --session    Tab name (default: current conversation, or default in a terminal).            \n  --user-agent    User agent for open; retained per tab. Empty string resets to installed Chrome.\n     --persona    Persona (default PHANTOMBOT_PERSONA, then configured default).                 \n          --dx    Horizontal scroll in pixels (default 0).                                       \n          --dy    Vertical scroll in pixels.                                                     \n       --width    Viewport width for resize (1..4096).                                           \n      --height    Viewport height for resize (1..4096).                                          \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure semantic-memory embeddings: Gemini, an OpenAI-compatible endpoint, or none. (phantombot embedding v0.1.0-dev)\n\nUSAGE phantombot embedding \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Mechanical 30-minute upkeep: promote captures, refresh the index, embed notes. No model call. (phantombot heartbeat v0.1.0-dev)\n\nUSAGE phantombot heartbeat [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure speech-to-text and text-to-speech providers. Validates the key before saving. (phantombot voice v0.1.0-dev)\n\nUSAGE phantombot voice [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure voice for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a one-shot or configuration argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run one prompt through the persona and harness chain and print the reply. (phantombot ask v0.1.0-dev)\n\nUSAGE phantombot ask [OPTIONS] [PROMPT]\n\nARGUMENTS\n\n  PROMPT    The prompt to send. Quote it if it has spaces. Pass \"-\" (or pipe stdin and omit it) to read from stdin instead.    \n\nOPTIONS\n\n       --persona    Persona name to use. Default: PHANTOMBOT_PERSONA env, then the configured default persona.\n  --conversation    Conversation key for history scoping (default: \"cli:ask\"). Only meaningful with --history.\n       --history    Persist this turn and load prior turns for the conversation. Default off (stateless).     \n        --stream    Stream assistant text to stdout as chunks arrive (lower latency for downstream consumers).\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Browse rendered pages with Chrome: text, screenshots, clicks and typing via Bun.WebView. (phantombot browser v0.1.0-dev)\n\nUSAGE phantombot browser [OPTIONS] <ACTION> [VALUE]\n\nARGUMENTS\n\n  ACTION    open | read | screenshot | click | type | press | scroll | resize | close | stop | list | use    \n   VALUE    URL for open, CSS selector for click, text for type, key for press, browser for use.             \n\nOPTIONS\n\n     --session    Tab name (default: current conversation, or default in a terminal).            \n  --user-agent    User agent for open; retained per tab. Empty string resets to installed Chrome.\n     --persona    Persona (default PHANTOMBOT_PERSONA, then configured default).                 \n          --dx    Horizontal scroll in pixels (default 0).                                       \n          --dy    Vertical scroll in pixels.                                                     \n       --width    Viewport width for resize (1..4096).                                           \n      --height    Viewport height for resize (1..4096).                                          \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure speech-to-text and text-to-speech providers. Validates the key before saving. (phantombot voice v0.1.0-dev)\n\nUSAGE phantombot voice [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure voice for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Mechanical 30-minute upkeep: promote captures, refresh the index, embed notes. No model call. (phantombot heartbeat v0.1.0-dev)\n\nUSAGE phantombot heartbeat [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "one-shot usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run one prompt through the persona and harness chain and print the reply. (phantombot ask v0.1.0-dev)\n\nUSAGE phantombot ask [OPTIONS] [PROMPT]\n\nARGUMENTS\n\n  PROMPT    The prompt to send. Quote it if it has spaces. Pass \"-\" (or pipe stdin and omit it) to read from stdin instead.    \n\nOPTIONS\n\n       --persona    Persona name to use. Default: PHANTOMBOT_PERSONA env, then the configured default persona.\n  --conversation    Conversation key for history scoping (default: \"cli:ask\"). Only meaningful with --history.\n       --history    Persist this turn and load prior turns for the conversation. Default off (stateless).     \n        --stream    Stream assistant text to stdout as chunks arrive (lower latency for downstream consumers).\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Browse rendered pages with Chrome: text, screenshots, clicks and typing via Bun.WebView. (phantombot browser v0.1.0-dev)\n\nUSAGE phantombot browser [OPTIONS] <ACTION> [VALUE]\n\nARGUMENTS\n\n  ACTION    open | read | screenshot | click | type | press | scroll | resize | close | stop | list | use    \n   VALUE    URL for open, CSS selector for click, text for type, key for press, browser for use.             \n\nOPTIONS\n\n     --session    Tab name (default: current conversation, or default in a terminal).            \n  --user-agent    User agent for open; retained per tab. Empty string resets to installed Chrome.\n     --persona    Persona (default PHANTOMBOT_PERSONA, then configured default).                 \n          --dx    Horizontal scroll in pixels (default 0).                                       \n          --dy    Vertical scroll in pixels.                                                     \n       --width    Viewport width for resize (1..4096).                                           \n      --height    Viewport height for resize (1..4096).                                          \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure speech-to-text and text-to-speech providers. Validates the key before saving. (phantombot voice v0.1.0-dev)\n\nUSAGE phantombot voice [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure voice for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[log] Mechanical 30-minute upkeep: promote captures, refresh the index, embed notes. No model call. (phantombot heartbeat v0.1.0-dev)\n\nUSAGE `phantombot heartbeat [OPTIONS] `\n\nOPTIONS\n\n  `--persona`    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}
