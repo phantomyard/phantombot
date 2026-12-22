@@ -103,30 +103,35 @@ fn task_summary(host: &SystemHostSnapshot) -> TaskSummary {
         if !path.exists() {
             continue;
         }
-        let read = (|| -> rusqlite::Result<(Option<String>, Vec<String>)> {
-            let conn = Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            let at: Option<String> = conn.query_row(
-                "SELECT MIN(next_run_at) AS at FROM tasks WHERE active = 1",
-                [],
-                |r| r.get(0),
-            )?;
-            let mut stmt =
-                conn.prepare("SELECT status FROM task_runs ORDER BY fired_at DESC LIMIT 12")?;
-            let statuses = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?;
-            Ok((at, statuses))
-        })();
+        let Ok(conn) = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) else {
+            continue;
+        };
         // Missing/old task tables are unavailable data, never a broken TUI.
-        let Ok((at, statuses)) = read else { continue };
+        // `next` is applied as soon as the tasks query succeeds — before the
+        // task_runs read — so a missing task_runs table does not discard it,
+        // matching the TS where the assignment sits between the two queries.
+        let Ok(at) = conn.query_row::<Option<String>, _, _>(
+            "SELECT MIN(next_run_at) AS at FROM tasks WHERE active = 1",
+            [],
+            |r| r.get(0),
+        ) else {
+            continue;
+        };
         if let Some(at) = at {
             if !at.is_empty() && next.as_deref().is_none_or(|n| at.as_str() < n) {
                 next = Some(at);
             }
         }
+        let statuses = (|| -> rusqlite::Result<Vec<String>> {
+            let mut stmt =
+                conn.prepare("SELECT status FROM task_runs ORDER BY fired_at DESC LIMIT 12")?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })();
+        let Ok(statuses) = statuses else { continue };
         failures += statuses.iter().filter(|s| s.as_str() == "error").count() as u64;
         for status in statuses.iter().rev() {
             history.push(if status == "ok" { 1 } else { 0 });
@@ -710,6 +715,31 @@ mod tests {
         assert_eq!(tick.failures, Some(1));
         // Rows come newest-first from SQL, reversed into oldest-first history.
         assert_eq!(tick.history, vec![1, 0, 1]);
+    }
+
+    #[test]
+    fn tick_keeps_next_when_task_runs_table_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        timer_health::record_fired(&state.join("tick.last-fired"), NOW - MINUTE);
+        let db = dir.path().join("ada.sqlite");
+        {
+            // Old schema: tasks exists, task_runs does not.
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tasks (active INTEGER, next_run_at TEXT);
+                 INSERT INTO tasks VALUES (1, '2026-12-22T12:30:00.000Z');",
+            )
+            .unwrap();
+        }
+        let host = SystemHostSnapshot {
+            service_active: Some(true),
+            personas: vec![persona("ada", true, db.to_str().unwrap())],
+        };
+        let tick = by_id(&system_snapshot_in(&host, NOW, state), "tick").clone();
+        assert_eq!(tick.next.as_deref(), Some("2026-12-22T12:30:00.000Z"));
+        assert_eq!(tick.failures, Some(0));
+        assert!(tick.history.is_empty());
     }
 
     #[test]
