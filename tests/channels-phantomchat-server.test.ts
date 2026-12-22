@@ -2596,7 +2596,10 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "morning team", "PR");
       await groupSleep(80);
       srv.feedGroup(t.kaiSk, t.others(t.kaiSk), "@lena confirmed, nothing owed", "PR");
-      await groupSleep(180);
+      await waitUntil(async () => {
+        const turns = await memory.recentTurns("lena", "phantomchat:group:PR", 10);
+        return turns.at(-1)?.text === "[Completed without a reply.]";
+      }, "the silent handoff to finish");
       expect(harness.invocations).toBe(1);
       expect(fallback.invocations).toBe(0);
       expect(harness.lastRequest!.systemPrompt).toContain("exactly SILENT");
@@ -2878,7 +2881,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     const srv = makeGroupServer({ botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness });
     try {
       srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, m1 begin", "PR");
-      await groupSleep(80);
+      await waitUntil(() => harness.requests.length >= 1, "the first group turn to start");
       srv.feedGroup(t.kaiSk, t.others(t.kaiSk), "@lena m2 request", "PR");
       // Unaddressed human follow-up queues without interrupting; handle still
       // routes it to Lena because phantom wakes never change lastAddressed.
@@ -2886,7 +2889,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       srv.feedGroup(t.omarSk, t.others(t.omarSk), "@lena m4 request", "PR");
       await groupSleep(100);
       harness.release();
-      await groupSleep(200);
+      await waitUntil(() => harness.requests.length >= 4, "all queued group turns to start");
       expect(harness.requests).toHaveLength(4);
       expect(harness.requests[1]!.userMessage).toContain("m2 request");
       expect(harness.requests[2]!.userMessage).toContain("m3 human barrier");
