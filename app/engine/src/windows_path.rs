@@ -177,47 +177,67 @@ pub fn parse_reg_query_path(stdout: &str) -> Option<String> {
 /// Reads the raw (unexpanded) `Path` value of one registry key, or `None`.
 pub type RegistryPathReader<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
-/// Run `reg.exe query <key> /v Path` with a 5 s kill. Never panics; any
-/// failure is `None`.
-fn run_reg_query(program: &str, reg_key: &str) -> Option<String> {
-    let mut cmd = Command::new(program);
-    cmd.args(["query", reg_key, "/v", "Path"])
-        .stdin(Stdio::null())
+/// Spawn `cmd` with a deadline, draining stdout on a reader thread from the
+/// start. `Bun.spawnSync` read the pipe concurrently; polling `try_wait()`
+/// with an unread pipe stalls the child once the (small, on Windows)
+/// anonymous-pipe buffer fills, so a long `Path` value would die on the
+/// deadline and read as "no value". The timeouts mirror the TS contract: on
+/// expiry the child is killed and waited, then the reader is joined. Never
+/// panics; spawn/wait failure is `None`.
+fn run_with_output_deadline(
+    mut cmd: Command,
+    timeout: Duration,
+) -> Option<(std::process::ExitStatus, Vec<u8>)> {
+    use std::io::Read;
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     let mut child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + REG_QUERY_TIMEOUT;
+    let mut pipe = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(p) = pipe.as_mut() {
+            let _ = p.read_to_end(&mut out);
+        }
+        out
+    });
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return None;
+                    break None;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                break None;
             }
         }
     };
+    let out = reader.join().unwrap_or_default();
+    Some((status?, out))
+}
+
+/// Run `reg.exe query <key> /v Path` with a 5 s kill. Never panics; any
+/// failure is `None`.
+fn run_reg_query(program: &str, reg_key: &str) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(["query", reg_key, "/v", "Path"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let (status, out) = run_with_output_deadline(cmd, REG_QUERY_TIMEOUT)?;
     if !status.success() {
         return None;
-    }
-    let mut out = Vec::new();
-    {
-        use std::io::Read;
-        child.stdout.take()?.read_to_end(&mut out).ok()?;
     }
     Some(String::from_utf8_lossy(&out).into_owned())
 }
@@ -582,5 +602,23 @@ mod tests {
     fn cache_clear_resets_state() {
         clear_windows_login_path_cache();
         assert!(lock_cache().cached.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_output_deadline_drains_a_pipe_larger_than_the_buffer() {
+        // A >8 KiB Path value: the old try_wait-then-read left the child's
+        // stdout pipe unread, which stalls once the pipe buffer fills.
+        let value = "C:\\Windows\\System32;".repeat(600);
+        assert!(value.len() > 8192, "{}", value.len());
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(format!(
+            "printf 'HKEY_CURRENT_USER\\\\Environment\\r\\n    Path    REG_SZ    %s\\r\\n' '{value}'"
+        ));
+        let (status, out) =
+            run_with_output_deadline(cmd, Duration::from_secs(5)).expect("captured");
+        assert!(status.success());
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert_eq!(parse_reg_query_path(&text).as_deref(), Some(value.as_str()));
     }
 }
