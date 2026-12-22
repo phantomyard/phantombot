@@ -14,12 +14,18 @@ pub const GLYPH_BULLET: &str = "·";
 
 /// Footer badges: one glyph per ACTION, not per key.
 pub const BADGE_BACK: &str = "←";
+pub const BADGE_OPEN: &str = "⏎";
 pub const BADGE_CHAT: &str = "✉";
 pub const BADGE_NEW: &str = "+";
 pub const BADGE_LOGS: &str = "▤";
 pub const BADGE_DOCTOR: &str = "✚";
 pub const BADGE_SETTINGS: &str = "⚙";
+pub const BADGE_SCROLL: &str = "↕";
+pub const BADGE_RUN: &str = "▶";
 pub const BADGE_UNSET: &str = "✗";
+pub const BADGE_MOVE: &str = "⇅";
+pub const BADGE_EDIT: &str = "✎";
+pub const BADGE_TEST: &str = "◉";
 
 /// `42 MB`, `1.2 GB`, or `—` when the number is unknown (`humanBytes`).
 pub fn human_bytes(n: Option<u64>) -> String {
