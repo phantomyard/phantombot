@@ -69,6 +69,18 @@ impl EnvVars {
     }
 }
 
+impl FromIterator<(String, String)> for EnvVars {
+    /// Same rule as `insert`: a repeated key keeps its first position and its
+    /// last value.
+    fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
+        let mut out = EnvVars::new();
+        for (key, value) in iter {
+            out.insert(key, value);
+        }
+        out
+    }
+}
+
 /// How the server is authenticated (`McpAuth`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpAuth {

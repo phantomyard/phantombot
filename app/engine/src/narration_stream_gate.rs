@@ -176,7 +176,7 @@ impl NarrationStreamGate {
 
     fn bump(&self, key: &str, by: f64) {
         match &self.counters_path {
-            Some(path) => bump_counters_at(path, &[(key, by)]),
+            Some(path) => bump_counters_at(&[(key, by)], path),
             None => bump_counters(&[(key, by)]),
         }
     }
@@ -184,7 +184,7 @@ impl NarrationStreamGate {
     fn bump_batch(&self, pairs: &[(String, f64)]) {
         let refs: Vec<(&str, f64)> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         match &self.counters_path {
-            Some(path) => bump_counters_at(path, &refs),
+            Some(path) => bump_counters_at(&refs, path),
             None => bump_counters(&refs),
         }
     }
@@ -650,15 +650,8 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn pairs(items: &[(&str, f64)]) -> Vec<(String, f64)> {
-        let mut v: Vec<(String, f64)> = items.iter().map(|(k, n)| (k.to_string(), *n)).collect();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v
-    }
-
-    fn sorted(mut v: Vec<(String, f64)>) -> Vec<(String, f64)> {
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v
+    fn pairs(items: &[(&str, f64)]) -> std::collections::BTreeMap<String, f64> {
+        items.iter().map(|(k, n)| (k.to_string(), *n)).collect()
     }
 
     fn kinds(out: &[HarnessChunk]) -> Vec<&'static str> {
@@ -1222,7 +1215,7 @@ mod tests {
                 progress("Bash"),
             ],
         );
-        assert_eq!(read_counters_at(&c), Vec::<(String, f64)>::new());
+        assert_eq!(read_counters_at(&c), pairs(&[]));
     }
 
     #[test]
@@ -1237,7 +1230,7 @@ mod tests {
         unblock(&release);
         for _ in it {}
         assert_eq!(
-            sorted(read_counters_at(&c)),
+            read_counters_at(&c),
             pairs(&[("narration.idle-release.en", 1.0)])
         );
     }
