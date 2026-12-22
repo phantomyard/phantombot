@@ -578,6 +578,7 @@ impl<'a> JsonParser<'a> {
         self.skip_ws();
         if self.b.get(self.i) == Some(&b'}') {
             self.i += 1;
+            self.depth -= 1;
             return Some(OJson::Obj(Vec::new()));
         }
         loop {
@@ -600,6 +601,7 @@ impl<'a> JsonParser<'a> {
                 Some(b',') => self.i += 1,
                 Some(b'}') => {
                     self.i += 1;
+                    self.depth -= 1;
                     return Some(OJson::Obj(js_property_order(entries)));
                 }
                 _ => return None,
@@ -616,6 +618,7 @@ impl<'a> JsonParser<'a> {
         self.skip_ws();
         if self.b.get(self.i) == Some(&b']') {
             self.i += 1;
+            self.depth -= 1;
             return Some(OJson::Arr);
         }
         loop {
@@ -625,6 +628,7 @@ impl<'a> JsonParser<'a> {
                 Some(b',') => self.i += 1,
                 Some(b']') => {
                     self.i += 1;
+                    self.depth -= 1;
                     return Some(OJson::Arr);
                 }
                 _ => return None,
@@ -694,11 +698,17 @@ pub fn parse_card_action_json(raw: &str) -> Option<CardAction> {
                     OJson::Bool(b) => ActionValue::Bool(*b),
                     _ => continue,
                 };
-                // A JS object assignment overwrites in place, keeping the
-                // original key position.
-                match values.iter_mut().find(|(ek, _)| *ek == key) {
-                    Some(slot) => slot.1 = value,
-                    None => values.push((key, value)),
+                // `values[key] = value` on a plain JS object: `__proto__`
+                // reaches the prototype setter and never becomes an own
+                // property (the value here is a string or a boolean, never
+                // an object), so it neither renders nor takes a slot.
+                if key != "__proto__" {
+                    // A JS object assignment overwrites in place, keeping the
+                    // original key position.
+                    match values.iter_mut().find(|(ek, _)| *ek == key) {
+                        Some(slot) => slot.1 = value,
+                        None => values.push((key, value)),
+                    }
                 }
                 n += 1;
             }
@@ -1328,5 +1338,64 @@ mod tests {
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64_decode("Zm9vYmFy"), b"foobar");
+    }
+
+    #[test]
+    fn the_depth_cap_counts_nesting_not_total_containers() {
+        // 127 sibling `{}` in an array plus more below: JSON.parse accepts it
+        // (nesting depth 3), so the action must survive.
+        let mut junk = String::new();
+        for _ in 0..130 {
+            if !junk.is_empty() {
+                junk.push(',');
+            }
+            junk.push_str("{}");
+        }
+        let payload = format!(r#"{{"v":1,"kind":"button","action":"x","junk":[{junk}]}}"#);
+        let a = parse_card_action_json(&payload).expect("many sibling objects");
+        assert_eq!(a.action, "x");
+
+        // A form whose 130 object-valued fields are all filtered out still
+        // keeps the one string field that follows them.
+        let mut vals = String::new();
+        for i in 0..130 {
+            if !vals.is_empty() {
+                vals.push(',');
+            }
+            vals.push_str(&format!(r#""f{i}":{{}}"#));
+        }
+        let payload =
+            format!(r#"{{"v":1,"kind":"form","action":"f","values":{{{vals},"ok":"y"}}}}"#);
+        let a = parse_card_action_json(&payload).expect("many sibling values");
+        assert_eq!(
+            a.values,
+            Some(vec![("ok".to_string(), ActionValue::Str("y".into()))])
+        );
+
+        // ... while genuinely deep nesting still stops (no stack overflow).
+        let deep = format!(
+            r#"{{"v":1,"kind":"button","action":"x","d":{}1{}}}"#,
+            "[".repeat(4000),
+            "]".repeat(4000)
+        );
+        assert!(parse_card_action_json(&deep).is_none());
+    }
+
+    #[test]
+    fn a_proto_named_form_field_is_not_an_own_property_in_js() {
+        let text = msg(
+            &[
+                ("v", json!(1)),
+                ("kind", json!("form")),
+                ("action", json!("f")),
+                ("values", json!({"__proto__": "x", "ok": "y"})),
+            ],
+            "▸ f",
+        );
+        let a = extract_card_action(&text).1.unwrap();
+        assert_eq!(
+            a.values,
+            Some(vec![("ok".to_string(), ActionValue::Str("y".into()))])
+        );
     }
 }
