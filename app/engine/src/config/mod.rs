@@ -14,11 +14,13 @@ use crate::memory::api::{MemError, Result};
 
 pub mod harness_availability;
 pub mod harness_bin_path;
+pub mod harness_config_repair;
 pub mod harness_reconcile;
 pub mod pi_custom_provider;
 pub mod pi_models;
 pub mod pi_routing;
 pub mod provider_key_probe;
+pub mod provider_model_catalog;
 
 /// `PiRoutingConfig` (src/lib/piRouting.ts).
 #[derive(Debug, Clone, Default, PartialEq)]
