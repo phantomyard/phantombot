@@ -112,11 +112,16 @@ pub fn windows_kill_tree(pid: u32) -> bool {
                 // already gone.
                 Some(128) => false,
                 other => {
+                    // TS logs `error: (e as Error).message`; with
+                    // `stdio: "ignore"` and a non-zero exit Node's message is
+                    // exactly this line (verified against node).
+                    let error = format!("Command failed: taskkill /PID {pid} /T /F");
                     crate::log::warn(
                         "processGroup: taskkill failed",
                         &[
                             ("pid", serde_json::json!(pid)),
                             ("status", serde_json::json!(other)),
+                            ("error", serde_json::json!(error)),
                         ],
                     );
                     true
@@ -247,8 +252,18 @@ mod tests {
         // Closing the job kills every process still in it.
         let status = child.wait().expect("wait child");
         assert!(!status.success());
-        // Closed jobs refuse further assignments.
-        assert!(!job.assign(child.id()));
+        // Closed jobs refuse further assignments. Spawn a FRESH live child:
+        // asserting against the already-reaped pid would fail in OpenProcess
+        // regardless and would not exercise the closed-job guard itself.
+        let mut second = std::process::Command::new("cmd")
+            .args(["/C", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn second child");
+        assert!(!job.assign(second.id()));
+        let _ = second.kill();
+        let _ = second.wait();
     }
 
     #[cfg(windows)]

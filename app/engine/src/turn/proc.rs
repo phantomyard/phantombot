@@ -100,7 +100,18 @@ pub fn spawn_in_new_session(
                 None
             }
         }
-        None => None,
+        None => {
+            // TS `spawnInNewSession`: `createWindowsJob()` returning null is
+            // falsy, so `job?.assign(...)` is undefined and the else branch
+            // logs the same warning as an assign failure. Off Windows there is
+            // no job object to lose, and TS never enters the block at all.
+            #[cfg(windows)]
+            crate::log::warn(
+                "processGroup: could not assign child to a Windows Job Object",
+                &[("pid", serde_json::json!(pid))],
+            );
+            None
+        }
     };
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("piped stdout");
