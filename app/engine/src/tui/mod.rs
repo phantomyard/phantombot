@@ -20,5 +20,6 @@ pub mod log_viewport;
 pub mod markdown;
 pub mod mcp;
 pub mod new_persona;
+pub mod prompt_box;
 pub mod system;
 pub mod theme;
