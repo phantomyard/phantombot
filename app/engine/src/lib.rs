@@ -26,6 +26,7 @@
 //! on the TypeScript engine.
 
 pub mod acp;
+pub mod acp_auto_install;
 pub mod acp_briefing;
 pub mod acp_commands;
 pub mod acp_jsonc_bom;
