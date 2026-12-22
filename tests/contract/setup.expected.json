@@ -1,0 +1,107 @@
+{
+  "setup commands print their usage and flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Configure the Telegram channel: bot token and owner allowlist. Validates before saving. (phantombot telegram v0.1.0-dev)\n\nUSAGE phantombot telegram [OPTIONS] \n\nOPTIONS\n\n  --persona    Configure the persona-bound bot (channels.telegram.personas.<name>) instead of the default bot. Mirrors phantombot phantomchat --persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory. (phantombot phantomchat v0.1.0-dev)\n\nUSAGE phantombot phantomchat [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure. Defaults to the resolved default persona.                                                \n     --list    Print every persona with its npub and allowlist, then exit (non-interactive). Never creates a key.             \n    --allow    Add this npub to --persona's allowlist (sets the channel up if needed), then exit. Restart phantombot to apply.\n     --json    With --list or --allow: print JSON.                                                                            \n    --guide    Print how PhantomChat works for a phantom (DMs, groups, @mention handoffs, limits), then exit.                 \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Set the harness chain — primary then fallbacks — from binaries detected on PATH. (phantombot harness v0.1.0-dev)\n\nUSAGE phantombot harness [OPTIONS] \n\nOPTIONS\n\n           --persona    Set the chain for one persona. Omit for the global chain.                                           \n             --check    Detect installed harnesses (used during install). Installs nothing — the native harness is built in.\n  -dry-run, --dryrun    Skip side effects.                                                                                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base. (phantombot nightly v0.1.0-dev)\n\nUSAGE phantombot nightly [OPTIONS] \n\nOPTIONS\n\n     --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).\n        --date    Process only this date (YYYY-MM-DD), regardless of ledger state.                    \n   --max-dates    Cap dates processed this run (default: no cap — drain the backlog).                 \n       --force    Run even if another sweep holds the in-flight marker.                               \n  --no-compact    Skip the compaction stage (leave over-budget files untouched).                      \n   --no-review    Skip the commitment review stage (leave open commitments untouched).                \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Launch the unified setup wizard for a fresh install. (phantombot init v0.1.0-dev)\n\nUSAGE phantombot init \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a setup argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Configure the Telegram channel: bot token and owner allowlist. Validates before saving. (phantombot telegram v0.1.0-dev)\n\nUSAGE phantombot telegram [OPTIONS] \n\nOPTIONS\n\n  --persona    Configure the persona-bound bot (channels.telegram.personas.<name>) instead of the default bot. Mirrors phantombot phantomchat --persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory. (phantombot phantomchat v0.1.0-dev)\n\nUSAGE phantombot phantomchat [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure. Defaults to the resolved default persona.                                                \n     --list    Print every persona with its npub and allowlist, then exit (non-interactive). Never creates a key.             \n    --allow    Add this npub to --persona's allowlist (sets the channel up if needed), then exit. Restart phantombot to apply.\n     --json    With --list or --allow: print JSON.                                                                            \n    --guide    Print how PhantomChat works for a phantom (DMs, groups, @mention handoffs, limits), then exit.                 \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Set the harness chain — primary then fallbacks — from binaries detected on PATH. (phantombot harness v0.1.0-dev)\n\nUSAGE phantombot harness [OPTIONS] \n\nOPTIONS\n\n           --persona    Set the chain for one persona. Omit for the global chain.                                           \n             --check    Detect installed harnesses (used during install). Installs nothing — the native harness is built in.\n  -dry-run, --dryrun    Skip side effects.                                                                                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base. (phantombot nightly v0.1.0-dev)\n\nUSAGE phantombot nightly [OPTIONS] \n\nOPTIONS\n\n     --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).\n        --date    Process only this date (YYYY-MM-DD), regardless of ledger state.                    \n   --max-dates    Cap dates processed this run (default: no cap — drain the backlog).                 \n       --force    Run even if another sweep holds the in-flight marker.                               \n  --no-compact    Skip the compaction stage (leave over-budget files untouched).                      \n   --no-review    Skip the commitment review stage (leave open commitments untouched).                \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Launch the unified setup wizard for a fresh install. (phantombot init v0.1.0-dev)\n\nUSAGE phantombot init \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "a boolean alias and a dashed flag both show up in harness usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Set the harness chain — primary then fallbacks — from binaries detected on PATH. (phantombot harness v0.1.0-dev)\n\nUSAGE phantombot harness [OPTIONS] \n\nOPTIONS\n\n           --persona    Set the chain for one persona. Omit for the global chain.                                           \n             --check    Detect installed harnesses (used during install). Installs nothing — the native harness is built in.\n  -dry-run, --dryrun    Skip side effects.                                                                                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory. (phantombot phantomchat v0.1.0-dev)\n\nUSAGE phantombot phantomchat [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure. Defaults to the resolved default persona.                                                \n     --list    Print every persona with its npub and allowlist, then exit (non-interactive). Never creates a key.             \n    --allow    Add this npub to --persona's allowlist (sets the channel up if needed), then exit. Restart phantombot to apply.\n     --json    With --list or --allow: print JSON.                                                                            \n    --guide    Print how PhantomChat works for a phantom (DMs, groups, @mention handoffs, limits), then exit.                 \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "setup usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Configure the Telegram channel: bot token and owner allowlist. Validates before saving. (phantombot telegram v0.1.0-dev)\n\nUSAGE phantombot telegram [OPTIONS] \n\nOPTIONS\n\n  --persona    Configure the persona-bound bot (channels.telegram.personas.<name>) instead of the default bot. Mirrors phantombot phantomchat --persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory. (phantombot phantomchat v0.1.0-dev)\n\nUSAGE phantombot phantomchat [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure. Defaults to the resolved default persona.                                                \n     --list    Print every persona with its npub and allowlist, then exit (non-interactive). Never creates a key.             \n    --allow    Add this npub to --persona's allowlist (sets the channel up if needed), then exit. Restart phantombot to apply.\n     --json    With --list or --allow: print JSON.                                                                            \n    --guide    Print how PhantomChat works for a phantom (DMs, groups, @mention handoffs, limits), then exit.                 \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Set the harness chain — primary then fallbacks — from binaries detected on PATH. (phantombot harness v0.1.0-dev)\n\nUSAGE phantombot harness [OPTIONS] \n\nOPTIONS\n\n           --persona    Set the chain for one persona. Omit for the global chain.                                           \n             --check    Detect installed harnesses (used during install). Installs nothing — the native harness is built in.\n  -dry-run, --dryrun    Skip side effects.                                                                                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base. (phantombot nightly v0.1.0-dev)\n\nUSAGE phantombot nightly [OPTIONS] \n\nOPTIONS\n\n     --persona    Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).\n        --date    Process only this date (YYYY-MM-DD), regardless of ledger state.                    \n   --max-dates    Cap dates processed this run (default: no cap — drain the backlog).                 \n       --force    Run even if another sweep holds the in-flight marker.                               \n  --no-compact    Skip the compaction stage (leave over-budget files untouched).                      \n   --no-review    Skip the commitment review stage (leave open commitments untouched).                \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Launch the unified setup wizard for a fresh install. (phantombot init v0.1.0-dev)\n\nUSAGE phantombot init \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}

@@ -15,6 +15,9 @@ repository.workspace = true
 # JSON.parse reads it.
 [dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# R7 reply-mode reads its overrides file as an ordered object tree (JavaScript
+# keeps member order; serde_json's default map sorts). Already in the lock.
+serde = "1"
 sha2 = "0.10"
 rand = "0.9"
 regex = "1"

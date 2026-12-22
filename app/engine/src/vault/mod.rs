@@ -133,13 +133,13 @@ pub fn run(args: &[String]) -> Option<i32> {
         "list" => {
             let a = parse(rest, 0, &["persona"], &[], &[])?;
             let vault = resolve::host()?.target(a.value("persona"))?;
-            Some(list(&vault))
+            Some(list(&vault, None))
         }
         "get" => {
             let a = parse(rest, 1, &["persona"], &[], &[])?;
             let name = *a.positionals.first()?;
             let vault = resolve::host()?.target(a.value("persona"))?;
-            get(&vault, name)
+            get(&vault, name, None)
         }
         "unset" => {
             let a = parse(rest, 1, &["persona"], &[], &[])?;
@@ -150,7 +150,7 @@ pub fn run(args: &[String]) -> Option<i32> {
                 return Some(2);
             }
             let vault = host.target(a.value("persona"))?;
-            Some(unset(&vault, name))
+            Some(unset(&vault, name, None))
         }
         "set" => {
             let a = parse(rest, 2, &["persona"], &[], &["allow-empty"])?;
@@ -162,6 +162,7 @@ pub fn run(args: &[String]) -> Option<i32> {
                 a.positionals.get(1).copied(),
                 a.has("allow-empty"),
                 a.value("persona"),
+                None,
             )
         }
         "exec" => {
@@ -184,12 +185,54 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
+/// `env` alias runners (src/cli/env.ts, R7): the same vault runners with no
+/// `--persona`/`--allow-empty` and no stdin value, so `phantombot env ...`
+/// behaves exactly like `phantombot vault ...` after its deprecation notice.
+///
+/// `pre` runs right before this side writes anything, once every hand-over
+/// point has passed: `env` prints its deprecation notice there so a call
+/// TypeScript answers never prints it twice.
+fn call_pre(pre: Option<&dyn Fn()>) {
+    if let Some(p) = pre {
+        p();
+    }
+}
+
+pub(crate) fn alias_list(pre: &dyn Fn()) -> Option<i32> {
+    let vault = resolve::host()?.target(None)?;
+    Some(list(&vault, Some(pre)))
+}
+
+pub(crate) fn alias_get(name: &str, pre: &dyn Fn()) -> Option<i32> {
+    let vault = resolve::host()?.target(None)?;
+    get(&vault, name, Some(pre))
+}
+
+pub(crate) fn alias_unset(name: &str, pre: &dyn Fn()) -> Option<i32> {
+    let host = resolve::host()?;
+    if !env_var_name(name) {
+        // The check precedes the vault open; the answer is the same either
+        // way, so the notice goes out with it.
+        call_pre(Some(pre));
+        err(&format!("'{name}' is not a valid env var name.\n"));
+        return Some(2);
+    }
+    let vault = host.target(None)?;
+    Some(unset(&vault, name, Some(pre)))
+}
+
+pub(crate) fn alias_set(name: &str, value: Option<&str>, pre: &dyn Fn()) -> Option<i32> {
+    let host = resolve::host()?;
+    set(&host, name, value, false, None, Some(pre))
+}
+
 fn io_failure(e: rusqlite::Error) -> i32 {
     err(&format!("phantombot vault: {e}\n"));
     1
 }
 
-fn list(vault: &store::Vault) -> i32 {
+fn list(vault: &store::Vault, pre: Option<&dyn Fn()>) -> i32 {
+    call_pre(pre);
     match vault.list() {
         Err(e) => io_failure(e),
         Ok(names) if names.is_empty() => {
@@ -210,22 +253,28 @@ fn list(vault: &store::Vault) -> i32 {
 
 /// `None` for a row that will not decrypt: TypeScript's thrown error and its
 /// exit are the contract there, so it answers.
-fn get(vault: &store::Vault, name: &str) -> Option<i32> {
-    Some(match vault.get(name) {
+fn get(vault: &store::Vault, name: &str, pre: Option<&dyn Fn()>) -> Option<i32> {
+    let result = match vault.get(name) {
+        Ok(Some(Err(store::Undecryptable))) => return None,
+        other => other,
+    };
+    call_pre(pre);
+    Some(match result {
         Err(e) => io_failure(e),
         Ok(None) => {
             err(&format!("{name} not set\n"));
             1
         }
-        Ok(Some(Err(store::Undecryptable))) => return None,
         Ok(Some(Ok(v))) => {
             out(&format!("{v}\n"));
             0
         }
+        Ok(Some(Err(store::Undecryptable))) => unreachable!("handled before the notice"),
     })
 }
 
-fn unset(vault: &store::Vault, name: &str) -> i32 {
+fn unset(vault: &store::Vault, name: &str, pre: Option<&dyn Fn()>) -> i32 {
+    call_pre(pre);
     match vault.unset(name) {
         Err(e) => io_failure(e),
         Ok(()) => {
@@ -243,20 +292,24 @@ fn set(
     value: Option<&str>,
     allow_empty: bool,
     persona: Option<&str>,
+    pre: Option<&dyn Fn()>,
 ) -> Option<i32> {
     if !env_var_name(name) {
+        call_pre(pre);
         err(&format!(
             "'{name}' is not a valid env var name (alphanumerics + underscore, must start with letter or underscore).\n"
         ));
         return Some(2);
     }
     if resolve::is_config_owned_mirror(name) {
+        call_pre(pre);
         err(&format!(
             "{name} is a setting, not a secret: it now lives in config.toml and the vault is no longer read for it. Run `phantombot harness` (or `/model` in chat) to set it, or edit [harnesses] in config.toml directly.\n"
         ));
         return Some(2);
     }
     if resolve::is_routing_name(name) {
+        call_pre(pre);
         err(&format!(
             "{name} routes a process to a phantom, so a phantom's vault is never read for it. Pass `--persona <name>`, set it in the environment phantombot starts in, or change the default with `phantombot persona`.\n"
         ));
@@ -265,6 +318,7 @@ fn set(
     // Resolve BEFORE reading stdin: a vault Rust will not open goes to
     // TypeScript with stdin still unread.
     let vault = host.target(persona)?;
+    call_pre(pre);
     let value = match value {
         Some(v) => v.to_string(),
         None => match read_stdin(allow_empty) {

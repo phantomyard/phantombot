@@ -9,7 +9,12 @@
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
 //! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
 //! contract-route gate `memory capture` (R1), root `--help` and the root
-//! invocation (`--version`, unknown command, no command) (R7).
+//! invocation (`--version`, unknown command, no command), `reply-mode`,
+//! `judge rule`, the `env` alias of `vault`, and the R7 command trees —
+//! `logs`/`start`/`stop`/`restart`, `update`/`fix-signing`/`backfill-identity`,
+//! `install`/`uninstall`, `mcp`, `p2p`, `decision-model`/`jev`, `group`,
+//! `acp`, `device` and `notify` (help/usage/parser only, the action stays
+//! TypeScript) (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -20,28 +25,43 @@
 //! its area on every build in the PR that ports it and everything else stays
 //! on the TypeScript engine.
 
+pub mod acp;
 pub mod binary_identity;
 pub mod call_name;
 pub mod cli;
 pub mod completion;
 pub mod completion_install;
 pub mod config;
+pub mod decision_model;
+pub mod device;
+pub mod env;
+pub mod group;
+pub mod install;
 pub mod js;
+pub mod judge;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
+pub mod maintain;
 pub mod maintenance_heal;
+pub mod mcp;
 pub mod memdb;
 pub mod memory;
 pub mod migrate;
+pub mod misc;
+pub mod notify;
+pub mod p2p;
 pub mod paths;
 pub mod persona;
 pub mod registry;
+pub mod reply_mode;
 pub mod root_help;
 pub mod run_lock;
 pub mod sandbox;
 pub mod schedule;
+pub mod service;
 pub mod services;
+pub mod setup;
 pub mod tasks;
 pub mod timer_health;
 pub mod turn;
@@ -77,6 +97,31 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         // S-last b (app/PLAN.md): the migration entry is unrouted until R9.
         "migrate" if contract_route("migrate") => migrate::cli::run(rest),
         "tick" if contract_route("tick") => tasks::tick_entry::run(rest),
+        "reply-mode" if contract_route("reply-mode") => reply_mode::run(rest),
+        "env" if contract_route("env") => env::run(rest),
+        "judge" if contract_route("judge") => judge::run(rest),
+        "logs" | "start" | "stop" | "restart" if contract_route("service") => {
+            service::run(command, rest)
+        }
+        "update" | "fix-signing" | "backfill-identity" if contract_route("maintain") => {
+            maintain::run(command, rest)
+        }
+        "install" | "uninstall" if contract_route("install") => install::run(command, rest),
+        "mcp" if contract_route("mcp") => mcp::run(rest),
+        "p2p" if contract_route("p2p") => p2p::run(rest),
+        "decision-model" | "jev" if contract_route("decision-model") => {
+            decision_model::run(command, rest)
+        }
+        "group" if contract_route("group") => group::run(rest),
+        "acp" if contract_route("acp") => acp::run(rest),
+        "device" if contract_route("device") => device::run(rest),
+        "notify" if contract_route("notify") => notify::run(rest),
+        "ask" | "browser" | "embedding" | "heartbeat" | "voice" if contract_route("misc") => {
+            misc::run(command, rest)
+        }
+        "telegram" | "phantomchat" | "harness" | "nightly" | "init" if contract_route("setup") => {
+            setup::run(command, rest)
+        }
         _ => None,
     }
 }

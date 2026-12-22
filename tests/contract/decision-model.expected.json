@@ -1,0 +1,52 @@
+{
+  "decision-model and jev help print the same single-argument usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Configure the decision model (TypeSafe Jev) that scores the threat judge. (phantombot decision-model v0.1.0-dev)\n\nUSAGE phantombot decision-model [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure the decision model for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Deprecated alias for phantombot decision-model. (phantombot jev v0.1.0-dev)\n\nUSAGE phantombot jev [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure the decision model for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Configure the decision model (TypeSafe Jev) that scores the threat judge. (phantombot decision-model v0.1.0-dev)\n\nUSAGE phantombot decision-model [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure the decision model for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in the argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Configure the decision model (TypeSafe Jev) that scores the threat judge. (phantombot decision-model v0.1.0-dev)\n\nUSAGE phantombot decision-model [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure the decision model for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Deprecated alias for phantombot decision-model. (phantombot jev v0.1.0-dev)\n\nUSAGE phantombot jev [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure the decision model for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "decision-model usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Configure the decision model (TypeSafe Jev) that scores the threat judge. (phantombot decision-model v0.1.0-dev)\n\nUSAGE phantombot decision-model [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure the decision model for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Deprecated alias for phantombot decision-model. (phantombot jev v0.1.0-dev)\n\nUSAGE phantombot jev [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to configure the decision model for. Default: PHANTOMBOT_PERSONA env, then the host's default persona.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}
