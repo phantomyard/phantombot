@@ -55,6 +55,7 @@ pub mod env_file;
 pub mod file_permissions;
 pub mod format;
 pub mod group;
+pub mod importer;
 pub mod install;
 pub mod js;
 pub mod js_json;
