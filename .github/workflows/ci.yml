@@ -21,11 +21,23 @@ name: PR checks
 # already reviewed. main is deliberately NOT a heavy trigger here: release.yml
 # already builds the full desktop matrix on push:main and cuts the release.
 #
-# A pull_request whose HEAD is `rust` (PR #862, rust -> main) is SKIPPED: that
-# commit is the `rust` tip, so push:rust already runs the heavy matrix on it.
-# Running the PR event too tested the same tree a second time and doubled the
-# cost of every merge. main's required checks are attached to the commit SHA,
-# so the push run's `typecheck`/`test` still satisfy PR #862's protection.
+# The promotion PR (#862, same-repo `rust` -> `main`) is the ONE suppressed PR
+# run, and only while it is a draft. Once it is marked ready for review the
+# light smoke runs on the ACTUAL test-merge commit GitHub creates (main +
+# rust), so `typecheck`/`test` execute on the merge result instead of being
+# satisfied by skipped jobs — push:rust only tests the `rust` head, not the
+# combined tree. Scope is same-repo head=rust base=main, so a fork branch that
+# happens to be named `rust` (or any other PR) always gets smoke.
+# `ready_for_review` is in the pull_request types so that run starts the moment
+# the draft is marked ready.
+#
+# The heavy matrix is NEVER path-filtered on push:rust. Workflow-level
+# concurrency cancels the superseded tip's run whenever a newer merge lands; if
+# the replacement filtered on its own diff, a docs-only merge could cancel a
+# code change's matrix and then skip the replacement — leaving the code change
+# untested. The newest tip contains every earlier merge, so running the full
+# matrix on every surviving rust push is the invariant that makes cancellation
+# safe. Path classes only apply to the pull_request light smoke.
 #
 # Concurrency is workflow-level (one group per PR branch, one per pushed ref,
 # cancel-in-progress): a new push supersedes the previous run entirely, and on
@@ -36,7 +48,7 @@ name: PR checks
 # checks — both are on pull_request (and on push, for the merged tip), so PR
 # gates keep reporting.
 #
-# Two path classes (job `changes`):
+# Two path classes (job `changes`, pull_request only):
 #   runtime - anything that is not docs or app/: runs the phantombot suites.
 #   app     - app/ code, OR any runtime change, OR a release pipeline
 #             change: runs the desktop jobs. The app embeds phantombot
@@ -47,6 +59,9 @@ name: PR checks
 on:
   pull_request:
     branches: [main, rust]
+    # ready_for_review so the promotion PR (#862) gets its smoke the moment
+    # the draft is marked ready; the default types omit it.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [rust]
 
@@ -68,8 +83,10 @@ env:
 
 jobs:
   changes:
-    # Skipped when the PR's head is `rust` — that commit is covered by push:rust.
-    if: github.event_name != 'pull_request' || github.head_ref != 'rust'
+    # Suppressed ONLY for the promotion PR (#862, same-repo rust -> main) while
+    # it is a draft; a ready promotion PR runs smoke on the test-merge commit.
+    # Any other PR — including a fork branch named `rust` — always runs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'rust' || github.base_ref != 'main' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
@@ -82,43 +99,18 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EVENT_NAME: ${{ github.event_name }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.sha }}
         run: |
           set -euo pipefail
           # Fail closed: a listing/API/parser failure runs everything.
           if [ "$EVENT_NAME" = push ]; then
-            # Push event: diff the pushed range. A zeroed `before` (new branch
-            # or force push) has no range to diff, so run everything.
-            if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
-              echo "Push has no comparable base; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! cmp_json=$(gh api "repos/${REPO}/compare/${PUSH_BEFORE}...${PUSH_AFTER}"); then
-              echo "Could not compare push range; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            # The compare API silently truncates `files` at 300 entries and has
-            # no pagination for it. A range at or over that cap may omit a
-            # runtime change, so treat it as unknown and fail closed.
-            if ! file_count=$(printf '%s' "$cmp_json" | jq -r '(.files // []) | length'); then
-              echo "Could not count compared files; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! [[ "$file_count" =~ ^[0-9]+$ ]] || [ "$file_count" -ge 300 ]; then
-              echo "Compare range returned ${file_count} files (truncated at 300); running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! files=$(printf '%s' "$cmp_json" | jq -r '.files[] | .filename, (.previous_filename // empty)'); then
-              echo "Could not parse compared files; running everything" >&2
-              printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          elif ! files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
+            # Never path-filter a pushed `rust` tip: concurrency may have
+            # cancelled the previous tip's run, so this surviving tip is what
+            # covers the whole matrix (see header).
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            echo "Push to rust: running the full matrix"
+            exit 0
+          fi
+          if ! files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)'); then
             echo "Could not list PR paths; running everything" >&2
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
@@ -128,8 +120,10 @@ jobs:
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "$files" ]; then
-            echo "Path list was empty; running everything" >&2
+          # The PR files endpoint caps at 3000 entries without saying so; at the
+          # cap the list may omit a runtime change, so fail closed.
+          if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 3000 ]; then
+            echo "PR file list reached the 3000-file API cap; running everything" >&2
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -224,7 +218,7 @@ jobs:
 
   typecheck:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true' && (github.event_name != 'pull_request' || github.head_ref != 'rust')
+    if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -238,7 +232,6 @@ jobs:
 
   test:
     needs: changes
-    if: github.event_name != 'pull_request' || github.head_ref != 'rust'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -410,7 +403,8 @@ jobs:
     # "latest", so every external action in them must be pinned to a full
     # commit sha with a version comment (tests/release-workflow-action-
     # pinning.test.ts enforces the same rule for release.yml).
-    if: github.event_name != 'pull_request' || github.head_ref != 'rust'
+    # Suppressed only for the draft promotion PR (#862); see `changes`.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'rust' || github.base_ref != 'main' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
