@@ -83,6 +83,7 @@ pub mod misc;
 pub mod model_command;
 pub mod notify;
 pub mod p2p;
+pub mod p2p_frame;
 pub mod paths;
 pub mod pbot_host;
 pub mod pbot_tools;
