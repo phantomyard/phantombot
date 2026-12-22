@@ -408,7 +408,14 @@ impl<C> ToolCatalog<C> {
     /// Search lazy pbot tools and upstream MCP tools.
     pub fn search(&mut self, query: &str) -> CatalogSearch {
         let q = js::trim(query).to_lowercase();
-        let terms: Vec<String> = q.split_whitespace().map(str::to_string).collect();
+        // JS `q.split(/\s+/).filter(Boolean)`: split on runs of ECMAScript
+        // white space (not Rust's `split_whitespace`, which splits U+0085 and
+        // keeps U+FEFF attached).
+        let terms: Vec<String> = q
+            .split(js::is_space)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .collect();
         let matches =
             |hay: &str| terms.is_empty() || terms.iter().any(|t| hay.to_lowercase().contains(t));
         let mut out: Vec<CatalogSearchHit> = Vec::new();
@@ -822,6 +829,25 @@ mod tests {
         assert_eq!(res.tools.len(), 1);
         let res = catalog.search("memory tool");
         assert_eq!(res.tools[0].name, "pbot_memory");
+    }
+
+    #[test]
+    fn search_terms_split_on_ecmascript_whitespace_only() {
+        // U+FEFF is JS `\s` (splits terms), U+0085 is not (stays one term).
+        let hub = FakeHub::default();
+        let searches = hub.searches.clone();
+        let mut catalog = catalog_with(vec![tool("pbot_invoice"), tool("pbot_task")], Some(hub));
+        let res = catalog.search("odoo\u{FEFF}invoice");
+        assert_eq!(
+            *searches.borrow(),
+            vec!["odoo".to_string(), "invoice".to_string()]
+        );
+        assert_eq!(res.tools.len(), 1);
+        assert_eq!(res.tools[0].name, "pbot_invoice");
+        searches.borrow_mut().clear();
+        let res = catalog.search("pbot\u{85}task");
+        assert_eq!(*searches.borrow(), vec!["pbot\u{85}task".to_string()]);
+        assert!(res.tools.is_empty());
     }
 
     #[test]
