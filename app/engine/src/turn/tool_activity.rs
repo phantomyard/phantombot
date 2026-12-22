@@ -69,11 +69,13 @@ pub fn collapse(s: &str) -> String {
 
 /// Keep a name readable and harmless: letters, digits and a little punctuation.
 fn tidy_name(s: &str) -> String {
-    let spaced = s.replace('_', " ");
-    let cleaned: String = spaced
-        .chars()
-        .filter(|c| c.is_alphabetic() || c.is_numeric() || matches!(c, ' ' | '.' | ':' | '-'))
-        .collect();
+    use std::sync::LazyLock;
+    static UNDERSCORES: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"_+").expect("underscores"));
+    static NOT_NAME: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[^\p{L}\p{N} .:-]").expect("not a name char"));
+    let spaced = UNDERSCORES.replace_all(s, " ");
+    let cleaned = NOT_NAME.replace_all(&spaced, "");
     clip(&collapse(&cleaned), 40)
 }
 
@@ -276,6 +278,23 @@ mod tests {
         );
         assert_eq!(friendly_tool_name(Some("")), None);
         assert_eq!(friendly_tool_name(None), None);
+    }
+
+    #[test]
+    fn tidy_name_keeps_only_unicode_letters_and_numbers() {
+        // U+0345 is a combining mark (Other_Alphabetic), not a letter.
+        assert_eq!(
+            friendly_tool_name(Some("a\u{0345}b")).as_deref(),
+            Some("ab")
+        );
+        assert_eq!(
+            friendly_tool_name(Some("my\u{0345}_tool")).as_deref(),
+            Some("my tool")
+        );
+        assert_eq!(
+            friendly_tool_name(Some("mcp__github__create_pr")).as_deref(),
+            Some("github create pr")
+        );
     }
 
     #[test]
