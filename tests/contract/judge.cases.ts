@@ -181,5 +181,17 @@ export const judgeSuite: Suite = {
       setup: prime,
       steps: [{ args: () => ["judge", "rule", "allow", "hook-a", "--note=one line", "--bogus"] }],
     },
+    {
+      name: "without a primed data directory the store cannot open: allow fails, clear reports zero",
+      steps: [
+        { args: () => ["judge", "rule", "allow", "hook-a"] },
+        { args: () => ["judge", "rule", "clear", "hook-a"] },
+      ],
+    },
+    {
+      name: "the rule gate applies with flags before the subcommand",
+      setup: prime,
+      steps: [{ args: () => ["judge", "--bogus", "rule", "allow", "hook-a"] }],
+    },
   ],
 };

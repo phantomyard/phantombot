@@ -81,13 +81,17 @@ pub fn run(args: &[String]) -> Option<i32> {
     });
     // A help request never touches state; a form the CLI mirror will refuse
     // (usage error, unknown command) is answered by it, not by a fallback.
-    if !args.iter().any(|a| a == "--help" || a == "-h")
-        && args.first().map(String::as_str) == Some("rule")
-    {
-        if let Ok(parsed) = cli::parse_args(&args[1..], RULE_ARGS) {
-            // A host or persona state TypeScript would warn about or rewrite
-            // sends the command to TypeScript rather than decide it here.
-            rule_state(&parsed)?;
+    // The subcommand is the first non-flag word, exactly as `run_cmd` finds
+    // it, so `judge --bogus rule allow x` takes the same gate as `judge rule`.
+    let sub = args.iter().position(|a| !a.starts_with('-'));
+    if !args.iter().any(|a| a == "--help" || a == "-h") {
+        if let Some(i) = sub.filter(|&i| args[i] == "rule") {
+            if let Ok(parsed) = cli::parse_args(&args[i + 1..], RULE_ARGS) {
+                // A host or persona state TypeScript would warn about or
+                // rewrite sends the command to TypeScript rather than decide
+                // it here.
+                rule_state(&parsed)?;
+            }
         }
     }
     Some(cli::run_command(&JUDGE, args, parent))
@@ -152,7 +156,21 @@ fn rule_run(a: &Parsed) -> i32 {
         text.as_deref(),
         now,
     );
-    let (id, superseded) = filed.unwrap_or_default();
+    let (id, superseded) = match filed {
+        Ok(v) => v,
+        // `fileRuling` never throws: a store it cannot open is logged and
+        // reported as `{superseded: 0}`.
+        Err(e) => {
+            crate::log::warn(
+                "ruling: could not file to decisions",
+                &[
+                    ("key", serde_json::Value::String(key.clone())),
+                    ("error", serde_json::Value::String(e)),
+                ],
+            );
+            (None, 0)
+        }
+    };
     if ruling != "clear" && id.is_none() {
         err("could not file the ruling (memory database unavailable)\n");
         return 1;
@@ -260,6 +278,17 @@ fn file_ruling(
     text: Option<&str>,
     now_ms: f64,
 ) -> Result<(Option<String>, usize), String> {
+    // `openDrawerStore` opens the file with `create: true` but never mkdirs:
+    // a missing data dir fails the open (TypeScript catches it as
+    // `{superseded: 0}`), and `store::open` would silently create it instead.
+    if let Some(dir) = db_path.parent() {
+        if !dir.as_os_str().is_empty() && !dir.is_dir() {
+            return Err(format!(
+                "memory database: {} is not a directory",
+                dir.display()
+            ));
+        }
+    }
     let store = crate::memory::store::open(db_path).map_err(|e| format!("memory database: {e}"))?;
     let tag = format!("[ruling {key}]");
     let live: Vec<String> = store

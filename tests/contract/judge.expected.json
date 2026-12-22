@@ -224,5 +224,41 @@
         "  file drawers/decisions/<ID>.md (virtual)"
       ]
     }
+  },
+  "without a primed data directory the store cannot open: allow fails, clear reports zero": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "[log] {\"level\":\"warn\",\"msg\":\"ruling: could not file to decisions\",\"key\":\"[REDACTED]\",\"error\":\"<ERROR>\"}\ncould not file the ruling (memory database unavailable)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "cleared: 0 ruling(s) on \"hook-a\"\n",
+        "stderr": "[log] {\"level\":\"warn\",\"msg\":\"ruling: could not file to decisions\",\"key\":\"[REDACTED]\",\"error\":\"<ERROR>\"}\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ]
+    }
+  },
+  "the rule gate applies with flags before the subcommand": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: phantom.sqlite",
+        "  file drawers/decisions/<ID>.md (virtual)"
+      ]
+    }
   }
 }

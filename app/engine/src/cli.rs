@@ -409,6 +409,25 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
         }
         i += 1;
     }
+    // mri's alias pass: `out[alias] = out[name]`, in the order the keys were
+    // first seen. Each alias target gets a direct assignment, so a flag given
+    // under both spellings ends up with the later key's value. It runs before
+    // citty's required-argument check, so a required flag supplied under its
+    // alias is seen as present.
+    let keys: Vec<String> = values.iter().map(|(k, _)| k.clone()).collect();
+    for k in keys {
+        let targets = alias_targets(&k);
+        if targets.is_empty() {
+            continue;
+        }
+        let value = match values.iter().find(|(key, _)| *key == k) {
+            Some((_, v)) => v.clone(),
+            None => continue,
+        };
+        for t in targets {
+            set(&mut values, &t, value.clone());
+        }
+    }
 
     let mut take = 0usize;
     for d in defs {
@@ -443,23 +462,6 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
                 };
                 put(&mut values, d.name, value);
             }
-        }
-    }
-    // mri's alias pass: `out[alias] = out[name]`, in the order the keys were
-    // first seen. Each alias target gets a direct assignment, so a flag given
-    // under both spellings ends up with the later key's value.
-    let keys: Vec<String> = values.iter().map(|(k, _)| k.clone()).collect();
-    for k in keys {
-        let targets = alias_targets(&k);
-        if targets.is_empty() {
-            continue;
-        }
-        let value = match values.iter().find(|(key, _)| *key == k) {
-            Some((_, v)) => v.clone(),
-            None => continue,
-        };
-        for t in targets {
-            set(&mut values, &t, value.clone());
         }
     }
     Ok(Parsed { values })
@@ -1170,6 +1172,27 @@ mod tests {
         assert!(!p.truthy("follow"));
         assert_eq!(p.text("follow").as_deref(), Some("false"));
         assert_eq!(p.text("lines").as_deref(), Some("5"));
+    }
+
+    /// A required flag supplied under its alias counts as present (mri sets
+    /// aliases before citty validates required arguments).
+    #[test]
+    fn a_required_flag_supplied_by_alias_satisfies_validation() {
+        const ALIASED: &[ArgDef] = &[ArgDef {
+            name: "dryrun",
+            kind: ArgKind::Boolean,
+            required: true,
+            description: "Dry run",
+            default: None,
+            alias: Some("dry-run"),
+        }];
+        match parse_args(&a(&[]), ALIASED) {
+            Err(msg) => assert_eq!(msg, "Missing required argument: --dryrun"),
+            Ok(_) => panic!("an absent required flag must fail validation"),
+        }
+        let p = parse_args(&a(&["--dry-run"]), ALIASED).unwrap();
+        assert!(p.truthy("dryrun"));
+        assert!(p.truthy("dry-run"));
     }
 
     /// A positional carrying a default is never required: the default is
