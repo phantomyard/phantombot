@@ -19,12 +19,23 @@
 //!         "sha256": "<sha256 of the plaintext key, lower-case hex>",
 //!         "encrypted_sha256": "<sha256 of the encrypted original in the profile>"
 //!       }
+//!     ],
+//!     "keyless": [
+//!       {
+//!         "source": "voice-models.enc",
+//!         "encrypted_sha256": "<sha256 of the encrypted original in the profile>"
+//!       }
 //!     ]
 //!   }
 //!
 //! `encrypted_sha256` is the SHA-256 of the ASCII of the base64 `key` string
 //! for `decision-model.json` and `embeddings.json`, and of the raw file bytes
 //! for `voice-models.enc` (the whole file is one safeStorage ciphertext).
+//! `keyless` (optional) lists encrypted originals that carry no key to hand
+//! over — e.g. a `voice-models.enc` with no apiKey in either direction, which
+//! the Electron app keeps for its provider/model picks — proven by the exact
+//! digest of the bytes that were inspected. Such a blob needs no key row; a
+//! digest that no longer matches leaves the original uncovered.
 //!
 //! This module is the other half of the proof. It VERIFIES the receipt —
 //! every handed-over key decrypts out of its persona vault to the recorded
@@ -70,6 +81,15 @@ pub struct HandedKey {
     pub encrypted_sha256: String,
 }
 
+/// One encrypted original in the profile that carries no key to hand over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeylessOriginal {
+    /// File name the original came from (e.g. `voice-models.enc`).
+    pub source: String,
+    /// SHA-256 of the encrypted original bytes (lower-case hex).
+    pub encrypted_sha256: String,
+}
+
 /// The parsed `<userData>/phantomyard-handover.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
@@ -77,6 +97,8 @@ pub struct Receipt {
     pub complete: bool,
     pub error: Option<String>,
     pub keys: Vec<HandedKey>,
+    /// Encrypted originals the Electron app inspected and found to hold no key.
+    pub keyless: Vec<KeylessOriginal>,
 }
 
 /// One encrypted key original still sitting in the profile.
@@ -343,11 +365,31 @@ pub fn read_receipt(profile_dir: &Path) -> Result<Option<Receipt>, String> {
             });
         }
     }
+    let mut keyless = Vec::new();
+    if let Some(list) = parsed.get("keyless").and_then(Value::as_array) {
+        for (i, item) in list.iter().enumerate() {
+            let source = item.get("source").and_then(Value::as_str);
+            let encrypted_sha256 = item.get("encrypted_sha256").and_then(Value::as_str);
+            let (Some(source), Some(encrypted_sha256)) = (source, encrypted_sha256) else {
+                return Err(format!(
+                    "{HANDOVER_FILE} keyless entry {i} is missing source/encrypted_sha256"
+                ));
+            };
+            if source.is_empty() || !is_hex64(encrypted_sha256) {
+                return Err(format!("{HANDOVER_FILE} keyless entry {i} is malformed"));
+            }
+            keyless.push(KeylessOriginal {
+                source: source.to_string(),
+                encrypted_sha256: encrypted_sha256.to_string(),
+            });
+        }
+    }
     Ok(Some(Receipt {
         version: version as u32,
         complete,
         error,
         keys,
+        keyless,
     }))
 }
 
@@ -500,11 +542,19 @@ fn verify_handover_across(profile_dir: &Path, app_data_dirs: &[PathBuf]) -> Proo
 
     // Every encrypted original still in the profile must have been handed
     // over: an uncovered blob means Electron still holds a key nobody moved.
+    // A blob recorded under `keyless` with the SAME source and exact digest
+    // was inspected by Electron and holds no key to hand over (e.g. a
+    // voice-models.enc with no apiKey), so it needs no key row — a changed
+    // file no longer matches its digest and stays uncovered.
     for blob in &blobs {
         let covered = receipt
             .keys
             .iter()
-            .any(|k| k.encrypted_sha256 == blob.sha256);
+            .any(|k| k.encrypted_sha256 == blob.sha256)
+            || receipt
+                .keyless
+                .iter()
+                .any(|k| k.source == blob.source && k.encrypted_sha256 == blob.sha256);
         if !covered {
             reasons.push(format!(
                 "{} holds an encrypted key the hand-over did not cover",
@@ -1422,6 +1472,81 @@ mod tests {
     }
 
     #[test]
+    fn a_keyless_original_recorded_by_digest_needs_no_key_row() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(&roots);
+        persona_vault(&profile_dir, "robbie", &[]);
+        fs::write(profile_dir.join(VOICE_MODELS_FILE), b"voice-bytes-no-key").unwrap();
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [],
+                "keyless": [{
+                    "source": VOICE_MODELS_FILE,
+                    "encrypted_sha256": sha256_hex(b"voice-bytes-no-key"),
+                }],
+            }),
+        );
+        assert_eq!(verify_handover(&roots), Proof::Proven { keys: Vec::new() });
+    }
+
+    #[test]
+    fn a_keyless_entry_with_a_stale_digest_or_another_source_still_keeps_the_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(&roots);
+        persona_vault(&profile_dir, "robbie", &[]);
+        fs::write(profile_dir.join(VOICE_MODELS_FILE), b"voice-bytes-current").unwrap();
+        // Digest of some earlier file: the voice original changed since.
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [],
+                "keyless": [{
+                    "source": VOICE_MODELS_FILE,
+                    "encrypted_sha256": sha256_hex(b"voice-bytes-earlier"),
+                }],
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(
+                    reasons.iter().any(|r| r.contains(VOICE_MODELS_FILE)),
+                    "{reasons:?}"
+                )
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+        // The right digest but the wrong source names nothing in this profile.
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [],
+                "keyless": [{
+                    "source": EMBEDDINGS_FILE,
+                    "encrypted_sha256": sha256_hex(b"voice-bytes-current"),
+                }],
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(
+                    reasons.iter().any(|r| r.contains(VOICE_MODELS_FILE)),
+                    "{reasons:?}"
+                )
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn malformed_receipt_versions_and_entries_are_rejected() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
@@ -1450,6 +1575,25 @@ mod tests {
         match verify_handover(&roots) {
             Proof::NotProven { reasons, .. } => {
                 assert!(reasons[0].contains("missing persona/name"), "{reasons:?}")
+            }
+            other => panic!("expected NotProven, got {other:?}"),
+        }
+
+        write_receipt(
+            &profile_dir,
+            json!({
+                "version": 1,
+                "complete": true,
+                "keys": [],
+                "keyless": [{"source": VOICE_MODELS_FILE}]
+            }),
+        );
+        match verify_handover(&roots) {
+            Proof::NotProven { reasons, .. } => {
+                assert!(
+                    reasons[0].contains("missing source/encrypted_sha256"),
+                    "{reasons:?}"
+                )
             }
             other => panic!("expected NotProven, got {other:?}"),
         }
