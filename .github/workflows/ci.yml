@@ -339,6 +339,9 @@ jobs:
   app-host:
     needs: changes
     if: needs.changes.outputs.app == 'true'
+    concurrency:
+      group: ci-app-host-${{ github.head_ref }}
+      cancel-in-progress: true
     # The phantombot sidecar (app/host): strict typecheck against this
     # tree's engine, its tests, and a real compile that must answer
     # --version and a hello + info round trip over stdin.
@@ -370,6 +373,11 @@ jobs:
   app-core:
     needs: changes
     if: needs.changes.outputs.app == 'true'
+    # Per-job concurrency: a new push to the same PR cancels the older head's
+    # Rust build instead of queueing it behind the new one.
+    concurrency:
+      group: ci-app-core-${{ github.head_ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     defaults:
       run:
