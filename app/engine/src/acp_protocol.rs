@@ -312,18 +312,128 @@ pub fn to_absolute_locations(locations: &[ToolLocation], cwd: &str) -> Vec<ToolL
     locations
         .iter()
         .map(|loc| {
-            if std::path::Path::new(&loc.path).is_absolute() {
+            if node_is_absolute(&loc.path) {
                 loc.clone()
             } else {
                 ToolLocation {
-                    path: normalize_path(&std::path::Path::new(cwd).join(&loc.path))
-                        .to_string_lossy()
-                        .into_owned(),
+                    path: resolve_against_cwd(cwd, &loc.path),
                     line: loc.line,
                 }
             }
         })
         .collect()
+}
+
+/// `node:path`'s `isAbsolute` for the host platform. On Windows that is broader
+/// than `std::path::Path::is_absolute`: a root-relative path (`/foo`, `\foo`)
+/// is absolute even without a drive prefix, while a drive-relative one (`C:foo`)
+/// is not.
+fn node_is_absolute(path: &str) -> bool {
+    if cfg!(windows) {
+        win_is_absolute(path)
+    } else {
+        std::path::Path::new(path).is_absolute()
+    }
+}
+
+/// `node:path`'s `resolve(cwd, path)` for the host platform. Lexical only —
+/// the filesystem is never touched.
+fn resolve_against_cwd(cwd: &str, path: &str) -> String {
+    if cfg!(windows) {
+        let process_cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        win_resolve(cwd, path, &process_cwd)
+    } else {
+        normalize_path(&std::path::Path::new(cwd).join(path))
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+/// Windows `path.win32.isAbsolute`: leading separator, or drive + separator.
+fn win_is_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    if b.first().is_some_and(|c| is_win_sep(*c)) {
+        return true;
+    }
+    match win_split_drive(path) {
+        Some((_, rest)) => rest.as_bytes().first().is_some_and(|c| is_win_sep(*c)),
+        None => false,
+    }
+}
+
+fn is_win_sep(c: u8) -> bool {
+    c == b'/' || c == b'\\'
+}
+
+/// Split `C:rest` into `("C:", "rest")`; `None` when there is no drive prefix.
+fn win_split_drive(path: &str) -> Option<(&str, &str)> {
+    let b = path.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        Some((&path[..2], &path[2..]))
+    } else {
+        None
+    }
+}
+
+/// Windows `path.win32.resolve(cwd, path)` parity for the branches
+/// `toAbsoluteLocations` reaches (the absolute ones pass through untouched).
+/// Drive-relative `C:foo` resolves against `cwd` when `cwd` is on the same
+/// drive, otherwise against the process cwd of that drive (like
+/// `path.win32.resolve`), or that drive's root when the process cwd is
+/// elsewhere.
+fn win_resolve(cwd: &str, path: &str, process_cwd: &str) -> String {
+    let same_drive = |candidate: &str, device: &str| {
+        win_split_drive(candidate).is_some_and(|(d, _)| d.eq_ignore_ascii_case(device))
+    };
+    match win_split_drive(path) {
+        Some((device, rest)) => {
+            let base = if same_drive(cwd, device) {
+                cwd.to_string()
+            } else if same_drive(process_cwd, device) {
+                process_cwd.to_string()
+            } else {
+                format!("{device}\\")
+            };
+            let base_rest = win_split_drive(&base).map(|(_, r)| r).unwrap_or(&base);
+            let joined = format!(
+                "{device}\\{}\\{rest}",
+                base_rest.trim_start_matches(['/', '\\'])
+            );
+            win_normalize(&joined)
+        }
+        None => win_normalize(&format!("{cwd}\\{path}")),
+    }
+}
+
+/// Windows `path.win32.resolve` output shape: backslash separators, drive
+/// prefix preserved from the input, `.`/empty segments dropped, `..` pops.
+fn win_normalize(path: &str) -> String {
+    let (device, rest) = match win_split_drive(path) {
+        Some((d, r)) => (d, r),
+        None => ("", path),
+    };
+    let rooted = rest.as_bytes().first().is_some_and(|c| is_win_sep(*c));
+    let mut out: Vec<&str> = Vec::new();
+    for seg in rest.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    let mut result = String::new();
+    if !device.is_empty() {
+        result.push_str(device);
+        result.push('\\');
+    } else if rooted {
+        result.push('\\');
+    }
+    result.push_str(&out.join("\\"));
+    result
 }
 
 /// Lexical path normalisation matching `path.resolve` (`..` pops the previous
@@ -469,6 +579,7 @@ mod tests {
         assert!(!u.as_object().unwrap().contains_key("content"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn emits_kind_and_resolves_relative_locations_to_absolute_paths() {
         let locations = [loc("src/foo.ts", None)];
@@ -491,6 +602,61 @@ mod tests {
             json!([{"path": "/home/dev/workspace/src/foo.ts"}])
         );
         assert!(!u.as_object().unwrap().contains_key("content"));
+    }
+
+    #[test]
+    fn win_is_absolute_mirrors_node() {
+        // Node `path.win32.isAbsolute`: root-relative and drive+separator are
+        // absolute; drive-relative is not.
+        assert!(win_is_absolute("/foo"));
+        assert!(win_is_absolute("\\foo"));
+        assert!(win_is_absolute("C:\\abs"));
+        assert!(win_is_absolute("C:/abs"));
+        assert!(!win_is_absolute("C:rel"));
+        assert!(!win_is_absolute("rel/path"));
+        assert!(!win_is_absolute(""));
+    }
+
+    #[test]
+    fn win_resolve_mirrors_path_win32_resolve() {
+        assert_eq!(
+            win_resolve("C:\\work", "foo\\bar", "C:\\proc"),
+            "C:\\work\\foo\\bar"
+        );
+        assert_eq!(
+            win_resolve("C:\\work", "..\\x", "C:\\proc"),
+            "C:\\x"
+        );
+        // Drive-relative `C:foo` resolves against the cwd of that drive, and
+        // falls back to the process cwd of that drive otherwise.
+        assert_eq!(
+            win_resolve("C:\\work", "C:foo", "D:\\proc"),
+            "C:\\work\\foo"
+        );
+        assert_eq!(
+            win_resolve("C:\\work", "c:bar", "D:\\proc"),
+            "c:\\work\\bar"
+        );
+        assert_eq!(
+            win_resolve("D:\\work", "E:z", "C:\\proc"),
+            "E:\\z"
+        );
+        assert_eq!(
+            win_resolve("D:\\work", "C:foo", "C:\\proc"),
+            "C:\\proc\\foo"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn passes_a_root_relative_windows_location_through_untouched() {
+        // Node `path.isAbsolute("/foo")` is true on Windows, so the location
+        // must not be joined onto the session cwd.
+        let locations = [loc("/foo/bar.ts", Some(1)), loc("C:\\abs.ts", None)];
+        assert_eq!(
+            to_absolute_locations(&locations, "C:\\work"),
+            locations.to_vec()
+        );
     }
 
     #[test]
@@ -585,6 +751,7 @@ mod tests {
         assert_eq!(u["status"], json!("completed"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn to_absolute_locations_resolves_relative_and_normalises_dotdot() {
         assert_eq!(
@@ -606,6 +773,7 @@ mod tests {
         assert_eq!(to_absolute_locations(&[], CWD), Vec::new());
     }
 
+    #[cfg(unix)]
     #[test]
     fn to_absolute_locations_handles_a_mixed_batch_in_order() {
         assert_eq!(
