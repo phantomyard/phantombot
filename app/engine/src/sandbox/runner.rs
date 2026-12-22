@@ -513,6 +513,8 @@ fn spawn_child(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // windowsHide: true in TS — no console window for the child.
+        cmd.creation_flags(0x0800_0000);
         if verbatim_args {
             for arg in args {
                 cmd.raw_arg(arg);

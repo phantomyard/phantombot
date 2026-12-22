@@ -119,9 +119,23 @@ pub fn with_traverse_ace(sddl: &str, capability: &str) -> String {
     format!("D:{flags}{joined}")
 }
 
+/// Strips a Windows verbatim prefix (`\\?\C:\...` → `C:\...`,
+/// `\\?\UNC\s\share` → `\\s\share`), matching what Node's `realpathSync`
+/// returns so canonicalized paths hash the same in creation and deletion.
+pub fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
 /// The AppContainer profile name for a workspace (lowercased hash prefix).
 pub fn windows_profile_name(workspace: &str) -> String {
-    let digest = Sha256::digest(workspace.to_lowercase().as_bytes());
+    let normalized = strip_verbatim_prefix(workspace);
+    let digest = Sha256::digest(normalized.to_lowercase().as_bytes());
     let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
     format!("Phantombot.{hex}")
 }
@@ -1534,6 +1548,18 @@ mod tests {
         assert_ne!(
             a,
             windows_profile_name("C:\\Users\\A\\Scratch\\untrusted\\t2")
+        );
+    }
+
+    #[test]
+    fn profile_name_strips_verbatim_prefix() {
+        assert_eq!(
+            windows_profile_name(r"\\?\C:\Users\A\x"),
+            windows_profile_name(r"C:\Users\A\x")
+        );
+        assert_eq!(
+            windows_profile_name(r"\\?\UNC\server\share\x"),
+            windows_profile_name(r"\\server\share\x")
         );
     }
 
