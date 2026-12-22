@@ -331,14 +331,22 @@ fn insert_member(
 ) -> String {
     let rendered = format!("{}: {rendered_value}", json_string(key));
     if members.is_empty() {
-        let close_indent = line_indent(body, close);
-        let mut out = String::with_capacity(body.len() + rendered.len() + 16);
+        // jsonc-parser keeps anything between the braces (comments, line
+        // breaks) and inserts the new member right after `{`. A truly empty
+        // `{}` / `{ }` gets the standard one-member layout.
+        let inner = &body[open + 1..close];
+        let mut out = String::with_capacity(body.len() + rendered.len() + inner.len() + 16);
         out.push_str(&body[..open + 1]);
         out.push('\n');
         out.push_str(indent);
         out.push_str(&rendered);
-        out.push('\n');
-        out.push_str(&close_indent);
+        if inner.trim().is_empty() {
+            let close_indent = line_indent(body, close);
+            out.push('\n');
+            out.push_str(&close_indent);
+        } else {
+            out.push_str(inner);
+        }
         out.push_str(&body[close..]);
         return out;
     }
@@ -993,6 +1001,56 @@ mod tests {
     fn empty_object_file_gets_the_block() {
         let updated = planned(Some("{}"));
         assert_eq!(updated, planned(None));
+    }
+
+    #[test]
+    fn root_empty_object_comment_survives() {
+        let existing = "{\n  // keep me\n}";
+        let updated = planned(Some(existing));
+        assert!(updated.contains("// keep me"), "comment lost: {updated:?}");
+        assert!(
+            updated.starts_with("{\n  \"agent_servers\": {\n"),
+            "unexpected layout: {updated:?}"
+        );
+        assert!(
+            updated.ends_with("\n  }\n  // keep me\n}"),
+            "unexpected layout: {updated:?}"
+        );
+        let stripped: String = updated
+            .lines()
+            .map(|l| match l.find("//") {
+                Some(p) => &l[..p],
+                None => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            parsed(&stripped)["agent_servers"]["Phantombot"]["command"],
+            BIN
+        );
+    }
+
+    #[test]
+    fn nested_empty_object_comment_survives() {
+        let existing = "{\n  \"agent_servers\": {\n    // keep me\n  }\n}\n";
+        let updated = planned(Some(existing));
+        assert!(updated.contains("// keep me"), "comment lost: {updated:?}");
+        assert!(
+            updated.contains("    }\n    // keep me\n  }"),
+            "unexpected layout: {updated:?}"
+        );
+        let stripped: String = updated
+            .lines()
+            .map(|l| match l.find("//") {
+                Some(p) => &l[..p],
+                None => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            parsed(&stripped)["agent_servers"]["Phantombot"]["command"],
+            BIN
+        );
     }
 
     #[test]
