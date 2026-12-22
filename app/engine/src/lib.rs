@@ -42,6 +42,7 @@ pub mod browser_session;
 pub mod call_name;
 pub mod channels;
 pub mod cli;
+pub mod cli_invocation;
 pub mod completion;
 pub mod completion_install;
 pub mod config;
