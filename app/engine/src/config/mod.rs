@@ -16,6 +16,8 @@ pub mod harness_availability;
 pub mod harness_bin_path;
 pub mod harness_reconcile;
 pub mod pi_custom_provider;
+pub mod pi_extension_assets;
+pub mod pi_extension_provision;
 pub mod pi_models;
 pub mod pi_routing;
 pub mod provider_key_probe;
