@@ -108,6 +108,40 @@ pub fn render(l: &Local, naming: Naming) -> Option<String> {
     ))
 }
 
+/// `toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })` as Bun's
+/// en-US ICU prints it: 12-hour clock, 2-digit hour, plain space before the
+/// meridiem (`03:15 AM`, `12:00 PM`).
+pub fn clock(hour: u32, minute: u32) -> String {
+    let h12 = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    let ampm = if hour < 12 { "AM" } else { "PM" };
+    format!("{h12:02}:{minute:02} {ampm}")
+}
+
+/// The local wall-clock hour and minute of a Unix millisecond instant.
+#[cfg(unix)]
+fn local_hm(ms: i64) -> Option<(u32, u32)> {
+    local(ms).map(|l| (l.hour, l.minute))
+}
+
+#[cfg(windows)]
+fn local_hm(ms: i64) -> Option<(u32, u32)> {
+    win::local_hm(ms)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_hm(_ms: i64) -> Option<(u32, u32)> {
+    None
+}
+
+/// `shortTime`'s local clock reading (`clock`, in this machine's zone), or
+/// `None` when the platform cannot resolve the instant.
+pub fn clock_local(ms: i64) -> Option<String> {
+    local_hm(ms).map(|(h, m)| clock(h, m))
+}
+
 /// ICU's short localized GMT format: `GMT`, `GMT+1`, `GMT-3`, `GMT+5:30`.
 fn gmt_offset(offset_s: i64) -> String {
     if offset_s == 0 {
@@ -196,6 +230,61 @@ pub fn format_local(_ms: i64) -> Option<String> {
     None
 }
 
+#[cfg(windows)]
+mod win {
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            tz: *const core::ffi::c_void,
+            utc: *const SystemTime,
+            local: *mut SystemTime,
+        ) -> i32;
+    }
+
+    const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+
+    /// Local hour and minute of a Unix millisecond instant (this zone's rules).
+    pub(super) fn local_hm(ms: i64) -> Option<(u32, u32)> {
+        let ticks = i128::from(ms) * 10_000 + i128::from(FILETIME_UNIX_EPOCH);
+        let ticks = u64::try_from(ticks).ok()?;
+        let utc = FileTime {
+            low: ticks as u32,
+            high: (ticks >> 32) as u32,
+        };
+        let (mut st, mut local) = (SystemTime::default(), SystemTime::default());
+        // SAFETY: out-pointers to locals; a NULL zone means the active one.
+        unsafe {
+            if FileTimeToSystemTime(&utc, &mut st) == 0
+                || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &st, &mut local) == 0
+            {
+                return None;
+            }
+        }
+        Some((u32::from(local.hour), u32::from(local.minute)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +307,16 @@ mod tests {
             minute,
             offset_s,
         }
+    }
+
+    #[test]
+    fn clock_matches_icu_time_of_day() {
+        // Recorded from Bun's en-US `toLocaleTimeString` with hour + minute.
+        assert_eq!(clock(0, 5), "12:05 AM");
+        assert_eq!(clock(3, 15), "03:15 AM");
+        assert_eq!(clock(9, 5), "09:05 AM");
+        assert_eq!(clock(12, 0), "12:00 PM");
+        assert_eq!(clock(23, 59), "11:59 PM");
     }
 
     #[test]
