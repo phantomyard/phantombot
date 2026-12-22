@@ -2,6 +2,7 @@
 //! Ported from `src/channels/core/` (R5/R6).
 
 pub mod backlog;
+pub mod blossom_servers;
 pub mod commands;
 pub mod group_context;
 pub mod ogg_opus;
