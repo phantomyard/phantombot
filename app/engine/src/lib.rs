@@ -49,6 +49,7 @@ pub mod file_permissions;
 pub mod group;
 pub mod install;
 pub mod js;
+pub mod js_json;
 pub mod judge;
 pub mod lifecycle_lock;
 pub mod liveness;
