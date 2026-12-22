@@ -15,6 +15,7 @@ use crate::memory::api::{MemError, Result};
 pub mod harness_availability;
 pub mod harness_bin_path;
 pub mod harness_reconcile;
+pub mod native_key_copy;
 pub mod pi_custom_provider;
 pub mod pi_models;
 pub mod pi_routing;

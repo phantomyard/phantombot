@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::config::{ClaudeHarness, CodexHarness, Config, PiRouting};
+use crate::config::{ClaudeHarness, CodexHarness, Config, Harnesses, PiRouting};
 use crate::turn::claude::{ClaudeHarness as ClaudeImpl, ClaudeHarnessConfig};
 use crate::turn::codex::{CodexHarness as CodexImpl, CodexHarnessConfig};
 use crate::turn::harness::Harness;
@@ -40,11 +40,16 @@ pub fn pi_instance_secret_name(id: &str) -> String {
 
 /// `nativeApiKeyNameFor`: the vault key a chain id's embedded engine reads.
 pub fn native_api_key_name_for(config: &Config, id: &str) -> Option<String> {
-    if pi_engine_for(&config.harnesses, id) != Some(PiEngine::Native) {
+    native_api_key_name_for_harnesses(&config.harnesses, id)
+}
+
+/// [`native_api_key_name_for`] over a bare `Harnesses` (no full `Config`
+/// needed, e.g. `config/native_key_copy.rs`).
+pub fn native_api_key_name_for_harnesses(harnesses: &Harnesses, id: &str) -> Option<String> {
+    if pi_engine_for(harnesses, id) != Some(PiEngine::Native) {
         return None;
     }
-    let named = config
-        .harnesses
+    let named = harnesses
         .instances
         .as_ref()
         .is_some_and(|i| i.contains_key(id));
