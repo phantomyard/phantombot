@@ -231,20 +231,23 @@ mod tests {
 
     #[test]
     fn host_location_env_is_hidden_inside_a_scope() {
-        // Safe to mutate: this name is unique to this test.
-        std::env::set_var("PHANTOMBOT_STATE_AUDIT", "/host/audit");
+        // Unique env name plus the shared lock: no other test touches either.
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("PHANTOMBOT_HOST_PROBE_SCOPE", "/host/audit");
         assert_eq!(
-            host_location_env("PHANTOMBOT_STATE_AUDIT").as_deref(),
+            host_location_env("PHANTOMBOT_HOST_PROBE_SCOPE").as_deref(),
             Some("/host/audit")
         );
         run_in_engine_scope(scope("s"), || {
-            assert_eq!(host_location_env("PHANTOMBOT_STATE_AUDIT"), None);
+            assert_eq!(host_location_env("PHANTOMBOT_HOST_PROBE_SCOPE"), None);
         });
         assert_eq!(
-            host_location_env("PHANTOMBOT_STATE_AUDIT").as_deref(),
+            host_location_env("PHANTOMBOT_HOST_PROBE_SCOPE").as_deref(),
             Some("/host/audit")
         );
-        std::env::remove_var("PHANTOMBOT_STATE_AUDIT");
+        std::env::remove_var("PHANTOMBOT_HOST_PROBE_SCOPE");
     }
 
     #[test]

@@ -109,9 +109,13 @@ pub fn resolve(p: &str) -> String {
     }
 }
 
+/// Serialises tests that mutate process-wide environment variables.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(all(test, not(windows)))]
 mod tests {
-    use super::resolve;
+    use super::{resolve, ENV_LOCK};
 
     #[test]
     fn resolve_is_posix_path_resolve() {
@@ -133,7 +137,8 @@ mod tests {
             log_sink: None,
             persona: None,
         };
-        std::env::set_var("PHANTOMBOT_STATE_AUDIT", "/host/audit");
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("PHANTOMBOT_HOST_PROBE_PATHS", "/host/audit");
         std::env::set_var("XDG_STATE_HOME", "/host/state");
         crate::engine_scope::run_in_engine_scope(scope, || {
             assert_eq!(
@@ -149,19 +154,19 @@ mod tests {
                 std::path::PathBuf::from("/engine/state")
             );
             assert_eq!(
-                super::host_location("PHANTOMBOT_STATE_AUDIT", || "/fallback".into()),
+                super::host_location("PHANTOMBOT_HOST_PROBE_PATHS", || "/fallback".into()),
                 std::path::PathBuf::from("/fallback")
             );
         });
         assert_eq!(
-            super::host_location("PHANTOMBOT_STATE_AUDIT", || "/fallback".into()),
+            super::host_location("PHANTOMBOT_HOST_PROBE_PATHS", || "/fallback".into()),
             std::path::PathBuf::from("/host/audit")
         );
         assert_eq!(
             super::xdg_state_home(),
             std::path::PathBuf::from("/host/state")
         );
-        std::env::remove_var("PHANTOMBOT_STATE_AUDIT");
+        std::env::remove_var("PHANTOMBOT_HOST_PROBE_PATHS");
         std::env::remove_var("XDG_STATE_HOME");
     }
 }
