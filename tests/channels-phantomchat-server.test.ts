@@ -4542,19 +4542,22 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       siblingBotHex: [c.kaiHex],
       harness,
     });
-    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "lena, research X", "HQ");
-    await groupSleep(150);
-    expect(harness.invocations).toBe(1);
+    try {
+      srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "lena, research X", "HQ");
+      await waitUntil(() => harness.invocations === 1, "the initial group turn to start");
 
-    // Kai chimes in naming Lena. handle() drops bot messages (option a) —
-    // the enqueue interrupt must not fire for them either.
-    srv.feedGroup(c.kaiSk, [c.lenaHex, c.andrewHex], "good point, lena!", "HQ");
-    await groupSleep(150);
-    expect(harness.aborted).toBe(0);
+      // Kai chimes in naming Lena. handle() drops bot messages (option a) —
+      // the enqueue interrupt must not fire for them either.
+      srv.feedGroup(c.kaiSk, [c.lenaHex, c.andrewHex], "good point, lena!", "HQ");
+      await groupSleep(150);
+      expect(harness.aborted).toBe(0);
 
-    harness.releaseAll();
-    await groupSleep(250);
-    await srv.stop();
+      harness.releaseAll();
+      await groupSleep(250);
+    } finally {
+      harness.releaseAll();
+      await srv.stop();
+    }
     expect(harness.invocations).toBe(1);
   });
 
