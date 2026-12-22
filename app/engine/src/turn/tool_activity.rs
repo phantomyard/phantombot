@@ -13,7 +13,7 @@
 //!     naming what runs — not a bare kind or name), and only once it has been
 //!     running for `TOOL_STEP_MIN_MS`.
 
-use crate::redact::redact_for_log;
+use crate::log::redact as redact_for_log;
 use crate::turn::tool_note::ToolCallDetail;
 
 /// How long a tool call must have been running before a surface shows it.
