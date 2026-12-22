@@ -1,0 +1,173 @@
+{
+  "area": "acp",
+  "logPrefix": "acp:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "acp help prints the tree and every install subcommand's usage",
+      "steps": [
+        {
+          "args": [
+            "acp",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "zed",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "jetbrains",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "vscode",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "opencode",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in an acp command's argv",
+      "steps": [
+        {
+          "args": [
+            "acp",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "vscode",
+            "--force",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "a bare acp install prints the install tree and the no-command error",
+      "steps": [
+        {
+          "args": [
+            "acp",
+            "install"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "bogus"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "acp usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "acp",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "acp",
+            "install",
+            "vscode",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}
