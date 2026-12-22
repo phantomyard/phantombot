@@ -10,13 +10,18 @@
 //!
 //! `save_registry` renders the same pretty JSON as `JSON.stringify(v, null,
 //! 2) + "\n"` in the TS field order (transport, command/args | url, auth,
-//! note; auth carries type then its own fields). Server ids and the env map
-//! are BTreeMaps, so they are written key-sorted where TS keeps insertion
-//! order — the parsed document is the same either way.
+//! note; auth carries type then its own fields). The `auth.env` map keeps its
+//! declaration order (JS object member order), so `referenced_vault_keys`
+//! returns vault keys in the same order as `Object.values`. Server ids stay a
+//! BTreeMap, written key-sorted where TS keeps insertion order — the parsed
+//! document is the same either way.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 /// Filename of the per-persona MCP registry inside a persona dir.
@@ -29,13 +34,48 @@ pub enum McpTransport {
     Http,
 }
 
+/// `auth.env` entries in JavaScript object member order: the declaration
+/// order in `mcp.json` (insertion order for an entry built in code). A
+/// repeated key keeps its first position and last value, as `JSON.parse` does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EnvVars(Vec<(String, String)>);
+
+impl EnvVars {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, key: String, value: String) {
+        match self.0.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, v)) => *v = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&String> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(String, String)> {
+        self.0.iter()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// How the server is authenticated (`McpAuth`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpAuth {
     /// `none`: local stdio with no secret, or a public remote.
     None,
     /// `env`: stdio, `CHILD_ENV_VAR -> VAULT_KEY` injected into the child env.
-    Env(BTreeMap<String, String>),
+    Env(EnvVars),
     /// `header`: http, a static token from the vault on a fixed header.
     Header {
         header: String,
@@ -100,11 +140,11 @@ pub fn load_registry(persona_dir: &Path) -> Result<McpRegistry, String> {
 
 /// Parse + validate registry JSON. Exported for testing.
 pub fn parse_registry(raw: &str) -> Result<McpRegistry, String> {
-    let trimmed = raw.trim();
+    let trimmed = crate::js::trim(raw);
     if trimmed.is_empty() {
         return Ok(McpRegistry::default());
     }
-    let parsed: Value = serde_json::from_str(trimmed)
+    let parsed: Value = crate::js_json::json_parse(trimmed)
         .map_err(|err| format!("mcp.json is not valid JSON: {err}"))?;
     let Some(obj) = parsed.as_object() else {
         return Err("mcp.json must be a JSON object with an mcpServers map".to_string());
@@ -115,11 +155,155 @@ pub fn parse_registry(raw: &str) -> Result<McpRegistry, String> {
     let Some(map) = servers.as_object() else {
         return Err("mcp.json: mcpServers must be an object keyed by server id".to_string());
     };
+    // serde_json's default `Value` sorts object members; the env key order is
+    // read from the document separately so `auth.env` keeps declaration order.
+    let env_order: EnvKeyOrder = serde_json::from_str(trimmed).unwrap_or_default();
     let mut out = BTreeMap::new();
     for (id, entry) in map {
-        out.insert(id.clone(), validate_entry(id, entry)?);
+        let keys = env_order.0.get(id).map(Vec::as_slice).unwrap_or(&[]);
+        out.insert(id.clone(), validate_entry_ordered(id, entry, keys)?);
     }
     Ok(McpRegistry { mcp_servers: out })
+}
+
+/// Declaration order of `mcpServers.<id>.auth.env` keys, read from the raw
+/// document (JSON.parse keeps member order; serde_json's `Value` does not).
+#[derive(Default)]
+struct EnvKeyOrder(BTreeMap<String, Vec<String>>);
+
+impl<'de> Deserialize<'de> for EnvKeyOrder {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct DocVisitor;
+        impl<'de> Visitor<'de> for DocVisitor {
+            type Value = EnvKeyOrder;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<EnvKeyOrder, A::Error> {
+                let mut out = EnvKeyOrder::default();
+                while let Some(key) = m.next_key::<String>()? {
+                    if key == "mcpServers" {
+                        out.0 = m.next_value::<ServersOrder>()?.0;
+                    } else {
+                        m.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_map(DocVisitor)
+    }
+}
+
+struct ServersOrder(BTreeMap<String, Vec<String>>);
+
+impl<'de> Deserialize<'de> for ServersOrder {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ServersOrder;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an mcpServers map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<ServersOrder, A::Error> {
+                let mut out = BTreeMap::new();
+                while let Some(id) = m.next_key::<String>()? {
+                    let entry = m.next_value::<EntryOrder>()?;
+                    if let Some(keys) = entry.env {
+                        out.insert(id, keys);
+                    } else {
+                        out.remove(&id);
+                    }
+                }
+                Ok(ServersOrder(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// `auth.env` key order for one entry; `None` when the entry declares no
+/// env auth object (or the shape is wrong — validation reports that).
+#[derive(Default)]
+struct EntryOrder {
+    env: Option<Vec<String>>,
+}
+
+impl<'de> Deserialize<'de> for EntryOrder {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = EntryOrder;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a server entry object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<EntryOrder, A::Error> {
+                let mut env = None;
+                while let Some(key) = m.next_key::<String>()? {
+                    if key == "auth" {
+                        env = m.next_value::<AuthOrder>()?.env;
+                    } else {
+                        m.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(EntryOrder { env })
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+struct AuthOrder {
+    env: Option<Vec<String>>,
+}
+
+impl<'de> Deserialize<'de> for AuthOrder {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = AuthOrder;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an auth object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<AuthOrder, A::Error> {
+                let mut env = None;
+                while let Some(key) = m.next_key::<String>()? {
+                    if key == "env" {
+                        env = Some(m.next_value::<EnvKeys>()?.0);
+                    } else {
+                        m.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(AuthOrder { env })
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+struct EnvKeys(Vec<String>);
+
+impl<'de> Deserialize<'de> for EnvKeys {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = EnvKeys;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an env map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<EnvKeys, A::Error> {
+                let mut keys: Vec<String> = Vec::new();
+                while let Some(key) = m.next_key::<String>()? {
+                    m.next_value::<IgnoredAny>()?;
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+                Ok(EnvKeys(keys))
+            }
+        }
+        d.deserialize_map(V)
+    }
 }
 
 /// Server-id grammar: lowercase, digits, dash/underscore, starts alphanumeric.
@@ -134,6 +318,16 @@ pub fn is_valid_server_id(id: &str) -> bool {
 
 /// Validate one entry, with a precise message on anything malformed.
 pub fn validate_entry(id: &str, entry: &Value) -> Result<McpServerEntry, String> {
+    validate_entry_ordered(id, entry, &[])
+}
+
+/// `validate_entry` for a document read from disk, whose `auth.env` key
+/// declaration order is passed in (empty means "no order known": keys sort).
+fn validate_entry_ordered(
+    id: &str,
+    entry: &Value,
+    env_keys: &[String],
+) -> Result<McpServerEntry, String> {
     if !is_valid_server_id(id) {
         return Err(format!(
             "invalid server id '{id}': use lowercase letters, digits, '-' or '_' (starts alphanumeric)"
@@ -194,7 +388,7 @@ pub fn validate_entry(id: &str, entry: &Value) -> Result<McpServerEntry, String>
             out.url = url.map(str::to_string);
         }
     }
-    out.auth = validate_auth(id, transport, e.get("auth"))?;
+    out.auth = validate_auth(id, transport, e.get("auth"), env_keys)?;
     if let Some(note) = e.get("note") {
         let Some(text) = note.as_str() else {
             return Err(format!("server '{id}': note must be a string"));
@@ -208,6 +402,7 @@ fn validate_auth(
     id: &str,
     transport: McpTransport,
     auth: Option<&Value>,
+    env_keys: &[String],
 ) -> Result<McpAuth, String> {
     let Some(auth) = auth.filter(|v| !v.is_null()) else {
         return Ok(McpAuth::None);
@@ -233,14 +428,26 @@ fn validate_auth(
                     "server '{id}': env auth needs an {{ ENV_VAR: VAULT_KEY }} map"
                 ));
             };
-            let mut map = BTreeMap::new();
-            for (k, v) in env {
+            // `Object.entries(auth.env)` order: declaration order when the
+            // document was parsed, then any key without a recorded position.
+            let mut vars = EnvVars::new();
+            for k in env_keys {
+                let Some(v) = env.get(k) else { continue };
                 let Some(text) = v.as_str() else {
                     return Err(format!("server '{id}': env.{k} must be a vault key string"));
                 };
-                map.insert(k.clone(), text.to_string());
+                vars.insert(k.clone(), text.to_string());
             }
-            Ok(McpAuth::Env(map))
+            for (k, v) in env {
+                if env_keys.iter().any(|seen| seen == k) {
+                    continue;
+                }
+                let Some(text) = v.as_str() else {
+                    return Err(format!("server '{id}': env.{k} must be a vault key string"));
+                };
+                vars.insert(k.clone(), text.to_string());
+            }
+            Ok(McpAuth::Env(vars))
         }
         Some("header") => {
             if transport != McpTransport::Http {
@@ -584,7 +791,7 @@ pub fn resolve_server_secrets(entry: &McpServerEntry, vault: &dyn SecretLookup) 
     let mut out = ResolvedSecrets::default();
     match &entry.auth {
         McpAuth::Env(map) => {
-            for (child_var, vault_key) in map {
+            for (child_var, vault_key) in map.iter() {
                 match vault.get(vault_key) {
                     Some(v) => {
                         out.env.insert(child_var.clone(), v);
@@ -752,6 +959,70 @@ mod tests {
         assert_eq!(parse_registry("{}").unwrap(), McpRegistry::default());
         assert_eq!(
             parse_registry("{\"mcpServers\": {}}").unwrap(),
+            McpRegistry::default()
+        );
+    }
+
+    #[test]
+    fn env_auth_keeps_declaration_order_from_the_document() {
+        // TS `Object.values(auth.env)` order: the file order, not key-sorted.
+        let reg = parse_registry(
+            r#"{"mcpServers":{"gh":{"transport":"stdio","command":"npx","auth":{"type":"env","env":{"TOK":"ENV_TOK","OTHER":"OTHER_TOK"}}}}}"#,
+        )
+        .unwrap();
+        let entry = &reg.mcp_servers["gh"];
+        assert_eq!(
+            referenced_vault_keys(entry),
+            vec!["ENV_TOK".to_string(), "OTHER_TOK".to_string()]
+        );
+        let McpAuth::Env(env) = &entry.auth else {
+            panic!()
+        };
+        assert_eq!(
+            env.values().cloned().collect::<Vec<_>>(),
+            vec!["ENV_TOK".to_string(), "OTHER_TOK".to_string()]
+        );
+        let rendered = render_registry(&reg);
+        let tok = rendered.find("\"TOK\"").unwrap();
+        let other = rendered.find("\"OTHER\"").unwrap();
+        assert!(tok < other, "{rendered}");
+        // missing keys come back in declaration order too
+        let resolved = resolve_server_secrets(entry, &vault(&[("OTHER_TOK", "x")]));
+        assert_eq!(resolved.missing, vec!["ENV_TOK".to_string()]);
+    }
+
+    #[test]
+    fn env_duplicate_keys_keep_first_position_and_last_value() {
+        let reg = parse_registry(
+            r#"{"mcpServers":{"gh":{"transport":"stdio","command":"npx","auth":{"type":"env","env":{"A":"ONE","B":"TWO","A":"THREE"}}}}}"#,
+        )
+        .unwrap();
+        let McpAuth::Env(env) = &reg.mcp_servers["gh"].auth else {
+            panic!()
+        };
+        let pairs: Vec<(String, String)> = env.iter().cloned().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("A".to_string(), "THREE".to_string()),
+                ("B".to_string(), "TWO".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_json_reports_bun_parse_error_wording() {
+        assert_eq!(
+            parse_registry("{").unwrap_err(),
+            "mcp.json is not valid JSON: JSON Parse error: Expected '}'"
+        );
+        assert_eq!(
+            parse_registry("not json").unwrap_err(),
+            "mcp.json is not valid JSON: JSON Parse error: Unexpected identifier \"not\""
+        );
+        // JS trim drops a leading BOM, as String.prototype.trim does
+        assert_eq!(
+            parse_registry("\u{feff}{}").unwrap(),
             McpRegistry::default()
         );
     }
@@ -1202,7 +1473,7 @@ mod tests {
             command: Some("npx".into()),
             args: Some(Vec::new()),
             url: None,
-            auth: McpAuth::Env(BTreeMap::new()),
+            auth: McpAuth::Env(EnvVars::new()),
             note: None,
         };
         let mut reg = McpRegistry::default();

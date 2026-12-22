@@ -43,6 +43,7 @@ pub mod journal;
 pub mod journal_ingest;
 pub mod journal_render;
 mod json;
+pub mod ledger;
 pub mod nightly_maintenance;
 pub mod okf;
 pub mod retrieval;
