@@ -131,7 +131,11 @@ fn persist_if_cancelled(input: &BridgeTurnInput, streamed: &str, completed: bool
     if !is_aborted(input.signal) || completed {
         return false;
     }
-    persist_interrupted_turn(&InterruptedTurnInput {
+    // TS `persistIfCancelled` returns true for ANY aborted, unfinished turn,
+    // whether or not `persistInterruptedTurn` actually wrote a pair (it skips
+    // `reset` and blank user messages). The write's own bool is only useful to
+    // tests/logs — the call's cancel classification must not depend on it.
+    let _ = persist_interrupted_turn(&InterruptedTurnInput {
         memory: input.memory,
         persona: input.persona,
         conversation: input.conversation,
@@ -140,7 +144,8 @@ fn persist_if_cancelled(input: &BridgeTurnInput, streamed: &str, completed: bool
         partial_reply: Some(streamed),
         trusted: true,
         channel: "acp",
-    })
+    });
+    true
 }
 
 /// Drive one trusted turn. Streams text/progress through `sink` and RESOLVES
@@ -579,6 +584,42 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].1, "do it");
         assert_eq!(t[1].1, INTERRUPTED_MARKER);
+    }
+
+    #[test]
+    fn aborted_error_with_reset_reason_resolves_cancelled() {
+        let fx = fixture();
+        let empty = fx.dir.path().join("empty-persona");
+        std::fs::create_dir_all(&empty).unwrap();
+        let signal = AbortSignal::new();
+        signal.abort();
+        let chain = vec![mock(|_| done("never sent"))];
+        let mut input = bridge(&fx, &chain, "acp:reset-abort", "do it");
+        input.agent_dir = &empty;
+        input.signal = Some(&signal);
+        input.abort_reason = Some("reset");
+        let mut sink = RecordingSink::default();
+        let reason = run_bridge_turn(&input, &mut sink).unwrap();
+        assert_eq!(reason, AcpStopReason::Cancelled);
+        assert!(turns(&fx, "acp:reset-abort").is_empty());
+    }
+
+    #[test]
+    fn aborted_error_with_whitespace_user_message_resolves_cancelled() {
+        let fx = fixture();
+        let empty = fx.dir.path().join("empty-persona-blank");
+        std::fs::create_dir_all(&empty).unwrap();
+        let signal = AbortSignal::new();
+        signal.abort();
+        let chain = vec![mock(|_| done("never sent"))];
+        let mut input = bridge(&fx, &chain, "acp:blank-abort", "   ");
+        input.agent_dir = &empty;
+        input.signal = Some(&signal);
+        input.abort_reason = Some("stop");
+        let mut sink = RecordingSink::default();
+        let reason = run_bridge_turn(&input, &mut sink).unwrap();
+        assert_eq!(reason, AcpStopReason::Cancelled);
+        assert!(turns(&fx, "acp:blank-abort").is_empty());
     }
 
     #[test]
