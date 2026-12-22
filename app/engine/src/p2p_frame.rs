@@ -15,10 +15,18 @@
 //!
 //! Parity notes (unreachable in real frames, documented as in the other R5
 //! JSON ports):
-//! - A number outside f64 range (`1e400`) is a serde parse error here; JavaScript
-//!   JSON.parse yields Infinity, which JSON.stringify would then print as null.
 //! - `JSON.stringify` refuses a BigInt that JSON.parse never produces; nothing
 //!   to reproduce.
+//!
+//! Received frames must be parsed with JavaScript's acceptance set, not serde's:
+//! text `JSON.parse` takes (a lone `\uD800` escape, `1e400` → Infinity, nesting
+//! deeper than serde's 128-level cap) is still a frame, and dropping it would
+//! diverge on peer-sent input. `parse_json` tries serde first and falls back to a
+//! JSC-faithful ordered parser (the same acceptance rules as `js_json.rs`;
+//! unpaired surrogates become U+FFFD here because a Rust String cannot hold
+//! them). And `JSON.stringify` enumerates canonical array-index keys first in
+//! ascending numeric order, then the rest in insertion order — `Json::Obj`
+//! renders that order while keeping insertion order for the rest.
 
 use std::fmt;
 
@@ -104,14 +112,30 @@ impl fmt::Display for Json {
                 f.write_str("]")
             }
             Json::Obj(entries) => {
+                // `JSON.stringify` order: canonical array-index keys (0..2^32-2)
+                // first, ascending, then the remaining keys in insertion order.
                 f.write_str("{")?;
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(",")?;
-                    }
-                    f.write_str(&js_string(k))?;
-                    f.write_str(":")?;
-                    write!(f, "{v}")?;
+                let mut first = true;
+                let mut write_member =
+                    |f: &mut fmt::Formatter<'_>, k: &str, v: &Json| -> fmt::Result {
+                        if !first {
+                            f.write_str(",")?;
+                        }
+                        first = false;
+                        f.write_str(&js_string(k))?;
+                        f.write_str(":")?;
+                        write!(f, "{v}")
+                    };
+                let mut indices: Vec<(u32, &str, &Json)> = entries
+                    .iter()
+                    .filter_map(|(k, v)| array_index_key(k).map(|n| (n, k.as_str(), v)))
+                    .collect();
+                indices.sort_by_key(|(n, _, _)| *n);
+                for (_, k, v) in indices {
+                    write_member(f, k, v)?;
+                }
+                for (k, v) in entries.iter().filter(|(k, _)| array_index_key(k).is_none()) {
+                    write_member(f, k, v)?;
                 }
                 f.write_str("}")
             }
@@ -119,10 +143,313 @@ impl fmt::Display for Json {
     }
 }
 
+/// A canonical JavaScript array-index property key: `"0"`..`"4294967294"`
+/// with no leading zeros, the keys `JSON.stringify` enumerates before all
+/// others in ascending numeric order (OrdinaryOwnPropertyKeys).
+fn array_index_key(key: &str) -> Option<u32> {
+    let b = key.as_bytes();
+    if b.is_empty()
+        || b.len() > 10
+        || (b.len() > 1 && b[0] == b'0')
+        || !b.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let n: u64 = key.parse().ok()?;
+    (n < u64::from(u32::MAX)).then_some(n as u32)
+}
+
 /// `JSON.parse` into the ordered tree; `None` for text that is not JSON (the
 /// callers treat a bad frame as a dropped frame, never a throw).
 pub fn parse_json(text: &str) -> Option<Json> {
-    serde_json::from_str::<Ordered>(text).ok().map(|o| o.0)
+    serde_json::from_str::<Ordered>(text)
+        .ok()
+        .map(|o| o.0)
+        .or_else(|| parse_json_jsc(text))
+}
+
+/// Nesting cap for the fallback parser (matches `js_json.rs`: serde rejects
+/// past 128 levels, so this only bounds recursion on text no real frame has).
+const JSC_MAX_DEPTH: usize = 256;
+
+/// JSC-faithful `JSON.parse` into the ordered tree: accept the text Bun's
+/// `JSON.parse` accepts (lone surrogate escapes as U+FFFD, out-of-range numbers
+/// as Infinity, nesting past serde's cap) and reject what it rejects. Only runs
+/// when serde failed, so it is not the fast path.
+fn parse_json_jsc(text: &str) -> Option<Json> {
+    let mut p = JscOrdered {
+        text,
+        b: text.as_bytes(),
+        i: 0,
+        depth: 0,
+    };
+    p.skip_ws();
+    let v = p.parse_value()?;
+    p.skip_ws();
+    (p.i == p.b.len()).then_some(v)
+}
+
+struct JscOrdered<'a> {
+    text: &'a str,
+    b: &'a [u8],
+    i: usize,
+    depth: usize,
+}
+
+impl<'a> JscOrdered<'a> {
+    fn char_at(&self, at: usize) -> char {
+        self.text[at..].chars().next().unwrap_or('\u{FFFD}')
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.b.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i += 1;
+        }
+    }
+
+    fn parse_value(&mut self) -> Option<Json> {
+        self.skip_ws();
+        match *self.b.get(self.i)? {
+            b'"' => self.parse_string().map(Json::Str),
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            b't' => self.literal("true", Json::Bool(true)),
+            b'f' => self.literal("false", Json::Bool(false)),
+            b'n' => self.literal("null", Json::Null),
+            _ => None,
+        }
+    }
+
+    fn literal(&mut self, lit: &str, v: Json) -> Option<Json> {
+        if self.b[self.i..].starts_with(lit.as_bytes()) {
+            self.i += lit.len();
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    fn parse_number(&mut self) -> Option<Json> {
+        let start = self.i;
+        if self.b.get(self.i) == Some(&b'-') {
+            self.i += 1;
+            if !matches!(self.b.get(self.i), Some(c) if c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        if self.b.get(self.i) == Some(&b'0') {
+            self.i += 1;
+        } else {
+            while matches!(self.b.get(self.i), Some(c) if c.is_ascii_digit()) {
+                self.i += 1;
+            }
+        }
+        if self.b.get(self.i) == Some(&b'.') {
+            self.i += 1;
+            let digits = self.i;
+            while matches!(self.b.get(self.i), Some(c) if c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            if self.i == digits {
+                return None;
+            }
+        }
+        // JSC only consumes the exponent when digits follow: `[1e]` ends the
+        // number at `1` and the container then rejects the leftover `e`.
+        if matches!(self.b.get(self.i), Some(b'e' | b'E')) {
+            let mut j = self.i + 1;
+            if matches!(self.b.get(j), Some(b'+' | b'-')) {
+                j += 1;
+            }
+            let digits = j;
+            while matches!(self.b.get(j), Some(c) if c.is_ascii_digit()) {
+                j += 1;
+            }
+            if j > digits {
+                self.i = j;
+            }
+        }
+        let txt = &self.text[start..self.i];
+        // Out-of-range parses to Infinity (JSON.stringify later prints null).
+        txt.parse::<f64>().ok().map(Json::Num)
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        self.i += 1; // opening quote
+        let mut out = String::new();
+        loop {
+            let c = *self.b.get(self.i)?;
+            if c == b'"' {
+                self.i += 1;
+                return Some(out);
+            }
+            if c == b'\\' {
+                self.i += 1;
+                let e = *self.b.get(self.i)?;
+                match e {
+                    b'"' => {
+                        out.push('"');
+                        self.i += 1;
+                    }
+                    b'\\' => {
+                        out.push('\\');
+                        self.i += 1;
+                    }
+                    b'/' => {
+                        out.push('/');
+                        self.i += 1;
+                    }
+                    b'b' => {
+                        out.push('\u{8}');
+                        self.i += 1;
+                    }
+                    b'f' => {
+                        out.push('\u{c}');
+                        self.i += 1;
+                    }
+                    b'n' => {
+                        out.push('\n');
+                        self.i += 1;
+                    }
+                    b'r' => {
+                        out.push('\r');
+                        self.i += 1;
+                    }
+                    b't' => {
+                        out.push('\t');
+                        self.i += 1;
+                    }
+                    b'u' => {
+                        self.i += 1; // at first hex digit
+                        let u = self.read_u16_escape()?;
+                        if (0xD800..=0xDBFF).contains(&u) {
+                            // A high surrogate pairs with an immediately
+                            // following \uD800-\uDFFF escape; an unpaired one
+                            // becomes U+FFFD (Rust String cannot hold a lone
+                            // surrogate; js_json.rs does the same).
+                            if self.b.get(self.i) == Some(&b'\\')
+                                && self.b.get(self.i + 1) == Some(&b'u')
+                            {
+                                let save = self.i;
+                                self.i += 2;
+                                match self.read_u16_escape() {
+                                    Some(v) if (0xDC00..=0xDFFF).contains(&v) => {
+                                        let cp = 0x10000
+                                            + (((u as u32) - 0xD800) << 10)
+                                            + ((v as u32) - 0xDC00);
+                                        out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                                    }
+                                    Some(_) => {
+                                        out.push('\u{FFFD}');
+                                        self.i = save;
+                                    }
+                                    None => return None,
+                                }
+                            } else {
+                                out.push('\u{FFFD}');
+                            }
+                        } else if (0xDC00..=0xDFFF).contains(&u) {
+                            out.push('\u{FFFD}');
+                        } else {
+                            out.push(char::from_u32(u as u32).unwrap_or('\u{FFFD}'));
+                        }
+                    }
+                    _ => return None,
+                }
+            } else if c < 0x20 {
+                return None;
+            } else {
+                let ch = self.char_at(self.i);
+                out.push(ch);
+                self.i += ch.len_utf8();
+            }
+        }
+    }
+
+    /// Read four hex digits at `self.i` as a UTF-16 code unit.
+    fn read_u16_escape(&mut self) -> Option<u16> {
+        let mut val: u16 = 0;
+        for _ in 0..4 {
+            let c = *self.b.get(self.i)?;
+            let digit = (c as char).to_digit(16)?;
+            val = (val << 4) | digit as u16;
+            self.i += 1;
+        }
+        Some(val)
+    }
+
+    fn enter(&mut self) -> Option<()> {
+        self.depth += 1;
+        if self.depth > JSC_MAX_DEPTH {
+            return None;
+        }
+        Some(())
+    }
+
+    fn parse_array(&mut self) -> Option<Json> {
+        self.enter()?;
+        self.i += 1;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.b.get(self.i) == Some(&b']') {
+            self.i += 1;
+            self.depth -= 1;
+            return Some(Json::Arr(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.b.get(self.i)? {
+                b',' => self.i += 1,
+                b']' => {
+                    self.i += 1;
+                    self.depth -= 1;
+                    return Some(Json::Arr(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Option<Json> {
+        self.enter()?;
+        self.i += 1;
+        let mut entries: Vec<(String, Json)> = Vec::new();
+        self.skip_ws();
+        if self.b.get(self.i) == Some(&b'}') {
+            self.i += 1;
+            self.depth -= 1;
+            return Some(Json::Obj(entries));
+        }
+        loop {
+            self.skip_ws();
+            if self.b.get(self.i) != Some(&b'"') {
+                return None;
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.b.get(self.i) != Some(&b':') {
+                return None;
+            }
+            self.i += 1;
+            let val = self.parse_value()?;
+            match entries.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, old)) => *old = val,
+                None => entries.push((key, val)),
+            }
+            self.skip_ws();
+            match self.b.get(self.i)? {
+                b',' => self.i += 1,
+                b'}' => {
+                    self.i += 1;
+                    self.depth -= 1;
+                    return Some(Json::Obj(entries));
+                }
+                _ => return None,
+            }
+        }
+    }
 }
 
 /// Deserialize hook that keeps object member order (serde_json's map sorts).
@@ -484,6 +811,86 @@ mod tests {
         assert!(parse_ok_frame(&frame).is_none());
         let ok = "😀".repeat(64);
         assert!(parse_ok_frame(&format!("[\"OK\",\"{ok}\",true]")).is_some());
+    }
+
+    #[test]
+    fn json_parse_accepts_lone_surrogates_the_way_json_parse_does() {
+        // A peer-sent frame with a lone surrogate escape still parses; the
+        // surrogate becomes U+FFFD (Rust String cannot hold it) like js_json.rs.
+        let raw = r#"["EVENT",{"id":"a","pubkey":"b","sig":"s","content":"\ud800","kind":1059,"created_at":1,"tags":[["p","d"]]}]"#;
+        let parsed = parse_event_frame(raw).expect("JSC accepts the escape");
+        assert_eq!(parsed.recipient_hex, "d");
+        assert_eq!(
+            parsed.wrap.get("content").and_then(Json::as_str),
+            Some("\u{FFFD}")
+        );
+        let ok = parse_ok_frame(r#"["OK","\ud800",true]"#).expect("OK parses");
+        assert_eq!(ok.event_id, "\u{FFFD}");
+        assert!(ok.accepted);
+    }
+
+    #[test]
+    fn json_parse_accepts_nesting_past_serdes_recursion_cap() {
+        let mut nested = String::new();
+        for _ in 0..200 {
+            nested.push('[');
+        }
+        nested.push('1');
+        for _ in 0..200 {
+            nested.push(']');
+        }
+        let raw = format!(
+            r#"["EVENT",{{"id":"a","pubkey":"b","sig":"s","content":"c","kind":1059,"created_at":1,"tags":[["p","d"]],"extra":{nested}}}]"#
+        );
+        let parsed = parse_event_frame(&raw).expect("200-deep member parses");
+        assert_eq!(parsed.recipient_hex, "d");
+        // Past the fallback's own cap the frame is still rejected, not fatal.
+        let deep = format!("{}1{}", "[".repeat(300), "]".repeat(300));
+        assert!(parse_json(&deep).is_none());
+    }
+
+    #[test]
+    fn out_of_range_numbers_parse_as_infinity_and_stringify_as_null() {
+        let raw = r#"["EVENT",{"id":"a","pubkey":"b","sig":"s","content":"c","kind":1059,"created_at":1,"tags":[["p","d"]],"big":1e400}]"#;
+        let parsed = parse_event_frame(raw).expect("1e400 parses like JS");
+        assert_eq!(parsed.wrap.get("big"), Some(&Json::Num(f64::INFINITY)));
+        assert!(build_event_frame(&parsed.wrap).contains(r#""big":null"#));
+        // Sanity: malformed numbers are still rejected.
+        assert!(parse_json("[01]").is_none());
+        assert!(parse_json("[1.]").is_none());
+        assert!(parse_json("[1e]").is_none());
+        assert!(parse_json("[+1]").is_none());
+        assert!(parse_json("[NaN]").is_none());
+    }
+
+    #[test]
+    fn stringify_enumerates_canonical_array_index_keys_first() {
+        let raw = r#"["EVENT",{"b":1,"2":2,"1":3,"id":"i","pubkey":"p","sig":"s","content":"c","kind":1059,"created_at":7,"tags":[["p","d"]],"a":4}]"#;
+        let parsed = parse_event_frame(raw).expect("parses");
+        let out = build_event_frame(&parsed.wrap);
+        // Array-index keys ascend first (numeric, not lexicographic), then the
+        // rest keep insertion order.
+        assert_eq!(
+            out,
+            r#"["EVENT",{"1":3,"2":2,"b":1,"id":"i","pubkey":"p","sig":"s","content":"c","kind":1059,"created_at":7,"tags":[["p","d"]],"a":4}]"#
+        );
+    }
+
+    #[test]
+    fn stringify_orders_nested_objects_and_non_index_edges() {
+        let v = parse_json(r#"{"b":{"1":1,"a":2,"0":3}}"#).unwrap();
+        assert_eq!(v.to_string(), r#"{"b":{"0":3,"1":1,"a":2}}"#);
+        // Leading zeros, signs, decimals and 2^32-1 are NOT array indices;
+        // 4294967294 is the highest index.
+        let v = parse_json(r#"{"01":1,"1":2,"-1":3,"1.0":4,"4294967295":5,"4294967294":6,"a":7}"#)
+            .unwrap();
+        assert_eq!(
+            v.to_string(),
+            r#"{"1":2,"4294967294":6,"01":1,"-1":3,"1.0":4,"4294967295":5,"a":7}"#
+        );
+        // A duplicate index key keeps its first position and last value.
+        let v = parse_json(r#"{"a":0,"2":1,"2":5}"#).unwrap();
+        assert_eq!(v.to_string(), r#"{"2":5,"a":0}"#);
     }
 
     #[test]
