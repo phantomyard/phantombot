@@ -59,7 +59,9 @@ pub fn path_key_of(env: &Env, platform: &str) -> String {
 
 /// Case- and trailing-separator-insensitive identity of a PATH entry.
 fn win_entry_id(entry: &str) -> String {
-    entry.trim().trim_end_matches(['\\', '/']).to_lowercase()
+    crate::js::trim(entry)
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase()
 }
 
 fn split_semicolon(value: &str) -> Vec<String> {
@@ -72,7 +74,7 @@ fn merge_win_entries(groups: &[Vec<String>]) -> String {
     let mut out: Vec<String> = Vec::new();
     for group in groups {
         for raw in group {
-            let entry = raw.trim();
+            let entry = crate::js::trim(raw);
             if entry.is_empty() {
                 continue;
             }
@@ -162,7 +164,11 @@ pub fn parse_reg_query_path(stdout: &str) -> Option<String> {
     for line in stdout.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if let Some(caps) = re.captures(line) {
-            return Some(caps.get(1).map_or("", |m| m.as_str()).trim().to_string());
+            return Some(
+                caps.get(1)
+                    .map_or("", |m| crate::js::trim(m.as_str()))
+                    .to_string(),
+            );
         }
     }
     None
@@ -241,7 +247,7 @@ pub fn read_windows_login_path(env: &Env, reader: &RegistryPathReader<'_>) -> Ve
             _ => continue,
         };
         for part in split_semicolon(&expand_windows_env_refs(&raw, env)) {
-            let trimmed = part.trim();
+            let trimmed = crate::js::trim(&part);
             if !trimmed.is_empty() {
                 entries.push(trimmed.to_string());
             }
