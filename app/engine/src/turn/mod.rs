@@ -33,6 +33,7 @@ pub mod nightly_driver;
 pub mod orchestrator;
 pub mod payload;
 pub mod pi;
+pub mod pi_auth_store;
 pub mod proc;
 pub mod prompt_cache;
 pub mod prompt_safe;
