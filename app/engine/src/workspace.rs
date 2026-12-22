@@ -13,23 +13,26 @@ const LOCK_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "path",
         kind: ArgKind::Positional,
+        default: None,
+        alias: None,
         required: true,
         description: "Working copy to claim (e.g. /tmp/phantombot-inspect)",
-        default: None,
     },
     ArgDef {
         name: "purpose",
         kind: ArgKind::String,
+        default: None,
+        alias: None,
         required: false,
         description: "What you're doing in there, shown to the other turn.",
-        default: None,
     },
     ArgDef {
         name: "persona",
         kind: ArgKind::String,
+        default: None,
+        alias: None,
         required: false,
         description: "Persona making the claim.",
-        default: None,
     },
 ];
 
@@ -37,25 +40,28 @@ const UNLOCK_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "path",
         kind: ArgKind::Positional,
+        default: None,
+        alias: None,
         required: true,
         description: "Working copy to release",
-        default: None,
     },
     ArgDef {
         name: "force",
         kind: ArgKind::Boolean,
+        default: None,
+        alias: None,
         required: false,
         description: "Release even if another turn holds it. For clearing a lock by hand; not for normal use.",
-        default: None,
     },
 ];
 
 const STATUS_ARGS: &[ArgDef] = &[ArgDef {
     name: "path",
     kind: ArgKind::Positional,
+    default: None,
+    alias: None,
     required: false,
     description: "Optional working copy to query",
-    default: None,
 }];
 
 fn lock_run(a: &Parsed) -> i32 {

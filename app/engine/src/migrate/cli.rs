@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use super::alias::AliasState;
 use super::detect::{detect, Inventory, OldProgram, Roots};
 use super::execute::{migrate_program, MigrateOptions, Step};
+use super::handover::{run_handover, verify_handover, HandoverOutcome, Proof};
 
 pub const USAGE: &str = "\
 Usage: phantombot migrate [options]
@@ -35,6 +36,10 @@ Switch an existing phantombot install over to phantomyard-ai and leave the
 permanent `phantombot` alias behind. Persona stores, vaults, memory.sqlite,
 tasks and chat keys are kept as they are; the old program is backed up and
 removed only after the alias is proven to run the new binary.
+
+The PhantomChat Electron app and its profile are removed only when its
+hand-over receipt proves every stored key was handed to the persona vault;
+otherwise both stay and the keys to re-enter are listed.
 
 Options:
   --dry-run   Print what is installed and exit without changing anything
@@ -144,6 +149,7 @@ fn run_migration(roots: &Roots, opts: CliOptions, now: SystemTime) -> Outcome {
     let inventory = detect(roots);
 
     if opts.dry_run {
+        let proof = verify_handover(roots);
         if opts.json {
             return Outcome::ok(format!(
                 "{}\n",
@@ -152,10 +158,11 @@ fn run_migration(roots: &Roots, opts: CliOptions, now: SystemTime) -> Outcome {
                     "dryRun": true,
                     "inventory": inventory_json(&inventory),
                     "steps": [],
+                    "handover": proof_json(&proof),
                 })
             ));
         }
-        return Outcome::ok(format!(
+        let mut text = format!(
             "{}\n{}\n",
             inventory.summary(),
             if inventory.needs_migration() {
@@ -163,7 +170,12 @@ fn run_migration(roots: &Roots, opts: CliOptions, now: SystemTime) -> Outcome {
             } else {
                 "dry run: nothing to migrate"
             }
-        ));
+        );
+        if let Some(line) = dry_run_handover_line(&proof) {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        return Outcome::ok(text);
     }
 
     let (stamp, created) = stamp_and_created(now);
@@ -172,25 +184,55 @@ fn run_migration(roots: &Roots, opts: CliOptions, now: SystemTime) -> Outcome {
 
     match result {
         Ok(report) => {
-            if opts.json {
-                let steps: Vec<Value> = report.steps.iter().map(step_json).collect();
-                Outcome::ok(format!(
-                    "{}\n",
-                    json!({
-                        "ok": true,
-                        "dryRun": false,
-                        "inventory": inventory_json(&report.inventory),
-                        "steps": steps,
-                    })
-                ))
-            } else {
-                let mut text = String::new();
-                for step in &report.steps {
-                    text.push_str(&render_step(step));
-                    text.push('\n');
+            // S-last c: the PhantomChat Electron profile is removed only when
+            // the hand-over proof holds; a failed proof leaves it untouched.
+            match run_handover(roots, &stamp, &created) {
+                Ok(outcome) => {
+                    if opts.json {
+                        let steps: Vec<Value> = report.steps.iter().map(step_json).collect();
+                        Outcome::ok(format!(
+                            "{}\n",
+                            json!({
+                                "ok": true,
+                                "dryRun": false,
+                                "inventory": inventory_json(&report.inventory),
+                                "steps": steps,
+                                "handover": outcome_json(&outcome),
+                            })
+                        ))
+                    } else {
+                        let mut text = String::new();
+                        for step in &report.steps {
+                            text.push_str(&render_step(step));
+                            text.push('\n');
+                        }
+                        if let Some(line) = render_handover(&outcome) {
+                            text.push_str(&line);
+                            text.push('\n');
+                        }
+                        text.push_str("migrate: done\n");
+                        Outcome::ok(text)
+                    }
                 }
-                text.push_str("migrate: done\n");
-                Outcome::ok(text)
+                Err(e) => {
+                    let message = format!("phantombot migrate: {e}");
+                    if opts.json {
+                        let steps: Vec<Value> = report.steps.iter().map(step_json).collect();
+                        let stdout = format!(
+                            "{}\n",
+                            json!({
+                                "ok": false,
+                                "dryRun": false,
+                                "inventory": inventory_json(&report.inventory),
+                                "steps": steps,
+                                "error": e.to_string(),
+                            })
+                        );
+                        Outcome::fail(1, message, stdout)
+                    } else {
+                        Outcome::fail(1, message, String::new())
+                    }
+                }
             }
         }
         Err(e) => {
@@ -305,9 +347,169 @@ fn inventory_json(inv: &Inventory) -> Value {
             "present": inv.phantomchat.present(),
             "electronProfile": inv.phantomchat.electron_profile,
             "userData": inv.phantomchat.user_data.display().to_string(),
+            "appInstalls": super::handover::phantomchat_installs(&inv.roots)
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<String>>(),
         },
         "needsMigration": inv.needs_migration(),
     })
+}
+
+fn handled_key_json(k: &super::handover::HandedKey) -> Value {
+    json!({"persona": k.persona, "name": k.name})
+}
+
+fn proof_json(proof: &Proof) -> Value {
+    match proof {
+        Proof::NothingToDo => json!({"state": "noProfile"}),
+        Proof::Proven { keys } => json!({
+            "state": "proven",
+            "keys": keys.iter().map(handled_key_json).collect::<Vec<Value>>(),
+        }),
+        Proof::NotProven {
+            reasons,
+            keys_to_reenter,
+        } => json!({
+            "state": "notProven",
+            "reasons": reasons,
+            "keysToReenter": keys_to_reenter,
+        }),
+    }
+}
+
+fn outcome_json(outcome: &HandoverOutcome) -> Value {
+    match outcome {
+        HandoverOutcome::NoProfile => json!({"state": "noProfile"}),
+        HandoverOutcome::Kept {
+            reasons,
+            keys_to_reenter,
+        } => json!({
+            "state": "kept",
+            "reasons": reasons,
+            "keysToReenter": keys_to_reenter,
+        }),
+        HandoverOutcome::StoreConflict { from, to } => json!({
+            "state": "storeConflict",
+            "from": from.display().to_string(),
+            "to": to.display().to_string(),
+        }),
+        HandoverOutcome::Removed {
+            backup_dir,
+            files,
+            bytes,
+            keys,
+            relocated,
+            app_removed,
+            app_left,
+        } => json!({
+            "state": "removed",
+            "backupDir": backup_dir.display().to_string(),
+            "files": files,
+            "bytes": bytes,
+            "keys": keys.iter().map(handled_key_json).collect::<Vec<Value>>(),
+            "relocated": relocated.as_ref().map(|r| json!({
+                "from": r.from.display().to_string(),
+                "to": r.to.display().to_string(),
+                "files": r.files,
+                "bytes": r.bytes,
+            })),
+            "appRemoved": app_removed
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<String>>(),
+            "appLeft": app_left
+                .iter()
+                .map(|(p, why)| json!({"path": p.display().to_string(), "reason": why}))
+                .collect::<Vec<Value>>(),
+        }),
+    }
+}
+
+/// One dry-run line about the PhantomChat hand-over, or `None` when there is
+/// no Electron profile on this host.
+fn dry_run_handover_line(proof: &Proof) -> Option<String> {
+    match proof {
+        Proof::NothingToDo => None,
+        Proof::Proven { keys } => Some(format!(
+            "dry run: PhantomChat hand-over proven ({} key(s)) — would back up and remove the Electron profile",
+            keys.len()
+        )),
+        Proof::NotProven {
+            reasons,
+            keys_to_reenter,
+        } => Some(format!(
+            "dry run: PhantomChat hand-over not proven ({}); the profile stays{}",
+            reasons.join("; "),
+            reenter_suffix(keys_to_reenter)
+        )),
+    }
+}
+
+fn reenter_suffix(keys: &[String]) -> String {
+    if keys.is_empty() {
+        String::new()
+    } else {
+        format!(" — re-enter: {}", keys.join(", "))
+    }
+}
+
+/// The line the run prints for the hand-over step, or `None` when there is no
+/// Electron profile to care about.
+fn render_handover(outcome: &HandoverOutcome) -> Option<String> {
+    match outcome {
+        HandoverOutcome::NoProfile => None,
+        HandoverOutcome::Kept {
+            reasons,
+            keys_to_reenter,
+        } => Some(format!(
+            "PhantomChat profile kept: hand-over not proven ({}); Electron stays installed{}",
+            reasons.join("; "),
+            reenter_suffix(keys_to_reenter)
+        )),
+        HandoverOutcome::StoreConflict { from, to } => Some(format!(
+            "PhantomChat profile kept: the desktop persona store at {} was not moved because the new desktop engine root {} already exists — move or clear it and re-run migrate; nothing was removed",
+            from.display(),
+            to.display()
+        )),
+        HandoverOutcome::Removed {
+            backup_dir,
+            files,
+            bytes,
+            keys,
+            relocated,
+            app_removed,
+            app_left,
+        } => {
+            let mut line = format!(
+                "PhantomChat profile backed up to {} ({files} file(s), {bytes} bytes) and removed after proving {} key(s) were handed over",
+                backup_dir.display(),
+                keys.len()
+            );
+            if let Some(r) = relocated {
+                line.push_str(&format!(
+                    "\nmoved the desktop persona store from {} to {} ({} file(s), {} bytes, every copy verified)",
+                    r.from.display(),
+                    r.to.display(),
+                    r.files,
+                    r.bytes
+                ));
+            }
+            for dir in app_removed {
+                line.push_str(&format!(
+                    "\nremoved the PhantomChat Electron app at {}",
+                    dir.display()
+                ));
+            }
+            for (dir, why) in app_left {
+                line.push_str(&format!(
+                    "\ncould not remove the PhantomChat Electron app at {}: {why}",
+                    dir.display()
+                ));
+            }
+            Some(line)
+        }
+    }
 }
 
 fn step_json(step: &Step) -> Value {
@@ -582,6 +784,243 @@ mod tests {
             "{}",
             out.stdout
         );
+    }
+
+    // --- S-last c: the hand-over step wired into the run -----------------
+
+    /// A persona vault in the desktop persona store inside the profile:
+    /// `<userData>/phantombot/data/phantombot/personas/<persona>`.
+    fn persona_vault(profile: &Path, persona: &str, rows: &[(&str, &str)]) {
+        use crate::vault::store::Vault;
+        const SECRET: [u8; 32] = [7u8; 32];
+        let dir = profile
+            .join("phantombot")
+            .join("data")
+            .join("phantombot")
+            .join("personas")
+            .join(persona);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("identity.json"),
+            format!(
+                "{{\"nsec\":\"{}\"}}",
+                SECRET
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            ),
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(dir.join("vault.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE secrets (name TEXT PRIMARY KEY, nonce BLOB NOT NULL, \
+             ciphertext BLOB NOT NULL, updated_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        drop(db);
+        let vault = Vault::open_existing(&dir, &SECRET).unwrap();
+        for (name, value) in rows {
+            vault.set(name, value).unwrap();
+        }
+    }
+
+    fn write_proven_handover(roots: &Roots) {
+        use super::super::handover::{sha256_hex, DECISION_MODEL_FILE, HANDOVER_FILE};
+        let profile = roots.phantomchat_user_data_dir();
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("Preferences"), "{}").unwrap();
+        fs::write(
+            profile.join(DECISION_MODEL_FILE),
+            "{\"key\":\"ZW5jcnlwdGVk\"}",
+        )
+        .unwrap();
+        persona_vault(&profile, "robbie", &[("PHANTOMBOT_JEV_API_KEY", "sk-live")]);
+        let receipt = json!({
+            "version": 1,
+            "complete": true,
+            "keys": [{
+                "persona": "robbie",
+                "name": "PHANTOMBOT_JEV_API_KEY",
+                "sha256": sha256_hex(b"sk-live"),
+                "encrypted_sha256": sha256_hex(b"ZW5jcnlwdGVk"),
+            }],
+        });
+        fs::write(
+            profile.join(HANDOVER_FILE),
+            serde_json::to_string_pretty(&receipt).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_proven_handover_removes_the_phantomchat_profile_in_the_run() {
+        let home = temp_home("handover-ok");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&roots);
+        let profile = roots.phantomchat_user_data_dir();
+        assert!(profile.is_dir());
+
+        let out = execute(&roots, &s(&[]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stdout.contains("PhantomChat profile backed up to"),
+            "{}",
+            out.stdout
+        );
+        assert!(
+            out.stdout.contains("removed after proving 1 key(s)"),
+            "{}",
+            out.stdout
+        );
+        assert!(!profile.exists(), "the proven profile is removed");
+
+        let out = execute(&roots, &s(&["--json"]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let v: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(v["handover"]["state"], "noProfile");
+    }
+
+    #[test]
+    fn json_reports_a_removed_handover_with_its_backup() {
+        let home = temp_home("handover-json");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&roots);
+
+        let out = execute(&roots, &s(&["--json"]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let v: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["handover"]["state"], "removed");
+        assert_eq!(v["handover"]["keys"][0]["name"], "PHANTOMBOT_JEV_API_KEY");
+        assert!(Path::new(v["handover"]["backupDir"].as_str().unwrap()).is_dir());
+    }
+
+    #[test]
+    fn a_proven_handover_moves_the_desktop_store_in_the_run() {
+        let home = temp_home("handover-store");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&roots);
+        let profile = roots.phantomchat_user_data_dir();
+        let store = profile.join("phantombot");
+        fs::create_dir_all(store.join("data/personas/robbie")).unwrap();
+        fs::write(store.join("data/memory.sqlite"), b"db").unwrap();
+
+        let out = execute(&roots, &s(&[]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stdout.contains("moved the desktop persona store from"),
+            "{}",
+            out.stdout
+        );
+        let dest = roots.desktop_engine_root();
+        assert_eq!(fs::read(dest.join("data/memory.sqlite")).unwrap(), b"db");
+        assert!(!store.exists(), "the store left the profile");
+        assert!(!profile.exists());
+
+        // A second host: prove the JSON carries the relocation.
+        let home = temp_home("handover-store-json");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&roots);
+        let profile = roots.phantomchat_user_data_dir();
+        fs::create_dir_all(profile.join("phantombot").join("data")).unwrap();
+        fs::write(profile.join("phantombot").join("data").join("x"), b"x").unwrap();
+        let out = execute(&roots, &s(&["--json"]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let v: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(v["handover"]["state"], "removed");
+        assert_eq!(
+            v["handover"]["relocated"]["to"],
+            roots.desktop_engine_root().display().to_string()
+        );
+        assert_eq!(v["handover"]["relocated"]["files"], 3);
+    }
+
+    #[test]
+    fn a_store_conflict_keeps_the_profile_and_removes_nothing() {
+        let home = temp_home("handover-conflict");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        write_proven_handover(&roots);
+        let profile = roots.phantomchat_user_data_dir();
+        let store = profile.join("phantombot");
+        fs::create_dir_all(store.join("data")).unwrap();
+        fs::write(store.join("data/memory.sqlite"), b"db").unwrap();
+        let dest = roots.desktop_engine_root();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("marker"), b"existing").unwrap();
+
+        let out = execute(&roots, &s(&[]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stdout.contains("PhantomChat profile kept")
+                && out.stdout.contains("already exists"),
+            "{}",
+            out.stdout
+        );
+        assert!(profile.is_dir(), "the profile stays");
+        assert!(
+            store.join("data/memory.sqlite").is_file(),
+            "the store stays"
+        );
+        assert_eq!(fs::read(dest.join("marker")).unwrap(), b"existing");
+
+        let out = execute(&roots, &s(&["--json"]), now());
+        let v: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(v["handover"]["state"], "storeConflict");
+        assert_eq!(v["handover"]["from"], store.display().to_string());
+        assert_eq!(v["handover"]["to"], dest.display().to_string());
+    }
+
+    #[test]
+    fn an_unproven_handover_keeps_the_profile_and_names_the_keys() {
+        let home = temp_home("handover-kept");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+        // The profile holds an encrypted key but the vault does not: not proven.
+        let profile = roots.phantomchat_user_data_dir();
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(
+            profile.join("decision-model.json"),
+            "{\"key\":\"ZW5jcnlwdGVk\"}",
+        )
+        .unwrap();
+
+        let out = execute(&roots, &s(&[]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stdout.contains("PhantomChat profile kept"),
+            "{}",
+            out.stdout
+        );
+        assert!(profile.is_dir(), "an unproven profile is never removed");
+
+        let dry = execute(&roots, &s(&["--dry-run"]), now());
+        assert!(
+            dry.stdout.contains("hand-over not proven"),
+            "{}",
+            dry.stdout
+        );
+        let dry_json = execute(&roots, &s(&["--dry-run", "--json"]), now());
+        let v: Value = serde_json::from_str(&dry_json.stdout).unwrap();
+        assert_eq!(v["handover"]["state"], "notProven");
+    }
+
+    #[test]
+    fn a_host_without_phantomchat_prints_no_handover_line() {
+        let home = temp_home("handover-none");
+        let roots = Roots::under(&home);
+        write_bin(&roots.new_binary_path(), "#!/bin/sh\necho 1.1.560\n");
+
+        let out = execute(&roots, &s(&[]), now());
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(!out.stdout.contains("PhantomChat"), "{}", out.stdout);
+        let dry = execute(&roots, &s(&["--dry-run", "--json"]), now());
+        let v: Value = serde_json::from_str(&dry.stdout).unwrap();
+        assert_eq!(v["handover"]["state"], "noProfile");
     }
 
     // A foreign symlink is refused before anything is backed up or removed.

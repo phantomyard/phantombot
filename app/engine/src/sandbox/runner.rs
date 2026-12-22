@@ -92,6 +92,8 @@ pub fn run_sandbox(
     }
 
     let mut unconfined = false;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut verbatim_args = false;
     let invocation: Vec<String> = if cfg!(target_os = "linux") {
         #[cfg(target_os = "linux")]
         {
@@ -131,7 +133,38 @@ pub fn run_sandbox(
             command.to_string(),
         ]
     } else if windows {
-        return Err("sandbox unavailable: the Windows sandbox launcher is not ported".to_string());
+        #[cfg(windows)]
+        {
+            if !super::windows::windows_app_container_usable() {
+                // Fail open (never deny service): this Windows build's NUL device is
+                // closed to AppContainers, so git and most tools could not start inside
+                // one. Run in the scratch folder with the sandbox env, unconfined; the
+                // threat judge still screened the turn.
+                unconfined_notice(
+                    "Windows sandbox off: this Windows build blocks AppContainers from the NUL device (git cannot run); untrusted commands run unconfined in their scratch folder. Windows 11 26H2 (build 26300) or later runs them sandboxed.",
+                );
+                unconfined = true;
+                verbatim_args = true;
+                let root =
+                    std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+                vec![
+                    format!("{root}\\System32\\cmd.exe"),
+                    format!("/d /s /c \"{command}\""),
+                ]
+            } else {
+                let mut inv = opts.launcher.clone().unwrap_or_else(self_command);
+                inv.extend([
+                    SANDBOX_SUBCOMMAND.to_string(),
+                    ws.clone(),
+                    command.to_string(),
+                ]);
+                inv
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("sandbox unavailable on this platform".to_string());
+        }
     } else {
         return Err("sandbox unavailable on this platform".to_string());
     };
@@ -180,6 +213,7 @@ pub fn run_sandbox(
         &env,
         opts.stdin.is_some(),
         sockets.map(|(_, child_fd)| child_fd),
+        verbatim_args,
     )
     .inspect_err(|_| discard_sandbox_home(&home))?;
     let mut child = child;
@@ -348,7 +382,14 @@ pub fn sandbox_exec_child(args: &[String]) -> Result<(), String> {
             &read_paths,
         )
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let _ = argv;
+        let workspace_real = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+        let code = super::windows::windows_sandbox(&workspace_real.to_string_lossy(), executable)?;
+        std::process::exit(code);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = argv;
         Err("unsupported sandbox launcher".to_string())
@@ -463,12 +504,30 @@ fn spawn_child(
     env: &BTreeMap<String, String>,
     stdin_piped: bool,
     inherit_fd: Option<i32>,
+    verbatim_args: bool,
 ) -> Result<Child, String> {
     let (bin, args) = invocation
         .split_first()
         .ok_or_else(|| "empty sandbox invocation".to_string())?;
     let mut cmd = Command::new(bin);
-    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // windowsHide: true in TS — no console window for the child.
+        cmd.creation_flags(0x0800_0000);
+        if verbatim_args {
+            for arg in args {
+                cmd.raw_arg(arg);
+            }
+        } else {
+            cmd.args(args);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = verbatim_args;
+        cmd.args(args);
+    }
     cmd.current_dir(cwd);
     cmd.env_clear();
     cmd.envs(env);

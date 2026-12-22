@@ -272,6 +272,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: true,
         description: "Prompt to fire at the scheduled time.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "description",
@@ -279,6 +280,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: true,
         description: "Human-readable label shown by `task list`.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "schedule",
@@ -286,6 +288,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "5-field cron expression (legacy recurring). Prefer --every.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "in",
@@ -293,6 +296,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Fire once after this duration (e.g. 10m, 5h, 2d).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "at",
@@ -300,6 +304,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Fire once at this absolute time (ISO 8601).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "every",
@@ -307,6 +312,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Recurring interval (e.g. 1h, 30m, 2d, 1w).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "until",
@@ -314,6 +320,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "count",
@@ -321,6 +328,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Optional max number of runs for recurring tasks.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "for",
@@ -328,6 +336,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Optional expiry duration for recurring tasks (e.g. 30d).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "silent",
@@ -335,6 +344,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "DEPRECATED — no-op. Scheduled task fires are silent by default; use `phantombot notify` inside the task prompt to surface anything to the user.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "command",
@@ -342,6 +352,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call `phantombot ask` to wake the agent or `phantombot notify` only when something is new.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "secret",
@@ -349,6 +360,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "trusted",
@@ -356,6 +368,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "group",
@@ -363,6 +376,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "replace",
@@ -370,6 +384,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "With --group: cancel an active task already bound to the same group.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "force-long-running",
@@ -377,6 +392,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Allow recurring durations beyond the 90-day default cap.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "persona",
@@ -384,6 +400,7 @@ const ADD_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -394,6 +411,7 @@ const LIST_ARGS: &[ArgDef] = &[
         required: false,
         description: "Include inactive (cancelled / stopped) tasks too.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "persona",
@@ -401,6 +419,7 @@ const LIST_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona whose tasks to list. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -410,6 +429,7 @@ const ID_ARGS: &[ArgDef] = &[ArgDef {
     required: true,
     description: "Task id.",
     default: None,
+    alias: None,
 }];
 
 const SELFTEST_ARGS: &[ArgDef] = &[ArgDef {
@@ -418,6 +438,7 @@ const SELFTEST_ARGS: &[ArgDef] = &[ArgDef {
     required: false,
     description: "Persona to run the selftest under. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
         default: None,
+        alias: None,
     }];
 
 const ADD: CommandDef = CommandDef {

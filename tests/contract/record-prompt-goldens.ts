@@ -3,6 +3,7 @@
 // TS test tooling: deleted with TypeScript at R9; the goldens stay.
 // Run: bun tests/contract/record-prompt-goldens.ts
 import { writeFileSync } from "node:fs";
+import { recoverySystemPrompt } from "../../src/orchestrator/recovery.ts";
 import { buildRuntimeSection, buildStableSystemPrompt, buildSystemPrompt } from "../../src/persona/builder.ts";
 import { adaptPromptForPbotTools, adaptRequestForPbotTools } from "../../src/persona/pbotPrompt.ts";
 import { buildTurnContext } from "../../src/persona/turnContext.ts";
@@ -38,4 +39,8 @@ for (const [name, c] of Object.entries(cases)) {
 writeFileSync(`${out}/runtime.release.darwin.txt`, buildRuntimeSection("1.1.999", "darwin"));
 writeFileSync(`${out}/runtime.release.win32.txt`, buildRuntimeSection("1.1.999", "win32"));
 writeFileSync(`${out}/runtime.dev.freebsd.txt`, buildRuntimeSection("0.1.0-dev", "freebsd"));
+// R4 recovery reply (turn/recovery.rs): the failed-turn snag prompt, with and
+// without a persona display name.
+writeFileSync(`${out}/recovery.named.txt`, recoverySystemPrompt("Robbie"));
+writeFileSync(`${out}/recovery.unnamed.txt`, recoverySystemPrompt());
 writeFileSync(`${out}/VERSION`, `${VERSION} ${process.platform}`);

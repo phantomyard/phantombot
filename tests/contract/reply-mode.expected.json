@@ -1,0 +1,265 @@
+{
+  "reply-mode --help and -h print the usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Set or clear this turn's text/voice reply override. (phantombot reply-mode v0.1.0-dev)\n\nUSAGE phantombot reply-mode [OPTIONS] <MODE>\n\nARGUMENTS\n\n  MODE    text, voice, or default    \n\nOPTIONS\n\n  --conversation    Conversation key. Defaults to PHANTOMBOT_CONVERSATION when run by a harness.\n       --persona    Persona key. Defaults to PHANTOMBOT_PERSONA when run by a harness.          \n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Set or clear this turn's text/voice reply override. (phantombot reply-mode v0.1.0-dev)\n\nUSAGE phantombot reply-mode [OPTIONS] <MODE>\n\nARGUMENTS\n\n  MODE    text, voice, or default    \n\nOPTIONS\n\n  --conversation    Conversation key. Defaults to PHANTOMBOT_CONVERSATION when run by a harness.\n       --persona    Persona key. Defaults to PHANTOMBOT_PERSONA when run by a harness.          \n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": []
+    }
+  },
+  "a missing mode prints the usage and the citty error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Set or clear this turn's text/voice reply override. (phantombot reply-mode v0.1.0-dev)\n\nUSAGE phantombot reply-mode [OPTIONS] <MODE>\n\nARGUMENTS\n\n  MODE    text, voice, or default    \n\nOPTIONS\n\n  --conversation    Conversation key. Defaults to PHANTOMBOT_CONVERSATION when run by a harness.\n       --persona    Persona key. Defaults to PHANTOMBOT_PERSONA when run by a harness.          \n\n",
+        "stderr": "\n ERROR  Missing required positional argument: MODE\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Set or clear this turn's text/voice reply override. (phantombot reply-mode v0.1.0-dev)\n\nUSAGE phantombot reply-mode [OPTIONS] <MODE>\n\nARGUMENTS\n\n  MODE    text, voice, or default    \n\nOPTIONS\n\n  --conversation    Conversation key. Defaults to PHANTOMBOT_CONVERSATION when run by a harness.\n       --persona    Persona key. Defaults to PHANTOMBOT_PERSONA when run by a harness.          \n\n",
+        "stderr": "\n ERROR  Missing required positional argument: MODE\n\n"
+      }
+    ],
+    "files": {
+      "state": []
+    }
+  },
+  "setting, overwriting and clearing one conversation's override": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to voice\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "state/phantombot/reply-mode-overrides.json {}\n"
+      ]
+    }
+  },
+  "mode aliases and case normalise like normalizeReplyModeRequest": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to voice\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "state/phantombot/reply-mode-overrides.json {\n  \"p\\u0000c\": {\n    \"mode\": \"text\",\n    \"touchedAt\": \"<TIME>\"\n  }\n}\n"
+      ]
+    }
+  },
+  "two conversations keep separate overrides": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to voice\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "state/phantombot/reply-mode-overrides.json {\n  \"p\\u0000c2\": {\n    \"mode\": \"voice\",\n    \"touchedAt\": \"<TIME>\"\n  }\n}\n"
+      ]
+    }
+  },
+  "persona and conversation fall back to PHANTOMBOT_PERSONA and PHANTOMBOT_CONVERSATION": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to voice\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "state/phantombot/reply-mode-overrides.json {\n  \"lena\\u0000phantomchat:dm:seed\": {\n    \"mode\": \"text\",\n    \"touchedAt\": \"<TIME>\"\n  },\n  \"p\\u0000c\": {\n    \"mode\": \"voice\",\n    \"touchedAt\": \"<TIME>\"\n  }\n}\n"
+      ]
+    }
+  },
+  "a missing persona or conversation is an error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      }
+    ],
+    "files": {
+      "state": []
+    }
+  },
+  "an invalid mode is an error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  mode must be one of: text, voice, default, disable\n\n ERROR  mode must be one of: text, voice, default, disable\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  mode must be one of: text, voice, default, disable\n\n ERROR  mode must be one of: text, voice, default, disable\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  mode must be one of: text, voice, default, disable\n\n ERROR  mode must be one of: text, voice, default, disable\n\n"
+      }
+    ],
+    "files": {
+      "state": []
+    }
+  },
+  "unknown flags are accepted and --flag=value forms parse": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to voice\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "state/phantombot/reply-mode-overrides.json {\n  \"p\\u0000c\": {\n    \"mode\": \"voice\",\n    \"touchedAt\": \"<TIME>\"\n  }\n}\n"
+      ]
+    }
+  },
+  "an empty PHANTOMBOT_PERSONA or PHANTOMBOT_CONVERSATION is falsy and errors": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n ERROR  reply-mode needs --persona/--conversation or PHANTOMBOT_PERSONA/PHANTOMBOT_CONVERSATION\n\n"
+      }
+    ],
+    "files": {
+      "state": []
+    }
+  },
+  "an override file holding a JSON array is kept as that array": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "state/phantombot/reply-mode-overrides.json [\n  \"x\"\n]\n"
+      ]
+    }
+  },
+  "PHANTOMBOT_REPLY_MODE_STATE moves the override file": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "reply mode override set to text\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "reply mode override cleared\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "state": [
+        "custom-state.json {}\n"
+      ]
+    }
+  }
+}

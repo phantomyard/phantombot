@@ -15,15 +15,16 @@
 //!
 //! The whole turn is registered in the turn registry (#391) for its life and
 //! released with its outcome, and an in-flight sibling turn adds its notice
-//! to the prompt.
+//! to the prompt. Post-turn digests (#405) ride along: a background turn's
+//! material calls and summary are written out, and a later private turn sees
+//! them as an overlay (see [`crate::turn::turn_digest`]).
 //!
 //! Known deferrals until later R3/R4 commits (recorded on PR #866):
 //!   - `makeScreener` (src/orchestrator/screen.ts) — the hook is wired here,
 //!     its persona-briefed judge and hold notifications land next;
 //!   - sandbox / security session (R4);
 //!   - prompt-cache epochs (promptCache.ts, R3 follow-up);
-//!   - scratch workspace, post-turn digests, tool-call audit and
-//!     harness-failure sinks, workspace-lock notice overlay;
+//!   - scratch workspace, tool-call audit and harness-failure sinks;
 //!   - chunk-by-chunk streaming: the iterator is collected (the fallback
 //!     layer already returns a Vec).
 
@@ -43,6 +44,7 @@ use super::prompt_cache::{
     self, prompt_cache_security_fingerprint, report_prompt_cache_error, PreparePromptCacheInput,
     PromptCacheEpochPlan, PromptCacheErrorPhase, PromptCacheReason,
 };
+use super::turn_digest;
 use crate::config::{PromptCacheSettings, DEFAULT_PROMPT_CACHE};
 use crate::log;
 use crate::memory::api::{
@@ -335,6 +337,8 @@ pub struct TurnInput<'a> {
     pub index_turns: Option<&'a HookFn<'a>>,
     /// Registry directory override (tests / isolation).
     pub registry_dir: Option<PathBuf>,
+    /// Digest directory override (tests / isolation).
+    pub digest_dir: Option<PathBuf>,
     /// Clock seam (tests); defaults to wall clock.
     pub now_ms: Option<&'a dyn Fn() -> f64>,
 }
@@ -396,6 +400,7 @@ impl<'a> TurnInput<'a> {
             extract_facts: None,
             index_turns: None,
             registry_dir: None,
+            digest_dir: None,
             now_ms: None,
         }
     }
@@ -762,6 +767,13 @@ fn run_turn_body(
         turn_context = None;
     }
 
+    // Post-turn digests (#405): storage probes, used both for delivery here
+    // and for the flush at the end of a background turn.
+    let digest_probes = turn_digest::DigestProbes {
+        dir: input.digest_dir.clone(),
+        now_ms: input.now_ms,
+    };
+
     // Channel-layer overlays in append order.
     let mut overlays: Vec<String> = Vec::new();
     if let Some(suffix) = &input.system_prompt_suffix {
@@ -800,7 +812,68 @@ fn run_turn_body(
                 ),
             ],
         );
-        // Workspace-lock overlay (#405) lands with workspaceLockNotice.
+        // Workspace claims (#405): only meaningful while a sibling is in
+        // flight. A lock outliving its turn is pruned as stale, and a lock this
+        // turn holds is not news to it.
+        let sibling_ids: Vec<String> = siblings
+            .iter()
+            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let locks = crate::workspace_lock::list();
+        let held_elsewhere = crate::workspace_lock::held_by_other_turns(
+            input.persona,
+            turn_id,
+            &sibling_ids,
+            &locks,
+        );
+        if let Some(notice) = crate::workspace_lock::workspace_lock_notice(&held_elsewhere) {
+            overlays.push(notice);
+            log::info(
+                "turn: workspaces held by sibling",
+                &[
+                    ("persona", Value::String(input.persona.into())),
+                    (
+                        "workspaces",
+                        Value::Array(
+                            held_elsewhere
+                                .iter()
+                                .filter_map(|l| l.get("workspace").cloned())
+                                .collect(),
+                        ),
+                    ),
+                ],
+            );
+        }
+    }
+    // Post-turn digests (#405). Background turns reply into their own
+    // transcripts, which the principal never opens; this is the only moment
+    // they become visible. Delivered ONLY to an interactive, trusted, PRIVATE
+    // turn: a shared group turn would broadcast persona-private paths and
+    // summaries into a prompt the group's text shares, and a silent turn would
+    // consume the digest unseen. Neither receives nor marks them.
+    let deliver_digests = turn_digest::is_interactive_origin(origin)
+        && input.trusted
+        && input.reply_audience == ReplyAudience::Private;
+    let mut shown_digest_ids: Vec<String> = Vec::new();
+    if deliver_digests {
+        let pending = turn_digest::pending_digests(input.persona, &digest_probes);
+        let total = pending.len();
+        let shown: Vec<turn_digest::TurnDigest> = pending
+            .into_iter()
+            .take(turn_digest::MAX_DIGESTS_PER_TURN)
+            .collect();
+        if let Some(block) = turn_digest::digest_notice(&shown, total - shown.len()) {
+            shown_digest_ids = shown.iter().map(|d| d.id.clone()).collect();
+            overlays.push(block);
+            log::info(
+                "turn: delivering background digests",
+                &[
+                    ("persona", Value::String(input.persona.into())),
+                    ("pending", Value::from(total)),
+                    ("shown", Value::from(shown_digest_ids.len())),
+                ],
+            );
+        }
     }
     if input.tool_narration {
         overlays.push(PRE_TOOL_NARRATION_INSTRUCTION.to_string());
@@ -904,6 +977,15 @@ fn run_turn_body(
     let pass_loop_started_at = now;
     let nudge_cap = input.nudge_cap.unwrap_or(DEFAULT_NUDGE_CAP);
 
+    // Tool-call audit (#282): default-on, writes to `<agentDir>/audit/<date>.log`.
+    // Every runTurn caller gets it for free; the sink self-disables when
+    // PHANTOMBOT_AUDIT_TOOL_CALLS is off.
+    let audit_sink = super::audit_log::create_audit_sink(Some(input.agent_dir));
+    // Harness-failure evidence (#638): every recoverable/terminal/throw
+    // failure the orchestrator records is appended to
+    // `<agentDir>/harness-failures/<date>.jsonl`. Best-effort by contract.
+    let failure_sink = super::harness_failure_log::create_harness_failure_sink(input.agent_dir);
+
     // GHSA-w7w8: an untrusted turn runs sandboxed by default (network + the
     // persona vault, no host files).
     let security_session: Option<crate::sandbox::session::SecuritySession> =
@@ -955,6 +1037,26 @@ fn run_turn_body(
             }
             _ => None,
         };
+
+    // Post-turn digest collector (#405): background turns only. It hangs off
+    // the same onToolCall hook as the audit sink but is independent of it.
+    let digest_collector: Option<std::sync::Mutex<turn_digest::DigestCollector>> =
+        turn_digest::is_background_origin(origin)
+            .then(|| std::sync::Mutex::new(turn_digest::DigestCollector::new()));
+    // One hook, two consumers (TS `toolSink`, turn.ts:1037-1047): the digest
+    // collector first, then the audit sink — the digest stays independent of
+    // the audit kill switch.
+    let tool_sink = |detail: &crate::turn::tool_note::ToolCallDetail| {
+        if let Some(collector) = &digest_collector {
+            collector
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(detail);
+        }
+        if let Some(audit) = &audit_sink {
+            audit(detail);
+        }
+    };
 
     let mut final_text = String::new();
     let mut last_tool_at: usize = 0;
@@ -1024,6 +1126,8 @@ fn run_turn_body(
         let opts = RunWithFallbackOptions {
             chain_deadline_ms: input.chain_deadline_ms.map(|v| v as i64),
             now_ms: now_fn.as_deref(),
+            on_tool_call: Some(&tool_sink),
+            on_harness_failure: Some(&*failure_sink),
             ..Default::default()
         };
         let chunks = run_with_fallback(&chain_harnesses, &req, &opts);
@@ -1167,6 +1271,29 @@ fn run_turn_body(
         break;
     }
 
+    // Post-turn digest (#405), written in a finally-equivalent spot: after the
+    // pass loop, before persistence, so a background turn that pushed a commit
+    // and THEN died still leaves its trace. Never fails the turn.
+    if let Some(collector) = &digest_collector {
+        let (actions, omitted) = collector
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
+        turn_digest::record_digest(
+            &turn_digest::RecordDigestInput {
+                persona: input.persona.to_string(),
+                conversation: input.conversation.to_string(),
+                origin,
+                trigger: input.user_message.to_string(),
+                summary: final_text.clone(),
+                started_at_ms: now,
+                actions,
+                omitted,
+            },
+            &digest_probes,
+        );
+    }
+
     // Success persistence: user turn + assistant turn. Failure persistence:
     // user turn + recovery marker so the request is not forgotten.
     if succeeded && !input.no_history {
@@ -1210,6 +1337,12 @@ fn run_turn_body(
         if let Some(extract) = input.extract_facts {
             extract();
         }
+    }
+
+    // Mark delivered only now that the turn SUCCEEDED (at-least-once), and
+    // ONLY the digests actually shown — overflow stayed pending by design.
+    if succeeded && !shown_digest_ids.is_empty() {
+        turn_digest::mark_delivered(&shown_digest_ids, &digest_probes);
     }
 
     if !succeeded && !input.no_history {
@@ -1357,10 +1490,31 @@ mod tests {
         dir: TempDir,
         agent_dir: PathBuf,
         registry_dir: PathBuf,
+        digest_dir: PathBuf,
         store: SqliteMemoryStore,
     }
 
+    /// Unit tests must never read or write the LIVE digest store: a trusted
+    /// private turn delivers pending digests and marks them delivered, so a
+    /// test that leaves `digest_dir` unset would stamp real background-turn
+    /// digests from `~/.local/state/phantombot/digests` with a fixture clock.
+    /// `default_digest_dir()` honours `PHANTOMBOT_TURN_DIGEST_DIR`; point it
+    /// at a per-process temp dir once, before any turn runs.
+    fn isolate_default_digest_dir() {
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!(
+                "phantombot-orchestrator-digests-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&d).unwrap();
+            std::env::set_var("PHANTOMBOT_TURN_DIGEST_DIR", &d);
+            d
+        });
+    }
+
     fn fixture() -> Fixture {
+        isolate_default_digest_dir();
         let dir = tempfile::tempdir().unwrap();
         let agent_dir = dir.path().join("agent");
         std::fs::create_dir_all(&agent_dir).unwrap();
@@ -1373,11 +1527,13 @@ mod tests {
         )
         .unwrap();
         let registry_dir = dir.path().join("turns");
+        let digest_dir = dir.path().join("digests");
         let store = open_memory(&dir.path().join("memory.sqlite")).unwrap();
         Fixture {
             dir,
             agent_dir,
             registry_dir,
+            digest_dir,
             store,
         }
     }
@@ -2264,6 +2420,65 @@ mod tests {
     }
 
     #[test]
+    fn sibling_workspace_claim_is_named_in_the_prompt() {
+        let fx = fixture();
+        let sibling = registry::register(
+            "omar",
+            "telegram:1",
+            "channel",
+            Some(&fx.registry_dir),
+            Some(1_699_999_999_000.0),
+        );
+        let lock_dir = fx.dir.path().join("locks");
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        let record = serde_json::json!({
+            "workspace": "/tmp/phantombot-inspect",
+            "persona": "omar",
+            "conversation": "tick:42",
+            "pid": 1,
+            "acquired_at": crate::js::iso(crate::js::now_ms()),
+            "turn_id": sibling.id,
+            "purpose": "rebasing #405",
+        });
+        std::fs::write(
+            lock_dir.join(crate::workspace_lock::lock_file_name(
+                "/tmp/phantombot-inspect",
+            )),
+            serde_json::to_string(&record).unwrap(),
+        )
+        .unwrap();
+        let previous = std::env::var("PHANTOMBOT_WORKSPACE_LOCK_DIR").ok();
+        std::env::set_var("PHANTOMBOT_WORKSPACE_LOCK_DIR", &lock_dir);
+        let h = MockHarness::new("mock-claude-lock", |_| done("ok"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "question?",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        let result = run_turn(&input);
+        match previous {
+            Some(v) => std::env::set_var("PHANTOMBOT_WORKSPACE_LOCK_DIR", v),
+            None => std::env::remove_var("PHANTOMBOT_WORKSPACE_LOCK_DIR"),
+        }
+        result.unwrap();
+        let prompt = &h.last_request().system_prompt;
+        assert!(prompt.contains("# Working copies claimed by another turn"));
+        assert!(prompt.contains("/tmp/phantombot-inspect"));
+        assert!(prompt.contains("rebasing #405"));
+        sibling.release(None);
+    }
+
+    #[test]
     fn no_history_skips_load_and_persist() {
         let fx = fixture();
         let h = MockHarness::new("mock-claude-nohist", |_| done("answer"));
@@ -2391,5 +2606,196 @@ mod tests {
         );
         assert!(is_nightly_conversation("system:nightly:2026-12-21"));
         assert!(!is_nightly_conversation("system:other"));
+    }
+
+    #[test]
+    fn tool_call_audit_and_harness_failure_sinks_are_wired_into_the_turn() {
+        let _env = crate::turn::audit_log::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("PHANTOMBOT_AUDIT_TOOL_CALLS");
+        let fx = fixture();
+        let h1 = MockHarness::new("mock-bad", |_| {
+            vec![
+                HarnessChunk::Progress {
+                    note: "Bash: git status".into(),
+                    tool: Some(ToolCallDetail {
+                        title: "Bash: git status".into(),
+                        kind: "execute".into(),
+                        ..Default::default()
+                    }),
+                },
+                HarnessChunk::Error(HarnessError {
+                    error: "mock-bad exited with code 1".into(),
+                    recoverable: true,
+                    exit_code: Some(1),
+                    ..Default::default()
+                }),
+            ]
+        });
+        let h2 = MockHarness::new("mock-good", |_| done("ok"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h1, h2];
+        let mut input = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.reply_audience = ReplyAudience::Private;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.now_ms = Some(&|| 1_700_000_000_000.0);
+        run_turn(&input).unwrap();
+
+        // tool-call audit log: one JSON line in <agentDir>/audit/<date>.log
+        let audit_dir = fx.agent_dir.join("audit");
+        let audit_files: Vec<_> = std::fs::read_dir(&audit_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(audit_files.len(), 1);
+        let raw = std::fs::read_to_string(&audit_files[0]).unwrap();
+        let line: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+        assert_eq!(line["note"], "Bash: git status");
+        assert_eq!(line["kind"], "execute");
+        assert!(line["ts"].as_str().unwrap().ends_with('Z'));
+
+        // harness-failure evidence: one JSON line in <agentDir>/harness-failures/
+        let fail_dir = fx.agent_dir.join("harness-failures");
+        let fail_files: Vec<_> = std::fs::read_dir(&fail_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(fail_files.len(), 1);
+        let raw = std::fs::read_to_string(&fail_files[0]).unwrap();
+        let row: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+        assert_eq!(row["harnessId"], "mock-bad");
+        assert_eq!(row["error"], "mock-bad exited with code 1");
+        assert_eq!(row["exitCode"], 1);
+        assert_eq!(row["persona"], "omar");
+    }
+
+    #[test]
+    fn background_turn_writes_a_digest_that_the_private_turn_delivers() {
+        let _env = crate::turn::turn_digest::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let fx = fixture();
+        // A clock that ADVANCES mid-turn (the mock harness bumps it): the
+        // digest probes must read it at flush time, not cache the start
+        // instant (finished_at must reflect when the turn finished).
+        let at0 = 1_700_000_000_000_u64;
+        let at1 = 1_700_000_060_000_u64;
+        let at2 = 1_700_000_120_000_u64;
+        let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(at0));
+        let bg_clock = clock.clone();
+        let bg = MockHarness::new("mock-bg", move |_| {
+            bg_clock.store(at1, std::sync::atomic::Ordering::SeqCst);
+            let mut chunks = vec![HarnessChunk::Progress {
+                note: "Edit: a.rs".into(),
+                tool: Some(ToolCallDetail {
+                    title: "Edit: a.rs".into(),
+                    kind: "edit".into(),
+                    ..Default::default()
+                }),
+            }];
+            chunks.extend(done("edited a.rs"));
+            chunks
+        });
+        let bg_now = {
+            let c = clock.clone();
+            move || c.load(std::sync::atomic::Ordering::SeqCst) as f64
+        };
+        let at1_now = || at1 as f64;
+        let at2_now = || at2 as f64;
+        let chain: Vec<Arc<dyn Harness>> = vec![bg];
+        let mut bg_input = TurnInput::new(
+            "omar",
+            "task:1",
+            "run the nightly sweep",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        bg_input.origin = Some(TurnOrigin::Task);
+        bg_input.trusted = true;
+        bg_input.registry_dir = Some(fx.registry_dir.clone());
+        bg_input.digest_dir = Some(fx.digest_dir.clone());
+        bg_input.now_ms = Some(&bg_now);
+        run_turn(&bg_input).unwrap();
+
+        let probes = turn_digest::DigestProbes {
+            dir: Some(fx.digest_dir.clone()),
+            now_ms: Some(&at1_now),
+        };
+        let pending = turn_digest::pending_digests("omar", &probes);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].actions[0].title, "Edit: a.rs");
+        assert_eq!(pending[0].origin, TurnOrigin::Task);
+        // finished_at is the FLUSH clock, not the turn's start instant.
+        assert_eq!(pending[0].started_at, crate::js::iso(at0 as f64));
+        assert_eq!(pending[0].finished_at, crate::js::iso(at1 as f64));
+        assert!(pending[0].finished_at > pending[0].started_at);
+
+        // A SHARED trusted turn neither receives nor marks it: its reply is
+        // broadcast, and the digest carries persona-private paths.
+        let chat = MockHarness::new("mock-chat", |_| done("ok"));
+        let chain2: Vec<Arc<dyn Harness>> = vec![chat.clone()];
+        let mut shared = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hi",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain2,
+            &fx.store,
+            60_000,
+        );
+        shared.trusted = true;
+        shared.reply_audience = ReplyAudience::Shared;
+        shared.registry_dir = Some(fx.registry_dir.clone());
+        shared.digest_dir = Some(fx.digest_dir.clone());
+        shared.now_ms = Some(&at1_now);
+        run_turn(&shared).unwrap();
+        assert!(!chat
+            .last_request()
+            .system_prompt
+            .contains("Background turns you did not see"));
+        assert_eq!(turn_digest::pending_digests("omar", &probes).len(), 1);
+
+        // A PRIVATE trusted turn receives the block and marks it delivered.
+        let chat3 = MockHarness::new("mock-chat3", |_| done("done"));
+        let chain3: Vec<Arc<dyn Harness>> = vec![chat3.clone()];
+        let mut private = TurnInput::new(
+            "omar",
+            "cli:default",
+            "hello",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain3,
+            &fx.store,
+            60_000,
+        );
+        private.trusted = true;
+        private.reply_audience = ReplyAudience::Private;
+        private.registry_dir = Some(fx.registry_dir.clone());
+        private.digest_dir = Some(fx.digest_dir.clone());
+        private.now_ms = Some(&at2_now);
+        run_turn(&private).unwrap();
+        let prompt = chat3.last_request().system_prompt;
+        assert!(prompt.contains("# Background turns you did not see"));
+        assert!(prompt.contains("run the nightly sweep"));
+        assert!(prompt.contains("Edit: a.rs"));
+        let later = turn_digest::DigestProbes {
+            dir: Some(fx.digest_dir.clone()),
+            now_ms: Some(&at2_now),
+        };
+        assert!(turn_digest::pending_digests("omar", &later).is_empty());
     }
 }

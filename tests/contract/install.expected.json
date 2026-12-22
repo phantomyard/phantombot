@@ -1,0 +1,62 @@
+{
+  "host service command help prints each command's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Install and start the host service unit — systemd, launchd or Task Scheduler. (phantombot install v0.1.0-dev)\n\nUSAGE phantombot install [OPTIONS] \n\nOPTIONS\n\n    --run-logged-off    Windows / Linux: run whether or not anyone is logged on (stores the Windows password / enables linger). Skips the prompt.      \n              --boot    Alias for --run-logged-off (start at boot, before login).                                                                      \n       --interactive    Run only while the user is logged on (skips the prompt; the default).                                                          \n             --login    Alias for --interactive (start at login).                                                                                      \n  --windows-password    Windows: account password for --run-logged-off. Prefer the PHANTOMBOT_WINDOWS_PASSWORD env var to keep it out of shell history.\n  -dry-run, --dryrun    Skip side effects (service installation).                                                                                      \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Install and start the host service unit — systemd, launchd or Task Scheduler. (phantombot install v0.1.0-dev)\n\nUSAGE phantombot install [OPTIONS] \n\nOPTIONS\n\n    --run-logged-off    Windows / Linux: run whether or not anyone is logged on (stores the Windows password / enables linger). Skips the prompt.      \n              --boot    Alias for --run-logged-off (start at boot, before login).                                                                      \n       --interactive    Run only while the user is logged on (skips the prompt; the default).                                                          \n             --login    Alias for --interactive (start at login).                                                                                      \n  --windows-password    Windows: account password for --run-logged-off. Prefer the PHANTOMBOT_WINDOWS_PASSWORD env var to keep it out of shell history.\n  -dry-run, --dryrun    Skip side effects (service installation).                                                                                      \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Stop, disable and remove the phantombot service units on this host. (phantombot uninstall v0.1.0-dev)\n\nUSAGE phantombot uninstall \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Stop, disable and remove the phantombot service units on this host. (phantombot uninstall v0.1.0-dev)\n\nUSAGE phantombot uninstall \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a host service command's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Install and start the host service unit — systemd, launchd or Task Scheduler. (phantombot install v0.1.0-dev)\n\nUSAGE phantombot install [OPTIONS] \n\nOPTIONS\n\n    --run-logged-off    Windows / Linux: run whether or not anyone is logged on (stores the Windows password / enables linger). Skips the prompt.      \n              --boot    Alias for --run-logged-off (start at boot, before login).                                                                      \n       --interactive    Run only while the user is logged on (skips the prompt; the default).                                                          \n             --login    Alias for --interactive (start at login).                                                                                      \n  --windows-password    Windows: account password for --run-logged-off. Prefer the PHANTOMBOT_WINDOWS_PASSWORD env var to keep it out of shell history.\n  -dry-run, --dryrun    Skip side effects (service installation).                                                                                      \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Stop, disable and remove the phantombot service units on this host. (phantombot uninstall v0.1.0-dev)\n\nUSAGE phantombot uninstall \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "host service usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Install and start the host service unit — systemd, launchd or Task Scheduler. (phantombot install v0.1.0-dev)\n\nUSAGE phantombot install [OPTIONS] \n\nOPTIONS\n\n    --run-logged-off    Windows / Linux: run whether or not anyone is logged on (stores the Windows password / enables linger). Skips the prompt.      \n              --boot    Alias for --run-logged-off (start at boot, before login).                                                                      \n       --interactive    Run only while the user is logged on (skips the prompt; the default).                                                          \n             --login    Alias for --interactive (start at login).                                                                                      \n  --windows-password    Windows: account password for --run-logged-off. Prefer the PHANTOMBOT_WINDOWS_PASSWORD env var to keep it out of shell history.\n  -dry-run, --dryrun    Skip side effects (service installation).                                                                                      \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Stop, disable and remove the phantombot service units on this host. (phantombot uninstall v0.1.0-dev)\n\nUSAGE phantombot uninstall \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[log] Install and start the host service unit — systemd, launchd or Task Scheduler. (phantombot install v0.1.0-dev)\n\nUSAGE `phantombot install [OPTIONS] `\n\nOPTIONS\n\n    `--run-logged-off`    Windows / Linux: run whether or not anyone is logged on (stores the Windows password / enables linger). Skips the prompt.      \n              `--boot`    Alias for --run-logged-off (start at boot, before login).                                                                      \n       `--interactive`    Run only while the user is logged on (skips the prompt; the default).                                                          \n             `--login`    Alias for --interactive (start at login).                                                                                      \n  `--windows-password`    Windows: account password for --run-logged-off. Prefer the PHANTOMBOT_WINDOWS_PASSWORD env var to keep it out of shell history.\n  `-dry-run, --dryrun`    Skip side effects (service installation).                                                                                      \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}

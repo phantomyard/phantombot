@@ -32,8 +32,8 @@ use crate::schedule::next_fire;
 use crate::tasks::dispatch::is_system_task;
 use crate::turn::harness::{AbortSignal, Harness, HarnessChunk};
 use crate::turn::orchestrator::{
-    run_turn, HookFn, PullFactsFn, ScreenAction, ScreenFn, ScreenVerdict, TurnError, TurnInput,
-    HELD_UNSCREENED_MESSAGE,
+    run_turn, HookFn, PullFactsFn, RetrieveFn, ScreenAction, ScreenFn, ScreenVerdict, TurnError,
+    TurnInput, HELD_UNSCREENED_MESSAGE,
 };
 use serde_json::Value;
 
@@ -103,6 +103,8 @@ pub struct WakeInput<'a> {
     pub now_ms: Option<&'a dyn Fn() -> f64>,
     /// Turn-registry dir override (tests / isolation).
     pub registry_dir: Option<&'a Path>,
+    /// Digest dir override (tests / isolation).
+    pub digest_dir: Option<&'a Path>,
     /// The persona's search index path override (tests); defaults to
     /// `memoryIndexPath(persona)`.
     pub index_path: Option<&'a Path>,
@@ -401,18 +403,27 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     ti.pull_facts = pull_facts.as_deref();
     ti.extract_facts = None;
     // Turn indexer (`makeTurnIndexer`, src/orchestrator/turnIndexer.ts): the
-    // same config gates as TypeScript — `config.retrieval.enabled` and
-    // `retrieval.turnIndexing.enabled` — and the same closure semantics: it
-    // backfills the turn's conversation tail after a successful turn, never
-    // throwing back into the turn. The embedder resolves the way
-    // `memory capture` resolves embeddings (host config + vault-injected key);
-    // when it cannot resolve, FTS rows are still written.
+    // same resolved gates as TypeScript — env (`PHANTOMBOT_RETRIEVAL_*`)
+    // over the table over `DEFAULT_RETRIEVAL`/`DEFAULT_TURN_INDEXING`, both
+    // of which are enabled — and the same closure semantics: it backfills the
+    // turn's conversation tail after a successful turn, never throwing back
+    // into the turn. The embedder resolves the way `memory capture` resolves
+    // embeddings (host config + vault-injected key); when it cannot resolve,
+    // FTS rows are still written.
     let turn_indexing =
         crate::memory::turn_index::turn_indexing_from_retrieval(input.config.retrieval.as_ref());
+    // Resolved retrieval settings for the turn-time retriever: env > table >
+    // DEFAULT_RETRIEVAL, the same resolution the turn indexer applies.
+    let retrieval =
+        crate::memory::retrieval::retrieval_settings_from_config(input.config.retrieval.as_ref());
+    let resolved =
+        crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
+    let index_path = input
+        .index_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| crate::memory::index_path(&task.persona));
     let mut turn_indexer: Option<Box<HookFn<'_>>> = None;
     if let Some(settings) = turn_indexing {
-        let resolved =
-            crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
         let max_chars = resolved
             .as_ref()
             .and_then(|cfg| cfg.embeddings.document_chunk_chars())
@@ -423,10 +434,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         let space = embedder.as_ref().and_then(|e| e.space.clone());
         let persona = task.persona.clone();
         let conversation = conversation.clone();
-        let index_path = input
-            .index_path
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| crate::memory::index_path(&persona));
+        let index_path = index_path.clone();
         let turns = input.memory.turns;
         let clock = input.now_ms;
         turn_indexer = Some(Box::new(move || {
@@ -453,11 +461,41 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         }) as Box<HookFn<'_>>);
     }
     ti.index_turns = turn_indexer.as_deref();
-    // Turn-time retrieval (`makeRetriever`, src/orchestrator/retrieval.ts) is
-    // not ported yet — it lands with the memory recall area. Until then a
-    // wake runs without semantic recall; durable facts + journal + standings
-    // above still apply.
-    ti.retrieve = None;
+    // Turn-time retrieval (`makeRetriever`, src/orchestrator/retrieval.ts):
+    // the same resolved settings, persona dir, index path and conversation.
+    // Never throws — a retrieval failure leaves the turn with no block.
+    let mut retriever: Option<Box<RetrieveFn<'_>>> = None;
+    if retrieval.enabled {
+        let settings = retrieval.clone();
+        let embeddings = resolved
+            .as_ref()
+            .map(|c| c.embeddings.clone())
+            .unwrap_or(crate::memory::config::Embeddings::None);
+        let persona_dir = input.agent_dir.to_path_buf();
+        let index_path = index_path.clone();
+        let conv = conversation.clone();
+        let clock = input.now_ms;
+        retriever = Some(Box::new(
+            move |query: &str, _signal: Option<&AbortSignal>| {
+                let now_ms = match clock {
+                    Some(f) => f(),
+                    None => crate::js::now_ms(),
+                };
+                crate::memory::retrieval::retrieve_context(
+                    &crate::memory::retrieval::RetrieveContextOptions {
+                        query,
+                        persona_dir: &persona_dir,
+                        index_path: &index_path,
+                        embeddings: &embeddings,
+                        settings: &settings,
+                        conversation: Some(conv.as_str()),
+                        now_ms,
+                    },
+                )
+            },
+        ));
+    }
+    ti.retrieve = retriever.as_deref();
     ti.hard_timeout_ms = Some(budget_ms);
     ti.chain_deadline_ms = Some(chain_deadline_ms);
     ti.tool_timeout_ms = Some(tool_timeout_ms);
@@ -474,6 +512,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     ti.system_prompt_suffix = group_suffix;
     ti.now_ms = input.now_ms;
     ti.registry_dir = input.registry_dir.map(Path::to_path_buf);
+    ti.digest_dir = input.digest_dir.map(Path::to_path_buf);
     ti.task_cancellation = Some(task_cancellation(
         input.store.path(),
         task.id,
@@ -793,6 +832,7 @@ mod tests {
         agent_dir: std::path::PathBuf,
         db: std::path::PathBuf,
         registry_dir: std::path::PathBuf,
+        digest_dir: std::path::PathBuf,
     }
 
     fn fixture(insert: &str) -> Fixture {
@@ -814,6 +854,8 @@ mod tests {
         .unwrap();
         let registry_dir = dir.join("turns");
         std::fs::create_dir_all(&registry_dir).unwrap();
+        let digest_dir = dir.join("digests");
+        std::fs::create_dir_all(&digest_dir).unwrap();
         let db = dir.join("memory.sqlite");
         {
             let c = rusqlite::Connection::open(&db).unwrap();
@@ -826,6 +868,7 @@ mod tests {
             agent_dir,
             db,
             registry_dir,
+            digest_dir,
         }
     }
 
@@ -902,6 +945,7 @@ mod tests {
         let memory = open_memory(&f.db).expect("memory");
         let cfg = config(f);
         let harnesses = vec![harness];
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -919,7 +963,8 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen,
             group_gone: None,
@@ -1107,6 +1152,7 @@ mod tests {
                 error: None,
             }
         };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1124,7 +1170,8 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             group_gone: None,
             group_suffix: Some("group loop card instructions"),
@@ -1159,6 +1206,7 @@ mod tests {
             reason: Some("left".into()),
             error: Some("we were removed from the group".into()),
         };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1176,7 +1224,8 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
@@ -1325,6 +1374,7 @@ mod tests {
         let mut cfg = config(&f);
         cfg.durable_facts = Some(crate::config::DEFAULT_DURABLE_FACTS);
         let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1342,7 +1392,8 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
@@ -1363,6 +1414,7 @@ mod tests {
         let memory = open_memory(&f.db).expect("memory");
         let cfg = config(&f);
         let empty: Vec<Arc<dyn Harness>> = vec![];
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1380,7 +1432,8 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
@@ -1420,6 +1473,7 @@ mod tests {
         let cfg = config(&f);
         let harnesses: Vec<Arc<dyn Harness>> = vec![h.clone()];
         let gone = |_: &Path, _: &str| Some("group no longer exists".to_string());
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
         let mut out: Vec<u8> = Vec::new();
         let mut input = WakeInput {
             store: &store,
@@ -1437,7 +1491,8 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
-            index_path: None,
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
             budget_ms: Some(600_000),
             screen: None,
             group_gone: Some(&gone),
@@ -1482,6 +1537,7 @@ mod tests {
             working_dir: &f.dir,
             now_ms: Some(&|| T0 as f64),
             registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
             index_path: Some(&index_path),
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
@@ -1533,12 +1589,26 @@ mod tests {
     }
 
     #[test]
-    fn wake_skips_turn_indexing_without_retrieval_config() {
+    fn wake_indexes_the_turn_tail_by_default_without_a_retrieval_table() {
+        // DEFAULT_RETRIEVAL / DEFAULT_TURN_INDEXING are both enabled in
+        // TypeScript, so an absent [retrieval] table means indexing is ON.
         let f = fixture(&insert_task("", ""));
         let (_, index_path) = wake_with_retrieval(&f, None);
-        assert!(
-            !index_path.exists(),
-            "makeTurnIndexer returns undefined without config.retrieval"
+        // The hook ran: the index was opened and the due check made. The tail
+        // stays un-indexed for now because DEFAULT_TURN_INDEXING.interval is
+        // 3 user turns and a wake appends one pair.
+        assert!(index_path.exists(), "turn index opened by default");
+        let c = rusqlite::Connection::open(&index_path).unwrap();
+        let docs: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM turn_docs WHERE persona = 'omar'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            docs, 0,
+            "default interval 3 holds the tail until 3 user turns"
         );
         let _ = std::fs::remove_dir_all(&f.dir);
     }
@@ -1551,6 +1621,27 @@ mod tests {
             Some(serde_json::json!({
                 "enabled": true,
                 "turnIndexing": { "enabled": false }
+            })),
+        );
+        // The retriever still opens the index, but no turn is indexed.
+        if index_path.exists() {
+            let c = rusqlite::Connection::open(&index_path).unwrap();
+            let docs: i64 = c
+                .query_row("SELECT COUNT(*) FROM turn_docs", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(docs, 0);
+        }
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn wake_disables_retrieval_and_turn_indexing_together() {
+        let f = fixture(&insert_task("", ""));
+        let (_, index_path) = wake_with_retrieval(
+            &f,
+            Some(serde_json::json!({
+                "enabled": false,
+                "turnIndexing": { "enabled": true }
             })),
         );
         assert!(!index_path.exists());

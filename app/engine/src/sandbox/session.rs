@@ -542,6 +542,7 @@ impl Drop for SecuritySession {
 }
 
 fn remove_workspace(workspace: &Path) {
+    super::windows::delete_windows_profile(&workspace.to_string_lossy());
     let _ = std::fs::remove_dir_all(workspace);
 }
 

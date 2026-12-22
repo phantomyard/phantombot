@@ -1,0 +1,42 @@
+{
+  "notify help prints its usage and flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Send a message to every authorised owner on every configured channel. (phantombot notify v0.1.0-dev)\n\nUSAGE phantombot notify [OPTIONS] \n\nOPTIONS\n\n  --message    Text to send via sendMessage.                                                                                                                                                                            \n    --voice    Text to synthesize via the configured TTS provider and send as a voice note.                                                                                                                             \n  --persona    Which persona's channels to notify (its Telegram bot + phantomchat identity). Default: PHANTOMBOT_PERSONA env, then the default persona. Broadcasts to every authorized owner of each configured channel.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Send a message to every authorised owner on every configured channel. (phantombot notify v0.1.0-dev)\n\nUSAGE phantombot notify [OPTIONS] \n\nOPTIONS\n\n  --message    Text to send via sendMessage.                                                                                                                                                                            \n    --voice    Text to synthesize via the configured TTS provider and send as a voice note.                                                                                                                             \n  --persona    Which persona's channels to notify (its Telegram bot + phantomchat identity). Default: PHANTOMBOT_PERSONA env, then the default persona. Broadcasts to every authorized owner of each configured channel.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a notify argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Send a message to every authorised owner on every configured channel. (phantombot notify v0.1.0-dev)\n\nUSAGE phantombot notify [OPTIONS] \n\nOPTIONS\n\n  --message    Text to send via sendMessage.                                                                                                                                                                            \n    --voice    Text to synthesize via the configured TTS provider and send as a voice note.                                                                                                                             \n  --persona    Which persona's channels to notify (its Telegram bot + phantomchat identity). Default: PHANTOMBOT_PERSONA env, then the default persona. Broadcasts to every authorized owner of each configured channel.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Send a message to every authorised owner on every configured channel. (phantombot notify v0.1.0-dev)\n\nUSAGE phantombot notify [OPTIONS] \n\nOPTIONS\n\n  --message    Text to send via sendMessage.                                                                                                                                                                            \n    --voice    Text to synthesize via the configured TTS provider and send as a voice note.                                                                                                                             \n  --persona    Which persona's channels to notify (its Telegram bot + phantomchat identity). Default: PHANTOMBOT_PERSONA env, then the default persona. Broadcasts to every authorized owner of each configured channel.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "notify usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Send a message to every authorised owner on every configured channel. (phantombot notify v0.1.0-dev)\n\nUSAGE phantombot notify [OPTIONS] \n\nOPTIONS\n\n  --message    Text to send via sendMessage.                                                                                                                                                                            \n    --voice    Text to synthesize via the configured TTS provider and send as a voice note.                                                                                                                             \n  --persona    Which persona's channels to notify (its Telegram bot + phantomchat identity). Default: PHANTOMBOT_PERSONA env, then the default persona. Broadcasts to every authorized owner of each configured channel.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}

@@ -45,6 +45,7 @@ pub mod journal_render;
 mod json;
 pub mod nightly_maintenance;
 pub mod okf;
+pub mod retrieval;
 mod search;
 pub mod store;
 pub mod turn_index;
@@ -297,6 +298,7 @@ const SEARCH_ARGS: &[ArgDef] = &[
         required: true,
         description: "What to search for.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "persona",
@@ -305,6 +307,7 @@ const SEARCH_ARGS: &[ArgDef] = &[
         description:
             "Persona name (default: PHANTOMBOT_PERSONA env, then the configured default persona).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "scope",
@@ -312,6 +315,7 @@ const SEARCH_ARGS: &[ArgDef] = &[
         required: false,
         description: "memory | kb | all (default: all)",
         default: Some("all"),
+        alias: None,
     },
     ArgDef {
         name: "limit",
@@ -319,6 +323,7 @@ const SEARCH_ARGS: &[ArgDef] = &[
         required: false,
         description: "max results (default 5)",
         default: Some("5"),
+        alias: None,
     },
 ];
 
@@ -329,6 +334,7 @@ const PATH_ARGS: &[ArgDef] = &[
         required: true,
         description: "Persona-relative path.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "persona",
@@ -336,6 +342,7 @@ const PATH_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona name.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -346,6 +353,7 @@ const LIST_ARGS: &[ArgDef] = &[
         required: true,
         description: "Persona-relative subdir.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "persona",
@@ -353,6 +361,7 @@ const LIST_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona name.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -362,6 +371,7 @@ const PERSONA_ARGS: &[ArgDef] = &[ArgDef {
     required: false,
     description: "Persona name.",
     default: None,
+    alias: None,
 }];
 
 const JOURNAL_ARGS: &[ArgDef] = &[
@@ -371,6 +381,7 @@ const JOURNAL_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona name.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "date",
@@ -378,6 +389,7 @@ const JOURNAL_ARGS: &[ArgDef] = &[
         required: false,
         description: "Day to print (YYYY-MM-DD). Default today.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "export",
@@ -385,6 +397,7 @@ const JOURNAL_ARGS: &[ArgDef] = &[
         required: false,
         description: "Write every day back out as markdown into this directory.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "absorb",
@@ -392,6 +405,7 @@ const JOURNAL_ARGS: &[ArgDef] = &[
         required: false,
         description: "Absorb memory/<date>.md into rows now (default today).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "render",
@@ -399,6 +413,7 @@ const JOURNAL_ARGS: &[ArgDef] = &[
         required: false,
         description: "Render + prune closed days now instead of waiting for the nightly.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "json",
@@ -406,6 +421,7 @@ const JOURNAL_ARGS: &[ArgDef] = &[
         required: false,
         description: "JSON output.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -416,6 +432,7 @@ const INDEX_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona name.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "rebuild",
@@ -423,6 +440,7 @@ const INDEX_ARGS: &[ArgDef] = &[
         required: false,
         description: "Drop and re-index from scratch.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "no-embed",
@@ -430,6 +448,7 @@ const INDEX_ARGS: &[ArgDef] = &[
         required: false,
         description: "Skip embedding pass (FTS only).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "turns",
@@ -437,6 +456,7 @@ const INDEX_ARGS: &[ArgDef] = &[
         required: false,
         description: "Force-flush unindexed conversation turn tails (all conversations) instead of the notes/KB index.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "reembed",
@@ -444,6 +464,7 @@ const INDEX_ARGS: &[ArgDef] = &[
         required: false,
         description: "Clear and rebuild only note/turn embeddings; preserve source files, raw turns, and FTS.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -454,6 +475,7 @@ const CAPTURE_ARGS: &[ArgDef] = &[
         required: true,
         description: "The thing worth keeping.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "tag",
@@ -461,6 +483,7 @@ const CAPTURE_ARGS: &[ArgDef] = &[
         required: true,
         description: "Tag (decision | lesson | person | commitment | norm). Repeatable for multi-tag. `norm` records what is ROUTINE in the owner's world — it briefs the threat judge so it doesn't cry wolf on normal operations.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "persona",
@@ -468,6 +491,7 @@ const CAPTURE_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona name.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "conversation",
@@ -475,6 +499,7 @@ const CAPTURE_ARGS: &[ArgDef] = &[
         required: false,
         description: "Conversation key this capture belongs to (default cli:default).",
         default: None,
+        alias: None,
     },
 ];
 
@@ -485,6 +510,7 @@ const BACKUP_ARGS: &[ArgDef] = &[
         required: false,
         description: "List restore points with each one's integrity verdict.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "keep",
@@ -492,6 +518,7 @@ const BACKUP_ARGS: &[ArgDef] = &[
         required: false,
         description: "How many restore points to keep.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -502,6 +529,7 @@ const RESTORE_ARGS: &[ArgDef] = &[
         required: false,
         description: "Restore point to restore from.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "list",
@@ -509,6 +537,7 @@ const RESTORE_ARGS: &[ArgDef] = &[
         required: false,
         description: "List restore points instead of restoring.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "yes",
@@ -516,6 +545,7 @@ const RESTORE_ARGS: &[ArgDef] = &[
         required: false,
         description: "Confirm the swap. Without it, nothing is written.",
         default: None,
+        alias: None,
     },
 ];
 
@@ -526,6 +556,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Persona name.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "kind",
@@ -533,6 +564,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "One drawer (people | decisions | lessons | commitments | norms). Default: all five.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "limit",
@@ -540,6 +572,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Max entries per drawer.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "offset",
@@ -547,6 +580,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Skip this many ranked entries per drawer (page with --limit).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "sync",
@@ -554,6 +588,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Project the markdown drawers into rows before listing.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "force",
@@ -561,6 +596,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Re-ingest even when a drawer's content hash is unchanged.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "file",
@@ -568,6 +604,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "File one entry into the drawer named by --kind. Idempotent: re-filing the same text reaffirms it.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "discharge",
@@ -575,6 +612,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Close the commitment with this id as MET. It stays queryable but stops being injected.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "expire",
@@ -582,6 +620,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Close the commitment with this id as MISSED (its window passed unmet).",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "export",
@@ -589,6 +628,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Render the drawer(s) back to markdown into this directory, or '-' for stdout.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "with-id",
@@ -596,6 +636,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "With --export: append a <!-- id: kind:hexid --> marker to every entry, so the file can be hand-edited and re-filed with --import.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "import",
@@ -603,6 +644,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Read drawer markdown back in from this directory (as produced by --export --with-id), or '-' for stdin. Unmarked or unchanged lines file/reaffirm as usual; a changed marked line supersedes the row it names.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "retire",
@@ -610,6 +652,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "Archive and remove the markdown drawer file(s) whose content is proven filed and re-renderable.",
         default: None,
+        alias: None,
     },
     ArgDef {
         name: "json",
@@ -617,6 +660,7 @@ const DRAWERS_ARGS: &[ArgDef] = &[
         required: false,
         description: "JSON output.",
         default: None,
+        alias: None,
     },
 ];
 
