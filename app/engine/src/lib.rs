@@ -53,6 +53,7 @@ pub mod engine_scope;
 pub mod env;
 pub mod env_file;
 pub mod file_permissions;
+pub mod format;
 pub mod group;
 pub mod install;
 pub mod js;
