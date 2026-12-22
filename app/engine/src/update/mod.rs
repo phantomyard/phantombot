@@ -8,9 +8,14 @@
 //! meanwhile this module is unrouted and judged by its own unit tests.
 
 pub mod binary;
+pub mod external_updates;
 
 pub use binary::{
     apply_update, check_writable, cleanup_stale_update_artifacts, current_platform,
     download_and_verify, download_and_verify_with, parse_sha256_sums_line, ApplyOutcome,
     ApplyUpdateOpts, DownloadAndVerifyOpts, DownloadVerified, HttpFetch, ReqwestFetch,
+};
+pub use external_updates::{
+    detect_external_update_manager, detect_external_update_manager_with, external_update_message,
+    ExternalUpdateManager,
 };
