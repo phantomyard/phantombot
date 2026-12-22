@@ -3126,6 +3126,7 @@ dependencies = [
  "futures-util",
  "hkdf",
  "icu_normalizer",
+ "icu_properties",
  "libc",
  "nostr",
  "rand 0.9.5",

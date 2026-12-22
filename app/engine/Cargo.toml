@@ -21,6 +21,10 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 rand = "0.9"
 regex = "1"
+# East-Asian width + general category for terminal-column measurement in the
+# TUI markdown renderer (`string-width` parity). Already in the lock: icu_normalizer
+# pulls icu_properties in.
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 # NFKC for drawer relevance terms (`normalize("NFKC")`); already in the lock via url/idna.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 hkdf = "0.12"

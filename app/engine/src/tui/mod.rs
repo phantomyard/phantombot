@@ -19,6 +19,7 @@ pub mod frame;
 pub mod image_drop;
 pub mod layout;
 pub mod log_viewport;
+pub mod markdown;
 pub mod mcp;
 pub mod new_persona;
 pub mod prompts;
