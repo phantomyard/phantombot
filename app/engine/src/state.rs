@@ -198,6 +198,7 @@ fn audit_persona_change(state_path: &Path, prev: &State, next: &State) {
 /// `saveState()` at an explicit path: audit the `default_persona` delta
 /// (best-effort) then write atomically (`JSON.stringify(state, null, 2) + "\n"`).
 pub fn save_state_in(path: &Path, state: &State) -> Result<PathBuf, String> {
+    crate::test_guard::assert_test_writable(&path.to_string_lossy(), "state.json")?;
     let prev = load_state_for_audit(path);
     audit_persona_change(path, &prev, state);
     let body = format!("{}\n", state_json(state)?);

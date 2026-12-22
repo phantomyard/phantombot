@@ -117,6 +117,7 @@ pub mod setup;
 pub mod state;
 pub mod tasks;
 pub mod telegram_api;
+pub mod test_guard;
 pub mod timer_health;
 pub mod tui;
 pub mod turn;
