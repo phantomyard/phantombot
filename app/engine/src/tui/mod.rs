@@ -30,6 +30,7 @@ pub mod new_persona;
 pub mod prompt_box;
 pub mod prompts;
 pub mod scroll;
+pub mod status;
 pub mod stdin;
 pub mod system;
 pub mod terminal;
