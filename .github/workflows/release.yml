@@ -272,6 +272,9 @@ jobs:
           grep -q "VSCODE_EXTENSION_VERSION = \"${PHANTOMBOT_EXT_VERSION}\"" \
             src/lib/vscodeExtensionAsset.generated.ts \
             || { echo "vsix version stamp failed"; exit 1; }
+          grep -q "VSCODE_EXTENSION_VERSION: &str = \"${PHANTOMBOT_EXT_VERSION}\"" \
+            app/engine/src/acp_vscode_asset.rs \
+            || { echo "rust vsix version stamp failed"; exit 1; }
 
       - name: Build x64 (baseline — no AVX2 required)
         env:

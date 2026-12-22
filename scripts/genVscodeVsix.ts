@@ -70,6 +70,24 @@ const OUT_FILE = join(
   "vscodeExtensionAsset.generated.ts",
 );
 
+// The Rust engine keeps its own compile-time mirror of the same asset
+// (app/engine/src/acp_vscode_asset.rs + .b64). Emit both from the SAME bytes
+// in the SAME run so a release stamp can never leave the Rust side stale.
+const RUST_ASSET_FILE = join(
+  REPO_ROOT,
+  "app",
+  "engine",
+  "src",
+  "acp_vscode_asset.rs",
+);
+const RUST_B64_FILE = join(
+  REPO_ROOT,
+  "app",
+  "engine",
+  "src",
+  "acp_vscode_asset.b64",
+);
+
 const pkgRaw = readFileSync(EXT_PKG_PATH, "utf8");
 const pkg = JSON.parse(pkgRaw) as {
   name: string;
@@ -175,10 +193,38 @@ try {
   ].join("\n");
 
   writeFileSync(OUT_FILE, body, "utf8");
+
+  const rustBody = [
+    "//! GENERATED — mirrors `src/lib/vscodeExtensionAsset.generated.ts`;",
+    "//! embeds the first-party VS Code extension .vsix so the Rust engine can stamp",
+    "//! it and run `code --install-extension` (R6 `acp_install_vscode`).",
+    "//!",
+    "//! Regenerated alongside the TS asset by `scripts/genVscodeVsix.ts`: keep the",
+    "//! ID, version and filename in sync. The .vsix is a binary zip, so the base64",
+    "//! lives in `acp_vscode_asset.b64` and is included at compile time.",
+    "",
+    "/// `VSCODE_EXTENSION_ID`.",
+    `pub const VSCODE_EXTENSION_ID: &str = ${JSON.stringify(extensionId)};`,
+    "",
+    "/// `VSCODE_EXTENSION_VERSION`.",
+    `pub const VSCODE_EXTENSION_VERSION: &str = ${JSON.stringify(version)};`,
+    "",
+    "/// `VSCODE_VSIX_FILENAME`.",
+    `pub const VSCODE_VSIX_FILENAME: &str = ${JSON.stringify(vsixFileName)};`,
+    "",
+    "/// `VSCODE_VSIX_BASE64` — the built .vsix, base64-encoded (no trailing newline).",
+    'pub const VSCODE_VSIX_BASE64: &str = include_str!("acp_vscode_asset.b64");',
+    "",
+  ].join("\n");
+  writeFileSync(RUST_ASSET_FILE, rustBody, "utf8");
+  writeFileSync(RUST_B64_FILE, base64, "utf8");
+
   // eslint-disable-next-line no-console
   console.log(
     `wrote ${OUT_FILE} (${extensionId}@${version}, ${bytes.length} bytes vsix, ${base64.length} base64 chars)`,
   );
+  // eslint-disable-next-line no-console
+  console.log(`wrote ${RUST_ASSET_FILE} + ${RUST_B64_FILE}`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
   // Put package.json back exactly as we found it. The release runs this on a
