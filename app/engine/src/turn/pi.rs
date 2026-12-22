@@ -36,11 +36,9 @@ use crate::turn::runner::{
 use crate::turn::tool_note::{build_tool_call, ToolCallDetail};
 
 pub const EXPECTED_PI_HEAP_MB: u64 = 2_048;
-pub const ENV_PI_PROVIDER: &str = "PHANTOMBOT_PI_PROVIDER";
-pub const ENV_PI_API_KEY: &str = "PHANTOMBOT_PI_API_KEY";
-pub const ENV_PI_KEY_ENV: &str = "PHANTOMBOT_PI_KEY_ENV";
-pub const ENV_PHANTOMBOT_TMP_DIR: &str = "PHANTOMBOT_TMP_DIR";
-pub const ENV_ROUTING_JSON: &str = "PHANTOMBOT_ROUTING_JSON";
+pub use crate::config::pi_routing::{
+    ENV_PHANTOMBOT_TMP_DIR, ENV_PI_API_KEY, ENV_PI_KEY_ENV, ENV_PI_PROVIDER, ENV_ROUTING_JSON,
+};
 pub const ENV_PBOT_TOOLS: &str = "PHANTOMBOT_PBOT_TOOLS";
 pub const ENV_SECURITY_SESSION: &str = "PHANTOMBOT_SECURITY_SESSION";
 pub const ENV_PHANTOMBOT_PI_COMMAND: &str = "PHANTOMBOT_PI_COMMAND";
