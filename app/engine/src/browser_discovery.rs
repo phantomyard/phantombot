@@ -434,7 +434,12 @@ fn is_chromium_revision(name: &str) -> bool {
 /// Testing archives.
 fn cached_candidates(host: &dyn DiscoveryHost) -> Vec<Candidate> {
     let platform = host.platform();
-    let root: Option<String> = if let Some(p) = host.env("PLAYWRIGHT_BROWSERS_PATH") {
+    // TS `if (env.PLAYWRIGHT_BROWSERS_PATH)` is a truthiness test: an empty
+    // value falls through to the platform cache roots.
+    let configured = host
+        .env("PLAYWRIGHT_BROWSERS_PATH")
+        .filter(|p| !p.is_empty());
+    let root: Option<String> = if let Some(p) = configured {
         // Playwright's "0" means project-local storage; relative paths
         // likewise depend on cwd and must never become implicit host
         // executable choices.
@@ -926,7 +931,7 @@ pub fn choose_browser(
     probe: &dyn ProbeFn,
 ) -> Result<ChosenBrowser, String> {
     let platform = host.platform();
-    let value = choice.trim();
+    let value = crate::js::trim(choice);
     if value.to_lowercase() == "auto" {
         let pref = join_path(platform, &[settings, PREFERENCE_FILE]);
         match std::fs::remove_file(&pref) {
@@ -1062,7 +1067,7 @@ fn probe_failure_reason(out: &str, timeouts: bool, code: Option<i32>) -> String 
     let last = out
         .split('\n')
         .rev()
-        .map(|line| line.trim())
+        .map(crate::js::trim)
         .find(|line| !line.is_empty() && !line.starts_with('['))
         .map(|line| line.to_string());
     let reason = last.unwrap_or_else(|| {
@@ -1841,6 +1846,30 @@ mod tests {
             &["chromium-100"],
         );
         assert_eq!(browser_candidates(&host).len(), 1);
+    }
+
+    #[test]
+    fn empty_playwright_browsers_path_falls_through_to_home_cache() {
+        let cached = "/home/a/.cache/ms-playwright/chromium-100/chrome-linux/chrome".to_string();
+        let host = cache_host(
+            "linux",
+            &[("HOME", "/home/a"), ("PLAYWRIGHT_BROWSERS_PATH", "")],
+            "/home/a/.cache/ms-playwright",
+            &[cached.as_str()],
+            &["chromium-100"],
+        );
+        let got: Vec<String> = browser_candidates(&host)
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(got, vec![cached]);
+    }
+
+    #[test]
+    fn preference_and_probe_reason_use_js_trim() {
+        // U+FEFF is JS whitespace; U+0085 is Rust-only whitespace.
+        assert_eq!(crate::js::trim("\u{FEFF}chrome"), "chrome");
+        assert_eq!(crate::js::trim("\u{85}chrome"), "\u{85}chrome");
     }
 
     #[test]
