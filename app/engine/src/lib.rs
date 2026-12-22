@@ -55,6 +55,7 @@ pub mod lifecycle_lock;
 pub mod liveness;
 pub mod localtime;
 pub mod log;
+pub mod mac_signing;
 pub mod maintain;
 pub mod maintenance_heal;
 pub mod mcp;
