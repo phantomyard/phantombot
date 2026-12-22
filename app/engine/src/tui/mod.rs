@@ -33,4 +33,5 @@ pub mod slash;
 pub mod system;
 pub mod theme;
 pub mod transcript_store;
+pub mod turn_runner;
 pub mod wizard;
