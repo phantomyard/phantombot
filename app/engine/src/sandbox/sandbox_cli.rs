@@ -53,17 +53,13 @@ pub fn forward_to_sandbox_session_with(
         let _ = writeln!(err, "{}", reply.text);
         return Some(1);
     }
-    let parsed: Value = match serde_json::from_str(&reply.text) {
+    let parsed = match js_json_parse(&reply.text) {
         Ok(v) => v,
-        Err(e) => {
-            // TS catches V8's JSON.parse message here; serde's wording is the
-            // closest port of it.
-            let message = if reply.text.is_empty() {
-                "Unexpected end of JSON input".to_string()
-            } else {
-                e.to_string()
-            };
-            let _ = writeln!(err, "sandbox session unavailable: {message}");
+        Err(detail) => {
+            let _ = writeln!(
+                err,
+                "sandbox session unavailable: JSON Parse error: {detail}"
+            );
             return Some(1);
         }
     };
@@ -72,7 +68,7 @@ pub fn forward_to_sandbox_session_with(
     if parsed.is_null() {
         let _ = writeln!(
             err,
-            "sandbox session unavailable: Cannot read properties of null (reading 'result')"
+            "sandbox session unavailable: null is not an object (evaluating 'body.result')"
         );
         return Some(1);
     }
@@ -89,6 +85,268 @@ pub fn forward_to_sandbox_session_with(
         let _ = writeln!(out, "captured");
     }
     Some(0)
+}
+
+/// `JSON.parse` as the reference runs it: Bun's JavaScriptCore. Valid JSON is
+/// parsed by serde; when it is invalid the error text below reproduces JSC's
+/// `JSON Parse error: ...` wording, because these stderr lines are the whole
+/// observable output of a failed forward.
+fn js_json_parse(text: &str) -> Result<Value, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    match serde_json::from_str::<Value>(text) {
+        Ok(v) => Ok(v),
+        Err(_) => Err(jsc_json_error(text)),
+    }
+}
+
+fn jsc_json_error(text: &str) -> String {
+    let mut p = JscParser {
+        b: text.as_bytes(),
+        i: 0,
+        text,
+    };
+    if let Err(e) = p.parse_document() {
+        return e;
+    }
+    // The scanner only runs after serde rejected the text; should it accept
+    // what serde did not, keep JSC's top-level failure.
+    "Unable to parse JSON string".to_string()
+}
+
+struct JscParser<'a> {
+    b: &'a [u8],
+    i: usize,
+    text: &'a str,
+}
+
+impl<'a> JscParser<'a> {
+    fn skip_ws(&mut self) {
+        while matches!(self.b.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i += 1;
+        }
+    }
+
+    fn parse_document(&mut self) -> Result<(), String> {
+        self.skip_ws();
+        self.parse_value()?;
+        self.skip_ws();
+        if self.i < self.b.len() {
+            return Err("Unable to parse JSON string".into());
+        }
+        Ok(())
+    }
+
+    fn parse_value(&mut self) -> Result<(), String> {
+        self.skip_ws();
+        let Some(&c) = self.b.get(self.i) else {
+            return Err("Unexpected EOF".into());
+        };
+        match c {
+            b'"' => self.parse_string(),
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            b'\'' => Err("Single quotes (') are not allowed in JSON".into()),
+            b'}' | b']' | b',' | b':' => Err(format!("Unexpected token '{}'", c as char)),
+            b'+' => Err("Unrecognized token '+'".into()),
+            _ if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 => {
+                self.parse_literal()
+            }
+            _ => Err(format!("Unexpected token '{}'", c as char)),
+        }
+    }
+
+    fn parse_literal(&mut self) -> Result<(), String> {
+        for lit in ["true", "false", "null"] {
+            if self.b[self.i..].starts_with(lit.as_bytes()) {
+                self.i += lit.len();
+                return Ok(());
+            }
+        }
+        let start = self.i;
+        while let Some(&c) = self.b.get(self.i) {
+            if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 {
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+        let ident = &self.text[start..self.i];
+        Err(format!("Unexpected identifier \"{ident}\""))
+    }
+
+    fn parse_number(&mut self) -> Result<(), String> {
+        if self.b.get(self.i) == Some(&b'-') {
+            self.i += 1;
+            match self.b.get(self.i) {
+                Some(c) if c.is_ascii_digit() => {}
+                _ => return Err("Invalid number".into()),
+            }
+        }
+        if self.b.get(self.i) == Some(&b'0') {
+            self.i += 1;
+        } else {
+            while matches!(self.b.get(self.i), Some(c) if c.is_ascii_digit()) {
+                self.i += 1;
+            }
+        }
+        if self.b.get(self.i) == Some(&b'.') {
+            self.i += 1;
+            let start = self.i;
+            while matches!(self.b.get(self.i), Some(c) if c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            if self.i == start {
+                return Err("Invalid digits after decimal point".into());
+            }
+        }
+        if matches!(self.b.get(self.i), Some(b'e' | b'E')) {
+            self.i += 1;
+            if matches!(self.b.get(self.i), Some(b'+' | b'-')) {
+                self.i += 1;
+            }
+            let start = self.i;
+            while matches!(self.b.get(self.i), Some(c) if c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            if self.i == start {
+                return Err("Unable to parse JSON string".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_string(&mut self) -> Result<(), String> {
+        self.i += 1;
+        loop {
+            let Some(&c) = self.b.get(self.i) else {
+                return Err("Unterminated string".into());
+            };
+            if c == b'"' {
+                self.i += 1;
+                return Ok(());
+            }
+            if c == b'\\' {
+                self.i += 1;
+                let Some(&e) = self.b.get(self.i) else {
+                    return Err("Unterminated string".into());
+                };
+                match e {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => self.i += 1,
+                    b'u' => {
+                        let hex = self.i + 1;
+                        if hex + 4 > self.b.len() {
+                            return Err("\\u must be followed by 4 hex digits".into());
+                        }
+                        if !self.b[hex..hex + 4].iter().all(|c| c.is_ascii_hexdigit()) {
+                            let got = &self.text[hex..hex + 4];
+                            return Err(format!("\"\\u{got}\" is not a valid unicode escape"));
+                        }
+                        self.i = hex + 4;
+                    }
+                    other => return Err(format!("Invalid escape character {}", other as char)),
+                }
+            } else if c < 0x20 {
+                return Err("Unterminated string".into());
+            } else {
+                self.i += 1;
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<(), String> {
+        self.i += 1;
+        self.skip_ws();
+        let Some(&c) = self.b.get(self.i) else {
+            return Err("Expected '}'".into());
+        };
+        if c == b'}' {
+            self.i += 1;
+            return Ok(());
+        }
+        let mut first = true;
+        loop {
+            self.skip_ws();
+            let Some(&c) = self.b.get(self.i) else {
+                return Err("Unexpected EOF".into());
+            };
+            if c != b'"' {
+                return Err(if c == b'\'' {
+                    "Single quotes (') are not allowed in JSON".into()
+                } else if first {
+                    "Expected '}'".into()
+                } else {
+                    "Property name must be a string literal".into()
+                });
+            }
+            first = false;
+            self.parse_string()?;
+            self.skip_ws();
+            if self.b.get(self.i) != Some(&b':') {
+                return Err("Expected ':' before value in object property definition".into());
+            }
+            self.i += 1;
+            self.skip_ws();
+            match self.b.get(self.i) {
+                None => return Err("Unexpected EOF".into()),
+                Some(b'}') => return Err("Unexpected token '}'".into()),
+                _ => {}
+            }
+            self.parse_value()?;
+            self.skip_ws();
+            match self.b.get(self.i) {
+                None => return Err("Expected '}'".into()),
+                Some(b'}') => {
+                    self.i += 1;
+                    return Ok(());
+                }
+                Some(b',') => {
+                    self.i += 1;
+                    self.skip_ws();
+                    if self.i >= self.b.len() {
+                        return Err("Property name must be a string literal".into());
+                    }
+                }
+                _ => return Err("Expected '}'".into()),
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<(), String> {
+        self.i += 1;
+        self.skip_ws();
+        match self.b.get(self.i) {
+            None => return Err("Unexpected EOF".into()),
+            Some(b']') => {
+                self.i += 1;
+                return Ok(());
+            }
+            _ => {}
+        }
+        loop {
+            self.parse_value()?;
+            self.skip_ws();
+            match self.b.get(self.i) {
+                None => return Err("Expected ']'".into()),
+                Some(b']') => {
+                    self.i += 1;
+                    return Ok(());
+                }
+                Some(b',') => {
+                    self.i += 1;
+                    self.skip_ws();
+                    match self.b.get(self.i) {
+                        None => return Err("Unexpected EOF".into()),
+                        Some(b']') => {
+                            return Err("Unexpected comma at the end of array expression".into())
+                        }
+                        _ => {}
+                    }
+                }
+                _ => return Err("Expected ']'".into()),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -237,29 +495,119 @@ mod tests {
     #[test]
     fn a_transport_error_says_the_session_is_unavailable() {
         let op = json!({ "kind": "notify", "message": "hi" });
-        let (code, out, err) = forward(&op, &session_env(), Err("send: connection refused".into()));
+        let refused = "ECONNREFUSED: Unable to connect. Is the computer able to access the url?";
+        let (code, out, err) = forward(&op, &session_env(), Err(refused.into()));
         assert_eq!(code, Some(1));
         assert_eq!(out, "");
+        assert_eq!(err, format!("sandbox session unavailable: {refused}\n"));
+    }
+
+    #[test]
+    fn a_refused_loopback_connection_prints_buns_fetch_message() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let raw = json!({
+            "url": format!("http://127.0.0.1:{port}/operation"),
+            "token": "a".repeat(64),
+            "workspace": "/w"
+        })
+        .to_string();
+        let env = env_with(&[(ENV_SECURITY_SESSION, raw.as_str())]);
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        let code = forward_to_sandbox_session(
+            &json!({ "kind": "notify", "message": "hi" }),
+            &mut out,
+            &mut err,
+            &env,
+        );
+        assert_eq!(code, Some(1));
+        assert_eq!(String::from_utf8(out).unwrap(), "");
         assert_eq!(
-            err,
-            "sandbox session unavailable: send: connection refused\n"
+            String::from_utf8(err).unwrap(),
+            "sandbox session unavailable: ECONNREFUSED: Unable to connect. Is the computer able to access the url?\n"
         );
     }
 
     #[test]
-    fn an_unparseable_body_says_the_session_is_unavailable() {
+    fn an_unparseable_body_reports_bun_json_parse_errors() {
         let op = json!({ "kind": "notify", "message": "hi" });
-        let (code, out, err) = forward(&op, &session_env(), ok("not json"));
-        assert_eq!(code, Some(1));
-        assert_eq!(out, "");
-        assert!(err.starts_with("sandbox session unavailable: "), "{err}");
-        assert!(err.ends_with('\n'));
-        let (code, _, err) = forward(&op, &session_env(), ok(""));
-        assert_eq!(code, Some(1));
-        assert_eq!(
-            err,
-            "sandbox session unavailable: Unexpected end of JSON input\n"
-        );
+        let cases = [
+            ("", "JSON Parse error: Unexpected EOF"),
+            ("  \n", "JSON Parse error: Unexpected EOF"),
+            (
+                "not json",
+                "JSON Parse error: Unexpected identifier \"not\"",
+            ),
+            ("tru", "JSON Parse error: Unexpected identifier \"tru\""),
+            ("[", "JSON Parse error: Unexpected EOF"),
+            ("{", "JSON Parse error: Expected '}'"),
+            (
+                "[1,]",
+                "JSON Parse error: Unexpected comma at the end of array expression",
+            ),
+            ("[1 2]", "JSON Parse error: Expected ']'"),
+            ("[\"a\"", "JSON Parse error: Expected ']'"),
+            ("{\"result\":}", "JSON Parse error: Unexpected token '}'"),
+            (
+                "{\"a\":1,}",
+                "JSON Parse error: Property name must be a string literal",
+            ),
+            (
+                "{\"a\":1,",
+                "JSON Parse error: Property name must be a string literal",
+            ),
+            (
+                "[true,fals]",
+                "JSON Parse error: Unexpected identifier \"fals\"",
+            ),
+            ("{\"a\":1", "JSON Parse error: Expected '}'"),
+            (
+                "{\"a\" 1}",
+                "JSON Parse error: Expected ':' before value in object property definition",
+            ),
+            (
+                "{\"a\": tru}",
+                "JSON Parse error: Unexpected identifier \"tru\"",
+            ),
+            ("{1:2}", "JSON Parse error: Expected '}'"),
+            (
+                "{'a':1}",
+                "JSON Parse error: Single quotes (') are not allowed in JSON",
+            ),
+            ("+1", "JSON Parse error: Unrecognized token '+'"),
+            ("-", "JSON Parse error: Invalid number"),
+            ("1.", "JSON Parse error: Invalid digits after decimal point"),
+            ("01", "JSON Parse error: Unable to parse JSON string"),
+            ("\"abc", "JSON Parse error: Unterminated string"),
+            ("\"\\x\"", "JSON Parse error: Invalid escape character x"),
+            (
+                "\"\\u12\"",
+                "JSON Parse error: \\u must be followed by 4 hex digits",
+            ),
+            (
+                "\"\\u123g\"",
+                "JSON Parse error: \"\\u123g\" is not a valid unicode escape",
+            ),
+            ("{} {}", "JSON Parse error: Unable to parse JSON string"),
+            ("nullx", "JSON Parse error: Unable to parse JSON string"),
+        ];
+        for (body, expected) in cases {
+            let (code, out, err) = forward(&op, &session_env(), ok(body));
+            assert_eq!(out, "", "{body:?}");
+            if expected.is_empty() {
+                assert_eq!(code, Some(0), "{body:?}: {err}");
+                assert_eq!(err, "", "{body:?}");
+                continue;
+            }
+            assert_eq!(code, Some(1), "{body:?}");
+            assert_eq!(
+                err,
+                format!("sandbox session unavailable: {expected}\n"),
+                "{body:?}"
+            );
+        }
     }
 
     #[test]
@@ -270,7 +618,7 @@ mod tests {
         assert_eq!(out, "");
         assert_eq!(
             err,
-            "sandbox session unavailable: Cannot read properties of null (reading 'result')\n"
+            "sandbox session unavailable: null is not an object (evaluating 'body.result')\n"
         );
     }
 
