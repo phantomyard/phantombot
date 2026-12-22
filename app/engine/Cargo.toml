@@ -27,6 +27,10 @@ regex = "1"
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 # NFKC for drawer relevance terms (`normalize("NFKC")`); already in the lock via url/idna.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+# ICU sentence segmentation for streamSegmenter (Intl.Segmenter granularity):
+# the live TypeScript engine always segments with ICU, so the Rust port must
+# too, or the same reply cuts into different bubbles (same icu 2 family as above).
+icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
 hkdf = "0.12"
 aes-gcm = "0.10"
 toml = "1"
