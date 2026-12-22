@@ -285,7 +285,7 @@ pub fn validate_request(value: &Value) -> Result<BrowserRequest, String> {
             if parsed.scheme() != "http" && parsed.scheme() != "https" {
                 return Err("Only http:// and https:// URLs are supported".into());
             }
-            if !parsed.username().is_empty() || parsed.password().is_some() {
+            if !parsed.username().is_empty() || !parsed.password().unwrap_or("").is_empty() {
                 return Err("URL credentials are not supported".into());
             }
             url = Some(raw);
@@ -1257,6 +1257,16 @@ mod tests {
         );
         assert_eq!(
             validate_request(&json!({"action": "open", "url": "http://u:p@a/"})).unwrap_err(),
+            "URL credentials are not supported"
+        );
+        // URL.password is "" for `http://:@a/`, falsy in TS, so this stays allowed.
+        assert!(validate_request(&json!({"action": "open", "url": "http://:@a/"})).is_ok());
+        assert_eq!(
+            validate_request(&json!({"action": "open", "url": "http://u@a/"})).unwrap_err(),
+            "URL credentials are not supported"
+        );
+        assert_eq!(
+            validate_request(&json!({"action": "open", "url": "http://:p@a/"})).unwrap_err(),
             "URL credentials are not supported"
         );
         assert_eq!(
