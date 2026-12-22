@@ -19,15 +19,19 @@ use sha2::{Digest, Sha256};
 /// client streaming an unbounded data URL into memory.
 pub const ACP_MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
-/// One image block's base64 payload plus its declared MIME type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One image block's base64 payload plus its raw `mimeType` value.
+///
+/// TS keeps `block.mimeType` verbatim, so a non-string truthy value (e.g. `12`)
+/// survives into `extensionFromMime`, where `mime.toLowerCase` throws inside
+/// the per-image try. Carrying the raw JSON value preserves that.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PromptImage {
     pub data: String,
-    pub mime_type: Option<String>,
+    pub mime_type: Option<Value>,
 }
 
 /// `flattenPromptBlocks`'s result.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct FlattenedPrompt {
     /// The trusted instruction: `text` blocks joined by `\n`, trimmed.
     pub user_message: String,
@@ -107,7 +111,7 @@ pub fn flatten_prompt_blocks(blocks: &[Value]) -> FlattenedPrompt {
                     if !data.is_empty() {
                         images.push(PromptImage {
                             data: data.to_string(),
-                            mime_type: text_field(block, "mimeType").map(str::to_string),
+                            mime_type: field(block, "mimeType").cloned(),
                         });
                     }
                 }
@@ -208,14 +212,19 @@ pub fn extension_from_mime(mime: Option<&str>) -> String {
     }
 }
 
-/// `Buffer.from(str, "base64")`: Node ignores characters outside the base64
-/// alphabets (whitespace, punctuation), accepts the URL-safe `-`/`_` as
-/// `+`/`/`, unpadded input, and drops a trailing partial quantum.
+/// `Buffer.from(str, "base64")`: Node stops at the first `=` padding
+/// character, ignores characters outside the base64 alphabets (whitespace,
+/// punctuation), accepts the URL-safe `-`/`_` as `+`/`/`, unpadded input, and
+/// drops a trailing partial quantum.
 pub fn decode_base64_lenient(input: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let prefix = match input.find('=') {
+        Some(idx) => &input[..idx],
+        None => input,
+    };
+    let mut out = Vec::with_capacity(prefix.len() / 4 * 3);
     let mut acc: u32 = 0;
     let mut bits = 0u32;
-    for b in input.bytes() {
+    for b in prefix.bytes() {
         let v = match b {
             b'A'..=b'Z' => b - b'A',
             b'a'..=b'z' => b - b'a' + 26,
@@ -253,6 +262,17 @@ impl AcpImageDeps for DefaultAcpImageDeps {
     }
 }
 
+/// `extensionFromMime(img.mimeType)` as reached inside `persistAcpImages`' try:
+/// falsy values (`undefined`/`null`/`false`/`0`/`""`) map to `.bin`, a string
+/// goes through the map, and any other truthy value throws the TS TypeError.
+fn resolve_mime_extension(mime: Option<&Value>) -> Result<String, String> {
+    match mime {
+        Some(Value::String(s)) => Ok(extension_from_mime(Some(s.as_str()))),
+        other if crate::js::truthy(other) => Err("mime.toLowerCase is not a function".to_string()),
+        _ => Ok(extension_from_mime(None)),
+    }
+}
+
 /// Decode ACP image blocks into `dir` (the per-workspace inbox), returning the
 /// `[attached: <abs-path>]` lines the harness reads. Oversized or undecodable
 /// images degrade to an explanatory line rather than throwing, so one bad
@@ -286,11 +306,15 @@ pub fn persist_images_to(
             continue;
         }
         let sha = format!("{:x}", Sha256::digest(&bytes));
-        let name = format!(
-            "{}{}",
-            &sha[..16],
-            extension_from_mime(img.mime_type.as_deref())
-        );
+        let ext = match resolve_mime_extension(img.mime_type.as_ref()) {
+            Ok(ext) => ext,
+            Err(message) => {
+                log(&format!("failed to save pasted image: {message}"));
+                lines.push("[attached image but it couldn't be saved]".to_string());
+                continue;
+            }
+        };
+        let name = format!("{}{}", &sha[..16], ext);
         let path = std::path::Path::new(dir).join(name);
         let path = path.to_string_lossy().into_owned();
         match deps.write_file(&path, &bytes) {
@@ -419,7 +443,7 @@ mod tests {
             vec![
                 PromptImage {
                     data: "QUJD".to_string(),
-                    mime_type: Some("image/png".to_string())
+                    mime_type: Some(json!("image/png"))
                 },
                 PromptImage {
                     data: "ZGF0YTppbWFnZS9wbmc7YmFzZTY0LEFB".to_string(),
@@ -525,6 +549,99 @@ mod tests {
         assert_eq!(decode_base64_lenient("-_8"), vec![0xfb, 0xff]);
         // Node keeps the bytes before garbage mid-stream.
         assert_eq!(decode_base64_lenient("QU!JD"), b"ABC");
+        // Node stops decoding at the first `=` padding character.
+        assert_eq!(decode_base64_lenient("QQ==QQ=="), b"A");
+        assert_eq!(decode_base64_lenient("QQ=QQ=="), b"A");
+        assert_eq!(decode_base64_lenient("QQ=QQ"), b"A");
+        assert_eq!(decode_base64_lenient("=QQ=="), Vec::<u8>::new());
+        assert_eq!(decode_base64_lenient("QUJD=QUJD"), b"ABC");
+        assert_eq!(decode_base64_lenient("QUJDRA=Q"), b"ABCD");
+        assert_eq!(decode_base64_lenient("QUJD==QUJD"), b"ABC");
+        assert_eq!(decode_base64_lenient("AAAA=AAAA"), vec![0, 0, 0]);
+        assert_eq!(decode_base64_lenient("QQ== QQ=="), b"A");
+        assert_eq!(decode_base64_lenient("QQ==\nQQ=="), b"A");
+    }
+
+    #[test]
+    fn flatten_keeps_a_non_string_mime_type_verbatim() {
+        let out = flatten(json!([
+            { "type": "image", "data": "QUJD", "mimeType": 12 },
+            { "type": "image", "data": "QUJD", "mimeType": null },
+            { "type": "image", "data": "QUJD" },
+        ]));
+        assert_eq!(
+            out.images,
+            vec![
+                PromptImage {
+                    data: "QUJD".to_string(),
+                    mime_type: Some(json!(12))
+                },
+                PromptImage {
+                    data: "QUJD".to_string(),
+                    mime_type: Some(Value::Null)
+                },
+                PromptImage {
+                    data: "QUJD".to_string(),
+                    mime_type: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn persist_fails_the_image_on_a_non_string_mime_type_like_ts() {
+        let deps = FakeDeps::ok();
+        let mut logs: Vec<String> = Vec::new();
+        let mut log = |m: &str| logs.push(m.to_string());
+        let lines = persist_images_to(
+            "/d",
+            &[PromptImage {
+                data: "QUJD".to_string(),
+                mime_type: Some(json!(12)),
+            }],
+            &mut log,
+            &deps,
+        )
+        .unwrap();
+        assert_eq!(
+            lines,
+            vec!["[attached image but it couldn't be saved]".to_string()]
+        );
+        assert_eq!(
+            logs,
+            vec!["failed to save pasted image: mime.toLowerCase is not a function".to_string()]
+        );
+        assert!(deps.files.borrow().is_empty());
+    }
+
+    #[test]
+    fn persist_treats_falsy_mime_values_as_bin() {
+        for falsy in [
+            Some(json!(false)),
+            Some(json!(0)),
+            Some(json!("")),
+            Some(Value::Null),
+            None,
+        ] {
+            let deps = FakeDeps::ok();
+            let mut log = |_: &str| {};
+            let lines = persist_images_to(
+                "/d",
+                &[PromptImage {
+                    data: "QUJD".to_string(),
+                    mime_type: falsy.clone(),
+                }],
+                &mut log,
+                &deps,
+            )
+            .unwrap();
+            assert_eq!(
+                lines,
+                vec!["[attached: /d/b5d4045c3f466fa9.bin]".to_string()],
+                "mime: {falsy:?}"
+            );
+            assert_eq!(deps.files.borrow().len(), 1);
+        }
     }
 
     struct FakeDeps {
@@ -567,7 +684,7 @@ mod tests {
     fn img(data: &str, mime: Option<&str>) -> PromptImage {
         PromptImage {
             data: data.to_string(),
-            mime_type: mime.map(str::to_string),
+            mime_type: mime.map(|m| json!(m)),
         }
     }
 
