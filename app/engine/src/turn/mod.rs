@@ -23,6 +23,7 @@ pub mod env;
 pub mod fallback;
 pub mod harness;
 pub mod harness_failure_log;
+pub mod harness_probe;
 pub mod hold_notify_window;
 pub mod hold_relay;
 pub mod killer;
