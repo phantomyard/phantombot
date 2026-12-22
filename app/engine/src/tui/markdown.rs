@@ -580,42 +580,35 @@ fn find_italic(text: &str) -> Option<Marker> {
             i += c.len_utf8();
             continue;
         }
-        // The body may not contain either marker char.
+        // The lazy body `[^*_]*?\S` runs up to its final non-space char, which may
+        // itself be a marker; the closer sits one char after it.
         let body_start = i + 1;
         let mut j = body_start;
-        let mut hit: Option<usize> = None;
         while j < text.len() {
             let d = text[j..].chars().next().unwrap();
-            if d == '*' || d == '_' {
-                hit = Some(j);
-                break;
-            }
-            j += d.len_utf8();
-        }
-        if let Some(j) = hit {
-            let content = &text[body_start..j];
-            let closes = text[j..].starts_with(c)
-                && !content.is_empty()
-                && content
-                    .chars()
-                    .next_back()
-                    .is_some_and(|k| !k.is_whitespace())
-                && text[j + 1..]
+            let after = j + d.len_utf8();
+            if !d.is_whitespace()
+                && text[after..].starts_with(c)
+                && text[after + 1..]
                     .chars()
                     .next()
-                    .is_none_or(|after| !is_word_char(after));
-            if closes {
+                    .is_none_or(|a| !is_word_char(a))
+            {
                 let base = Span {
                     italic: true,
                     ..Span::new("")
                 };
-                let spans = inline_spans_styled(content, &base);
+                let spans = inline_spans_styled(&text[body_start..after], &base);
                 return Some(Marker {
                     index: i,
-                    end: j + 1,
+                    end: after + 1,
                     spans,
                 });
             }
+            if d == '*' || d == '_' {
+                break;
+            }
+            j = after;
         }
         i += c.len_utf8();
     }
@@ -1143,6 +1136,31 @@ mod tests {
             plain(&markdown_lines("2 * 3 = 6 and a lone ` tick", 60)),
             vec!["2 * 3 = 6 and a lone ` tick"]
         );
+    }
+
+    #[test]
+    fn an_italic_body_may_end_on_the_other_marker() {
+        for (input, body) in [
+            ("*a_*", "a_"),
+            ("*a b_*", "a b_"),
+            ("_a b*_", "a b*"),
+            ("_a*_", "a*"),
+        ] {
+            let lines = markdown_lines(input, 40);
+            assert_eq!(
+                lines[0]
+                    .spans
+                    .iter()
+                    .find(|s| s.italic)
+                    .map(|s| s.text.as_str()),
+                Some(body),
+                "input {input:?}"
+            );
+        }
+        // Unchanged neighbours from the TS oracle.
+        assert_eq!(plain(&markdown_lines("*a *b*", 40)), vec!["*a b"]);
+        assert_eq!(plain(&markdown_lines("_a_b_", 40)), vec!["_a_b_"]);
+        assert_eq!(plain(&markdown_lines("*a*b*", 40)), vec!["*a*b*"]);
     }
 
     #[test]
