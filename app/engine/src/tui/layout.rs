@@ -99,6 +99,20 @@ pub fn truncate(text: &str, width: usize) -> String {
     out
 }
 
+/// Clip `text` to `width` columns with a trailing ellipsis when it does not
+/// fit (`cli-truncate`, what Ink's `wrap="truncate"` applies past the width).
+pub fn truncate_ellipsis(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut out: String = text.chars().take(width - 1).collect();
+    out.push('…');
+    out
+}
+
 /// Greedy word wrap the way Ink's `wrap-ansi` breaks a `<Text>` node.
 ///
 /// Ink fills a line up to `width` columns and breaks at the last space that
@@ -191,6 +205,14 @@ mod tests {
         assert_eq!(truncate("claude", 4), "clau");
         assert_eq!(truncate("ok", 4), "ok");
         assert_eq!(truncate("claude", 0), "");
+    }
+
+    #[test]
+    fn truncate_ellipsis_marks_the_cut() {
+        assert_eq!(truncate_ellipsis("update", 6), "update");
+        assert_eq!(truncate_ellipsis("update", 5), "upda…");
+        assert_eq!(truncate_ellipsis("update", 1), "…");
+        assert_eq!(truncate_ellipsis("update", 0), "");
     }
 
     #[test]
