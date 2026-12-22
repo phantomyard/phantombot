@@ -299,31 +299,77 @@ fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str
     let Ok(group) = crypto::wrap_group(&keys, &recipients, payload.to_string(), id, now) else {
         return fail("send-failed", "could not encode group report");
     };
-    let accepted = runtime.block_on(async {
-        let Ok(mut pool) = OutboundRelayPool::new(relays, keys, Default::default()) else {
-            return false;
+    let outcome = runtime.block_on(async {
+        let Ok(mut pool) = OutboundRelayPool::new(relays, keys.clone(), Default::default()) else {
+            return Err("send-failed");
         };
-        let mut delivered = true;
-        for (index, event) in group.wraps.into_iter().enumerate() {
-            let accepted = pool.publish(event).await;
-            if index < recipients.len() && !matches!(accepted, Ok(true)) {
-                delivered = false;
+        let mut pending: Vec<_> = recipients
+            .iter()
+            .copied()
+            .chain(std::iter::once(keys.public_key()))
+            .zip(group.wraps)
+            .collect();
+        for delay in [0, 8, 20, 45] {
+            if delay != 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                let state = match group_control::load_membership(&dir, id) {
+                    Ok(Some(state)) if state.left => return Err("left"),
+                    Ok(Some(state)) if !state.live_members().is_empty() => state,
+                    Ok(_) => return Err("unknown-group"),
+                    Err(_) => return Err("send-failed"),
+                };
+                pending.retain(|(recipient, _)| {
+                    *recipient == keys.public_key()
+                        || state.live_members().iter().any(|member| {
+                            PublicKey::from_hex(member).ok().as_ref() == Some(recipient)
+                        })
+                });
+                for (recipient, event) in &mut pending {
+                    let Ok(seal) = crypto::create_seal(&group.rumor, &keys, recipient, now) else {
+                        return Err("send-failed");
+                    };
+                    let Ok(wrap) = crypto::create_gift_wrap(&seal, recipient, now) else {
+                        return Err("send-failed");
+                    };
+                    *event = wrap;
+                }
             }
-            if (index + 1) % 16 == 0 && pool.flush().await.is_err() {
-                delivered = false;
+
+            let mut confirmed = std::collections::HashSet::new();
+            for batch in pending.chunks(16) {
+                for (_, event) in batch {
+                    if pool.publish(event.clone()).await.is_err() {
+                        return Err("send-failed");
+                    }
+                }
+                let Ok(reports) = pool.flush().await else {
+                    return Err("send-failed");
+                };
+                confirmed.extend(reports.into_iter().filter_map(|report| {
+                    report.confirmed.filter(|relays| !relays.is_empty())?;
+                    Some(report.event_id)
+                }));
+            }
+            pending.retain(|(_, event)| !confirmed.contains(&event.id.to_hex()));
+            if pending.is_empty() {
+                break;
             }
         }
-        let flushed = pool.flush().await;
         pool.close().await;
-        delivered && flushed.is_ok()
+        if pending
+            .iter()
+            .all(|(recipient, _)| *recipient == keys.public_key())
+        {
+            Ok(())
+        } else {
+            Err("send-failed")
+        }
     });
-    if accepted {
-        delivered
-    } else {
-        fail(
-            "send-failed",
-            "relay publication failed for the group report",
-        )
+    match outcome {
+        Ok(()) => delivered,
+        Err("left") => fail("left", "removed from group during relay retry"),
+        Err("unknown-group") => fail("unknown-group", "group disappeared during relay retry"),
+        Err(reason) => fail(reason, "relay publication failed for the group report"),
     }
 }
 
@@ -895,7 +941,7 @@ mod tests {
     }
 
     #[test]
-    fn group_report_reaches_member_over_loopback() {
+    fn group_report_retries_only_the_missing_copy_over_loopback() {
         use crate::channels::phantomchat::crypto::unwrap_nip17;
         use nostr::{Event, Keys};
         use serde_json::json;
@@ -923,8 +969,9 @@ mod tests {
 
         let worker = std::thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(8);
-            for receiver in [&recipient, &sender] {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let mut first = None;
+            for (attempt, receiver) in [&recipient, &sender, &recipient].into_iter().enumerate() {
                 let stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
@@ -960,10 +1007,21 @@ mod tests {
                 let readback: Value =
                     serde_json::from_str(peer.read().unwrap().to_text().unwrap()).unwrap();
                 assert_eq!(readback[0], "REQ");
-                peer.send(Message::Text(
-                    json!(["EVENT", readback[1], event]).to_string().into(),
-                ))
-                .unwrap();
+                let response = match attempt {
+                    0 => {
+                        first = Some((event.id, rumor.id));
+                        json!(["EOSE", readback[1]])
+                    }
+                    2 => {
+                        let (first_event, first_rumor) = first.take().unwrap();
+                        assert_ne!(event.id, first_event);
+                        assert_eq!(rumor.id, first_rumor);
+                        json!(["EVENT", readback[1], event])
+                    }
+                    _ => json!(["EVENT", readback[1], event]),
+                };
+                peer.send(Message::Text(response.to_string().into()))
+                    .unwrap();
             }
         });
         let result = post_group_report(&config, "omar", "room", "Scheduled report");
