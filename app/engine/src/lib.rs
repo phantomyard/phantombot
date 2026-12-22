@@ -71,6 +71,7 @@ pub mod maintain;
 pub mod maintenance_heal;
 pub mod mcp;
 pub mod mcp_auth_provider;
+pub mod mcp_client;
 pub mod mcp_discovery;
 pub mod mcp_harness_config;
 pub mod mcp_help;
