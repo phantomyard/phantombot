@@ -111,9 +111,7 @@ pub struct WakeInput<'a> {
     /// Threat screen for an untrusted wake (`makeScreener` in the caller).
     pub screen: Option<&'a ScreenFn<'a>>,
     pub group_gone: Option<GroupGone<'a>>,
-    /// Group-bound loop instruction + OpenUI card contract (R5 wording),
-    /// appended for a group-bound non-review fire only.
-    pub group_suffix: Option<&'a str>,
+    /// Publishes successful non-review group replies and enables their report prompt.
     pub post_group: Option<PostGroup<'a>>,
     pub out: &'a mut dyn Write,
 }
@@ -363,8 +361,8 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     } else {
         input.screen
     };
-    let group_suffix: Option<String> = match (&task.deliver_to, is_review, input.group_suffix) {
-        (Some(_), false, Some(s)) => Some(s.to_string()),
+    let group_suffix = match (&task.deliver_to, is_review, input.post_group) {
+        (Some(conversation), false, Some(_)) => Some(group_loop_instruction(conversation, task.id)),
         _ => None,
     };
     let tool_timeout_ms = input
@@ -758,6 +756,80 @@ pub fn held_message(held: Option<&str>) -> &str {
     held.unwrap_or(HELD_UNSCREENED_MESSAGE)
 }
 
+// Keep the report and card syntax in sync with src/channels/core/prompts.ts.
+fn group_loop_instruction(conversation: &str, task_id: i64) -> String {
+    format!(
+        r##"# Group loop report
+
+This fire of scheduled task #{task_id} is bound to PhantomChat group
+`{conversation}`: your final reply is posted there verbatim, to every
+member. Write it as the group's update card — a 1-2 line plain-text summary,
+then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
+Do not call `phantombot notify` for this report; the runtime delivers it.
+When the work is finished, cancel the loop: `pbot_task {{action:"cancel",
+id:{task_id}}}`.
+
+{PHANTOMCHAT_CARDS_INSTRUCTION}"##
+    )
+}
+
+const PHANTOMCHAT_CARDS_INSTRUCTION: &str = r##"# PhantomChat cards
+
+Every reader here can see interactive cards, and they would rather scan a card
+than read a wall of text. Be CARD-FIRST:
+- Anything with structure gets a card: status, progress, PRs, pipelines,
+  tickets, deploys, a plan, what you just did, numbers, a comparison, or a
+  list of three or more items.
+- A choice you need back is Buttons (or a Form), not a "want me to…?"
+  paragraph. Typing still works, so a button never blocks anyone.
+- Keep prose to the 1-2 sentence summary. Plain text alone is right for a
+  one-line answer, small talk, or a question that needs free text.
+- An @name wakes a phantom even inside a card: hand off in the plain text,
+  never in the card.
+
+A card is a fenced ```openui block in OpenUI Lang. ALWAYS put a one- or
+two-sentence plain-text summary BEFORE it (notifications, voice and older apps
+show only that). One card per reply, at the end, under 4000 characters.
+
+Syntax: one statement per line, `name = Component(args)`; arguments are
+POSITIONAL; optional ones may be dropped from the end; strings in double quotes.
+`root = Card(...)` comes first, and every other name must be used by a parent.
+
+Components (phantom cards v1, nothing else renders):
+Card(title: string, children: any[], subtitle?: string)
+Stack(children: any[], direction?: "column" | "row")
+Text(text: string, tone?: "default" | "muted" | "strong")
+Stat(label: string, value: string | number, delta?: string, tone?: "good" | "bad" | "neutral")
+Badge(text: string, tone?: "good" | "warn" | "bad" | "info" | "neutral")
+Table(columns: string[], rows: (string | number)[][])
+Progress(label: string, value: number)  0-100
+BarChart(labels: string[], values: number[], title?: string)
+LineChart(labels: string[], values: number[], title?: string)
+PieChart(labels: string[], values: number[], title?: string)
+Link(label: string, url: string)  https only; the app confirms before opening
+Button(label: string, action: string, tone?: "primary" | "secondary" | "danger")
+Form(id: string, fields: any[], submitLabel?: string)
+Input(name: string, label: string, placeholder?: string)
+Select(name: string, label: string, options: string[])
+Checkbox(name: string, label: string)
+DateInput(name: string, label: string)
+
+Example:
+Deploy status: develop is on 1.1.868, prod on 1.1.857.
+```openui
+root = Card("Deploys", [stats, actions], "phantomops")
+stats = Stack([dev, prod], "row")
+dev = Stat("develop", "1.1.868", "+11", "good")
+prod = Stat("prod", "1.1.857")
+actions = Stack([promote], "row")
+promote = Button("Promote to prod", "promote-prod", "primary")
+```
+
+A Button press or Form submit comes back to you as the person's next message,
+with a "[Card action: …]" payload naming the action id and form values. Treat
+it exactly like them typing it: nothing has run yet, and your normal rules on
+confirming before acting still apply. Never put a secret in a card."##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,7 +1032,6 @@ mod tests {
             budget_ms: Some(600_000),
             screen,
             group_gone: None,
-            group_suffix: None,
             post_group: None,
             out: &mut out,
         };
@@ -1129,7 +1200,7 @@ mod tests {
         let store = open_write(&f.db).expect("store");
         let memory = open_memory(&f.db).expect("memory");
         let cfg = config(&f);
-        let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h.clone()];
         let posted: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
         let post = |_: &Config, _persona: &str, conversation: &str, text: &str| {
             posted
@@ -1165,7 +1236,6 @@ mod tests {
             index_path: Some(&idx),
             budget_ms: Some(600_000),
             group_gone: None,
-            group_suffix: Some("group loop card instructions"),
             screen: Some(&pass_screen),
             post_group: Some(&post),
             out: &mut out,
@@ -1177,8 +1247,17 @@ mod tests {
         assert_eq!(p[0].1, "report body");
         // Group-bound fires never post an @ into the group.
         assert!(!p[0].1.contains('@'));
-        let h_req = harnesses[0].id();
-        let _ = h_req;
+        let requests = h.requests.lock().unwrap();
+        let request = &requests[0];
+        let prompt = format!(
+            "{}\n{}",
+            request.system_prompt,
+            request.turn_context.as_deref().unwrap_or_default()
+        );
+        assert!(prompt.contains("scheduled task #1"));
+        assert!(prompt.contains("`group:abc`"));
+        assert!(prompt.contains("Never put an"));
+        assert!(prompt.contains("root = Card"));
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
@@ -1219,7 +1298,6 @@ mod tests {
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
-            group_suffix: None,
             post_group: Some(&post),
             out: &mut out,
         };
@@ -1386,7 +1464,6 @@ mod tests {
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
-            group_suffix: None,
             post_group: None,
             out: &mut out,
         };
@@ -1425,7 +1502,6 @@ mod tests {
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
-            group_suffix: None,
             post_group: None,
             out: &mut out,
         };
@@ -1483,7 +1559,6 @@ mod tests {
             budget_ms: Some(600_000),
             screen: None,
             group_gone: Some(&gone),
-            group_suffix: None,
             post_group: None,
             out: &mut out,
         };
@@ -1528,7 +1603,6 @@ mod tests {
             budget_ms: Some(600_000),
             screen: Some(&pass_screen),
             group_gone: None,
-            group_suffix: None,
             post_group: None,
             out: &mut out,
         };

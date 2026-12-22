@@ -531,7 +531,6 @@ pub fn run_wake_with(config: &Config, task_id: i64, host: &mut WakeHost<'_>) -> 
         budget_ms: None,
         screen: Some(screen),
         group_gone: Some(&group_gone_reason),
-        group_suffix: None,
         post_group: None,
         out: &mut *host.out,
     };
