@@ -4,6 +4,7 @@
 use std::io;
 use std::path::Path;
 
+pub mod archive;
 pub mod prompt;
 pub mod scaffold;
 
