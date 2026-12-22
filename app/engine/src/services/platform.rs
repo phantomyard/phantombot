@@ -127,12 +127,16 @@ impl ServiceControl for NoopServiceControl {
     }
 }
 
-/// Test seams for [`self_restart`]; production callers pass `None` for each.
+/// Seams for [`self_restart`]. `trigger_shutdown` is the run-loop graceful
+/// shutdown trigger and is always invoked on the Windows path (like the TS
+/// default of emitting `SIGTERM`); `proc_platform` and `schedule_relaunch`
+/// have real production defaults when `None`.
 pub struct SelfRestartSeams<'a> {
     /// Fake the host OS (process.platform). `win32` | `linux` | `darwin`.
     pub proc_platform: Option<&'a str>,
-    /// Windows graceful-exit trigger; production emits SIGTERM.
-    pub trigger_shutdown: Option<&'a mut dyn FnMut()>,
+    /// Windows graceful-exit trigger; production hands over the run-loop
+    /// shutdown path.
+    pub trigger_shutdown: &'a mut dyn FnMut(),
     /// Windows deferred-relaunch scheduler; production detaches a watcher that
     /// waits for this process to exit and starts the swapped binary.
     pub schedule_relaunch: Option<&'a mut dyn FnMut(u32) -> ServiceControlResult>,
@@ -176,9 +180,7 @@ pub fn self_restart(
             }
         }
     };
-    if let Some(trigger) = seams.trigger_shutdown {
-        trigger();
-    }
+    (seams.trigger_shutdown)();
     if relaunch.ok {
         ServiceControlResult {
             ok: true,
@@ -484,7 +486,7 @@ mod tests {
             &mut svc,
             SelfRestartSeams {
                 proc_platform: Some("linux"),
-                trigger_shutdown: None,
+                trigger_shutdown: &mut || {},
                 schedule_relaunch: None,
                 self_pid: 42,
             },
@@ -511,7 +513,7 @@ mod tests {
             &mut svc,
             SelfRestartSeams {
                 proc_platform: Some("win32"),
-                trigger_shutdown: Some(&mut trigger),
+                trigger_shutdown: &mut trigger,
                 schedule_relaunch: Some(&mut schedule),
                 self_pid: 4242,
             },
@@ -538,7 +540,7 @@ mod tests {
             &mut svc,
             SelfRestartSeams {
                 proc_platform: Some("win32"),
-                trigger_shutdown: Some(&mut trigger),
+                trigger_shutdown: &mut trigger,
                 schedule_relaunch: Some(&mut schedule),
                 self_pid: 7,
             },
