@@ -204,7 +204,11 @@ fn last_path_segment(p: &str) -> &str {
 }
 
 fn strip_exe(name: &str) -> &str {
-    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
+    // Compare the last four BYTES: a byte-index slice at `len - 4` is not a
+    // char boundary for a non-ASCII basename and would panic. When the bytes
+    // are ASCII `.exe` (case-insensitive) `len - 4` IS a char boundary.
+    let bytes = name.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
         &name[..name.len() - 4]
     } else {
         name
@@ -1332,6 +1336,19 @@ mod action_tests {
         assert!(accepted_binary_name("/opt/bin/phantomyard-ai.exe"));
         assert!(!accepted_binary_name("/usr/bin/bun"));
         assert!(!accepted_binary_name("phantomyard-ai-old"));
+    }
+
+    #[test]
+    fn non_ascii_basename_does_not_panic() {
+        // Regression: a byte-index slice at len-4 is not a char boundary for a
+        // non-ASCII basename; these must be rejected, never panic.
+        assert!(!accepted_binary_name("/x/下载"));
+        assert!(!accepted_binary_name("/x/phantobot-下载"));
+        assert!(!accepted_binary_name("phantobót"));
+        assert!(!accepted_binary_name("aé"));
+        assert_eq!(strip_exe("下载"), "下载");
+        assert_eq!(strip_exe("下载.exe"), "下载");
+        assert_eq!(strip_exe("下载.EXE"), "下载");
     }
 
     #[test]
