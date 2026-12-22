@@ -693,6 +693,16 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     if !is_review && status == "ok" {
         if let (Some(deliver_to), Some(post)) = (&task.deliver_to, input.post_group) {
             if !final_text.trim().is_empty() {
+                // Membership may change while the harness runs. Recheck before
+                // passing the report to a publisher that might hold an older roster.
+                if let Some(gone) = input
+                    .group_gone
+                    .and_then(|check| check(input.agent_dir, deliver_to))
+                {
+                    input.store.deactivate_with_reason(task.id, &gone, now);
+                    let _ = writeln!(input.out, "tick: task {} stopped — {}", task.id, gone);
+                    return 0;
+                }
                 let delivery = post(input.config, &task.persona, deliver_to, &final_text);
                 if delivery.ok {
                     log::info(
@@ -1314,6 +1324,52 @@ mod tests {
         if let Some(reason) = reason {
             assert!(reason.contains("group task stopped:"));
         }
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn membership_loss_during_turn_skips_publication() {
+        let f = fixture(&insert_task(", deliver_to", ", 'group:abc'"));
+        let h = script_harness(|| reply("report body"));
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(&f);
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let checked = std::cell::Cell::new(false);
+        let gone = |_: &Path, _: &str| checked.replace(true).then(|| "group deleted".to_string());
+        let post = |_: &Config, _: &str, _: &str, _: &str| -> GroupDelivery {
+            panic!("must not publish after membership loss")
+        };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: 1,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            index_path: Some(&idx),
+            budget_ms: Some(600_000),
+            screen: Some(&pass_screen),
+            group_gone: Some(&gone),
+            post_group: Some(&post),
+            out: &mut out,
+        };
+        assert_eq!(run_task_wake(&mut input), 0);
+        let (active, _, _, claim) = task_row(&f);
+        assert!(!active, "loop deactivated after left the group");
+        assert!(claim.is_none());
+        assert!(String::from_utf8(out).unwrap().contains("group deleted"));
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
