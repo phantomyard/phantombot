@@ -99,6 +99,59 @@ pub fn write_config_toml(path: &Path, data: &Table) -> io::Result<()> {
     std::fs::write(path, format!("{text}\n"))
 }
 
+/// `updateConfigToml` (lib/configWriter.ts): read, mutate, write back.
+/// Round-tripping through `toml::to_string` drops comments, as in TypeScript.
+pub fn update_config_toml(path: &Path, mutator: impl FnOnce(&mut Table)) -> io::Result<()> {
+    let mut current = read_config_toml(path)?;
+    mutator(&mut current);
+    write_config_toml(path, &current)
+}
+
+/// `setIn`: set a nested key path, creating intermediate tables as needed.
+/// A non-table intermediate is replaced by a fresh table.
+pub fn set_in(root: &mut Table, path: &[&str], value: Value) {
+    let Some((last, prefix)) = path.split_last() else {
+        return;
+    };
+    let mut cur = root;
+    for key in prefix {
+        if !matches!(cur.get(*key), Some(Value::Table(_))) {
+            cur.insert((*key).to_string(), Value::Table(Table::new()));
+        }
+        cur = match cur.get_mut(*key) {
+            Some(Value::Table(t)) => t,
+            _ => return,
+        };
+    }
+    cur.insert((*last).to_string(), value);
+}
+
+/// `getIn`: a nested value, or `None` when any segment is missing.
+pub fn get_in<'a>(root: &'a Table, path: &[&str]) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    let mut cur = root.get(*first)?;
+    for key in rest {
+        cur = match cur {
+            Value::Table(t) => t.get(*key)?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
+/// `getIn` for mutation; `None` when any segment is missing or not a table.
+pub fn get_in_mut<'a>(root: &'a mut Table, path: &[&str]) -> Option<&'a mut Value> {
+    let (first, rest) = path.split_first()?;
+    let mut cur = root.get_mut(*first)?;
+    for key in rest {
+        cur = match cur {
+            Value::Table(t) => t.get_mut(*key)?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
 /// `readPersonaToml`: read a persona's config.toml. A missing file reads as `{}`.
 pub fn read_persona_toml(personas_dir: &Path, persona: &str) -> io::Result<Table> {
     read_config_toml(&persona_config_path(personas_dir, persona))
@@ -851,5 +904,67 @@ mod tests {
         assert_eq!(t.scope, PersonaWriteScope::Persona);
         assert_eq!(t.path, personas.join("omar").join("config.toml"));
         assert_eq!(t.env_suffix, None);
+    }
+
+    #[test]
+    fn set_in_creates_intermediate_tables_and_replaces_non_tables() {
+        let mut t = Table::new();
+        set_in(
+            &mut t,
+            &["harnesses", "pi", "routing", "primary_model"],
+            Value::String("m".into()),
+        );
+        assert_eq!(
+            get_in(&t, &["harnesses", "pi", "routing", "primary_model"]).and_then(Value::as_str),
+            Some("m")
+        );
+        // A scalar intermediate is replaced by a fresh table.
+        let mut t = table("a = 1\n");
+        set_in(&mut t, &["a", "b"], Value::String("x".into()));
+        assert_eq!(get_in(&t, &["a", "b"]).and_then(Value::as_str), Some("x"));
+    }
+
+    #[test]
+    fn get_in_and_get_in_mut_return_none_for_missing_segments() {
+        let mut t = table("[harnesses.pi.routing]\nprimary_model = 'm'\nuse_local_config = true\n");
+        assert!(get_in(&t, &["harnesses", "claude", "model"]).is_none());
+        assert!(get_in(&t, &["harnesses", "pi", "routing", "primary_model", "x"]).is_none());
+        let routing = get_in_mut(&mut t, &["harnesses", "pi", "routing"])
+            .and_then(Value::as_table_mut)
+            .unwrap();
+        assert_eq!(
+            routing.remove("use_local_config"),
+            Some(Value::Boolean(true))
+        );
+        assert!(get_in(&t, &["harnesses", "pi", "routing", "use_local_config"]).is_none());
+        assert!(get_in_mut(&mut t, &["nope", "x"]).is_none());
+    }
+
+    #[test]
+    fn update_config_toml_reads_mutates_and_writes() {
+        let dir = tmp();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "a = 1\n").unwrap();
+        update_config_toml(&path, |t| {
+            set_in(
+                t,
+                &["harnesses", "claude", "model"],
+                Value::String("opus".into()),
+            );
+        })
+        .unwrap();
+        let after = read_config_toml(&path).unwrap();
+        assert_eq!(after["a"].as_integer(), Some(1));
+        assert_eq!(
+            get_in(&after, &["harnesses", "claude", "model"]).and_then(Value::as_str),
+            Some("opus")
+        );
+        // A missing file reads as {} and is created by the write.
+        let fresh = dir.path().join("sub").join("config.toml");
+        update_config_toml(&fresh, |t| {
+            set_in(t, &["x"], Value::Integer(2));
+        })
+        .unwrap();
+        assert_eq!(read_config_toml(&fresh).unwrap()["x"].as_integer(), Some(2));
     }
 }
