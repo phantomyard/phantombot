@@ -38,6 +38,7 @@ pub mod acp_protocol;
 pub mod acp_session;
 pub mod acp_turn_bridge;
 pub mod acp_vscode_argv;
+pub mod autostart_reconcile;
 pub mod binary_identity;
 pub mod browser_broker;
 pub mod browser_daemon;
