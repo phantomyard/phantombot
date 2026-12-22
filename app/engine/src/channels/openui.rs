@@ -291,8 +291,23 @@ fn find_action_marker(text: &str) -> Option<MarkerMatch> {
 }
 
 /// Encode an action as its marker line (used by tests and other clients).
-pub fn encode_card_action_marker(action: &Value) -> String {
-    let json = serde_json::to_string(action).unwrap_or_else(|_| "null".to_string());
+///
+/// `action` is an ordered member list: `JSON.stringify` writes an object's
+/// members in insertion order, which a `serde_json::Value` object cannot
+/// express (its map sorts). A nested object value is serialised by serde and so
+/// comes out sorted; card actions are flat.
+pub fn encode_card_action_marker(action: &[(String, Value)]) -> String {
+    let members: Vec<String> = action
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{}:{}",
+                js_json_string(k),
+                serde_json::to_string(v).unwrap_or_else(|_| "null".to_string())
+            )
+        })
+        .collect();
+    let json = format!("{{{}}}", members.join(","));
     format!("[openui-action:{}]", base64_encode(json.as_bytes()))
 }
 
@@ -315,6 +330,13 @@ pub fn extract_card_action(text: &str) -> (String, Option<CardAction>) {
 /// members stay in insertion order, while `serde_json::Value` sorts them
 /// (the crate's `preserve_order` feature is off). Only the action payload needs
 /// it, so it lives here rather than changing the map type for the whole engine.
+///
+/// Parsed by the small `JSON.parse` below rather than by serde, because three
+/// JS-semantics edges decide whether an action is dropped and in what order its
+/// values come out: a lone `\uD800` escape and an out-of-range number like
+/// `1e400` are accepted by `JSON.parse` (serde rejects both), a duplicated
+/// member collapses to the last value in the first position, and integer-like
+/// keys enumerate first in ascending numeric order.
 #[derive(Debug, Clone)]
 enum OJson {
     Null,
@@ -326,57 +348,288 @@ enum OJson {
     Obj(Vec<(String, OJson)>),
 }
 
-impl<'de> serde::Deserialize<'de> for OJson {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = OJson;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("any JSON value")
-            }
-            fn visit_unit<E>(self) -> Result<OJson, E> {
-                Ok(OJson::Null)
-            }
-            fn visit_none<E>(self) -> Result<OJson, E> {
-                Ok(OJson::Null)
-            }
-            fn visit_bool<E>(self, b: bool) -> Result<OJson, E> {
-                Ok(OJson::Bool(b))
-            }
-            fn visit_i64<E>(self, n: i64) -> Result<OJson, E> {
-                Ok(OJson::Num(n as f64))
-            }
-            fn visit_u64<E>(self, n: u64) -> Result<OJson, E> {
-                Ok(OJson::Num(n as f64))
-            }
-            fn visit_f64<E>(self, n: f64) -> Result<OJson, E> {
-                Ok(OJson::Num(n))
-            }
-            fn visit_str<E>(self, s: &str) -> Result<OJson, E> {
-                Ok(OJson::Str(s.to_string()))
-            }
-            fn visit_string<E>(self, s: String) -> Result<OJson, E> {
-                Ok(OJson::Str(s))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<OJson, A::Error> {
-                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                Ok(OJson::Arr)
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<OJson, A::Error> {
-                let mut out = Vec::new();
-                while let Some((k, v)) = map.next_entry::<String, OJson>()? {
-                    out.push((k, v));
+/// Nesting cap for the action parser: an action payload is a flat object, and
+/// recursion must be bounded so a hostile message cannot blow the stack.
+const MAX_JSON_DEPTH: usize = 128;
+
+/// Is `s` a JavaScript array-index key (`"0"`, `"1"`, … below 2^32-1)?
+fn array_index(s: &str) -> Option<u32> {
+    if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return None;
+    }
+    let n: u64 = s.parse().ok()?;
+    (n < 4_294_967_295).then_some(n as u32)
+}
+
+/// JavaScript own-property enumeration order: integer-like keys first in
+/// ascending numeric order, then the rest in insertion order. `Object.entries`
+/// enumerates this way, so it decides which form values survive the cap and
+/// the order they render in.
+fn js_property_order<T>(entries: Vec<(String, T)>) -> Vec<(String, T)> {
+    let mut indexed: Vec<(u32, (String, T))> = Vec::new();
+    let mut rest: Vec<(String, T)> = Vec::new();
+    for entry in entries {
+        match array_index(&entry.0) {
+            Some(n) => indexed.push((n, entry)),
+            None => rest.push(entry),
+        }
+    }
+    indexed.sort_by_key(|(n, _)| *n);
+    let mut out: Vec<(String, T)> = indexed.into_iter().map(|(_, e)| e).collect();
+    out.extend(rest);
+    out
+}
+
+/// `JSON.parse` as the app's JS engine runs it, over the action payload:
+/// object members keep their order with duplicates collapsed to the last value
+/// in the first position; a lone surrogate escape becomes U+FFFD (a Rust string
+/// cannot hold a lone surrogate, JS keeps it); `1e400` becomes infinity.
+/// Anything `JSON.parse` rejects gives `None`.
+struct JsonParser<'a> {
+    text: &'a str,
+    b: &'a [u8],
+    i: usize,
+    depth: usize,
+}
+
+fn parse_ojson(raw: &str) -> Option<OJson> {
+    let mut p = JsonParser {
+        text: raw,
+        b: raw.as_bytes(),
+        i: 0,
+        depth: 0,
+    };
+    let v = p.parse_value()?;
+    p.skip_ws();
+    (p.i == p.b.len()).then_some(v)
+}
+
+impl<'a> JsonParser<'a> {
+    /// JSON white space is only tab, line feed, carriage return and space.
+    fn skip_ws(&mut self) {
+        while matches!(self.b.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i += 1;
+        }
+    }
+
+    fn parse_value(&mut self) -> Option<OJson> {
+        self.skip_ws();
+        let c = *self.b.get(self.i)?;
+        match c {
+            b'"' => self.parse_string().map(OJson::Str),
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b't' => self.literal("true", OJson::Bool(true)),
+            b'f' => self.literal("false", OJson::Bool(false)),
+            b'n' => self.literal("null", OJson::Null),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => None,
+        }
+    }
+
+    fn literal(&mut self, word: &str, value: OJson) -> Option<OJson> {
+        if self.b[self.i..].starts_with(word.as_bytes()) {
+            self.i += word.len();
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    fn parse_number(&mut self) -> Option<OJson> {
+        let start = self.i;
+        if self.b.get(self.i) == Some(&b'-') {
+            self.i += 1;
+        }
+        match self.b.get(self.i) {
+            Some(b'0') => self.i += 1,
+            Some(b'1'..=b'9') => {
+                self.i += 1;
+                while matches!(self.b.get(self.i), Some(b'0'..=b'9')) {
+                    self.i += 1;
                 }
-                Ok(OJson::Obj(out))
+            }
+            _ => return None,
+        }
+        if self.b.get(self.i) == Some(&b'.') {
+            self.i += 1;
+            if !matches!(self.b.get(self.i), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(self.b.get(self.i), Some(b'0'..=b'9')) {
+                self.i += 1;
             }
         }
-        d.deserialize_any(V)
+        if matches!(self.b.get(self.i), Some(b'e' | b'E')) {
+            self.i += 1;
+            if matches!(self.b.get(self.i), Some(b'+' | b'-')) {
+                self.i += 1;
+            }
+            if !matches!(self.b.get(self.i), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(self.b.get(self.i), Some(b'0'..=b'9')) {
+                self.i += 1;
+            }
+        }
+        // `1e400` parses to infinity here, as `JSON.parse` yields Infinity.
+        let n: f64 = self.text[start..self.i].parse().ok()?;
+        Some(OJson::Num(n))
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.b.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        let mut out = String::new();
+        loop {
+            let c = *self.b.get(self.i)?;
+            match c {
+                b'"' => {
+                    self.i += 1;
+                    return Some(out);
+                }
+                b'\\' => {
+                    self.i += 1;
+                    let e = *self.b.get(self.i)?;
+                    self.i += 1;
+                    match e {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hi = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&hi) {
+                                // A high surrogate pairs with a following low
+                                // surrogate escape; on its own it is a lone
+                                // surrogate, kept as U+FFFD (JS keeps the lone
+                                // code unit; a Rust string cannot hold one).
+                                if self.b.get(self.i) == Some(&b'\\')
+                                    && self.b.get(self.i + 1) == Some(&b'u')
+                                {
+                                    let save = self.i;
+                                    self.i += 2;
+                                    match self.hex4() {
+                                        Some(lo) if (0xDC00..0xE000).contains(&lo) => {
+                                            let cp =
+                                                0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                                            out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                                        }
+                                        _ => {
+                                            self.i = save;
+                                            out.push('\u{FFFD}');
+                                        }
+                                    }
+                                } else {
+                                    out.push('\u{FFFD}');
+                                }
+                            } else if (0xDC00..0xE000).contains(&hi) {
+                                out.push('\u{FFFD}');
+                            } else {
+                                out.push(char::from_u32(hi).unwrap_or('\u{FFFD}'));
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                // A raw control character is not allowed in a JSON string.
+                c if c < 0x20 => return None,
+                _ => {
+                    let ch = self.text[self.i..].chars().next()?;
+                    out.push(ch);
+                    self.i += ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let mut n = 0u32;
+        for _ in 0..4 {
+            let c = *self.b.get(self.i)?;
+            let d = match c {
+                b'0'..=b'9' => (c - b'0') as u32,
+                b'a'..=b'f' => (c - b'a' + 10) as u32,
+                b'A'..=b'F' => (c - b'A' + 10) as u32,
+                _ => return None,
+            };
+            n = n * 16 + d;
+            self.i += 1;
+        }
+        Some(n)
+    }
+
+    fn parse_object(&mut self) -> Option<OJson> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return None;
+        }
+        self.i += 1; // '{'
+        let mut entries: Vec<(String, OJson)> = Vec::new();
+        self.skip_ws();
+        if self.b.get(self.i) == Some(&b'}') {
+            self.i += 1;
+            return Some(OJson::Obj(Vec::new()));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.b.get(self.i) != Some(&b':') {
+                return None;
+            }
+            self.i += 1;
+            let value = self.parse_value()?;
+            // A JS object keeps a duplicated member in its first position with
+            // the last value; `Object.entries` enumerates unique keys only.
+            match entries.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = value,
+                None => entries.push((key, value)),
+            }
+            self.skip_ws();
+            match self.b.get(self.i) {
+                Some(b',') => self.i += 1,
+                Some(b'}') => {
+                    self.i += 1;
+                    return Some(OJson::Obj(js_property_order(entries)));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> Option<OJson> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return None;
+        }
+        self.i += 1; // '['
+        self.skip_ws();
+        if self.b.get(self.i) == Some(&b']') {
+            self.i += 1;
+            return Some(OJson::Arr);
+        }
+        loop {
+            self.parse_value()?;
+            self.skip_ws();
+            match self.b.get(self.i) {
+                Some(b',') => self.i += 1,
+                Some(b']') => {
+                    self.i += 1;
+                    return Some(OJson::Arr);
+                }
+                _ => return None,
+            }
+        }
     }
 }
 
@@ -397,7 +650,7 @@ pub fn parse_card_action_json(raw: &str) -> Option<CardAction> {
     if raw.len() > MAX_ACTION_JSON_BYTES {
         return None;
     }
-    let parsed: OJson = serde_json::from_str(raw).ok()?;
+    let parsed = parse_ojson(raw)?;
     let OJson::Obj(o) = &parsed else {
         return None;
     };
@@ -449,7 +702,7 @@ pub fn parse_card_action_json(raw: &str) -> Option<CardAction> {
                 }
                 n += 1;
             }
-            out.values = Some(values);
+            out.values = Some(js_property_order(values));
         } else if matches!(obj_get(o, "values"), Some(OJson::Arr)) {
             // `!Array.isArray(o.values)`: an array carries no form values.
         }
@@ -689,6 +942,11 @@ impl CardCapabilityTracker {
                     let oldest = self.order.remove(0);
                     self.by_conversation.remove(&oldest);
                 }
+                // A cap of 0 evicts the entry that just arrived; JS leaves the
+                // fresh Map orphaned and stores nothing, so do the same.
+                if !self.by_conversation.contains_key(conversation_id) {
+                    return;
+                }
             }
         }
         let k = sender_hex.to_lowercase();
@@ -740,14 +998,27 @@ mod tests {
         assert!(!has_open_ui_cap(Some(&json!("caps"))));
     }
 
-    fn msg(o: Value, readable: &str) -> String {
-        format!("{readable}\n{}", encode_card_action_marker(&o))
+    /// An ordered action object, as the app writes it.
+    fn members(pairs: &[(&str, Value)]) -> Vec<(String, Value)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
+
+    fn msg(pairs: &[(&str, Value)], readable: &str) -> String {
+        format!("{readable}\n{}", encode_card_action_marker(&members(pairs)))
     }
 
     #[test]
     fn a_button_press_removes_the_marker_and_reads_the_action() {
         let r = extract_card_action(&msg(
-            json!({"v": 1, "kind": "button", "action": "promote", "label": "Promote"}),
+            &[
+                ("v", json!(1)),
+                ("kind", json!("button")),
+                ("action", json!("promote")),
+                ("label", json!("Promote")),
+            ],
             "▸ Promote",
         ));
         assert_eq!(r.0, "▸ Promote");
@@ -791,11 +1062,37 @@ mod tests {
     fn malformed_unknown_version_and_oversized_payloads_give_no_action_but_remove_the_marker() {
         let bads = vec![
             "▸ x\n[openui-action:bm9wZQ==]".to_string(), // "nope"
-            msg(json!({"v": 2, "kind": "button", "action": "x"}), "▸ x"),
-            msg(json!({"v": 1, "kind": "exec", "action": "x"}), "▸ x"),
-            msg(json!({"v": 1, "kind": "button", "action": ""}), "▸ x"),
             msg(
-                json!({"v": 1, "kind": "button", "action": "x", "label": "y".repeat(5000)}),
+                &[
+                    ("v", json!(2)),
+                    ("kind", json!("button")),
+                    ("action", json!("x")),
+                ],
+                "▸ x",
+            ),
+            msg(
+                &[
+                    ("v", json!(1)),
+                    ("kind", json!("exec")),
+                    ("action", json!("x")),
+                ],
+                "▸ x",
+            ),
+            msg(
+                &[
+                    ("v", json!(1)),
+                    ("kind", json!("button")),
+                    ("action", json!("")),
+                ],
+                "▸ x",
+            ),
+            msg(
+                &[
+                    ("v", json!(1)),
+                    ("kind", json!("button")),
+                    ("action", json!("x")),
+                    ("label", json!("y".repeat(5000))),
+                ],
                 "▸ x",
             ),
         ];
@@ -812,7 +1109,11 @@ mod tests {
         // but a marker with no newline before it still matches.
         let r = extract_card_action(&format!(
             "é 🙂{}",
-            encode_card_action_marker(&json!({"v": 1, "kind": "button", "action": "ok"}))
+            encode_card_action_marker(&members(&[
+                ("v", json!(1)),
+                ("kind", json!("button")),
+                ("action", json!("ok")),
+            ]))
         ));
         assert_eq!(r.0, "é 🙂");
         assert_eq!(r.1.unwrap().action, "ok");
@@ -948,6 +1249,76 @@ mod tests {
         assert!(!t.all_can("one", &["a".into()]));
         assert!(t.all_can("two", &["a".into()]));
         assert!(t.all_can("three", &["a".into()]));
+    }
+
+    #[test]
+    fn a_duplicated_form_value_counts_once_and_keeps_the_first_position() {
+        let mut values = String::from("{\"k0\":\"a\",\"k0\":\"b\"");
+        for i in 1..32 {
+            values.push_str(&format!(",\"k{i}\":\"v\""));
+        }
+        values.push('}');
+        let raw = format!("{{\"v\":1,\"kind\":\"form\",\"action\":\"f\",\"values\":{values}}}");
+        let vals = parse_card_action_json(&raw).unwrap().values.unwrap();
+        assert_eq!(vals.len(), 32);
+        assert_eq!(vals[0], ("k0".into(), ActionValue::Str("b".into())));
+        assert!(vals.iter().any(|(k, _)| k == "k31"));
+        // Collapse happens before the type filter: a duplicate whose LAST
+        // value is filtered leaves nothing behind, as JSON.parse leaves it.
+        let shadowed =
+            r#"{"v":1,"kind":"form","action":"f","values":{"b":{},"b":true,"env":true,"env":{}}}"#;
+        let vals = parse_card_action_json(shadowed).unwrap().values.unwrap();
+        assert_eq!(vals, vec![("b".into(), ActionValue::Bool(true))]);
+    }
+
+    #[test]
+    fn form_values_enumerate_integer_like_keys_first_as_js_does() {
+        let raw = r#"{"v":1,"kind":"form","action":"f","values":{"z":"1","2":"2","1":"3"}}"#;
+        let vals = parse_card_action_json(raw).unwrap().values.unwrap();
+        let keys: Vec<&str> = vals.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["1", "2", "z"]);
+    }
+
+    #[test]
+    fn json_parse_edges_serde_refuses_keep_the_action() {
+        // A lone surrogate escape: JS returns the action (and keeps the lone
+        // code unit); Rust strings cannot hold one, so it is U+FFFD.
+        let lone = "{\"v\":1,\"kind\":\"button\",\"action\":\"x\",\"label\":\"\\ud800\"}";
+        let a = parse_card_action_json(lone).unwrap();
+        assert_eq!(a.action, "x");
+        assert_eq!(a.label, Some("\u{FFFD}".to_string()));
+        // A surrogate PAIR is one character, as in JS.
+        let pair = "{\"v\":1,\"kind\":\"button\",\"action\":\"x\",\"label\":\"\\ud83d\\ude00\"}";
+        assert_eq!(
+            parse_card_action_json(pair).unwrap().label,
+            Some("😀".to_string())
+        );
+        // `1e400` is Infinity in JS, so the payload still parses.
+        let big = r#"{"v":1,"kind":"button","action":"x","zzz":1e400}"#;
+        assert_eq!(parse_card_action_json(big).unwrap().action, "x");
+        // A rejected payload still fails.
+        assert!(parse_card_action_json(r#"{"v":1,"kind":"button","action":"x",}"#).is_none());
+        assert!(parse_card_action_json(r#"{"v":1,"kind":"button","action":"x"} y"#).is_none());
+    }
+
+    #[test]
+    fn the_encoded_marker_keeps_the_members_in_js_order() {
+        let marker = encode_card_action_marker(&members(&[
+            ("v", json!(1)),
+            ("kind", json!("button")),
+            ("action", json!("x")),
+        ]));
+        assert_eq!(
+            marker,
+            "[openui-action:eyJ2IjoxLCJraW5kIjoiYnV0dG9uIiwiYWN0aW9uIjoieCJ9]"
+        );
+    }
+
+    #[test]
+    fn a_zero_conversation_cap_stores_nothing_and_does_not_panic() {
+        let mut t = CardCapabilityTracker::with_max_conversations(0);
+        t.record("g", "a", true, 1.0);
+        assert!(!t.all_can("g", &["a".into()]));
     }
 
     #[test]
