@@ -8,6 +8,7 @@ pub mod audit_log;
 pub mod body_guard;
 pub mod chain;
 pub mod chain_complete;
+pub mod chattiness;
 pub mod claude;
 pub mod coder_swap;
 pub mod codex;
