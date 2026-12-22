@@ -60,6 +60,68 @@ pub fn eq_str(v: Option<&Value>, s: &str) -> bool {
     matches!(v, Some(Value::String(x)) if x == s)
 }
 
+/// JavaScript `String(number)`: the ECMAScript Number::toString form, with
+/// its exponent boundaries (plain from 1e-6 up to just below 1e21,
+/// otherwise `d[.ddd]e[+-]d`). The shortest round-trip digits come from
+/// Rust's LowerExp formatting; only the notation is JS's.
+pub fn number_string(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".into();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
+    }
+    if n == 0.0 {
+        return "0".into();
+    }
+    let neg = n < 0.0;
+    let repr = format!("{:e}", n.abs());
+    let (mantissa, exp) = repr
+        .split_once('e')
+        .expect("LowerExp always has an exponent");
+    let exp: i32 = exp.parse().expect("LowerExp exponent is an integer");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let point = exp + 1;
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    if k <= point && point <= 21 {
+        out.push_str(&digits);
+        for _ in 0..(point - k) {
+            out.push('0');
+        }
+    } else if 0 < point && point <= 21 {
+        out.push_str(&digits[..point as usize]);
+        out.push('.');
+        out.push_str(&digits[point as usize..]);
+    } else if -6 < point && point <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-point) {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    } else {
+        out.push_str(&digits[..1]);
+        if k > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        let e = point - 1;
+        if e >= 0 {
+            out.push('+');
+        }
+        out.push_str(&e.to_string());
+    }
+    out
+}
+
 /// `String.prototype.trim`: ECMAScript white space and line terminators.
 /// Not Rust's `trim`, which also strips U+0085 and keeps U+FEFF.
 pub fn trim(s: &str) -> &str {
@@ -303,5 +365,32 @@ mod tests {
     fn trim_is_ecmascript_trim() {
         assert_eq!(trim("\u{FEFF} a \n"), "a");
         assert_eq!(trim("\u{85}a"), "\u{85}a");
+    }
+
+    #[test]
+    fn number_string_follows_javascript() {
+        let cases: &[(f64, &str)] = &[
+            (1e21, "1e+21"),
+            (1e-7, "1e-7"),
+            (1e-6, "0.000001"),
+            (123456789012345678901.0, "123456789012345680000"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (-1e21, "-1e+21"),
+            (100.0, "100"),
+            (0.00012345678901234567, "0.00012345678901234567"),
+            (1e20, "100000000000000000000"),
+            (1.23e21, "1.23e+21"),
+            (12345678901234567890.0, "12345678901234567000"),
+            (7.0, "7"),
+            (-0.0, "0"),
+        ];
+        for (n, want) in cases {
+            assert_eq!(number_string(*n), *want, "String({n:?})");
+        }
+        assert_eq!(number_string(f64::NAN), "NaN");
+        assert_eq!(number_string(f64::INFINITY), "Infinity");
+        assert_eq!(number_string(f64::NEG_INFINITY), "-Infinity");
     }
 }

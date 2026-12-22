@@ -45,6 +45,7 @@ pub mod decision_model;
 pub mod device;
 pub mod embedding_models;
 pub mod env;
+pub mod format;
 pub mod group;
 pub mod install;
 pub mod js;
