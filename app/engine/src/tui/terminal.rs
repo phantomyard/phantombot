@@ -152,6 +152,13 @@ impl FullScreen {
 /// dropped: an Ink re-render landing mid-prompt would interleave two
 /// applications on one screen. `columns` reads through to the real stream
 /// unless overridden, so a resize during a prompt is still seen.
+///
+/// Divergence note (R9 wiring): the TS `gatedStdout` facade also trims only
+/// `string` chunks and forwards `Uint8Array` chunks untouched, and delegates
+/// `rows`, `isTTY`, `on/off/once/removeListener` and `emit` to the real
+/// stream. `write(&str)` here covers the string path; whoever wires the gate
+/// into the renderer must keep the binary passthrough and the listener
+/// delegation.
 #[derive(Debug, Default)]
 pub struct StdoutGate {
     suspended: bool,
@@ -209,7 +216,11 @@ pub fn force_repaint(
     real_columns: Option<usize>,
     mut emit_resize: impl FnMut(Option<usize>),
 ) {
-    let width = real_columns.filter(|c| *c > 0).unwrap_or(80);
+    // `stdout.columns ?? 80` in TS is a nullish check, so an explicit 0 is
+    // kept: it claims `max(1, 0 - 1) = 1` and restores 0, as TS does.
+    // (`terminal_size` is different — TS checks `> 0` there, so 0 falls back
+    // to 80.)
+    let width = real_columns.unwrap_or(80);
     gate.set_columns(Some(width.saturating_sub(1).max(1)));
     emit_resize(gate.columns(real_columns));
     gate.set_columns(None);
@@ -360,5 +371,9 @@ mod tests {
         let mut widths: Vec<Option<usize>> = Vec::new();
         force_repaint(&mut gate, None, |width| widths.push(width));
         assert_eq!(widths, vec![Some(79), None]);
+        // An explicit 0 is not nullish: TS claims 1 and restores 0.
+        let mut widths: Vec<Option<usize>> = Vec::new();
+        force_repaint(&mut gate, Some(0), |width| widths.push(width));
+        assert_eq!(widths, vec![Some(1), Some(0)]);
     }
 }
