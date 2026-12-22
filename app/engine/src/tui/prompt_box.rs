@@ -19,7 +19,7 @@
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 
-use crate::tui::markdown::{graphemes, text_width, Tone};
+use crate::tui::markdown::{graphemes, js_space, text_width, Tone};
 
 /// The prompt prefix, drawn on the first row only. Two columns wide.
 const PREFIX: &str = "› ";
@@ -79,10 +79,12 @@ pub fn backspace_at_cursor(state: &PromptState) -> PromptState {
         return state.clone();
     }
     let gs = graphemes(&state.text);
-    let at = state.cursor.min(gs.len());
+    // TS slices with (cursor - 1, cursor); JS slice saturates at the length.
+    let from = (state.cursor - 1).min(gs.len());
+    let to = state.cursor.min(gs.len());
     let mut next: Vec<&str> = Vec::with_capacity(gs.len());
-    next.extend_from_slice(&gs[..at - 1]);
-    next.extend_from_slice(&gs[at..]);
+    next.extend_from_slice(&gs[..from]);
+    next.extend_from_slice(&gs[to..]);
     clamp(PromptState {
         text: next.concat(),
         cursor: state.cursor - 1,
@@ -152,12 +154,6 @@ fn is_word(g: &str) -> bool {
                 || GeneralCategoryGroup::Number.contains(cat)
                 || GeneralCategoryGroup::Mark.contains(cat)
         })
-}
-
-/// JavaScript `\s` — Unicode whitespace plus the BOM, which JS treats as
-/// whitespace and Unicode White_Space does not.
-fn js_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{FEFF}'
 }
 
 /// Whitespace, "\n" included: what ^w deletes back to, and where wrap breaks.
@@ -680,6 +676,44 @@ mod tests {
     }
 
     #[test]
+    fn backspace_clamps_an_out_of_range_cursor_like_the_ts_slices() {
+        // TS: slice(0, cursor - 1) + slice(cursor) then clamp.
+        let s = backspace_at_cursor(&PromptState {
+            text: "ab".into(),
+            cursor: 7,
+        });
+        assert_eq!(s.text, "ab");
+        assert_eq!(s.cursor, 2);
+        // Empty text with a stale cursor must not underflow.
+        let e = backspace_at_cursor(&PromptState {
+            text: String::new(),
+            cursor: 1,
+        });
+        assert_eq!(e.text, "");
+        assert_eq!(e.cursor, 0);
+    }
+
+    #[test]
+    fn u0085_is_not_whitespace_like_js() {
+        // JS \s excludes U+0085 NEL; Unicode White_Space includes it.
+        let a = delete_whitespace_word_left(&PromptState {
+            text: "a\u{0085}b c".into(),
+            cursor: 4,
+        });
+        assert_eq!(a.text, "c");
+        assert_eq!(a.cursor, 0);
+        let b = delete_whitespace_word_left(&PromptState {
+            text: "a\u{0085}b c".into(),
+            cursor: 3,
+        });
+        assert_eq!(b.text, " c");
+        assert_eq!(b.cursor, 0);
+        // And it does not open a wrap break.
+        let rows = prompt_rows("a\u{0085}b c", 5, W, true);
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
     fn forward_delete_removes_the_grapheme_at_the_cursor() {
         let s = delete_at_cursor(&PromptState {
             text: "hello".into(),
@@ -836,6 +870,11 @@ mod tests {
         let text = flat(&rows);
         assert!(text.contains('›'), "{text}");
         assert!(rows[0].iter().any(|s| s.caret));
+        // The empty box still shows a caret cell: prefix width + 1.
+        let caret: Vec<&PromptSeg> = rows[0].iter().filter(|s| s.caret).collect();
+        assert_eq!(caret.len(), 1);
+        assert_eq!(caret[0].text, " ");
+        assert_eq!(text_width(&text), text_width("› ") + 1);
     }
 
     #[test]
