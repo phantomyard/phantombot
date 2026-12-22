@@ -514,10 +514,10 @@ pub fn unmatched_mentions(text: &str, members: &[GroupMember]) -> Vec<String> {
     let mut phantoms: Vec<String> = Vec::new();
     for m in members {
         // A nameless member could be the one being called: say nothing.
-        let Some(name) = m.name.as_deref() else {
+        let Some(name) = m.name.as_deref().filter(|n| !n.is_empty()) else {
             return Vec::new();
         };
-        let lower = name.trim().to_lowercase();
+        let lower = js::trim(name).to_lowercase();
         let first = split_ws_first(&lower).unwrap_or_default();
         if !known.contains(&lower) {
             known.push(lower.clone());
@@ -738,6 +738,19 @@ mod tests {
         // A nameless member suppresses the whole check.
         let nameless = vec![member(None, MemberKind::Human, "someone")];
         assert_eq!(unmatched_mentions("@Zoe", &nameless), Vec::<String>::new());
+        // An empty-string name is nameless too (TS `if (!m.name)`).
+        let empty_name = vec![member(Some(""), MemberKind::Human, "someone")];
+        assert_eq!(
+            unmatched_mentions("@Zoe", &empty_name),
+            Vec::<String>::new()
+        );
+        // Names are trimmed with JS whitespace rules: U+FEFF is stripped, so
+        // "\uFEFFKai" is the member "kai".
+        let bom = vec![member(Some("\u{FEFF}Kai"), MemberKind::Phantom, "kai")];
+        assert_eq!(
+            unmatched_mentions("@kai please look", &bom),
+            Vec::<String>::new()
+        );
         // Runs at the end of the message count; mid-sentence ones do not.
         assert_eq!(
             unmatched_mentions("ascending @Zoe now", &members),
