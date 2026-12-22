@@ -70,6 +70,7 @@ pub mod pbot_host;
 pub mod pbot_tools;
 pub mod persona;
 pub mod persona_default;
+pub mod persona_template;
 pub mod registry;
 pub mod reply_mode;
 pub mod root_help;
