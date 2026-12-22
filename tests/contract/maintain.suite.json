@@ -1,0 +1,135 @@
+{
+  "area": "maintain",
+  "logPrefix": "maintain:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "maintain command help prints each command's usage",
+      "steps": [
+        {
+          "args": [
+            "update",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "update",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "fix-signing",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "fix-signing",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "backfill-identity",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "backfill-identity",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in a maintain command's argv",
+      "steps": [
+        {
+          "args": [
+            "update",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "backfill-identity",
+            "extra",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "maintain usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "update",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "fix-signing",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "backfill-identity",
+            "--help"
+          ],
+          "env": {
+            "CI": "1",
+            "GITHUB_ACTIONS": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}
