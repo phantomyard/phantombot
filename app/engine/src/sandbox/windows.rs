@@ -250,6 +250,54 @@ pub fn windows_sandbox(workspace: &str, command: &str) -> Result<i32, String> {
     }
 }
 
+/// `JOB_OBJECT_LIMIT_*` flags `src/security/windows.ts` writes into the job
+/// (0x2000 | 0x200 | 0x8). `JobMemoryLimit` (2 GiB) is enforced only while
+/// `JOB_OBJECT_LIMIT_JOB_MEMORY` is on, so the flag and the field travel together.
+pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+pub const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x200;
+pub const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x8;
+pub const JOB_OBJECT_LIMIT_FLAGS: u32 = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    | JOB_OBJECT_LIMIT_JOB_MEMORY
+    | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+pub const ACTIVE_PROCESS_LIMIT: u32 = 128;
+pub const JOB_MEMORY_LIMIT_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// Win32 `JOBOBJECT_BASIC_LIMIT_INFORMATION` layout (64-bit field sizes).
+#[repr(C)]
+pub struct JobObjectBasicLimitInformation {
+    pub per_process_user_time_limit: i64,
+    pub per_job_user_time_limit: i64,
+    pub limit_flags: u32,
+    pub minimum_working_set_size: usize,
+    pub maximum_working_set_size: usize,
+    pub active_process_limit: u32,
+    pub affinity: usize,
+    pub priority_class: u32,
+    pub scheduling_class: u32,
+}
+
+/// Win32 `IO_COUNTERS` layout.
+#[repr(C)]
+pub struct IoCounters {
+    pub read_operation_count: u64,
+    pub write_operation_count: u64,
+    pub other_operation_count: u64,
+    pub read_transfer_count: u64,
+    pub write_transfer_count: u64,
+    pub other_transfer_count: u64,
+}
+
+/// Win32 `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` layout (144 bytes on 64-bit).
+#[repr(C)]
+pub struct JobObjectExtendedLimitInformation {
+    pub basic_limit_information: JobObjectBasicLimitInformation,
+    pub io_info: IoCounters,
+    pub process_memory_limit: usize,
+    pub job_memory_limit: usize,
+    pub peak_process_memory_used: usize,
+    pub peak_job_memory_used: usize,
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -275,9 +323,6 @@ mod win {
     const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x80000;
     const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x20002;
     const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x20009;
-    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x8;
-    const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: u32 = 0x400;
-    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const RAW: u32 = 1;
     const REMOVE: u32 = 2;
@@ -344,39 +389,6 @@ mod win {
         h_thread: *mut c_void,
         dw_process_id: u32,
         dw_thread_id: u32,
-    }
-
-    #[repr(C)]
-    struct JobObjectBasicLimitInformation {
-        per_process_user_time_limit: i64,
-        per_job_user_time_limit: i64,
-        limit_flags: u32,
-        minimum_working_set_size: usize,
-        maximum_working_set_size: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    }
-
-    #[repr(C)]
-    struct IoCounters {
-        read_operation_count: u64,
-        write_operation_count: u64,
-        other_operation_count: u64,
-        read_transfer_count: u64,
-        write_transfer_count: u64,
-        other_transfer_count: u64,
-    }
-
-    #[repr(C)]
-    struct JobObjectExtendedLimitInformation {
-        basic_limit_information: JobObjectBasicLimitInformation,
-        io_info: IoCounters,
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process_memory_used: usize,
-        peak_job_memory_used: usize,
     }
 
     type CreateAppContainerProfileFn = unsafe extern "system" fn(
@@ -1227,11 +1239,9 @@ mod win {
         let result = (|| -> Result<i32, String> {
             let mut limits = std::mem::MaybeUninit::<JobObjectExtendedLimitInformation>::zeroed();
             let limits = unsafe { limits.assume_init_mut() };
-            limits.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            limits.basic_limit_information.active_process_limit = 128;
-            limits.job_memory_limit = 2 * 1024 * 1024 * 1024;
+            limits.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_FLAGS;
+            limits.basic_limit_information.active_process_limit = ACTIVE_PROCESS_LIMIT;
+            limits.job_memory_limit = JOB_MEMORY_LIMIT_BYTES;
             check(
                 unsafe {
                     SetInformationJobObject(
@@ -1589,5 +1599,31 @@ mod tests {
         set_windows_app_container_usable_for_tests(None);
         #[cfg(not(windows))]
         assert!(!windows_app_container_usable());
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn job_limit_flags_and_layout_match_ts() {
+        use std::mem::{offset_of, size_of};
+        // src/security/windows.ts:604 writes 0x2000 | 0x200 | 0x8; 0x200 is
+        // JOB_OBJECT_LIMIT_JOB_MEMORY, which is what makes JobMemoryLimit bite.
+        assert_eq!(JOB_OBJECT_LIMIT_FLAGS, 0x2000 | 0x200 | 0x8);
+        assert_ne!(JOB_OBJECT_LIMIT_FLAGS & JOB_OBJECT_LIMIT_JOB_MEMORY, 0);
+        assert_eq!(JOB_MEMORY_LIMIT_BYTES, 2 * 1024 * 1024 * 1024);
+        assert_eq!(size_of::<JobObjectExtendedLimitInformation>(), 144);
+        let basic = offset_of!(JobObjectExtendedLimitInformation, basic_limit_information);
+        assert_eq!(basic, 0);
+        assert_eq!(
+            basic + offset_of!(JobObjectBasicLimitInformation, limit_flags),
+            16
+        );
+        assert_eq!(
+            basic + offset_of!(JobObjectBasicLimitInformation, active_process_limit),
+            40
+        );
+        assert_eq!(
+            offset_of!(JobObjectExtendedLimitInformation, job_memory_limit),
+            120
+        );
     }
 }
