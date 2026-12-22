@@ -1900,7 +1900,13 @@ pub struct DefaultTaskSchedulerServiceControl {
 
 impl DefaultTaskSchedulerServiceControl {
     fn main_task(&mut self) -> Result<String, String> {
-        let persona = self.persona.clone().unwrap_or(current_persona_name()?);
+        // Lazy fallback: `unwrap_or` would evaluate current_persona_name()
+        // eagerly and fail the whole call when the config cannot be loaded,
+        // even though an explicit persona was supplied (the TS `??` is lazy).
+        let persona = match self.persona.clone() {
+            Some(p) => p,
+            None => current_persona_name()?,
+        };
         Ok(task_names(&persona).main)
     }
 
