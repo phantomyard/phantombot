@@ -99,9 +99,11 @@ pub fn pbot_tools_enabled(env: impl Fn(&str) -> Option<String>) -> bool {
     env(ENV_PBOT_TOOLS).as_deref() == Some("1") && env(ENV_SECURITY_SESSION).is_none()
 }
 
-/// `pbotToolsEnabled(process.env)`.
+/// `pbotToolsEnabled(process.env)`. `var_os` for the security session so a
+/// non-UTF-8 value still reads as present (fail-closed, like TS `=== undefined`).
 pub fn pbot_tools_enabled_process() -> bool {
-    pbot_tools_enabled(|name| std::env::var(name).ok())
+    std::env::var(ENV_PBOT_TOOLS).ok().as_deref() == Some("1")
+        && std::env::var_os(ENV_SECURITY_SESSION).is_none()
 }
 
 fn to_pi_result(r: PbotCallResult) -> PiToolResult {
@@ -125,9 +127,12 @@ pub struct CatalogExtension<C: PbotCatalog> {
 }
 
 impl<C: PbotCatalog> CatalogExtension<C> {
-    fn register(&mut self, pi: &mut impl PbotPiApi, schema: &PbotToolSchema) {
+    /// `register(schema)`: throws like TS — the name is marked before the
+    /// call, so a failed registration leaves it absent only via the lazy
+    /// sweep's catch, never on the eager load path.
+    fn register(&mut self, pi: &mut impl PbotPiApi, schema: &PbotToolSchema) -> Result<(), String> {
         if self.registered.contains(&schema.name) {
-            return;
+            return Ok(());
         }
         self.registered.insert(schema.name.clone());
         let tool = PiTool {
@@ -136,10 +141,7 @@ impl<C: PbotCatalog> CatalogExtension<C> {
             description: schema.description.clone(),
             parameters: schema.input_schema.clone(),
         };
-        // Registration failing is not fatal — pbot_tools call still works.
-        if pi.register_tool(tool).is_err() {
-            self.registered.remove(&schema.name);
-        }
+        pi.register_tool(tool)
     }
 
     /// One registered tool's `execute(_id, params)`: run
@@ -160,7 +162,11 @@ impl<C: PbotCatalog> CatalogExtension<C> {
         if name == PBOT_TOOLS_NAME {
             for t in self.catalog.active_tools() {
                 if !self.registered.contains(&t.name) {
-                    self.register(pi, &t);
+                    // Registration failing is not fatal here — pbot_tools
+                    // call still works, and the next sweep retries it.
+                    if self.register(pi, &t).is_err() {
+                        self.registered.remove(&t.name);
+                    }
                 }
             }
         }
@@ -188,15 +194,17 @@ impl<C: PbotCatalog> CatalogExtension<C> {
 pub fn register_catalog_on_pi<C: PbotCatalog>(
     pi: &mut impl PbotPiApi,
     catalog: C,
-) -> CatalogExtension<C> {
+) -> Result<CatalogExtension<C>, String> {
     let mut ext = CatalogExtension {
         catalog,
         registered: HashSet::new(),
     };
     for t in ext.catalog.initial_tools() {
-        ext.register(pi, &t);
+        // TS `register()` has no try/catch on the load loop: a throw
+        // propagates out of registerCatalogOnPi / phantombotPbotExtension.
+        ext.register(pi, &t)?;
     }
-    ext
+    Ok(ext)
 }
 
 /// `phantombotPbotExtension(pi)`: the inline extension factory embeddedPi
@@ -207,11 +215,11 @@ pub fn phantombot_pbot_extension<P: PbotPiApi, C: PbotCatalog, E: Fn(&str) -> Op
     pi: &mut P,
     env: E,
     build_host_catalog: impl FnOnce() -> C,
-) -> Option<CatalogExtension<C>> {
+) -> Result<Option<CatalogExtension<C>>, String> {
     if !pbot_tools_enabled(env) {
-        return None;
+        return Ok(None);
     }
-    Some(register_catalog_on_pi(pi, build_host_catalog()))
+    register_catalog_on_pi(pi, build_host_catalog()).map(Some)
 }
 
 #[cfg(test)]
@@ -369,7 +377,7 @@ mod tests {
     #[test]
     fn registers_only_the_eager_core_at_load() {
         let mut pi = FakePi::new();
-        let ext = register_catalog_on_pi(&mut pi, FakeCatalog::new());
+        let ext = register_catalog_on_pi(&mut pi, FakeCatalog::new()).unwrap();
         assert_eq!(pi.names(), vec!["pbot_memory", "pbot_tools", "pbot_vault"]);
         assert_eq!(pi.tools[0].label, pi.tools[0].name);
         assert!(ext.registered().contains("pbot_tools"));
@@ -378,7 +386,7 @@ mod tests {
     #[test]
     fn describe_registers_the_lazy_tool_natively_which_then_runs_in_process() {
         let mut pi = FakePi::new();
-        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new());
+        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new()).unwrap();
         let r = ext.execute(
             &mut pi,
             "pbot_tools",
@@ -405,7 +413,7 @@ mod tests {
     #[test]
     fn pbot_tools_call_reaches_a_lazy_tool_without_describe() {
         let mut pi = FakePi::new();
-        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new());
+        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new()).unwrap();
         let r = ext.execute(
             &mut pi,
             "pbot_tools",
@@ -447,7 +455,7 @@ mod tests {
     #[test]
     fn missing_params_default_to_an_empty_object() {
         let mut pi = FakePi::new();
-        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new());
+        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new()).unwrap();
         ext.execute(&mut pi, "pbot_memory", None);
         assert_eq!(
             ext.catalog().calls.last().unwrap().1,
@@ -494,7 +502,7 @@ mod tests {
     #[test]
     fn a_failed_lazy_registration_is_not_fatal_and_retries_next_time() {
         let mut pi = FakePi::failing_once("pbot_task");
-        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new());
+        let mut ext = register_catalog_on_pi(&mut pi, FakeCatalog::new()).unwrap();
         let r = ext.execute(
             &mut pi,
             "pbot_tools",
@@ -521,11 +529,25 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_eager_registration_is_not_fatal_either() {
+    fn a_failed_eager_registration_propagates_like_ts() {
         let mut pi = FakePi::failing_once("pbot_vault");
-        let ext = register_catalog_on_pi(&mut pi, FakeCatalog::new());
-        assert_eq!(pi.names(), vec!["pbot_memory", "pbot_tools"]);
-        assert!(!ext.registered().contains("pbot_vault"));
+        let err = register_catalog_on_pi(&mut pi, FakeCatalog::new())
+            .err()
+            .expect("eager failure must propagate");
+        assert_eq!(err, "pi refused");
+        // The load loop aborted at the failing tool, like TS.
+        assert_eq!(pi.names(), vec!["pbot_memory"]);
+
+        // The factory propagates the same throw (TS has no catch there).
+        let mut pi = FakePi::failing_once("pbot_vault");
+        let err = phantombot_pbot_extension(
+            &mut pi,
+            |name| (name == ENV_PBOT_TOOLS).then(|| "1".to_string()),
+            FakeCatalog::new,
+        )
+        .err()
+        .expect("factory must propagate the eager throw");
+        assert_eq!(err, "pi refused");
     }
 
     #[test]
@@ -539,7 +561,8 @@ mod tests {
                 built = true;
                 FakeCatalog::new()
             },
-        );
+        )
+        .unwrap();
         assert!(ext.is_none());
         assert!(
             !built,
@@ -551,7 +574,8 @@ mod tests {
             &mut pi,
             |name| (name == ENV_PBOT_TOOLS).then(|| "1".to_string()),
             FakeCatalog::new,
-        );
+        )
+        .unwrap();
         assert!(ext.is_some());
         assert_eq!(pi.names(), vec!["pbot_memory", "pbot_tools", "pbot_vault"]);
     }
@@ -567,7 +591,8 @@ mod tests {
                 _ => None,
             },
             FakeCatalog::new,
-        );
+        )
+        .unwrap();
         assert!(ext.is_none());
         assert!(pi.tools.is_empty());
     }
