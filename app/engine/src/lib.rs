@@ -66,6 +66,7 @@ pub mod js_json;
 pub mod judge;
 pub mod language_gate;
 pub mod launch_cwd;
+pub mod lifecycle_broadcast;
 pub mod lifecycle_lock;
 pub mod liveness;
 pub mod localtime;
