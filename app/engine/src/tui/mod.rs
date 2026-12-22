@@ -16,5 +16,6 @@ pub mod doctor;
 pub mod frame;
 pub mod layout;
 pub mod mcp;
+pub mod new_persona;
 pub mod system;
 pub mod theme;
