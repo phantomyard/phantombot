@@ -14,6 +14,7 @@ pub const GLYPH_BULLET: &str = "·";
 
 /// Footer badges: one glyph per ACTION, not per key.
 pub const BADGE_BACK: &str = "←";
+pub const BADGE_OPEN: &str = "⏎";
 pub const BADGE_CHAT: &str = "✉";
 pub const BADGE_NEW: &str = "+";
 pub const BADGE_LOGS: &str = "▤";
