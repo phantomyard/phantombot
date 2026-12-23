@@ -240,8 +240,17 @@ fn run_fix_signing(
 /// `resolvePersona` order as `resolveVaultPersonaDir`) and run the idempotent
 /// `fix_signing` against the current binary.
 fn apply_fix_signing(bin_path: &str) -> Option<FixSigningOutcome> {
+    apply_fix_signing_for(None, bin_path)
+}
+
+/// [`apply_fix_signing`] for an explicit persona — `/update resign` carries
+/// the persona whose chat typed it. `None` = the vault could not be opened.
+pub(crate) fn apply_fix_signing_for(
+    persona: Option<&str>,
+    bin_path: &str,
+) -> Option<FixSigningOutcome> {
     let host = crate::vault::resolve::host()?;
-    let mut vault = host.target(None)?;
+    let mut vault = host.target(persona)?;
     let mut runner = ProcessCommandRunner;
     let result = fix_signing(FixSigningOptions {
         runner: &mut runner,
@@ -254,6 +263,23 @@ fn apply_fix_signing(bin_path: &str) -> Option<FixSigningOutcome> {
         ok: result.ok,
         message: result.message,
     })
+}
+
+/// [`run_fix_signing`] with the vault-open hand-over turned into `Err` (the
+/// TypeScript `runFixSigning` rejects when the vault cannot be opened; the
+/// `/update resign` dispatcher surfaces that as a failed command).
+pub(crate) fn run_fix_signing_capture(
+    proc_platform: &str,
+    bin_path: &str,
+    apply: &mut dyn FnMut(&str) -> Option<FixSigningOutcome>,
+    out: &mut dyn FnMut(&str),
+    err: &mut dyn FnMut(&str),
+) -> Result<i32, String> {
+    let code = run_fix_signing(proc_platform, bin_path, apply, out, err);
+    if code == HAND_OVER {
+        return Err("fix-signing: could not open the persona vault".to_string());
+    }
+    Ok(code)
 }
 
 fn fix_signing_run(_p: &Parsed) -> i32 {
