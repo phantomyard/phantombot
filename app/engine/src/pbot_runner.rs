@@ -25,11 +25,15 @@
 //! document order, the same defaults (`list` defaults its path to `.`, a
 //! `limit` of absent stays absent, …).
 
+use crate::memory::capture::Capture;
+use crate::memory::SearchInput;
 use crate::pbot_tools::{
     BrowserArgs, DeviceArgs, GroupArgs, McpArgs, MemoryArgs, NotifyArgs, Outcome, PbotActionRunner,
     PbotContext, TaskArgs, VaultArgs,
 };
+use crate::tasks::add::AddInput;
 use crate::vault;
+use std::collections::BTreeMap;
 
 /// The shared action area a request runs in (the CLI command name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +73,19 @@ pub trait ActionBackend {
     /// user types after `phantombot`. `None` = the native action declines
     /// this shape (its hand-over to the TypeScript engine).
     fn run(&mut self, area: Area, argv: &[String]) -> Option<i32>;
+
+    /// `runMemorySearch`, index refresh included. Typed, like the two below: a
+    /// query, note or prompt is free text, and the CLI parser declines text
+    /// that looks like a number or a flag.
+    fn memory_search(&mut self, input: &SearchInput) -> Option<i32>;
+
+    /// `runMemoryCapture`.
+    fn memory_capture(&mut self, input: &Capture) -> Option<i32>;
+
+    /// `runTaskAdd`. `env` is the TURN's env ([`PbotContext::env`]): the
+    /// `trusted` / `group` refusals read the turn's tier from it, and the
+    /// host process's own env does not carry that tier.
+    fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32>;
 }
 
 /// The live backend: the ported action entry points, in process.
@@ -82,29 +99,35 @@ impl ActionBackend for NativeBackend {
                 if command != "memory" {
                     return None;
                 }
-                // `memory capture` is behind the contract route at the front
-                // door only (`memory::run`); the action itself is native.
-                if rest.first().map(String::as_str) == Some("capture") {
-                    crate::memory::capture::run(&rest[1..])
-                } else {
-                    crate::memory::run(rest)
-                }
+                crate::memory::run(rest)
             }
             Area::Vault => crate::vault::run(rest),
             Area::Task => {
                 if command != "task" {
                     return None;
                 }
-                // `task add` / `task cancel` are the R2 writes behind the
-                // contract route at the front door; call the actions directly.
+                // `task cancel` is behind the contract route at the front door
+                // only; call the action directly.
                 match rest.first().map(String::as_str) {
-                    Some(sub @ ("add" | "cancel")) => crate::tasks::native_write(sub, &rest[1..]),
+                    Some("cancel") => crate::tasks::native_cancel(&rest[1..]),
                     _ => crate::tasks::run(rest),
                 }
             }
             Area::Mcp => crate::mcp::run(rest),
             Area::Notify | Area::Browser | Area::Device | Area::Group => None,
         }
+    }
+
+    fn memory_search(&mut self, input: &SearchInput) -> Option<i32> {
+        crate::memory::run_search(input, true)
+    }
+
+    fn memory_capture(&mut self, input: &Capture) -> Option<i32> {
+        crate::memory::capture::capture(input)
+    }
+
+    fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32> {
+        crate::tasks::add::create(input, &|name| env.get(name).cloned())
     }
 }
 
@@ -147,8 +170,14 @@ impl<B: ActionBackend> NativeRunner<B> {
 
     /// Run one native action with its output captured.
     fn exec(&mut self, area: Area, argv: Vec<String>) -> Outcome {
+        self.captured(area, |backend| backend.run(area, &argv))
+    }
+
+    /// One backend call as an [`Outcome`]: its captured output, or the
+    /// not-native answer when it declines.
+    fn captured(&mut self, area: Area, call: impl FnOnce(&mut B) -> Option<i32>) -> Outcome {
         let backend = &mut self.backend;
-        let (code, out, err) = vault::capture_output(|| backend.run(area, &argv));
+        let (code, out, err) = vault::capture_output(|| call(backend));
         match code {
             Some(code) => Outcome {
                 code,
@@ -175,14 +204,6 @@ impl<B: ActionBackend> NativeRunner<B> {
     fn memory_argv(args: &MemoryArgs, ctx: &PbotContext) -> Vec<String> {
         let mut argv: Vec<String> = vec!["memory".into(), args.action.clone()];
         match args.action.as_str() {
-            "search" => {
-                argv.push(args.query.clone().unwrap_or_default());
-                push_option(&mut argv, "persona", &ctx.persona);
-                push_option(&mut argv, "scope", &args.scope);
-                if let Some(n) = args.limit {
-                    push_flag(&mut argv, "limit", &js_num(n));
-                }
-            }
             "get" => {
                 push_option(&mut argv, "persona", &ctx.persona);
                 end_positionals(&mut argv);
@@ -192,14 +213,6 @@ impl<B: ActionBackend> NativeRunner<B> {
                 push_option(&mut argv, "persona", &ctx.persona);
                 end_positionals(&mut argv);
                 argv.push(args.path.clone().unwrap_or_else(|| ".".into()));
-            }
-            "capture" => {
-                argv.push(args.text.clone().unwrap_or_default());
-                for tag in &args.tags {
-                    push_flag(&mut argv, "tag", tag);
-                }
-                push_option(&mut argv, "persona", &ctx.persona);
-                push_option(&mut argv, "conversation", &ctx.conversation);
             }
             _ => {
                 // drawers
@@ -252,30 +265,6 @@ impl<B: ActionBackend> NativeRunner<B> {
     fn task_argv(args: &TaskArgs, ctx: &PbotContext) -> Vec<String> {
         let mut argv: Vec<String> = vec!["task".into(), args.action.clone()];
         match args.action.as_str() {
-            "add" => {
-                argv.push(args.prompt.clone().unwrap_or_default());
-                argv.push(args.description.clone().unwrap_or_default());
-                push_option(&mut argv, "in", &args.rel_in);
-                push_option(&mut argv, "at", &args.abs_at);
-                push_option(&mut argv, "every", &args.every);
-                push_option(&mut argv, "until", &args.until);
-                if let Some(n) = args.count {
-                    push_flag(&mut argv, "count", &js_num(n));
-                }
-                push_option(&mut argv, "for", &args.rel_for);
-                push_option(&mut argv, "command", &args.command);
-                for secret in &args.secrets {
-                    push_flag(&mut argv, "secret", secret);
-                }
-                if args.trusted {
-                    argv.push("--trusted".into());
-                }
-                push_option(&mut argv, "group", &args.group);
-                if args.replace {
-                    argv.push("--replace".into());
-                }
-                push_option(&mut argv, "persona", &ctx.persona);
-            }
             "list" => {
                 push_option(&mut argv, "persona", &ctx.persona);
                 if args.include_inactive {
@@ -283,9 +272,7 @@ impl<B: ActionBackend> NativeRunner<B> {
                 }
             }
             _ => {
-                // show / cancel / log
-                push_option(&mut argv, "persona", &ctx.persona);
-                end_positionals(&mut argv);
+                // show / cancel / log: by id alone, as tools.ts calls them.
                 argv.push(js_num(args.id.unwrap_or_default()));
             }
         }
@@ -359,8 +346,30 @@ impl<B: ActionBackend> NativeRunner<B> {
 
 impl<B: ActionBackend> PbotActionRunner for NativeRunner<B> {
     fn memory(&mut self, args: MemoryArgs, ctx: &PbotContext) -> Outcome {
-        let argv = Self::memory_argv(&args, ctx);
-        self.exec(Area::Memory, argv)
+        match args.action.as_str() {
+            "search" => {
+                let input = SearchInput {
+                    query: args.query.unwrap_or_default(),
+                    scope: args.scope,
+                    limit: search_limit(args.limit),
+                    persona: ctx.persona.clone(),
+                };
+                self.captured(Area::Memory, |b| b.memory_search(&input))
+            }
+            "capture" => {
+                let input = Capture {
+                    text: args.text.unwrap_or_default(),
+                    tags: args.tags,
+                    persona: ctx.persona.clone(),
+                    conversation: ctx.conversation.clone(),
+                };
+                self.captured(Area::Memory, |b| b.memory_capture(&input))
+            }
+            _ => {
+                let argv = Self::memory_argv(&args, ctx);
+                self.exec(Area::Memory, argv)
+            }
+        }
     }
 
     fn vault(&mut self, args: VaultArgs, ctx: &PbotContext) -> Outcome {
@@ -369,6 +378,26 @@ impl<B: ActionBackend> PbotActionRunner for NativeRunner<B> {
     }
 
     fn task(&mut self, args: TaskArgs, ctx: &PbotContext) -> Outcome {
+        if args.action == "add" {
+            let input = AddInput {
+                prompt: args.prompt.unwrap_or_default(),
+                description: args.description.unwrap_or_default(),
+                rel_in: args.rel_in,
+                abs_at: args.abs_at,
+                every: args.every,
+                until: args.until,
+                count: args.count,
+                rel_for: args.rel_for,
+                command: args.command,
+                command_secrets: args.secrets,
+                trusted: args.trusted,
+                group: args.group,
+                replace: args.replace,
+                persona: ctx.persona.clone(),
+                ..AddInput::default()
+            };
+            return self.captured(Area::Task, |b| b.task_add(&input, &ctx.env));
+        }
         let argv = Self::task_argv(&args, ctx);
         self.exec(Area::Task, argv)
     }
@@ -393,6 +422,11 @@ impl<B: ActionBackend> PbotActionRunner for NativeRunner<B> {
     fn group(&mut self, _args: GroupArgs, _ctx: &PbotContext) -> Outcome {
         not_native(Area::Group)
     }
+}
+
+/// `Math.max(1, Math.min(limit ?? 5, 50))` (memoryIndex.ts), whole numbers.
+fn search_limit(limit: Option<f64>) -> usize {
+    limit.unwrap_or(5.0).clamp(1.0, 50.0) as usize
 }
 
 /// `--name=value`: the inline form, so a value that starts with `-` is never
@@ -432,12 +466,21 @@ mod tests {
     use std::rc::Rc;
 
     type Calls = Rc<RefCell<Vec<(Area, Vec<String>)>>>;
+    type Typed = Rc<RefCell<Vec<Request>>>;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Request {
+        Search(SearchInput),
+        Capture(Capture),
+        Add(AddInput, BTreeMap<String, String>),
+    }
 
     /// Records every call's argv and answers with a canned exit code
     /// (`< 0` = the native action declined, its hand-over).
     #[derive(Clone)]
     struct Recording {
         calls: Calls,
+        typed: Typed,
         answer: i32,
     }
 
@@ -445,14 +488,20 @@ mod tests {
         fn ok() -> Self {
             Self {
                 calls: Rc::new(RefCell::new(Vec::new())),
+                typed: Rc::new(RefCell::new(Vec::new())),
                 answer: 0,
             }
         }
         fn declining() -> Self {
             Self {
                 calls: Rc::new(RefCell::new(Vec::new())),
+                typed: Rc::new(RefCell::new(Vec::new())),
                 answer: -1,
             }
+        }
+        fn typed(&mut self, request: Request) -> Option<i32> {
+            self.typed.borrow_mut().push(request);
+            (self.answer >= 0).then_some(self.answer)
         }
         fn calls(&self) -> Vec<(Area, Vec<String>)> {
             self.calls.borrow().clone()
@@ -467,6 +516,15 @@ mod tests {
             } else {
                 Some(self.answer)
             }
+        }
+        fn memory_search(&mut self, input: &SearchInput) -> Option<i32> {
+            self.typed(Request::Search(input.clone()))
+        }
+        fn memory_capture(&mut self, input: &Capture) -> Option<i32> {
+            self.typed(Request::Capture(input.clone()))
+        }
+        fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32> {
+            self.typed(Request::Add(input.clone(), env.clone()))
         }
     }
 
@@ -491,6 +549,17 @@ mod tests {
         (rec.calls(), result)
     }
 
+    fn one_typed(tool: &str, args: Value) -> Request {
+        let rec = Recording::ok();
+        let mut runner = NativeRunner::with_backend(rec.clone());
+        let result = run_pbot_tool(tool, &args, &ctx(), &mut runner);
+        assert!(!result.is_error, "{}", result.text);
+        assert!(rec.calls().is_empty());
+        let typed = rec.typed.borrow();
+        assert_eq!(typed.len(), 1);
+        typed[0].clone()
+    }
+
     fn one_argv(tool: &str, args: Value) -> Vec<String> {
         let (calls, result) = record(tool, args);
         assert!(!result.is_error, "{}", result.text);
@@ -499,22 +568,26 @@ mod tests {
     }
 
     #[test]
-    fn memory_search_argv_matches_the_ts_call() {
-        let got = one_argv(
-            "pbot_memory",
-            json!({"action":"search","query":"vault rotation","scope":"kb","limit":8}),
-        );
-        assert_eq!(
-            got,
-            vec![
-                "memory",
-                "search",
-                "vault rotation",
-                "--persona=robbie",
-                "--scope=kb",
-                "--limit=8"
-            ]
-        );
+    fn memory_search_passes_free_text_and_clamps_the_limit() {
+        for (limit, want) in [
+            (json!(8), 8),
+            (json!(0), 1),
+            (json!(500), 50),
+            (json!(null), 5),
+        ] {
+            assert_eq!(
+                one_typed(
+                    "pbot_memory",
+                    json!({"action":"search","query":"-007","scope":"kb","limit":limit})
+                ),
+                Request::Search(SearchInput {
+                    query: "-007".into(),
+                    scope: Some("kb".into()),
+                    limit: want,
+                    persona: Some("robbie".into()),
+                })
+            );
+        }
     }
 
     #[test]
@@ -529,22 +602,18 @@ mod tests {
     }
 
     #[test]
-    fn memory_capture_repeats_the_tag_flag_and_carries_the_conversation() {
-        let got = one_argv(
-            "pbot_memory",
-            json!({"action":"capture","text":"a fact","tags":["decision","lesson"]}),
-        );
+    fn memory_capture_carries_free_text_tags_and_the_conversation() {
         assert_eq!(
-            got,
-            vec![
-                "memory",
-                "capture",
-                "a fact",
-                "--tag=decision",
-                "--tag=lesson",
-                "--persona=robbie",
-                "--conversation=tick:1"
-            ]
+            one_typed(
+                "pbot_memory",
+                json!({"action":"capture","text":"- a fact","tags":["decision","lesson"]}),
+            ),
+            Request::Capture(Capture {
+                text: "- a fact".into(),
+                tags: vec!["decision".into(), "lesson".into()],
+                persona: Some("robbie".into()),
+                conversation: Some("tick:1".into()),
+            })
         );
     }
 
@@ -617,16 +686,16 @@ mod tests {
     }
 
     #[test]
-    fn task_add_carries_every_schedule_flag_in_order() {
-        let got = one_argv(
+    fn task_add_carries_every_field_and_the_turns_own_env() {
+        let got = one_typed(
             "pbot_task",
             json!({
                 "action":"add",
-                "prompt":"check the deploy",
-                "description":"deploy check",
+                "prompt":"--check the deploy",
+                "description":"42",
                 "every":"10m",
                 "count":3,
-                "secrets":["API_TOKEN"],
+                "secrets":["A","B"],
                 "trusted":true,
                 "group":"phantomchat:group:abc",
                 "replace":true
@@ -634,19 +703,21 @@ mod tests {
         );
         assert_eq!(
             got,
-            vec![
-                "task",
-                "add",
-                "check the deploy",
-                "deploy check",
-                "--every=10m",
-                "--count=3",
-                "--secret=API_TOKEN",
-                "--trusted",
-                "--group=phantomchat:group:abc",
-                "--replace",
-                "--persona=robbie"
-            ]
+            Request::Add(
+                AddInput {
+                    prompt: "--check the deploy".into(),
+                    description: "42".into(),
+                    every: Some("10m".into()),
+                    count: Some(3.0),
+                    command_secrets: vec!["A".into(), "B".into()],
+                    trusted: true,
+                    group: Some("phantomchat:group:abc".into()),
+                    replace: true,
+                    persona: Some("robbie".into()),
+                    ..AddInput::default()
+                },
+                ctx().env
+            )
         );
     }
 
@@ -662,7 +733,7 @@ mod tests {
         for action in ["show", "cancel", "log"] {
             assert_eq!(
                 one_argv("pbot_task", json!({"action":action,"id":2846})),
-                vec!["task", action, "--persona=robbie", "--", "2846"]
+                vec!["task", action, "2846"]
             );
         }
     }
@@ -818,6 +889,15 @@ mod tests {
         // tool's text, exit 0 = ok, non-zero = isError.
         struct Prints;
         impl ActionBackend for Prints {
+            fn memory_search(&mut self, _: &SearchInput) -> Option<i32> {
+                None
+            }
+            fn memory_capture(&mut self, _: &Capture) -> Option<i32> {
+                None
+            }
+            fn task_add(&mut self, _: &AddInput, _: &BTreeMap<String, String>) -> Option<i32> {
+                None
+            }
             fn run(&mut self, _area: Area, _argv: &[String]) -> Option<i32> {
                 vault::out("line one\n");
                 vault::err("warn\n");
@@ -832,6 +912,15 @@ mod tests {
 
         struct Fails;
         impl ActionBackend for Fails {
+            fn memory_search(&mut self, _: &SearchInput) -> Option<i32> {
+                None
+            }
+            fn memory_capture(&mut self, _: &Capture) -> Option<i32> {
+                None
+            }
+            fn task_add(&mut self, _: &AddInput, _: &BTreeMap<String, String>) -> Option<i32> {
+                None
+            }
             fn run(&mut self, _area: Area, _argv: &[String]) -> Option<i32> {
                 vault::err("boom\n");
                 Some(2)

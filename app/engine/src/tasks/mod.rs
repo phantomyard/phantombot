@@ -19,7 +19,7 @@
 //! would print in a zone Rust does not name with certainty
 //! ([`crate::localtime`]).
 
-mod add;
+pub(crate) mod add;
 pub(crate) mod dispatch;
 pub(crate) mod format;
 pub(crate) mod run_tick;
@@ -65,16 +65,11 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
-/// The R2 writes without the `PHANTOMYARD_CONTRACT_ROUTE=tasks` gate
-/// (`cancel`, `add`): what the `pbot_task` tool runner calls through
-/// [`crate::pbot_runner`]. The CLI front door keeps its gate until R9.
-/// `sub` is the subcommand, `rest` its arguments (without the subcommand).
-pub(crate) fn native_write(sub: &str, rest: &[String]) -> Option<i32> {
-    match sub {
-        "cancel" => cancel(rest),
-        "add" => add::run(rest),
-        _ => None,
-    }
+/// `task cancel` without the `PHANTOMYARD_CONTRACT_ROUTE=tasks` gate: what the
+/// `pbot_task` tool runner calls through [`crate::pbot_runner`] (`task add`
+/// is [`add::create`]). The CLI front door keeps its gate until R9.
+pub(crate) fn native_cancel(rest: &[String]) -> Option<i32> {
+    cancel(rest)
 }
 
 fn open() -> Option<(resolve::Host, store::Store)> {

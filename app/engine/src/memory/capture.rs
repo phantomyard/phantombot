@@ -26,11 +26,13 @@ use super::store;
 use crate::vault::resolve;
 use crate::vault::{err, out, plain_value};
 
-struct Capture {
-    text: String,
-    tags: Vec<String>,
-    persona: Option<String>,
-    conversation: Option<String>,
+/// `RunCaptureInput`: the typed request, whichever front door it came from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Capture {
+    pub text: String,
+    pub tags: Vec<String>,
+    pub persona: Option<String>,
+    pub conversation: Option<String>,
 }
 
 /// `memory capture <text> --tag <tag>...` (without the leading `memory`).
@@ -40,7 +42,14 @@ pub fn run(rest: &[String]) -> Option<i32> {
     if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
         return None;
     }
-    let a = parse(rest)?;
+    capture(&parse(rest)?)
+}
+
+/// `runMemoryCapture` on typed arguments (the `pbot_memory` tool's entry).
+pub(crate) fn capture(a: &Capture) -> Option<i32> {
+    if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
+        return None;
+    }
     let host = resolve::host()?;
     let cfg = super::config::resolve(&host)?;
 

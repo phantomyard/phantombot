@@ -100,6 +100,26 @@ pub fn open(path: &Path) -> Option<Store> {
     })
 }
 
+/// The row [`Store::add`] inserts (`TaskAddInput`, resolved).
+pub struct NewTask<'a> {
+    pub persona: &'a str,
+    pub description: &'a str,
+    pub schedule: &'a str,
+    pub prompt: &'a str,
+    pub now: Ms,
+    pub next_run_at: Ms,
+    pub next_review_at: Ms,
+    pub one_off: bool,
+    pub expires_at: Option<Ms>,
+    pub max_runs: Option<i64>,
+    pub silent: bool,
+    pub created_by: &'a str,
+    pub command: Option<&'a str>,
+    pub command_secrets: &'a [String],
+    pub trusted: bool,
+    pub deliver_to: Option<&'a str>,
+}
+
 /// Open memory.sqlite for a write (R2): the file exists and already carries
 /// exactly this build's schema version in WAL mode, so TypeScript's
 /// `openTaskStore` writes nothing before the statement itself. A missing
@@ -620,6 +640,39 @@ impl Store {
             )
             .ok()?;
         Some(())
+    }
+
+    /// `TaskStore.add`'s INSERT; the caller has already validated the schedule
+    /// and worked out both times. Returns the new row's id.
+    pub fn add(&self, t: &NewTask<'_>) -> Result<i64, rusqlite::Error> {
+        let iso = |ms: Ms| crate::js::iso(ms as f64);
+        self.db.execute(
+            "INSERT INTO tasks (
+               persona, description, schedule, prompt,
+               created_at, next_run_at, next_review_at, active,
+               one_off, expires_at, max_runs, silent, created_by, command, command_secrets,
+               trusted, deliver_to
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            rusqlite::params![
+                t.persona,
+                t.description,
+                t.schedule,
+                t.prompt,
+                iso(t.now),
+                iso(t.next_run_at),
+                iso(t.next_review_at),
+                i64::from(t.one_off),
+                t.expires_at.map(iso),
+                t.max_runs,
+                i64::from(t.silent),
+                t.created_by,
+                t.command,
+                serde_json::json!(t.command_secrets).to_string(),
+                i64::from(t.trusted),
+                t.deliver_to,
+            ],
+        )?;
+        Ok(self.db.last_insert_rowid())
     }
 
     /// `TaskStore.selftest(persona, now)`: create the scheduler selftest row —
