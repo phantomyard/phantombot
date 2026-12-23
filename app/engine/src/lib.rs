@@ -132,6 +132,7 @@ pub mod pbot_tools;
 pub mod persisted_counters;
 pub mod persona;
 pub mod persona_backfill;
+pub mod persona_cli;
 pub mod persona_complete;
 pub mod persona_default;
 pub mod persona_template;
@@ -234,6 +235,7 @@ fn dispatch(args: &[String]) -> Option<i32> {
         "telegram" | "phantomchat" | "harness" | "nightly" | "init" if contract_route("setup") => {
             setup::run(command, rest)
         }
+        "persona" if contract_route("setup") => Some(persona_cli::run(rest)),
         _ => None,
     }
 }
