@@ -7,28 +7,20 @@
 //! recorded from Ink (`app/tui-frames/chat-*.txt`, 100x40).
 //!
 //! The transcript is a flat list of typed rows before layout sees it
-//! (`transcript.ts`): what is measured is what is drawn, so a row of scroll
-//! is a row of screen. The pure helpers that feed it — the session store, the
-//! turn runner and the markdown flattener — land in their own R8 slices; for
-//! now a non-user line is drawn as plain prose rows (exactly what
-//! `markdownLines` returns for prose with no markup).
+//! ([`super::transcript`], `src/tui/transcript.ts`): what is measured is what
+//! is drawn, so a row of scroll is a row of screen. The session store and
+//! the turn runner that feed it live in [`super::transcript_store`] and
+//! [`super::turn_runner`].
 
 use std::rc::Rc;
 
-use crate::localtime;
-
 use super::canvas::Canvas;
+use super::chrome::FrameVariant;
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
 use super::layout::truncate_ellipsis;
 use super::markdown;
 use super::prompt_box;
 use super::theme::*;
-
-/// Columns every body row is indented by (`ROW_INDENT` in `transcript.ts`).
-pub const ROW_INDENT: usize = 2;
-
-/// The narrowest body a row is wrapped to; below it the TUI says so instead.
-pub const MIN_BODY_COLUMNS: usize = 20;
 
 /// The type-ahead never eats more than this many rows (`MAX_COMMAND_HINTS`).
 pub const MAX_COMMAND_HINTS: usize = 5;
@@ -46,84 +38,12 @@ pub use super::slash::{command_hints, tui_commands, TuiCommand};
 /// `chatSession.ts`); the screen only lays its messages out.
 pub use super::transcript_store::{ChatMessage, ChatMessagePart, ChatRole, ChatToolCall};
 
-/// One transcript row (`TranscriptLine`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TranscriptLine {
-    Header {
-        role: ChatRole,
-        name: String,
-        time: String,
-    },
-    /// A tool call: `› <title>` on the left, its duration flushed right.
-    Tool { title: String, duration: String },
-    /// Verbatim text (what the user typed, a notice, an error).
-    Text { text: String, error: bool },
-    /// A rendered prose row: already wrapped, carries its own indent.
-    Rich { indent: usize, text: String },
-    /// A blank row that must still draw a row.
-    Gap,
-}
-
-/// Columns one transcript row may draw on a terminal `columns` wide: the
-/// window minus the bare frame's chrome (`rowColumns`).
-pub fn row_columns(columns: usize) -> usize {
-    columns.saturating_sub(FRAME_CHROME_COLUMNS)
-}
-
-/// The terminal width below which the transcript cannot be laid out.
-pub fn min_terminal_columns() -> usize {
-    MIN_BODY_COLUMNS + ROW_INDENT + FRAME_CHROME_COLUMNS
-}
-
-/// True when the window is too narrow to wrap a body to `MIN_BODY_COLUMNS`.
-pub fn too_narrow(columns: usize) -> bool {
-    columns < min_terminal_columns()
-}
-
-/// Hard-wrap one logical line to `width` columns, keeping at least one row
-/// (`wrap` in `transcript.ts`): the raw-text path wraps rather than
-/// truncating, measured in terminal columns and cut between grapheme
-/// clusters.
-fn hard_wrap(text: &str, width: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.split('\n') {
-        if markdown::text_width(line) <= width {
-            out.push(line.to_string());
-            continue;
-        }
-        let mut row = String::new();
-        let mut used = 0usize;
-        for g in markdown::graphemes(line) {
-            let w = markdown::text_width(g);
-            // A too-wide grapheme keeps a row of its own rather than looping.
-            if used + w > width && !row.is_empty() {
-                out.push(std::mem::take(&mut row));
-                used = 0;
-            }
-            row.push_str(g);
-            used += w;
-        }
-        if !row.is_empty() {
-            out.push(row);
-        }
-    }
-    if out.is_empty() {
-        out.push(String::new());
-    }
-    out
-}
-
-/// `14:07`, or nothing at all — history from the store carries no timestamp
-/// (`timeOf` in `transcript.ts`).
-fn time_of(at: f64) -> String {
-    if at == 0.0 || !at.is_finite() {
-        return String::new();
-    }
-    match localtime::local_hour_minute(at as i64) {
-        Some((h, m)) => format!("{h:02}:{m:02}"),
-        None => String::new(),
-    }
-}
+/// The transcript rows and their measurement (`src/tui/transcript.ts`) are the
+/// flat list of typed rows the screen draws, one row of scroll per row here.
+pub use super::transcript::{
+    min_terminal_columns_in, row_columns_in, too_narrow_in, transcript_lines, transcript_window,
+    TranscriptLine, TranscriptOptions, TranscriptWindow, ROW_INDENT,
+};
 
 /// A tool's duration, or `…` while the call is still running
 /// (`formatDuration` in `Chat.tsx`).
@@ -131,166 +51,6 @@ fn format_duration(ms: Option<f64>) -> String {
     match ms {
         None => "…".to_string(),
         Some(ms) => human_duration(ms),
-    }
-}
-
-/// Assistant prose rendered by the markdown flattener (`markdownLines`),
-/// already wrapped to `width` columns with its list/code indent.
-fn rich_rows(text: &str, width: usize) -> Vec<TranscriptLine> {
-    markdown::markdown_lines(text, width)
-        .into_iter()
-        .map(|line| TranscriptLine::Rich {
-            indent: line.indent,
-            text: line.spans.iter().map(|s| s.text.as_str()).collect(),
-        })
-        .collect()
-}
-
-/// ` name ` badge plus `  HH:MM`, as the header row draws it.
-fn header_width(name: &str, time: &str) -> usize {
-    markdown::text_width(name)
-        + 2
-        + if time.is_empty() {
-            0
-        } else {
-            2 + markdown::text_width(time)
-        }
-}
-
-/// The persona name cut so the header row fits `columns` (`fitName`).
-fn fit_name(name: &str, time: &str, columns: usize) -> String {
-    if header_width(name, time) <= columns {
-        return name.to_string();
-    }
-    let fixed = header_width("", time);
-    if columns <= fixed + 1 {
-        return String::new();
-    }
-    let keep = columns - fixed - 1;
-    format!("{}…", markdown::slice_to_width(name, keep))
-}
-
-/// A tool title cut to what the row can actually draw (`fitToolTitle`).
-fn fit_tool_title(title: &str, duration: &str, width: usize) -> String {
-    let dur_w = markdown::text_width(duration);
-    if width <= 2 + dur_w {
-        return String::new();
-    }
-    let budget = width - 2 - dur_w;
-    if markdown::text_width(title) <= budget {
-        return title.to_string();
-    }
-    format!("{}…", markdown::slice_to_width(title, budget - 1))
-}
-
-/// Every row of the conversation, oldest first (`transcriptLines`).
-pub fn transcript_lines(
-    messages: &[Rc<ChatMessage>],
-    columns: usize,
-    persona_name: &str,
-) -> Vec<TranscriptLine> {
-    let box_cols = row_columns(columns);
-    let width = (box_cols.saturating_sub(ROW_INDENT)).max(MIN_BODY_COLUMNS);
-    let mut lines = Vec::new();
-    for message in messages {
-        if message.notice {
-            for row in hard_wrap(&message.text, width) {
-                lines.push(TranscriptLine::Text {
-                    text: row,
-                    error: false,
-                });
-            }
-            lines.push(TranscriptLine::Gap);
-            continue;
-        }
-        let is_user = message.role == ChatRole::User;
-        let time = time_of(message.at);
-        lines.push(TranscriptLine::Header {
-            role: message.role,
-            name: fit_name(if is_user { "you" } else { persona_name }, &time, box_cols),
-            time,
-        });
-        if let Some(error) = &message.error {
-            for row in hard_wrap(error, width) {
-                lines.push(TranscriptLine::Text {
-                    text: row,
-                    error: true,
-                });
-            }
-        } else if is_user {
-            for row in hard_wrap(&message.text, width) {
-                lines.push(TranscriptLine::Text {
-                    text: row,
-                    error: false,
-                });
-            }
-        } else if !message.parts.is_empty() {
-            // The ordered timeline: narration text runs and tool calls in the
-            // order they happened, with a gap row between consecutive text
-            // runs (`transcript.ts`).
-            let mut prev_was_text = false;
-            for part in &message.parts {
-                match part {
-                    ChatMessagePart::Tool {
-                        title, duration_ms, ..
-                    } => {
-                        let duration = format_duration(*duration_ms);
-                        for title in title.split('\n') {
-                            lines.push(TranscriptLine::Tool {
-                                title: fit_tool_title(title, &duration, width),
-                                duration: duration.clone(),
-                            });
-                        }
-                        prev_was_text = false;
-                    }
-                    ChatMessagePart::Text { text } => {
-                        if prev_was_text {
-                            lines.push(TranscriptLine::Gap);
-                        }
-                        lines.extend(rich_rows(text, width));
-                        prev_was_text = true;
-                    }
-                }
-            }
-        } else {
-            // Legacy shape (history replayed from the store): tools above the
-            // body.
-            for tool in &message.tools {
-                let duration = format_duration(tool.duration_ms);
-                for title in tool.title.split('\n') {
-                    lines.push(TranscriptLine::Tool {
-                        title: fit_tool_title(title, &duration, width),
-                        duration: duration.clone(),
-                    });
-                }
-            }
-            lines.extend(rich_rows(&message.text, width));
-        }
-        lines.push(TranscriptLine::Gap);
-    }
-    lines
-}
-
-/// The `rows` of transcript on screen, `offset` rows up from the bottom
-/// (`transcriptWindow`).
-pub struct TranscriptWindow {
-    pub lines: Vec<TranscriptLine>,
-    pub above: usize,
-    pub below: usize,
-    pub offset: usize,
-}
-
-pub fn transcript_window(lines: &[TranscriptLine], rows: usize, offset: usize) -> TranscriptWindow {
-    let height = rows.max(1);
-    let max_offset = lines.len().saturating_sub(height);
-    let at = offset.min(max_offset);
-    let end = lines.len() - at;
-    let start = end.saturating_sub(height);
-    TranscriptWindow {
-        lines: lines[start..end].to_vec(),
-        above: start,
-        below: lines.len() - end,
-        offset: at,
     }
 }
 
@@ -375,7 +135,7 @@ fn draw_transcript_line(
     line: &TranscriptLine,
     cols: usize,
 ) {
-    let width = row_columns(cols);
+    let width = row_columns_in(cols, FrameVariant::Bare);
     match line {
         TranscriptLine::Gap => {}
         TranscriptLine::Header { name, time, .. } => {
@@ -399,8 +159,9 @@ fn draw_transcript_line(
             let pad = " ".repeat(ROW_INDENT);
             canvas.put(left, y, &truncate_ellipsis(&format!("{pad}{text}"), width));
         }
-        TranscriptLine::Rich { indent, text } => {
+        TranscriptLine::Rich { indent, spans } => {
             let lead = " ".repeat(ROW_INDENT + indent);
+            let text: String = spans.iter().map(|s| s.text.as_str()).collect();
             canvas.put(left, y, &truncate_ellipsis(&format!("{lead}{text}"), width));
         }
     }
@@ -457,18 +218,26 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     y = activity_row;
     let transcript_rows = y.saturating_sub(body.top);
 
-    // Transcript region.
-    if too_narrow(cols) {
+    // Transcript region. `render_chat` draws the bare frame; the frame
+    // variant is a parameter of the transcript helpers so the runtime slice
+    // can pass the boxed one without re-deriving the width.
+    let frame = FrameVariant::Bare;
+    if too_narrow_in(cols, frame) {
         canvas.put(
             body.left,
             body.top,
             &format!(
                 "Terminal too narrow — widen to {} columns.",
-                min_terminal_columns()
+                min_terminal_columns_in(frame)
             ),
         );
     } else {
-        let lines = transcript_lines(&view.messages, cols, &view.persona);
+        let options = TranscriptOptions {
+            persona_name: &view.persona,
+            format_duration: &format_duration,
+            frame: Some(frame),
+        };
+        let lines = transcript_lines(&view.messages, cols, &options);
         if lines.is_empty() {
             canvas.put(
                 body.left,
@@ -546,6 +315,7 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::localtime;
     use std::path::PathBuf;
 
     const VERSION: &str = "0.1.0-dev";
@@ -699,84 +469,9 @@ mod tests {
     #[test]
     fn narrow_terminal_shows_the_notice_instead_of_rows() {
         let view = bob();
-        let canvas = render_chat(&view, VERSION, 100, 40);
-        let lines = transcript_lines(&view.messages, 20, &view.persona);
-        assert!(lines.is_empty());
         let canvas20 = render_chat(&view, VERSION, 20, 40);
         assert_eq!(canvas20.line(2), " Terminal too narrow");
-        let narrow = too_narrow(20);
-        assert!(narrow);
-        assert!(!too_narrow(24));
-        let _ = canvas;
-    }
-
-    #[test]
-    fn transcript_wraps_long_text_and_windows_overflowing_rows() {
-        let msg = user(&"word ".repeat(40), 9, 30);
-        let lines = transcript_lines(&[msg], 100, "alice");
-        assert!(lines.len() > 3);
-        let rows = transcript_window(&lines, 3, 0);
-        assert_eq!(rows.lines.len(), 3);
-        assert!(rows.above > 0);
-        assert_eq!(rows.below, 0);
-    }
-
-    #[test]
-    fn transcript_renders_the_ordered_parts_timeline() {
-        let mut msg = ChatMessage::new(ChatRole::Assistant, "", at_local(9, 30));
-        msg.parts = vec![
-            ChatMessagePart::Text {
-                text: "first".to_string(),
-            },
-            ChatMessagePart::Tool {
-                title: "read_file".to_string(),
-                started_at: 0.0,
-                duration_ms: Some(1_400.0),
-            },
-            ChatMessagePart::Text {
-                text: "second".to_string(),
-            },
-            ChatMessagePart::Text {
-                text: "third".to_string(),
-            },
-        ];
-        let lines = transcript_lines(&[Rc::new(msg)], 100, "alice");
-        // header, rich(first), tool, rich(second), gap, rich(third), gap
-        assert!(matches!(lines[1], TranscriptLine::Rich { .. }));
-        assert!(matches!(&lines[2], TranscriptLine::Tool { duration, .. } if duration == "1s"));
-        assert!(matches!(lines[3], TranscriptLine::Rich { .. }));
-        assert!(matches!(lines[4], TranscriptLine::Gap));
-        assert!(matches!(lines[5], TranscriptLine::Rich { .. }));
-    }
-
-    #[test]
-    fn running_tool_duration_is_an_ellipsis() {
-        let mut msg = ChatMessage::new(ChatRole::Assistant, "hi", at_local(9, 30));
-        msg.tools = vec![ChatToolCall {
-            title: "thinking".to_string(),
-            started_at: 0.0,
-            duration_ms: None,
-        }];
-        let lines = transcript_lines(&[Rc::new(msg)], 100, "alice");
-        assert!(matches!(&lines[1], TranscriptLine::Tool { duration, .. } if duration == "…"));
-    }
-
-    #[test]
-    fn history_without_a_timestamp_draws_no_time() {
-        let msg = Rc::new(ChatMessage::new(ChatRole::User, "old", 0.0));
-        let lines = transcript_lines(&[msg], 100, "alice");
-        assert!(matches!(&lines[0], TranscriptLine::Header { time, .. } if time.is_empty()));
-    }
-
-    #[test]
-    fn hard_wrap_measures_wide_glyphs_in_columns() {
-        assert_eq!(hard_wrap("日本語abc", 4), vec!["日本", "語ab", "c"]);
-    }
-
-    #[test]
-    fn fit_name_and_tool_title_cut_wide_text_to_columns() {
-        assert_eq!(fit_name("日本語", "", 6), "日…");
-        assert_eq!(fit_tool_title("日本語です", "", 4), "…");
-        assert_eq!(fit_tool_title("日本語です", "", 5), "日…");
+        assert!(too_narrow_in(20, FrameVariant::Bare));
+        assert!(!too_narrow_in(24, FrameVariant::Bare));
     }
 }
