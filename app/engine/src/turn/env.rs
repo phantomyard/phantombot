@@ -6,11 +6,13 @@
 //! while the turn-context vars (persona/conversation/turn/scratch/trusted) are
 //! runtime-owned and always overwrite whatever the base carried.
 //!
-//! The vault layer (`harnessSpawnEnv`/`agentSpawnEnv` in src/lib/vault.ts)
-//! waits on the Rust config loader; until then the caller passes the daemon's
-//! own env and [`with_persona_env`] shapes it.
+//! The base is the persona's own, with its vault applied
+//! ([`crate::vault::spawn_env`]).
 
 use std::collections::BTreeMap;
+
+use crate::engine_scope::{in_engine_scope, scoped_child_env, HOST_LOCATION_ENV};
+use crate::turn::harness::HarnessRequest;
 
 /// Set to "1" in a harness turn's env only when that turn is trusted.
 pub const TRUSTED_ENV_VAR: &str = "PHANTOMBOT_TRUSTED";
@@ -36,6 +38,19 @@ pub fn process_env() -> BTreeMap<String, String> {
         .collect()
 }
 
+/// [`with_persona_env`] for the turn `req` describes.
+pub fn turn_env(base: &BTreeMap<String, String>, req: &HarnessRequest) -> BTreeMap<String, String> {
+    let scratch = req.scratch_dir.as_ref().map(|p| p.to_string_lossy());
+    with_persona_env(
+        base,
+        req.persona.as_deref(),
+        req.conversation.as_deref(),
+        req.turn_id.as_deref(),
+        scratch.as_deref(),
+        req.trusted,
+    )
+}
+
 /// `withPersonaEnv`: a fresh map carrying the non-interactive defaults, the
 /// base env, and this turn's runtime-owned context.
 ///
@@ -55,6 +70,14 @@ pub fn with_persona_env(
     }
     for (k, v) in base {
         env.insert(k.clone(), v.clone());
+    }
+    // An engine scope's child resolves the application's roots, never the
+    // host's.
+    env.extend(scoped_child_env());
+    if in_engine_scope() {
+        for name in HOST_LOCATION_ENV {
+            env.remove(name);
+        }
     }
     // Runtime-owned: an inherited value must never stand in for this turn.
     env.remove(SCRATCH_ENV_VAR);
@@ -126,6 +149,25 @@ mod tests {
         );
         assert!(!env.contains_key("PHANTOMBOT_SCRATCH"));
         assert!(!env.contains_key("PHANTOMBOT_TRUSTED"));
+    }
+
+    #[test]
+    fn an_engine_scope_hands_down_its_own_roots() {
+        use crate::engine_scope::{run_in_engine_scope, EngineScope};
+        let base = map(&[
+            ("XDG_DATA_HOME", "/host"),
+            ("PHANTOMBOT_CONFIG", "/host/c.toml"),
+        ]);
+        let scope = EngineScope {
+            data_home: "/app/data".into(),
+            ..EngineScope::default()
+        };
+        let env = run_in_engine_scope(scope, || {
+            with_persona_env(&base, None, None, None, None, false)
+        });
+        assert_eq!(env["XDG_DATA_HOME"], "/app/data");
+        assert_eq!(env["PHANTOMBOT_ENGINE_SCOPE"], "1");
+        assert!(!env.contains_key("PHANTOMBOT_CONFIG"));
     }
 
     #[test]

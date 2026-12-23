@@ -1,7 +1,7 @@
 //! The host for the `pbot_*` tool catalog — `src/pbot/host.ts`.
 //!
 //! Builds the ToolCatalog for the process that hosts the `pbot_*` tools — the
-//! `phantombot mcp proxy` child of claude/codex, or the `phantombot __pi`
+//! `phantombot mcp proxy` child of claude/codex, or the `phantombot __native`
 //! engine. Context comes from the env the harness gave that child
 //! (`PHANTOMBOT_PERSONA` / `PHANTOMBOT_CONVERSATION` / `PHANTOMBOT_TRUSTED`);
 //! the persona's registered MCP servers are opened lazily, on the first

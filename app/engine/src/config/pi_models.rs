@@ -89,8 +89,7 @@ pub struct PiModelsOutput {
 }
 
 /// Injectable runner so tests drive parsing/branching without a real `pi` on
-/// PATH (mirrors `SystemctlRunner`). `bin` is a host pi binary path, or the
-/// embedded engine's argv prefix (`[<phantombot>, "__pi"]`). `extra_env` is
+/// PATH (mirrors `SystemctlRunner`). `bin` is a host pi binary path. `extra_env` is
 /// MERGED over the process env — used to hand Pi a just-entered key via its
 /// native provider var so the refreshed list includes that provider.
 pub trait PiModelsRunner {

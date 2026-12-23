@@ -2961,7 +2961,9 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..2], &[0xff, 0xfe]);
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), "<Task/>");
@@ -3458,7 +3460,9 @@ mod tests {
             .unwrap();
         let bytes = base64_decode(encoded);
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let watcher = String::from_utf16(&units).unwrap();
@@ -3496,7 +3500,9 @@ mod tests {
             .unwrap();
         let bytes = base64_decode(encoded);
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let watcher = String::from_utf16(&units).unwrap();

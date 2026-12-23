@@ -18,6 +18,7 @@ pub mod app_settings;
 pub mod ask;
 pub mod boot;
 pub mod brain_flow;
+pub mod brain_onboarding;
 pub mod brain_test;
 pub mod canvas;
 pub mod channels_flow;

@@ -119,6 +119,7 @@ pub mod migrate;
 pub mod misc;
 pub mod model_command;
 pub mod narration_stream_gate;
+pub mod native;
 pub mod nightly_cli;
 pub mod notify;
 pub mod p2p;
@@ -127,7 +128,6 @@ pub mod paths;
 pub mod pbot_catalog;
 pub mod pbot_env;
 pub mod pbot_host;
-pub mod pbot_pi_extension;
 pub mod pbot_runner;
 pub mod pbot_tools;
 pub mod persisted_counters;
@@ -199,6 +199,7 @@ fn dispatch(args: &[String]) -> Option<i32> {
     let (command, rest) = args.split_first()?;
     match command.as_str() {
         sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
+        native::cli::NATIVE_SUBCOMMAND => Some(native::cli::native_main(rest)),
         "__sandbox_run" => Some(sandbox::runner::sandbox_run_main(rest)),
         // Spawned by the native browser itself, with an environment stripped of
         // the route gate: always answered here.

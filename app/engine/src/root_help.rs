@@ -189,7 +189,7 @@ pub fn is_known_command(name: &str) -> bool {
 }
 
 /// Commands the entrypoint dispatches before citty runs (src/cliMain.ts):
-/// the `_complete` tab-completion backend and the `__*` entrypoints (`__pi`,
+/// the `_complete` tab-completion backend and the `__*` entrypoints (`__native`,
 /// `__body_guard`, `__browser`, `__browser_probe`, `__sandbox_run`,
 /// `__sandbox_exec`, `__security_mcp`). None are in HELP_GROUPS and the
 /// TypeScript engine owns them until their areas are ported, so the root
@@ -528,7 +528,7 @@ mod tests {
         assert!(!requested(&argv(&["workspace"])));
         assert!(!requested(&argv(&[])));
         // Entrypoint commands are not root commands, even with --help.
-        assert!(!requested(&argv(&["__pi", "--help"])));
+        assert!(!requested(&argv(&["__native", "--help"])));
         assert!(!requested(&argv(&["_complete", "--", "--help"])));
     }
 
@@ -536,7 +536,7 @@ mod tests {
     fn pre_citty_entrypoint_commands_are_never_unknown_root_commands() {
         assert!(is_entrypoint_command("_complete"));
         for name in [
-            "__pi",
+            "__native",
             "__body_guard",
             "__browser",
             "__browser_probe",

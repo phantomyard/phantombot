@@ -11,11 +11,14 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::mcp_harness_config::foreground_mcp_config_for;
+use crate::persona::prompt::adapt_request_for_pbot_tools;
 use crate::turn::argv_files::{argv_needs_temp_files, create_harness_temp_dir, HarnessTempDir};
 use crate::turn::body_guard::claude_body_guard_hook_entry_json;
 use crate::turn::env::{self, ENV_SECURITY_SESSION};
+use crate::turn::fallback::describe_invoke_throw;
 use crate::turn::harness::{
-    ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
+    refused, ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
     ParseEventResult, ReasoningCapture, ToolsMode,
 };
 use crate::turn::killer::HarnessActivity;
@@ -25,6 +28,7 @@ use crate::turn::runner::{
     run_harness_process, HarnessProcessSpec, ReasoningReplayOverrides, ToolBoundary,
 };
 use crate::turn::tool_note::build_tool_call;
+use crate::vault::spawn_env::harness_spawn_env;
 
 /// `ClaudeHarnessConfig` (src/harnesses/claude.ts).
 #[derive(Debug, Clone)]
@@ -695,21 +699,26 @@ impl Harness for ClaudeHarness {
         }
     }
 
-    fn invoke(&self, raw_req: HarnessRequest) -> ChunkStream {
-        let bounded = raw_req.security_session.is_some();
+    fn invoke(&self, mut req: HarnessRequest) -> ChunkStream {
+        let bounded = req.security_session.is_some();
         let self_cmd = self_command();
-        // Foreground MCP config comes from the R6 registry; until it lands a
-        // foreground turn uses the empty server map (mcpMode "none" for
-        // background/nightly keeps it empty too). A bounded turn points at
-        // phantombot's own `__security_mcp` server.
+        // A foreground turn points at phantombot's own proxy (the pbot_* tools
+        // and the persona's servers), a background one at no server. A bounded
+        // turn points at the `__security_mcp` server.
         let foreground_mcp_config: Option<String> = if bounded {
             Some(security_mcp_config(&self_cmd))
         } else {
-            None
+            (!req.mcp_none).then(|| foreground_mcp_config_for(&req))
         };
-        // pbot_* tools are only adapted in when a real foreground MCP config
-        // is installed (none yet).
-        let req = raw_req;
+        let pbot_tools = !bounded
+            && foreground_mcp_config
+                .as_deref()
+                .is_some_and(|c| c != EMPTY_MCP_CONFIG);
+        (req.system_prompt, req.turn_context) = adapt_request_for_pbot_tools(
+            &req.system_prompt,
+            req.turn_context.as_deref(),
+            pbot_tools,
+        );
 
         let system_prompt_bytes = req.system_prompt.len() as u64;
         let use_temp_files = argv_needs_temp_files(&self.platform, Some(system_prompt_bytes));
@@ -751,7 +760,7 @@ impl Harness for ClaudeHarness {
         };
         // Bounded turns always carry the security MCP config; background
         // turns (mcpMode "none") carry none; foreground turns use the
-        // registry config (empty until R6 lands).
+        // proxy.
         let mcp_none = !bounded && req.mcp_none;
         let args = build_args(
             &self.config,
@@ -766,30 +775,21 @@ impl Harness for ClaudeHarness {
             },
         );
 
-        // Env: bounded turns get only the non-secret allow-list (GHSA-w7w8);
-        // normal turns get the daemon's env (the persona vault layer lands
-        // with the Rust config loader). Never leak ANTHROPIC_*/CLAUDE_CODE_*
-        // auth vars: claude reads its own OAuth credentials file.
-        let base = env::process_env();
+        // A bounded turn never loads the vault: it gets the non-secret
+        // allow-list (GHSA-w7w8). Never leak ANTHROPIC_*/CLAUDE_CODE_* auth
+        // vars: claude reads its own OAuth credentials file.
         let spawn_env = if bounded {
-            bounded_claude_env(&base)
+            bounded_claude_env(&env::process_env())
         } else {
-            base
+            let spawn = harness_spawn_env(req.persona.as_deref());
+            match spawn.and_then(|s| s.for_agent(req.persona.as_deref())) {
+                Ok(base) => base,
+                Err(e) => return refused(describe_invoke_throw(self.id(), &e)),
+            }
         };
         let mut filtered = filter_auth_env(&spawn_env);
         filtered.insert("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into());
-        let scratch = req
-            .scratch_dir
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let mut child_env = env::with_persona_env(
-            &filtered,
-            req.persona.as_deref(),
-            req.conversation.as_deref(),
-            req.turn_id.as_deref(),
-            scratch.as_deref(),
-            req.trusted,
-        );
+        let mut child_env = env::turn_env(&filtered, &req);
         child_env.remove(ENV_SECURITY_SESSION);
         if let Some(session) = &req.security_session {
             child_env.insert(ENV_SECURITY_SESSION.into(), session.to_string());
@@ -1743,6 +1743,54 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'"#,
             Some("claude")
         );
         assert_eq!(done.get("model").and_then(Value::as_str), Some("opus"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_foreground_turn_carries_the_proxy_and_the_personas_secrets() {
+        use crate::engine_scope::{run_in_engine_scope, EngineScope};
+        let (dir, bin) = fake_claude(
+            "tools",
+            "cat >/dev/null; d=${0%/*}; printf '%s\\n' \"$@\" > $d/args; env > $d/env",
+        );
+        let persona = dir.join("data/phantombot/personas/kai");
+        std::fs::create_dir_all(&persona).unwrap();
+        let vault = crate::vault::resolve::open_or_create(&persona).unwrap();
+        vault.set("GITHUB_PAT", "ghp").unwrap();
+        let at = |d: &str| dir.join(d).display().to_string();
+        let harness = ClaudeHarness::with_platform(
+            ClaudeHarnessConfig {
+                bin: bin.to_string_lossy().into_owned(),
+                ..cfg()
+            },
+            "linux",
+        );
+        let turn = |mcp_none| {
+            let scope = EngineScope {
+                config_home: at("config"),
+                data_home: at("data"),
+                state_home: at("state"),
+                ..Default::default()
+            };
+            let req = HarnessRequest {
+                user_message: "hi".into(),
+                persona: Some("kai".into()),
+                idle_timeout_ms: 5_000,
+                working_dir: Some(dir.clone()),
+                mcp_none,
+                ..Default::default()
+            };
+            run_in_engine_scope(scope, || harness.invoke(req).for_each(drop));
+            let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+            assert!(read("env").contains("GITHUB_PAT=ghp"));
+            read("args")
+        };
+        let args = turn(false);
+        assert!(
+            args.contains(r#"["mcp","proxy","--persona","kai"]"#),
+            "{args}"
+        );
+        assert!(!turn(true).contains("proxy"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

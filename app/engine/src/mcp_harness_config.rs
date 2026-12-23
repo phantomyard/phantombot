@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use crate::engine_scope::{current_engine_scope, scoped_child_env, HOST_LOCATION_ENV};
 use crate::turn::env::TRUSTED_ENV_VAR;
+use crate::turn::harness::HarnessRequest;
 
 /// Empty (zero-server) strict config — the safe default and the
 /// nightly/background payload.
@@ -175,6 +176,24 @@ pub fn build_foreground_mcp_config(
     let inv = proxy_invocation(exec_path, argv1, Some(&name));
     let child_env = proxy_env(&name, ctx, env);
     mcp_config_json(&inv, &child_env)
+}
+
+/// [`build_foreground_mcp_config`] for the turn `req` describes, in this
+/// process.
+pub fn foreground_mcp_config_for(req: &HarnessRequest) -> String {
+    let exe = std::env::current_exe().unwrap_or_else(|_| "phantombot".into());
+    build_foreground_mcp_config(
+        req.persona.as_deref(),
+        &ProxyTurnContext {
+            conversation: req.conversation.clone(),
+            turn_id: req.turn_id.clone(),
+            trusted: req.trusted,
+        },
+        &crate::turn::env::process_env(),
+        &exe.to_string_lossy(),
+        None,
+        || crate::vault::spawn_env::default_persona().map_err(drop),
+    )
 }
 
 /// `resolveProxyPersona(persona)`: the explicit persona, else

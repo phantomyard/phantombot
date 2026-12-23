@@ -781,6 +781,7 @@ impl ChatSession {
             update_deps: None,
             status_probes: None,
             pi_models_runner: None,
+            model_catalog: None,
             restart: None,
         }
     }

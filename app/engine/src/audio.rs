@@ -609,7 +609,7 @@ fn openai_compatible_tts(
         // audio/L16 is RFC 2586 big-endian; audio/pcm and audio/x-pcm are
         // already little-endian. Correct into LE before the WAV header.
         if mime == "audio/l16" {
-            for pair in buf.chunks_exact_mut(2) {
+            for pair in buf.as_chunks_mut::<2>().0 {
                 pair.swap(0, 1);
             }
         }

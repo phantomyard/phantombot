@@ -28,6 +28,9 @@ use crate::channels::backlog::stop_note_text;
 use crate::config::harness_reconcile::{pi_engine_for, PiEngine};
 use crate::config::persona_config::{set_in, update_config_toml};
 use crate::config::pi_models::{list_pi_models, PiModel, PiModelsRunner, ProcessPiModelsRunner};
+use crate::config::provider_model_catalog::{
+    fetch_provider_models_with, LiveModelCatalogFetcher, ModelCatalogFetcher,
+};
 use crate::config::{ClaudeHarness, Config, Harnesses, PiHarness};
 use crate::format::{format_elapsed_seconds, truncate_line};
 use crate::js;
@@ -48,13 +51,13 @@ use crate::model_command::{
 use crate::services::lifecycle::ServiceControl;
 use crate::services::platform::{default_service_control, self_restart, SelfRestartSeams};
 use crate::tui::status::StatusProbeLines;
+use crate::turn::chain::native_api_key_name_for;
 use crate::turn::chattiness::{
     apply_chattiness_request, normalize_chattiness_request, ChattinessRequest,
 };
 use crate::turn::coder_swap::{
     apply_coder_swap_request, normalize_coder_swap_request, CoderSwapRequest,
 };
-use crate::turn::embedded_pi::embedded_pi_command;
 use crate::turn::harness::{AbortSignal, Harness};
 use crate::turn::orchestrator::DEFAULT_HISTORY_LIMIT;
 use crate::update::notify::{
@@ -215,6 +218,9 @@ pub struct SlashCommandContext<'a> {
     pub status_probes: Option<&'a mut StatusProbesGather<'a>>,
     /// `listPiModels` runner seam (production: [`ProcessPiModelsRunner`]).
     pub pi_models_runner: Option<&'a mut dyn PiModelsRunner>,
+    /// The native engine's model list seam (production:
+    /// [`LiveModelCatalogFetcher`]).
+    pub model_catalog: Option<&'a mut dyn ModelCatalogFetcher>,
     /// `selfRestart` seam (tests): `None` = the real platform restart.
     pub restart: Option<&'a mut dyn FnMut() -> Result<(), String>>,
 }
@@ -287,7 +293,7 @@ fn locale_number(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -1069,15 +1075,34 @@ fn empty_harnesses() -> Harnesses {
     }
 }
 
-/// `embeddedPiCommand()` for this binary — the native engine's model listing
-/// goes through the embedded pi argv. The Rust engine has no source-run mode
-/// (`tasks::tick_entry`), so this is ALWAYS the compiled branch:
-/// `[current_exe, "__pi"]`, never the TS `[bun, src/index.ts, "__pi"]` form.
-fn embedded_pi_argv() -> Vec<String> {
-    let exec = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
+/// The native engine's models: its provider's own live catalogue, asked with
+/// the persona's key. (TypeScript asks the embedded pi, which is gone here.)
+fn native_models(
+    config: Option<&Config>,
+    id: &str,
+    persona: &str,
+    fetcher: &mut dyn ModelCatalogFetcher,
+) -> Vec<PiModel> {
+    let Some(config) = config else {
+        return Vec::new();
+    };
+    let routing = match config.harnesses.instances.as_ref().and_then(|i| i.get(id)) {
+        Some(instance) => instance.routing.as_ref(),
+        None => config.harnesses.pi.routing.as_ref(),
+    };
+    let key = native_api_key_name_for(config, id)
+        .and_then(|name| {
+            let spawn = crate::vault::spawn_env::harness_spawn_env(Some(persona)).ok()?;
+            spawn.all.get(&name).cloned()
+        })
         .unwrap_or_default();
-    embedded_pi_command(&exec, true, "")
+    let provider = match routing.and_then(|r| r.provider.as_deref()) {
+        Some(provider) => provider,
+        None if !key.is_empty() => crate::native::provider::DEFAULT_PROVIDER,
+        None => return Vec::new(),
+    };
+    let base_url = routing.and_then(|r| r.base_url.as_deref());
+    fetch_provider_models_with(fetcher, provider, &key, base_url)
 }
 
 /// `/model list [filter]` — pi lists models; claude/codex get guidance text.
@@ -1104,33 +1129,28 @@ fn handle_model_list(
 
     match primary_type.as_str() {
         "pi" => {
-            let bin: Vec<String> = match engine {
-                Some(PiEngine::Native) => embedded_pi_argv(),
-                _ => {
-                    let from_instance = ctx
-                        .config
-                        .as_deref()
-                        .and_then(|c| c.harnesses.instances.as_ref())
-                        .and_then(|i| i.get(id))
-                        .map(|i| i.bin.clone());
-                    match from_instance.or_else(|| {
-                        ctx.config
-                            .as_deref()
-                            .map(|c| c.harnesses.pi.bin.clone())
-                    }) {
-                        Some(b) => vec![b],
-                        None => vec!["pi".to_string()],
-                    }
-                }
-            };
+            let native = engine == Some(PiEngine::Native);
             let provider = primary
                 .model_info()
                 .and_then(|mi| mi.provider)
                 .filter(|p| !p.is_empty());
-            let argv_refs: Vec<&str> = bin.iter().map(String::as_str).collect();
-            let mut models: Vec<PiModel> = match ctx.pi_models_runner.as_mut() {
-                Some(runner) => list_pi_models(&argv_refs, &mut **runner, None),
-                None => list_pi_models(&argv_refs, &mut ProcessPiModelsRunner, None),
+            let mut models: Vec<PiModel> = if native {
+                let mut live = LiveModelCatalogFetcher;
+                let fetcher: &mut dyn ModelCatalogFetcher = match ctx.model_catalog.as_mut() {
+                    Some(fetcher) => &mut **fetcher,
+                    None => &mut live,
+                };
+                native_models(ctx.config.as_deref(), id, &ctx.persona, fetcher)
+            } else {
+                let harnesses = ctx.config.as_deref().map(|c| &c.harnesses);
+                let bin = harnesses
+                    .and_then(|h| h.instances.as_ref()?.get(id).map(|i| i.bin.as_str()))
+                    .or(harnesses.map(|h| h.pi.bin.as_str()))
+                    .unwrap_or("pi");
+                match ctx.pi_models_runner.as_mut() {
+                    Some(runner) => list_pi_models(&[bin], &mut **runner, None),
+                    None => list_pi_models(&[bin], &mut ProcessPiModelsRunner, None),
+                }
             };
             if let Some(p) = &provider {
                 models.retain(|m| &m.provider == p);
@@ -1148,8 +1168,13 @@ fn handle_model_list(
                     .as_ref()
                     .map(|p| format!(" for provider '{p}'"))
                     .unwrap_or_default();
+                let source = if native {
+                    "the provider's model list"
+                } else {
+                    "`pi --list-models`"
+                };
                 return SlashCommandResult::reply(format!(
-                    "no models found{provider_note} — is the provider keyed? (`pi --list-models` returned nothing)"
+                    "no models found{provider_note} — is the provider keyed? ({source} returned nothing)"
                 ));
             }
             const MAX_ROWS: usize = 25;
@@ -1640,6 +1665,7 @@ mod dispatcher_tests {
             update_deps: None,
             status_probes: None,
             pi_models_runner: None,
+            model_catalog: None,
             restart: None,
         }
     }
@@ -2452,86 +2478,83 @@ mod dispatcher_tests {
     #[test]
     fn chattiness_usage_toggles_clears_and_writes_the_standing_default() {
         let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("state.json");
-        std::env::set_var("PHANTOMBOT_CHATTINESS_STATE", &state);
-        let (_d, mem) = temp_memory();
-        let mut h = default_chain();
+        in_own_state(&dir, || {
+            let (_d, mem) = temp_memory();
+            let mut h = default_chain();
 
-        // bare /chattiness shows usage
-        let mut ctx = base_ctx(&mem, &mut h);
-        let r = run("/chattiness", &mut ctx).unwrap();
-        assert!(r.reply.contains("usage: /chattiness on|off|default"));
+            // bare /chattiness shows usage
+            let mut ctx = base_ctx(&mem, &mut h);
+            let r = run("/chattiness", &mut ctx).unwrap();
+            assert!(r.reply.contains("usage: /chattiness on|off|default"));
 
-        let r = run("/chattiness off", &mut ctx).unwrap();
-        assert!(r.reply.contains("OFF for this chat"));
-        assert_eq!(
-            crate::turn::chattiness::get_chattiness_override("phantom", "telegram:42").unwrap(),
-            Some(crate::turn::chattiness::ChattinessMode::Off)
-        );
-        let r = run("/chattiness on", &mut ctx).unwrap();
-        assert!(r.reply.contains("ON for this chat"));
-        let r = run("/chattiness default", &mut ctx).unwrap();
-        assert!(r.reply.contains("standing default"));
-        assert_eq!(
-            crate::turn::chattiness::get_chattiness_override("phantom", "telegram:42").unwrap(),
-            None
-        );
+            let r = run("/chattiness off", &mut ctx).unwrap();
+            assert!(r.reply.contains("OFF for this chat"));
+            assert_eq!(
+                crate::turn::chattiness::get_chattiness_override("phantom", "telegram:42").unwrap(),
+                Some(crate::turn::chattiness::ChattinessMode::Off)
+            );
+            let r = run("/chattiness on", &mut ctx).unwrap();
+            assert!(r.reply.contains("ON for this chat"));
+            let r = run("/chattiness default", &mut ctx).unwrap();
+            assert!(r.reply.contains("standing default"));
+            assert_eq!(
+                crate::turn::chattiness::get_chattiness_override("phantom", "telegram:42").unwrap(),
+                None
+            );
 
-        // <on|off> default writes config.toml + clears this chat's override
-        let mut cfg = config_at(dir.path().join("config.toml"), dir.path().join("personas"));
-        let mut ctx2 = base_ctx(&mem, &mut h);
-        ctx2.config = Some(&mut cfg);
-        let _ = run("/chattiness on", &mut ctx2).unwrap();
-        let r = run("/chattiness off default", &mut ctx2).unwrap();
-        assert!(r.reply.contains("OFF everywhere"));
-        let toml = read_config_toml(&dir.path().join("config.toml")).unwrap();
-        assert_eq!(toml.get("chattiness"), Some(&toml::Value::Boolean(false)));
-        assert_eq!(
-            crate::turn::chattiness::get_chattiness_override("phantom", "telegram:42").unwrap(),
-            None
-        );
+            // <on|off> default writes config.toml + clears this chat's override
+            let mut cfg = config_at(dir.path().join("config.toml"), dir.path().join("personas"));
+            let mut ctx2 = base_ctx(&mem, &mut h);
+            ctx2.config = Some(&mut cfg);
+            let _ = run("/chattiness on", &mut ctx2).unwrap();
+            let r = run("/chattiness off default", &mut ctx2).unwrap();
+            assert!(r.reply.contains("OFF everywhere"));
+            let toml = read_config_toml(&dir.path().join("config.toml")).unwrap();
+            assert_eq!(toml.get("chattiness"), Some(&toml::Value::Boolean(false)));
+            assert_eq!(
+                crate::turn::chattiness::get_chattiness_override("phantom", "telegram:42").unwrap(),
+                None
+            );
 
-        let r = run("/chattiness maybe default", &mut ctx2).unwrap();
-        assert!(r.reply.contains("usage:"));
+            let r = run("/chattiness maybe default", &mut ctx2).unwrap();
+            assert!(r.reply.contains("usage:"));
 
-        // bare `/chattiness on default` writes true
-        let r = run("/chattiness on default", &mut ctx2).unwrap();
-        assert!(r.reply.contains("ON everywhere"));
-        let toml = read_config_toml(&dir.path().join("config.toml")).unwrap();
-        assert_eq!(toml.get("chattiness"), Some(&toml::Value::Boolean(true)));
+            // bare `/chattiness on default` writes true
+            let r = run("/chattiness on default", &mut ctx2).unwrap();
+            assert!(r.reply.contains("ON everywhere"));
+            let toml = read_config_toml(&dir.path().join("config.toml")).unwrap();
+            assert_eq!(toml.get("chattiness"), Some(&toml::Value::Boolean(true)));
 
-        // without config, `<on|off> default` fails loud
-        let mut ctx3 = base_ctx(&mem, &mut h);
-        let r = run("/chattiness off default", &mut ctx3).unwrap();
-        assert!(r.reply.contains("didn't pass config"));
-
-        std::env::remove_var("PHANTOMBOT_CHATTINESS_STATE");
+            // without config, `<on|off> default` fails loud
+            let mut ctx3 = base_ctx(&mem, &mut h);
+            let r = run("/chattiness off default", &mut ctx3).unwrap();
+            assert!(r.reply.contains("didn't pass config"));
+        });
     }
 
     #[test]
     fn chattiness_set_default_updates_the_live_config_for_override_less_chats() {
         let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("state.json");
-        std::env::set_var("PHANTOMBOT_CHATTINESS_STATE", &state);
-        let (_d, mem) = temp_memory();
-        let mut h = default_chain();
-        let mut cfg = config_at(dir.path().join("config.toml"), dir.path().join("personas"));
-        cfg.chattiness = Some(true);
-        {
-            let mut ctx = base_ctx(&mem, &mut h);
-            ctx.config = Some(&mut cfg);
-            let r = run("/chattiness off default", &mut ctx).unwrap();
-            assert!(r.reply.contains("OFF everywhere"));
-        }
-        // the live Config object was mutated in place
-        assert_eq!(cfg.chattiness, Some(false));
-        assert!(!crate::turn::chattiness::resolve_narration_enabled(
-            "phantom",
-            "telegram:99",
-            cfg.chattiness.unwrap()
-        )
-        .unwrap());
-        std::env::remove_var("PHANTOMBOT_CHATTINESS_STATE");
+        in_own_state(&dir, || {
+            let (_d, mem) = temp_memory();
+            let mut h = default_chain();
+            let mut cfg = config_at(dir.path().join("config.toml"), dir.path().join("personas"));
+            cfg.chattiness = Some(true);
+            {
+                let mut ctx = base_ctx(&mem, &mut h);
+                ctx.config = Some(&mut cfg);
+                let r = run("/chattiness off default", &mut ctx).unwrap();
+                assert!(r.reply.contains("OFF everywhere"));
+            }
+            // the live Config object was mutated in place
+            assert_eq!(cfg.chattiness, Some(false));
+            assert!(!crate::turn::chattiness::resolve_narration_enabled(
+                "phantom",
+                "telegram:99",
+                cfg.chattiness.unwrap()
+            )
+            .unwrap());
+        });
     }
 
     // ------------------------------------------------------------------- /coder
@@ -2662,26 +2685,70 @@ mod dispatcher_tests {
         );
         drop(ctx);
         assert_eq!(runner.seen, vec![vec!["pi".to_string()]]);
+    }
 
-        // Native engine: the compiled argv `[current_exe, "__pi"]` — never the
-        // TS source-run form `[bun, src/index.ts, "__pi"]`.
-        let exe = std::env::current_exe()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let mut h_native: Vec<Arc<dyn Harness>> =
-            vec![stub_model("native", true, "m", Some("openrouter"))];
-        let mut runner_native = FakeRunner { seen: Vec::new() };
-        let mut ctx_native = base_ctx(&m, &mut h_native);
-        ctx_native.config = Some(&mut cfg);
-        ctx_native.pi_models_runner = Some(&mut runner_native);
-        let r = run("/model list", &mut ctx_native).unwrap();
-        assert_eq!(
-            r.reply,
-            "models (1, provider: openrouter):\nopenrouter/deepseek-v3"
-        );
-        drop(ctx_native);
-        assert_eq!(runner_native.seen, vec![vec![exe, "__pi".to_string()]]);
+    #[test]
+    fn a_native_brains_model_list_is_its_providers_own_with_the_personas_key() {
+        type Call = (String, Option<String>);
+        struct Fake(Vec<Call>);
+        impl ModelCatalogFetcher for Fake {
+            fn fetch_json(
+                &mut self,
+                url: &str,
+                headers: &[(String, String)],
+            ) -> Result<Value, String> {
+                let auth = headers.iter().find(|(k, _)| k == "Authorization");
+                self.0.push((url.into(), auth.map(|(_, v)| v.clone())));
+                Ok(serde_json::json!({ "data": [{ "id": "big" }, { "id": "small" }] }))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        in_own_state(&dir, || {
+            let personas = dir.path().join("data").join("phantombot").join("personas");
+            let mut cfg = config_at(dir.path().join("c.toml"), personas.clone());
+            cfg.harnesses.pi.routing = Some(crate::config::PiRouting {
+                provider: Some("openai-compatible".into()),
+                base_url: Some("http://models.test/v1".into()),
+                ..Default::default()
+            });
+            std::fs::create_dir_all(personas.join("lena")).unwrap();
+            let vault = crate::vault::resolve::open_or_create(&personas.join("lena")).unwrap();
+            vault.set("PHANTOMBOT_PI_API_KEY", "lenas-key").unwrap();
+            let m = mem(&dir);
+            let mut h: Vec<Arc<dyn Harness>> =
+                vec![stub_model("native", true, "big", Some("openai-compatible"))];
+            let mut fake = Fake(Vec::new());
+            let mut ctx = base_ctx(&m, &mut h);
+            ctx.persona = "lena".into();
+            ctx.config = Some(&mut cfg);
+            ctx.model_catalog = Some(&mut fake);
+            let r = run("/model list small", &mut ctx).unwrap();
+            assert_eq!(
+                r.reply,
+                "models (1, provider: openai-compatible):\nopenai-compatible/small"
+            );
+            drop(ctx);
+            assert_eq!(
+                fake.0,
+                vec![(
+                    "http://models.test/v1/models".to_string(),
+                    Some("Bearer lenas-key".to_string())
+                )]
+            );
+        });
+    }
+
+    /// Tests run side by side: state files must not come from the process env.
+    fn in_own_state<T>(dir: &tempfile::TempDir, run: impl FnOnce() -> T) -> T {
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        let scope = crate::engine_scope::EngineScope {
+            config_home: at("config"),
+            data_home: at("data"),
+            state_home: at("state"),
+            log_sink: None,
+            persona: None,
+        };
+        crate::engine_scope::run_in_engine_scope(scope, run)
     }
 
     fn mem(dir: &tempfile::TempDir) -> store::SqliteMemoryStore {

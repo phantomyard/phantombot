@@ -44,7 +44,6 @@ use crate::config::{Harnesses, PiRouting};
 use crate::js;
 use crate::paths;
 use crate::turn::chain::native_api_key_name_for_harnesses;
-use crate::turn::pi_auth_store::pi_auth_json_path;
 use crate::vault::identity;
 use crate::vault::store::{self, Vault};
 
@@ -190,6 +189,11 @@ pub fn native_slots_for(harnesses: &Harnesses, persona: Option<&str>) -> Vec<Nat
         }
     }
     out
+}
+
+/// `piAuthJsonPath`: where a host pi keeps its logins.
+fn pi_auth_json_path(home: &Path) -> PathBuf {
+    home.join(".pi").join("agent").join("auth.json")
 }
 
 /// Read an api_key entry for `provider` out of a pi auth.json

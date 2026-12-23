@@ -18,27 +18,19 @@
 //!      (`memory::embed_job::run_embed_job`);
 //!   4. service-manager self-heal (`maintenance_heal::heal_maintenance_units`);
 //!   5. service-log rotation (`log_rotate::rotate_service_logs`);
-//!   6. throttled pi model-catalog refresh
-//!      (`turn::embedded_pi::refresh_pi_models_if_stale`);
-//!   7. day-rollover nightly trigger (`turn::nightly_trigger`);
-//!   8. record the fire marker (`timer_health::record_heartbeat_fired`) and
+//!   6. day-rollover nightly trigger (`turn::nightly_trigger`);
+//!   7. record the fire marker (`timer_health::record_heartbeat_fired`) and
 //!      print the one-line summary.
 //!
 //! Every pass after the first is guarded: a hiccup is logged and never fails
 //! the heartbeat, exactly as the TypeScript try/catch blocks do. The test
 //! seams of the TypeScript (`healSystemd`, `embedNotes`, `triggerNightly`,
-//! `rotateLogs`, `refreshPiModels`) are the [`HeartbeatCliSeams`] fields.
+//! `rotateLogs`) are the [`HeartbeatCliSeams`] fields.
 //!
-//! Two TypeScript behaviours are deliberately absent, because their
-//! backends are not on `rust` yet:
-//!   - the update-notify check (`r.updateCheck`, needs the channel
-//!     transports — `memory::heartbeat::run_heartbeat` carries no update
-//!     check and prints no update line);
-//!   - the pi model-catalog refresh: `refresh_pi_models_if_stale` needs an
-//!     `EmbeddedPiRuntime`, which nothing constructs in production on `rust`
-//!     (the R6 native-pi sidecar decision, tracked in #861). The seam
-//!     defaults to a silent skip; flip [`PiModelsSeam`] to `Default` here once
-//!     the runtime exists.
+//! TypeScript also refreshed the embedded pi's model catalogue here; the native
+//! engine asks the provider itself. Still absent: the update-notify check
+//! (`r.updateCheck`, needs the channel transports — `run_heartbeat` carries no
+//! update check and prints no update line).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -58,7 +50,6 @@ use crate::memory::turn_index::{
     TURN_EMBED_FALLBACK_MAX_CHARS,
 };
 use crate::timer_health::{load_persona_heartbeat_last_fired, record_heartbeat_fired};
-use crate::turn::embedded_pi::PiModelsRefreshOutcome;
 use crate::turn::nightly_trigger::{
     day_rolled_over, detect_nightly_host_env, spawn_nightly_sweep, NightlyTriggerReason,
 };
@@ -77,7 +68,6 @@ type HealSeam<'a> = Seam<'a, dyn FnMut(&Config, &str)>;
 type EmbedSeam<'a> = Seam<'a, dyn FnMut(&Config, &Path, &str) -> Option<EmbedNotesResult>>;
 type NightlySeam<'a> = Seam<'a, dyn FnMut(&str, NightlyTriggerReason)>;
 type RotateSeam<'a> = Seam<'a, dyn FnMut() -> Option<RotateLogDirResult>>;
-type PiModelsSeam<'a> = Seam<'a, dyn FnMut(&str) -> PiModelsRefreshOutcome>;
 
 /// The TypeScript `RunHeartbeatCliInput` test seams.
 #[derive(Default)]
@@ -90,8 +80,6 @@ pub struct HeartbeatCliSeams<'a> {
     pub trigger_nightly: NightlySeam<'a>,
     /// `rotateLogs`: the service-log rotation pass.
     pub rotate_logs: RotateSeam<'a>,
-    /// `refreshPiModels`: the throttled pi catalog refresh.
-    pub refresh_pi_models: PiModelsSeam<'a>,
 }
 
 /// One `runHeartbeatCli` call.
@@ -384,27 +372,7 @@ pub fn run_heartbeat_cli_with(input: RunHeartbeatCliInput<'_>) -> i32 {
         }
     }
 
-    // 6. Keep the embedded pi's model catalog fresh. No production
-    //    `EmbeddedPiRuntime` exists on rust yet (R6 sidecar decision, #861),
-    //    so the default is a silent skip; an injected seam still runs.
-    let outcome: PiModelsRefreshOutcome = match &mut seams.refresh_pi_models {
-        Seam::Skip => PiModelsRefreshOutcome::Skipped,
-        Seam::Custom(f) => f(&persona),
-        Seam::Default => PiModelsRefreshOutcome::Skipped,
-    };
-    match outcome {
-        PiModelsRefreshOutcome::Refreshed => crate::log::info(
-            "heartbeat: refreshed pi model catalog",
-            &[("persona", json!(persona))],
-        ),
-        PiModelsRefreshOutcome::Failed => crate::log::warn(
-            "heartbeat: pi model catalog refresh failed; retrying in 1h",
-            &[("persona", json!(persona))],
-        ),
-        PiModelsRefreshOutcome::Skipped => {}
-    }
-
-    // 7. Day-rollover trigger — this is what replaced the nightly timer. Read
+    // 6. Day-rollover trigger — this is what replaced the nightly timer. Read
     //    the PREVIOUS marker before record_heartbeat_fired() overwrites it.
     let mut rollover_line = String::new();
     match &mut seams.trigger_nightly {
@@ -425,7 +393,7 @@ pub fn run_heartbeat_cli_with(input: RunHeartbeatCliInput<'_>) -> i32 {
         }
     }
 
-    // 8. Record the fire AFTER the primary work succeeded — doctor uses this
+    // 7. Record the fire AFTER the primary work succeeded — doctor uses this
     //    marker's mtime to flag a dead heartbeat timer.
     record_heartbeat_fired(Some(&persona), now_ms as f64);
 
@@ -545,7 +513,6 @@ mod tests {
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
                 trigger_nightly: Seam::Skip,
-                refresh_pi_models: Seam::Skip,
             },
         });
         assert_eq!(code, 0, "err: {}", String::from_utf8_lossy(&err));
@@ -586,7 +553,6 @@ mod tests {
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
                 trigger_nightly: Seam::Skip,
-                refresh_pi_models: Seam::Skip,
             },
         });
         assert_eq!(code, 0);
@@ -615,7 +581,6 @@ mod tests {
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
                 trigger_nightly: Seam::Skip,
-                refresh_pi_models: Seam::Skip,
             },
         });
         assert_eq!(code, 0);
@@ -644,7 +609,6 @@ mod tests {
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
                 trigger_nightly: Seam::Custom(&mut nightly),
-                refresh_pi_models: Seam::Skip,
             },
         });
         assert_eq!(code, 0);
@@ -657,7 +621,6 @@ mod tests {
         let (config, index_path) = seeded(tmp.path());
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let mut pi = |_p: &str| PiModelsRefreshOutcome::Failed;
         let mut rot = || None;
         let code = run_heartbeat_cli_with(RunHeartbeatCliInput {
             config: Some(&config),
@@ -671,7 +634,6 @@ mod tests {
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Custom(&mut rot),
                 trigger_nightly: Seam::Skip,
-                refresh_pi_models: Seam::Custom(&mut pi),
             },
         });
         assert_eq!(code, 0);
