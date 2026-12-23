@@ -19,7 +19,7 @@ use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 use super::{
     daemon_lifecycle::DaemonLifecycle,
     daemon_queue::drain_conversations,
-    daemon_turn::{DaemonTurn, DaemonTurnRunner},
+    daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
     group_catchup::{self, GroupChatState},
     phantomchat::{
         crypto::{self, Rumor, V2Context},
@@ -708,8 +708,17 @@ pub(super) async fn dispatch<Publish: Future<Output = Result<(), String>>>(
     let Some((effective, result)) = worker else {
         return Ok(());
     };
-    let reply = result.await.map_err(|error| error.to_string())??;
-    deliver(effective, reply, publish).await
+    let DaemonTurnOutcome {
+        reply,
+        after_delivery,
+    } = result.await.map_err(|error| error.to_string())??;
+    deliver(effective, reply, publish).await?;
+    // Durable-fact extraction starts only after the reply is published,
+    // off the reply path, with the shutdown signal.
+    if let Some(job) = after_delivery {
+        let _ = job.spawn();
+    }
+    Ok(())
 }
 
 async fn deliver<Publish: Future<Output = Result<(), String>>>(

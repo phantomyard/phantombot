@@ -24,6 +24,20 @@ pub enum ChannelReply {
     Recovered(String),
 }
 
+/// One finished channel turn: the reply to deliver plus whether the harness
+/// actually completed it. Post-turn work that TS runs out of band (durable
+/// fact extraction) only applies to a completed turn.
+pub struct ChannelTurnResult {
+    pub reply: ChannelReply,
+    pub succeeded: bool,
+}
+
+impl ChannelTurnResult {
+    fn new(reply: ChannelReply, succeeded: bool) -> Self {
+        Self { reply, succeeded }
+    }
+}
+
 /// Execute a channel turn with the same cancellation signal used for stream
 /// delivery and recovery. The transport must also check this signal at send time.
 pub fn run_channel_turn(
@@ -31,9 +45,9 @@ pub fn run_channel_turn(
     mut input: TurnInput<'_>,
     effective_signal: &AbortSignal,
     on_chunk: &dyn Fn(&HarnessChunk),
-) -> Result<ChannelReply, TurnError> {
+) -> Result<ChannelTurnResult, TurnError> {
     if effective_signal.is_aborted() {
-        return Ok(ChannelReply::Silent);
+        return Ok(ChannelTurnResult::new(ChannelReply::Silent, false));
     }
     input.signal = Some(effective_signal.clone());
     let partial = RefCell::new(String::new());
@@ -87,24 +101,28 @@ pub fn run_channel_turn(
                 },
             });
         }
-        return Ok(ChannelReply::Silent);
+        return Ok(ChannelTurnResult::new(ChannelReply::Silent, false));
     }
     match terminal {
         Some(HarnessChunk::Done {
             final_text, meta, ..
         }) => {
             if meta.get("silentReply").and_then(serde_json::Value::as_bool) == Some(true) {
-                return Ok(ChannelReply::Silent);
+                return Ok(ChannelTurnResult::new(ChannelReply::Silent, true));
             }
-            Ok(completed_reply(channel, final_text, failure))
+            Ok(ChannelTurnResult::new(
+                completed_reply(channel, final_text, failure),
+                true,
+            ))
         }
         Some(HarnessChunk::Error(error))
             if error.terminal || error.kill_cause == Some(KillCause::Aborted) =>
         {
-            Ok(ChannelReply::Silent)
+            Ok(ChannelTurnResult::new(ChannelReply::Silent, false))
         }
-        Some(HarnessChunk::Error(_)) => Ok(failure()),
-        _ => chunks.map(|_| completed_reply(channel, &partial, failure)),
+        Some(HarnessChunk::Error(_)) => Ok(ChannelTurnResult::new(failure(), false)),
+        _ => chunks
+            .map(|_| ChannelTurnResult::new(completed_reply(channel, &partial, failure), false)),
     }
 }
 

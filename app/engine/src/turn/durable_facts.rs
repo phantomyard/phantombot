@@ -617,6 +617,31 @@ pub fn make_fact_extractor(
     working_dir: Option<&Path>,
     window_size: Option<usize>,
 ) -> Option<Box<dyn Fn()>> {
+    make_fact_extractor_with_signal(
+        config,
+        persona,
+        conversation,
+        memory,
+        harnesses,
+        working_dir,
+        window_size,
+        None,
+    )
+}
+
+/// [`make_fact_extractor`] with an explicit cancellation signal for the
+/// extraction pass, so a daemon shutdown aborts an in-flight model call.
+#[allow(clippy::too_many_arguments)]
+pub fn make_fact_extractor_with_signal(
+    config: &Config,
+    persona: &str,
+    conversation: &str,
+    memory: Arc<dyn TurnStore>,
+    harnesses: &[Arc<dyn Harness>],
+    working_dir: Option<&Path>,
+    window_size: Option<usize>,
+    signal: Option<AbortSignal>,
+) -> Option<Box<dyn Fn()>> {
     let settings = config.durable_facts?;
     if !settings.enabled {
         return None;
@@ -637,7 +662,7 @@ pub fn make_fact_extractor(
             settings,
             complete: complete.as_ref(),
             window_size,
-            signal: None,
+            signal: signal.as_ref(),
             now_ms: None,
         };
         let _ = extract_durable_facts_on_eviction(&input);

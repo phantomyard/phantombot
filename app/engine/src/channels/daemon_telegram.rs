@@ -11,7 +11,7 @@ use crate::{
 use super::{
     daemon_lifecycle::DaemonLifecycle,
     daemon_queue::drain_conversations,
-    daemon_turn::{DaemonTurn, DaemonTurnRunner},
+    daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
     prompts::CHAT_REPLY_INSTRUCTION,
     telegram_parse::{format_reply_to_context, TelegramMessage},
     telegram_poll::TelegramPoll,
@@ -102,7 +102,10 @@ pub(super) async fn dispatch(
         .lock()
         .await
         .spawn(AbortSignal::new(), move |effective| {
-            let reply = runner.run(
+            let DaemonTurnOutcome {
+                reply,
+                after_delivery,
+            } = runner.run(
                 DaemonTurn {
                     channel: ReplyChannel::Telegram,
                     conversation: &conversation,
@@ -122,7 +125,13 @@ pub(super) async fn dispatch(
                 &message.conversation_id,
                 reply,
                 &crate::telegram_send::ReqwestTelegramHttp,
-            )
+            )?;
+            // Durable-fact extraction starts only after the reply is sent,
+            // off the reply path, with the shutdown signal.
+            if let Some(job) = after_delivery {
+                let _ = job.spawn();
+            }
+            Ok(())
         });
     let Some((_, result)) = worker else {
         return Ok(());

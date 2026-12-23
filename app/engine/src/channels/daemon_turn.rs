@@ -8,7 +8,7 @@ use crate::{
     sandbox::host::PersonaHost,
     turn::{
         chain::build_harness_chain,
-        durable_facts::{make_durable_fact_puller, make_fact_extractor},
+        durable_facts::make_durable_fact_puller,
         harness::{AbortSignal, Harness, HarnessChunk},
         orchestrator::{PullFactsFn, ReplyAudience, RetrieveFn, TurnInput},
         screen::{make_screener, ScreenerDeps},
@@ -38,16 +38,68 @@ pub(super) struct DaemonTurn<'a> {
 }
 
 /// The memory instincts every interactive channel turn gets — TypeScript's
-/// `makeRetriever`, `makeTurnIndexer`, `makeDurableFactPuller` and
-/// `makeFactExtractor` as `engine.ts` and PhantomChat's `server.ts` wire them
-/// (`None` means that instinct is disabled in config).
+/// `makeRetriever`, `makeTurnIndexer` and `makeDurableFactPuller` as
+/// `engine.ts` and PhantomChat's `server.ts` wire them (`None` means that
+/// instinct is disabled in config). Durable-fact extraction is deliberately
+/// NOT here: TS fires it out of band, and a channel turn runs it only after
+/// the reply has been delivered (see [`DaemonTurnOutcome`]).
 struct TurnHooks<'a> {
     retriever: Option<Box<RetrieveFn<'a>>>,
     turn_indexer: Option<Box<dyn Fn()>>,
     fact_puller: Option<Box<PullFactsFn<'a>>>,
-    fact_extractor: Option<Box<dyn Fn()>>,
     #[cfg(test)]
     embeddings: crate::memory::config::Embeddings,
+}
+
+/// What one channel turn hands back: the reply for the transport to deliver,
+/// plus the durable-fact extraction job that runs only after delivery.
+pub(super) struct DaemonTurnOutcome {
+    pub reply: ChannelReply,
+    pub after_delivery: Option<PostDelivery>,
+}
+
+/// The daemon's out-of-band fact extraction: started on its own blocking
+/// thread after the reply is delivered, so a slow model call can never hold
+/// the reply back, and given the daemon signal so shutdown aborts it.
+pub(super) struct PostDelivery(Box<dyn FnOnce() + Send>);
+
+impl PostDelivery {
+    pub(crate) fn new(run: impl FnOnce() + Send + 'static) -> Self {
+        Self(Box::new(run))
+    }
+
+    pub(crate) fn spawn(self) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(self.0)
+    }
+}
+
+/// Run the durable-fact extractor for one evicted conversation window. Opens
+/// its own SQLite handle on the extraction thread.
+fn extract_durable_facts(
+    config: &Config,
+    persona: &str,
+    conversation: &str,
+    agent_dir: &Path,
+    harnesses: &[Arc<dyn Harness>],
+    signal: &AbortSignal,
+) {
+    let Ok(memory) = store::open(&config.memory_db_path) else {
+        return;
+    };
+    #[allow(clippy::arc_with_non_send_sync)]
+    let memory: Arc<dyn TurnStore> = Arc::new(memory);
+    if let Some(extract) = crate::turn::durable_facts::make_fact_extractor_with_signal(
+        config,
+        persona,
+        conversation,
+        memory,
+        harnesses,
+        Some(agent_dir),
+        None,
+        Some(signal.clone()),
+    ) {
+        extract();
+    }
 }
 
 fn build_turn_hooks<'a>(
@@ -55,7 +107,6 @@ fn build_turn_hooks<'a>(
     persona: &'a str,
     conversation: &'a str,
     agent_dir: &'a Path,
-    harnesses: &'a [Arc<dyn Harness>],
     memory: &'a Arc<store::SqliteMemoryStore>,
 ) -> TurnHooks<'a> {
     let retrieval =
@@ -125,33 +176,23 @@ fn build_turn_hooks<'a>(
 
     let fact_puller = make_durable_fact_puller(config, persona, conversation, memory.as_ref())
         .map(|f| Box::new(move |_s: Option<&AbortSignal>| f()) as Box<PullFactsFn<'_>>);
-    let fact_extractor = make_fact_extractor(
-        config,
-        persona,
-        conversation,
-        memory.clone() as Arc<dyn TurnStore>,
-        harnesses,
-        Some(agent_dir),
-        None,
-    );
 
     TurnHooks {
         retriever,
         turn_indexer,
         fact_puller,
-        fact_extractor,
         #[cfg(test)]
         embeddings,
     }
 }
 
 /// Apply the hooks to one turn. Split out so a test pins that none of the
-/// four is ever left unset.
+/// three is ever left unset (and that extraction stays out of `TurnInput`).
 fn apply_turn_hooks<'a>(turn: &mut TurnInput<'a>, hooks: &'a TurnHooks<'a>) {
     turn.retrieve = hooks.retriever.as_deref();
     turn.index_turns = hooks.turn_indexer.as_deref();
     turn.pull_facts = hooks.fact_puller.as_deref();
-    turn.extract_facts = hooks.fact_extractor.as_deref();
+    turn.extract_facts = None;
 }
 
 impl DaemonTurnRunner {
@@ -178,9 +219,12 @@ impl DaemonTurnRunner {
         request: DaemonTurn<'_>,
         signal: &AbortSignal,
         on_chunk: &dyn Fn(&HarnessChunk),
-    ) -> Result<ChannelReply, String> {
+    ) -> Result<DaemonTurnOutcome, String> {
         if signal.is_aborted() {
-            return Ok(ChannelReply::Silent);
+            return Ok(DaemonTurnOutcome {
+                reply: ChannelReply::Silent,
+                after_delivery: None,
+            });
         }
         let config = &self.config;
         let agent_dir = config.personas_dir.join(&self.persona);
@@ -196,7 +240,6 @@ impl DaemonTurnRunner {
             &self.persona,
             request.conversation,
             &agent_dir,
-            &self.harnesses,
             &memory,
         );
         let mut turn = TurnInput::new(
@@ -242,8 +285,35 @@ impl DaemonTurnRunner {
             ScreenerDeps::default(),
         );
         turn.screen = Some(&*screener);
-        run_channel_turn(request.channel, turn, signal, on_chunk)
-            .map_err(|error| format!("{error:?}"))
+        let result = run_channel_turn(request.channel, turn, signal, on_chunk)
+            .map_err(|error| format!("{error:?}"))?;
+        let after_delivery = if result.succeeded
+            && self.config.durable_facts.is_some_and(|s| s.enabled)
+            && !self.harnesses.is_empty()
+        {
+            let config = self.config.clone();
+            let persona = self.persona.clone();
+            let conversation = request.conversation.to_string();
+            let agent_dir = agent_dir.clone();
+            let harnesses = self.harnesses.clone();
+            let signal = signal.clone();
+            Some(PostDelivery::new(move || {
+                extract_durable_facts(
+                    &config,
+                    &persona,
+                    &conversation,
+                    &agent_dir,
+                    &harnesses,
+                    &signal,
+                );
+            }))
+        } else {
+            None
+        };
+        Ok(DaemonTurnOutcome {
+            reply: result.reply,
+            after_delivery,
+        })
     }
 
     /// Run one wake-but-silent reaction turn on the blocking worker. Returns
@@ -266,14 +336,7 @@ impl DaemonTurnRunner {
         let memory = Arc::new(store::open(&config.memory_db_path).map_err(|e| e.to_string())?);
         // A reaction turn gets the same retrieval and durable-fact read as TS
         // (engine.ts / server.ts runReactionTurn).
-        let hooks = build_turn_hooks(
-            config,
-            &self.persona,
-            conversation,
-            &agent_dir,
-            &self.harnesses,
-            &memory,
-        );
+        let hooks = build_turn_hooks(config, &self.persona, conversation, &agent_dir, &memory);
         let prompt_cache = config.prompt_cache_or_default();
         let send = |_: &str| Ok(());
         let input = ReactionTurnInput {
@@ -372,7 +435,8 @@ mod tests {
                     &effective,
                     &|_| panic!("cancelled turn emitted a chunk"),
                 )
-                .unwrap();
+                .unwrap()
+                .reply;
             assert_eq!(reply, ChannelReply::Silent);
         }
         assert!(!memory_db_path.exists());
@@ -405,14 +469,7 @@ mod tests {
             assert!(!harnesses.is_empty(), "test needs a usable harness chain");
             #[allow(clippy::arc_with_non_send_sync)]
             let memory = Arc::new(store::open(&config.memory_db_path).unwrap());
-            let hooks = build_turn_hooks(
-                &config,
-                "main",
-                "telegram:42",
-                &persona_dir,
-                &harnesses,
-                &memory,
-            );
+            let hooks = build_turn_hooks(&config, "main", "telegram:42", &persona_dir, &memory);
             let mut turn = TurnInput::new(
                 "main",
                 "telegram:42",
@@ -427,7 +484,10 @@ mod tests {
             assert!(turn.retrieve.is_some(), "retrieve is not wired");
             assert!(turn.index_turns.is_some(), "index_turns is not wired");
             assert!(turn.pull_facts.is_some(), "pull_facts is not wired");
-            assert!(turn.extract_facts.is_some(), "extract_facts is not wired");
+            assert!(
+                turn.extract_facts.is_none(),
+                "fact extraction must stay out of TurnInput on channel turns"
+            );
         });
     }
 
@@ -466,18 +526,9 @@ mod tests {
             let config = crate::config::load(Some("other")).unwrap();
             let persona_dir = config.personas_dir.join("other");
             assert!(persona_dir.is_dir(), "persona dir missing");
-            let mut warn: Vec<u8> = Vec::new();
-            let harnesses = build_harness_chain(&config, &mut warn, Some("other"));
             #[allow(clippy::arc_with_non_send_sync)]
             let memory = Arc::new(store::open(&config.memory_db_path).unwrap());
-            let hooks = build_turn_hooks(
-                &config,
-                "other",
-                "telegram:42",
-                &persona_dir,
-                &harnesses,
-                &memory,
-            );
+            let hooks = build_turn_hooks(&config, "other", "telegram:42", &persona_dir, &memory);
             match &hooks.embeddings {
                 crate::memory::config::Embeddings::OpenAi { model, dims, .. } => {
                     assert_eq!(model, "other-embedding-001");
@@ -487,6 +538,147 @@ mod tests {
                     panic!("expected the persona's own openai-compatible embeddings, got {other:?}")
                 }
             }
+        });
+    }
+
+    #[test]
+    fn a_blocked_fact_extraction_does_not_hold_back_the_reply() {
+        use crate::turn::harness::{ChunkStream, HarnessRequest};
+        use std::sync::{Condvar, Mutex};
+
+        // Answers the turn immediately; blocks the tool-less extraction call
+        // (mcp_none) until released.
+        struct BlockingExtraction {
+            started: std::sync::mpsc::Sender<()>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+        }
+        impl Harness for BlockingExtraction {
+            fn id(&self) -> &str {
+                "mock-blocking-extraction"
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            fn invoke(&self, req: HarnessRequest) -> ChunkStream {
+                let done = |text: &str| -> Vec<HarnessChunk> {
+                    vec![
+                        HarnessChunk::Text(text.to_string()),
+                        HarnessChunk::Done {
+                            final_text: text.to_string(),
+                            final_segment: None,
+                            meta: serde_json::Map::new(),
+                        },
+                    ]
+                };
+                if req.mcp_none {
+                    let _ = self.started.send(());
+                    let (lock, cond) = &*self.release;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = cond.wait(released).unwrap();
+                    }
+                    return Box::new(done("[]").into_iter());
+                }
+                Box::new(done("hello back").into_iter())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_home = dir.path().join("config");
+        let host_dir = config_home.join("phantombot");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::write(
+            host_dir.join("config.toml"),
+            "default_persona = \"main\"\n[harnesses]\nchain = [\"claude\"]\n",
+        )
+        .unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let scope = crate::engine_scope::EngineScope {
+            config_home: config_home.display().to_string(),
+            data_home: dir.path().join("data").display().to_string(),
+            state_home: dir.path().join("state").display().to_string(),
+            log_sink: None,
+            persona: None,
+        };
+        crate::engine_scope::run_in_engine_scope(scope, || {
+            let mut config = crate::config::load(None).unwrap();
+            config.durable_facts = Some(crate::config::DEFAULT_DURABLE_FACTS);
+            let persona_dir = config.personas_dir.join("main");
+            std::fs::create_dir_all(&persona_dir).unwrap();
+            std::fs::write(persona_dir.join("SOUL.md"), "soul text").unwrap();
+            std::fs::write(
+                persona_dir.join("security-policy.json"),
+                r#"{"version":1,"enabled":false,"grants":[]}"#,
+            )
+            .unwrap();
+            {
+                // Enough old turns that extraction has an evicted window to work on.
+                let memory = store::open(&config.memory_db_path).unwrap();
+                for i in 0..crate::turn::orchestrator::DEFAULT_HISTORY_LIMIT + 4 {
+                    for (role, text) in [
+                        (crate::memory::api::Role::User, format!("old message {i}")),
+                        (
+                            crate::memory::api::Role::Assistant,
+                            format!("old reply {i}"),
+                        ),
+                    ] {
+                        memory
+                            .append_turn(&crate::memory::api::AppendTurn {
+                                persona: "main".into(),
+                                conversation: "telegram:42".into(),
+                                role,
+                                text,
+                                source: None,
+                                origin: None,
+                                embeddable: None,
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+            let harness: Arc<dyn Harness> = Arc::new(BlockingExtraction {
+                started: started_tx,
+                release: release.clone(),
+            });
+            let runner = DaemonTurnRunner {
+                config,
+                persona: "main".into(),
+                harnesses: vec![harness],
+            };
+            let outcome = runner
+                .run(
+                    DaemonTurn {
+                        channel: ReplyChannel::Telegram,
+                        conversation: "telegram:42",
+                        text: "hello",
+                        detail: None,
+                        audience: ReplyAudience::Private,
+                        trusted: true,
+                        tool_narration: false,
+                        prompt_suffix: String::new(),
+                    },
+                    &AbortSignal::new(),
+                    &|_| {},
+                )
+                .unwrap();
+            // The reply is complete and deliverable before extraction starts.
+            assert_eq!(outcome.reply, ChannelReply::Completed("hello back".into()));
+            let job = outcome
+                .after_delivery
+                .expect("durable-fact extraction must be scheduled");
+            let handle = job.spawn();
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("extraction should start promptly");
+            // Still blocked in the model call, but the reply was delivered.
+            {
+                let released = release.0.lock().unwrap();
+                assert!(!*released, "extraction is still blocked");
+            }
+            *release.0.lock().unwrap() = true;
+            release.1.notify_all();
+            handle.join().unwrap();
         });
     }
 }

@@ -2240,7 +2240,8 @@ mod tests {
                 let reply = run_channel_turn(channel, input, &effective, &|chunk| {
                     streamed.borrow_mut().push(chunk.clone());
                 })
-                .unwrap();
+                .unwrap()
+                .reply;
                 assert_eq!(
                     streamed.into_inner(),
                     vec![HarnessChunk::Text("Partial reply".into())],
@@ -2297,7 +2298,8 @@ mod tests {
             &effective,
             &|_| shutdown.abort_with_reason("shutdown"),
         )
-        .unwrap();
+        .unwrap()
+        .reply;
 
         assert_eq!(reply, ChannelReply::Silent);
         assert_eq!(harness.call_count(), 1);
