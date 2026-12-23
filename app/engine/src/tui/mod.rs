@@ -11,6 +11,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod app_settings;
 pub mod ask;
 pub mod brain_flow;
 pub mod brain_test;
@@ -44,10 +45,12 @@ pub mod new_persona;
 pub mod prompt_box;
 pub mod prompts;
 pub mod reembed;
+pub mod repl;
 pub mod scroll;
 pub mod search_list;
 pub mod slash;
 pub mod snapshot;
+pub mod stable_input;
 pub mod standalone;
 pub mod status;
 pub mod stdin;

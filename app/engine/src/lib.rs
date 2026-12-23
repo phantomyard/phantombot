@@ -67,6 +67,7 @@ pub mod cron;
 pub mod decision_model;
 pub mod decision_model_cli;
 pub mod device;
+pub mod doctor_cli;
 pub mod embedding_cli;
 pub mod embedding_models;
 pub mod engine_embeddings;
@@ -78,8 +79,10 @@ pub mod env_file;
 pub mod file_permissions;
 pub mod format;
 pub mod group;
+pub mod harness_cli;
 pub mod heartbeat_cli;
 pub mod importer;
+pub mod init_cli;
 pub mod install;
 pub mod js;
 pub mod js_date;
@@ -131,6 +134,7 @@ pub mod pbot_tools;
 pub mod persisted_counters;
 pub mod persona;
 pub mod persona_backfill;
+pub mod persona_cli;
 pub mod persona_complete;
 pub mod persona_default;
 pub mod persona_template;
@@ -138,7 +142,9 @@ pub mod phantomchat_cli;
 pub mod registry;
 pub mod reply_mode;
 pub mod root_help;
+pub mod run_cli;
 pub mod run_lock;
+pub mod run_startup;
 pub mod sandbox;
 pub mod schedule;
 pub mod service;
@@ -234,6 +240,8 @@ fn dispatch(args: &[String]) -> Option<i32> {
         "telegram" | "phantomchat" | "harness" | "nightly" | "init" if contract_route("setup") => {
             setup::run(command, rest)
         }
+        "persona" if contract_route("setup") => Some(persona_cli::run(rest)),
+        "doctor" if contract_route("setup") => Some(doctor_cli::run(rest)),
         _ => None,
     }
 }

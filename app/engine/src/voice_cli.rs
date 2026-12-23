@@ -353,6 +353,15 @@ fn provider_question(persona: &str, current: VoiceProvider) -> ChoosePrompt {
     }
 }
 
+/// The result line: `init` keeps its own closing line for the end.
+fn close(prompter: &mut dyn Prompter, embedded: bool, message: &str) {
+    if embedded {
+        prompter.note("Voice", message);
+    } else {
+        prompter.outro(message);
+    }
+}
+
 pub struct RunVoiceInput<'a> {
     pub persona: Option<&'a str>,
     /// Injected config (tests); `None` → `load_for_persona`.
@@ -362,6 +371,9 @@ pub struct RunVoiceInput<'a> {
     pub http: &'a mut dyn VoiceHttp,
     pub write_secret: &'a mut WriteSecretFn<'a>,
     pub service: &'a mut dyn ServiceControl,
+    /// Inside `phantombot init`: no opening or closing line of its own, and no
+    /// restart question (`init` installs the service afterwards).
+    pub embedded: bool,
 }
 
 /// `runVoice` (src/cli/voice.ts). Exit codes: 0 for a saved, unchanged,
@@ -377,6 +389,7 @@ pub fn run_voice(input: RunVoiceInput<'_>) -> i32 {
         http,
         write_secret,
         service,
+        embedded,
     } = input;
     let loaded;
     let (config, persona) = match injected {
@@ -404,7 +417,9 @@ pub fn run_voice(input: RunVoiceInput<'_>) -> i32 {
         return 2;
     }
 
-    prompter.intro("Configure TTS / STT");
+    if !embedded {
+        prompter.intro("Configure TTS / STT");
+    }
     let existing = voice_config_from(&config.voice);
     let result = prompter
         .choose(&provider_question(&persona, existing.provider))
@@ -435,15 +450,17 @@ pub fn run_voice(input: RunVoiceInput<'_>) -> i32 {
             if let Err(e) =
                 apply_voice_config(config, &persona, &voice, api_key.as_deref(), write_secret)
             {
-                prompter.outro(&e);
+                close(prompter, embedded, &e);
                 let _ = writeln!(err, "{e}");
                 return 1;
             }
-            maybe_prompt_restart(service, prompter);
+            if !embedded {
+                maybe_prompt_restart(service, prompter);
+            }
             format!("voice saved: {summary}")
         }
     };
-    prompter.outro(&message);
+    close(prompter, embedded, &message);
     0
 }
 
@@ -607,6 +624,7 @@ mod tests {
                 http,
                 write_secret: &mut write,
                 service: &mut service,
+                embedded: false,
             })
         };
         Ran {

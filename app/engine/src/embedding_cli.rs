@@ -333,6 +333,15 @@ impl MemoryFlowDeps for FlowDeps<'_> {
     }
 }
 
+/// The result line: `init` keeps its own closing line for the end.
+fn close(prompter: &mut dyn Prompter, embedded: bool, message: &str) {
+    if embedded {
+        prompter.note("Memory search", message);
+    } else {
+        prompter.outro(message);
+    }
+}
+
 pub struct RunEmbeddingInput<'a> {
     pub persona: Option<&'a str>,
     /// Injected config (tests); `None` → `load_for_persona`.
@@ -341,6 +350,9 @@ pub struct RunEmbeddingInput<'a> {
     pub err: &'a mut dyn Write,
     pub deps: &'a mut dyn EmbeddingCliDeps,
     pub service: &'a mut dyn ServiceControl,
+    /// Inside `phantombot init`: no opening or closing line of its own, and no
+    /// restart question (`init` installs the service afterwards).
+    pub embedded: bool,
 }
 
 /// `runEmbedding` (src/cli/embedding.ts). Exit codes: 0 for a saved,
@@ -355,6 +367,7 @@ pub fn run_embedding(input: RunEmbeddingInput<'_>) -> i32 {
         err,
         deps,
         service,
+        embedded,
     } = input;
     let loaded: Option<Config> = match injected {
         Some(_) => None,
@@ -378,7 +391,9 @@ pub fn run_embedding(input: RunEmbeddingInput<'_>) -> i32 {
             .unwrap_or_else(|| config.default_persona.clone()),
     };
 
-    prompter.intro("Configure embeddings");
+    if !embedded {
+        prompter.intro("Configure embeddings");
+    }
     let result = {
         let mut q = PrompterQuestions {
             prompter: &mut *prompter,
@@ -399,18 +414,20 @@ pub fn run_embedding(input: RunEmbeddingInput<'_>) -> i32 {
         Some(MemoryFlowResult::Update { update, summary }) => {
             match apply_embedding_config(config, &persona, &update, deps) {
                 Ok(()) => {
-                    maybe_prompt_restart(service, prompter);
+                    if !embedded {
+                        maybe_prompt_restart(service, prompter);
+                    }
                     format!("memory saved: {summary}")
                 }
                 Err(e) => {
-                    prompter.outro(&e);
+                    close(prompter, embedded, &e);
                     let _ = writeln!(err, "{e}");
                     return 1;
                 }
             }
         }
     };
-    prompter.outro(&message);
+    close(prompter, embedded, &message);
     0
 }
 
@@ -724,6 +741,7 @@ pub(crate) mod tests {
             err: &mut err,
             deps: d,
             service: &mut crate::cli_restart::testing::FakeService::default(),
+            embedded: false,
         });
         (code, String::from_utf8(err).unwrap())
     }

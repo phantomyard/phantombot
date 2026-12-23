@@ -113,10 +113,12 @@ impl<R: BufRead, W: Write> Prompter for LinePrompter<R, W> {
     }
 
     fn note(&mut self, title: &str, body: &str) {
-        if title.is_empty() {
-            let _ = writeln!(self.out, "│  {body}");
-        } else {
-            let _ = writeln!(self.out, "│  {title}\n│  {body}");
+        for line in Some(title)
+            .filter(|t| !t.is_empty())
+            .into_iter()
+            .chain(body.lines())
+        {
+            let _ = writeln!(self.out, "│  {line}");
         }
         let _ = self.out.flush();
     }
@@ -148,9 +150,10 @@ impl<R: BufRead, W: Write> Prompter for LinePrompter<R, W> {
             if trimmed.is_empty() {
                 // clack's `p.select` submits the highlighted option on Enter: an
                 // empty line takes the documented `initial` default when there
-                // is one, and only re-asks when there is nothing to accept.
+                // is one, and only re-asks when there is nothing to accept. An
+                // empty `initial` counts when it is a row's value ("(none)").
                 if let Some(initial) = input.initial.as_deref() {
-                    if !initial.is_empty() {
+                    if !initial.is_empty() || input.options.iter().any(|o| o.value.is_empty()) {
                         return Some(initial.to_string());
                     }
                 }
@@ -290,6 +293,15 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_line_takes_a_default_row_whose_value_is_empty() {
+        let mut prompt = choose_prompt();
+        prompt.initial = Some(String::new());
+        prompt.options[0].value = String::new();
+        let mut p = LinePrompter::new(std::io::Cursor::new(b"\n".to_vec()), Vec::new());
+        assert_eq!(p.choose(&prompt).as_deref(), Some(""));
+    }
+
+    #[test]
     fn a_value_or_label_also_answers_and_an_unknown_one_re_asks() {
         let mut p = LinePrompter::new(
             std::io::Cursor::new(b"9\nBogus\nopenrouter\n".to_vec()),
@@ -414,12 +426,12 @@ mod tests {
         {
             let mut p = LinePrompter::new(std::io::Cursor::new(Vec::new()), &mut out);
             p.intro("Configure the decision model");
-            p.note("Note", "the key lands in the vault");
+            p.note("Note", "the key lands in the vault\nsaved to /p");
             p.outro("decision model saved");
         }
         let printed = String::from_utf8(out).unwrap();
         assert!(printed.contains("Configure the decision model"));
-        assert!(printed.contains("the key lands in the vault"));
+        assert!(printed.contains("│  Note\n│  the key lands in the vault\n│  saved to /p\n"));
         assert!(printed.contains("decision model saved"));
     }
 }
