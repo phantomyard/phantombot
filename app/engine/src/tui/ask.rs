@@ -177,6 +177,45 @@ pub fn identity_description(name: &str) -> AskDescription {
     ])
 }
 
+/// `toneDescription(name, identity)`: the tone question guidance.
+pub fn tone_description(name: &str, identity: &str) -> AskDescription {
+    AskDescription::Blocks(vec![
+        AskBlock::Para(format!(
+            "You are configuring {name} ({identity}). How should {name} write and speak?"
+        )),
+        AskBlock::Dim("You can change the communication tone anytime in Configure.".to_string()),
+    ])
+}
+
+/// `skillsDescription(name)`: the expertise picker guidance.
+pub fn skills_description(name: &str) -> AskDescription {
+    AskDescription::Blocks(vec![
+        AskBlock::Para(format!(
+            "What should {name} be good at? These seed the expertise section in IDENTITY.md — the grounding your phantom draws upon when answering."
+        )),
+        AskBlock::Dim(
+            "Optional — press space to toggle, ↵ to confirm. Editable anytime in IDENTITY.md."
+                .to_string(),
+        ),
+    ])
+}
+
+/// `ownerDescription(name)`: the owner-name guidance and Examples card.
+pub fn owner_description(name: &str) -> AskDescription {
+    AskDescription::Blocks(vec![
+        AskBlock::Para(format!(
+            "What should {name} call you? This defines who the phantom serves — it greets you by name, and knows who it takes direction from."
+        )),
+        AskBlock::Example {
+            label: "✦ Examples".to_string(),
+            rows: vec!["▸ Andrew".to_string(), "▸ Kate".to_string()],
+        },
+        AskBlock::Dim(
+            "Optional — leave blank to skip. Editable anytime in IDENTITY.md.".to_string(),
+        ),
+    ])
+}
+
 const FOOTER_SAVE: FooterKey = FooterKey {
     icon: Some(BADGE_SAVE),
     key: "↵",
