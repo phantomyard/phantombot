@@ -2,9 +2,8 @@
 //! `src/pbot/tools.ts`.
 //!
 //! phantombot's own capabilities, defined ONCE and handed to every harness:
-//! claude / codex reach them through the MCP proxy (`mcp_proxy`), the embedded
-//! pi engine through the inline extension (`pbot_pi_extension`) that runs
-//! these same handlers in process.
+//! claude / codex reach them through the MCP proxy (`mcp_proxy`), the native
+//! engine runs these same handlers in process.
 //!
 //! Every handler calls the SAME exported `run*` function its CLI command calls.
 //! Those live in the unported CLI action layer, so this module keeps the

@@ -87,10 +87,10 @@ pub fn native_agent_root(data_home: &Path) -> PathBuf {
     data_home.join("pi-native")
 }
 
-/// The agent dir the embedded pi sees as "its" `~/.pi/agent`.
+/// The agent dir the native engine sees as "its" `~/.pi/agent`.
 ///
 /// PER-PERSONA when a persona is given (`personas/<persona>/agent`); without
-/// one — a bare `phantombot __pi` hand-run — the LEGACY host-level dir.
+/// one — a bare `phantombot __native` hand-run — the LEGACY host-level dir.
 pub fn native_agent_dir(data_home: &Path, persona: Option<&str>) -> PathBuf {
     match persona.filter(|p| !p.is_empty()) {
         Some(p) => native_agent_root(data_home)

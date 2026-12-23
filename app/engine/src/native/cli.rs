@@ -166,7 +166,7 @@ fn run(
         Tools::none(abort.clone())
     } else {
         let mut tools = Tools::from_env(env.clone(), cwd, abort.clone());
-        if crate::pbot_pi_extension::pbot_tools_enabled_process() {
+        if crate::pbot_env::pbot_tools_enabled_process() {
             tools = tools.with_catalog(crate::pbot_catalog::host_catalog(&env, None));
         }
         if let Some(model) = &request.image_model {

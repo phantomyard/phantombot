@@ -18,7 +18,7 @@ use crate::config::PiRouting;
 use crate::js;
 use crate::log;
 use crate::native::cli::Request;
-use crate::native::provider::default_model;
+use crate::native::provider::{default_model, DEFAULT_PROVIDER};
 use crate::persona::prompt::adapt_request_for_pbot_tools;
 use crate::turn::alert::{classify_failure, HarnessFailureCause};
 use crate::turn::argv_files::create_harness_temp_dir;
@@ -63,12 +63,6 @@ fn start(
     let spawn = harness_spawn_env(req.persona.as_deref())?;
 
     let routing = config.routing.clone().unwrap_or_default();
-    let Some(provider) = text(&routing.provider).map(str::to_string) else {
-        return Err(format!(
-            "{id}: no provider configured. Choose one with 'phantombot harness' \
-             (or Configure → Brain)."
-        ));
-    };
     let secret = config.api_key_env.as_deref().unwrap_or(ENV_PI_API_KEY);
     // "Use Pi's own config" also withholds the key: it may be another
     // persona's.
@@ -76,6 +70,16 @@ fn start(
         .then(|| spawn.all.get(secret).map(|k| k.trim().to_string()))
         .flatten()
         .filter(|k| !k.is_empty());
+    // A key without a provider belongs to the default one, as with pi.
+    let provider = text(&routing.provider)
+        .or(key.is_some().then_some(DEFAULT_PROVIDER))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "{id}: no provider configured. Choose one with 'phantombot harness' \
+                 (or Configure → Brain)."
+            )
+        })?;
     if key.is_none() && !custom_provider_allows_keyless(Some(&provider)) {
         return Err(format!(
             "{id}: no API key found for provider '{provider}'. Save your {provider} API key once \
@@ -633,7 +637,10 @@ mod tests {
         let mut f = fixture(ANSWER);
         f.routing().primary_model = None;
         assert_eq!(answer(&f.turn()), default_model("openrouter").unwrap());
+        // A key with no provider is Google's; with neither there is no brain.
         f.routing().provider = None;
+        assert_eq!(answer(&f.turn()), default_model(DEFAULT_PROVIDER).unwrap());
+        f.harness.config.api_key_env = Some("PHANTOMBOT_PI_API_KEY_OTHER".into());
         assert!(error(&f.turn()).error.contains("no provider configured"));
     }
 

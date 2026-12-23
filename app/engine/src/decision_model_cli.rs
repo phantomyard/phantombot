@@ -63,7 +63,7 @@ pub struct SetSecretResult {
 }
 
 /// `personaDir(config, persona)`.
-fn persona_dir(config: &Config, persona: &str) -> std::path::PathBuf {
+pub(crate) fn persona_dir(config: &Config, persona: &str) -> std::path::PathBuf {
     config.personas_dir.join(persona)
 }
 
@@ -71,7 +71,7 @@ fn persona_dir(config: &Config, persona: &str) -> std::path::PathBuf {
 /// value and nothing else. Opens an EXISTING vault only (never mints an
 /// identity or a vault), and a row counts only when `value !== ""` — a
 /// whitespace-only row is the persona's value in TS. Never throws.
-fn read_persona_vault_secret(dir: &std::path::Path, name: &str) -> Option<String> {
+pub(crate) fn read_persona_vault_secret(dir: &std::path::Path, name: &str) -> Option<String> {
     if !crate::vault::store::vault_path(dir).is_file() {
         return None;
     }

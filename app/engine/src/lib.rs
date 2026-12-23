@@ -128,7 +128,6 @@ pub mod paths;
 pub mod pbot_catalog;
 pub mod pbot_env;
 pub mod pbot_host;
-pub mod pbot_pi_extension;
 pub mod pbot_runner;
 pub mod pbot_tools;
 pub mod persisted_counters;

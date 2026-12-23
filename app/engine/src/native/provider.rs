@@ -78,6 +78,9 @@ fn fireworks(model: &str) -> Wire {
     }
 }
 
+/// The provider a "(none)" answer means: pi's own default.
+pub const DEFAULT_PROVIDER: &str = "google";
+
 /// The model of a provider configured without one: pi's own defaults.
 pub fn default_model(provider: &str) -> Option<&'static str> {
     Some(match provider {

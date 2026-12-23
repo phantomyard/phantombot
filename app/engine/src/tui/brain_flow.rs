@@ -10,7 +10,7 @@
 //! The flow:
 //! 1. Primary brain — detected LIVE each time the menu opens:
 //!    - "Native — Configure Provider and Model Swap Settings" is always
-//!      offered: the pi engine built into this binary, configured here
+//!      offered: the engine built into this binary, configured here
 //!      (provider → API key → primary / vision / coder model slots, each a
 //!      searchable windowed list, `SearchListScreen`).
 //!    - Claude, Codex and "Pi — Use Host Configuration" appear ONLY when
@@ -31,17 +31,18 @@ use std::collections::BTreeMap;
 use crate::config::pi_custom_provider::{
     custom_provider_allows_keyless, custom_provider_spec, normalize_base_url,
     plaintext_key_warning, resolve_custom_provider_base_url, stored_base_url_for_provider,
-    uses_auto_routing, CUSTOM_PROVIDERS, PHANTOOPS_AUTO_MODEL, PHANTOOPS_PROVIDER,
+    uses_auto_routing, PHANTOOPS_AUTO_MODEL,
 };
 use crate::config::pi_models::{
-    merge_models, models_for_provider, primary_is_multimodal, provider_choices, provider_env_var,
-    PiModel,
+    models_for_provider, primary_is_multimodal, provider_choices, PiModel,
 };
 use crate::config::pi_routing::{
     resolve_pi_api_key_write, PiApiKeyWrite, RoutingChoices, MAX_NATIVE_KEY_ATTEMPTS,
 };
 use crate::config::provider_key_probe::{KeyProbeResult, KeyProbeStatus};
-use crate::turn::pi_auth_store::PiAuthWriteResult;
+pub use crate::decision_model_cli::SetSecretResult;
+use crate::native::provider::DEFAULT_PROVIDER;
+use crate::tui::decision_model_flow::{TestBrainOutcome, TestBrainRequest, TestProbeResult};
 
 pub const NONE: &str = "";
 
@@ -56,7 +57,7 @@ pub const HARNESS_LABELS: &[(&str, &str)] = &[
     ("claude", "Claude"),
 ];
 
-fn harness_label(id: &str) -> Option<&'static str> {
+pub(super) fn harness_label(id: &str) -> Option<&'static str> {
     HARNESS_LABELS
         .iter()
         .find(|(key, _)| *key == id)
@@ -95,7 +96,7 @@ pub fn brain_menu_id(id: Option<&str>) -> Option<String> {
 /// not discover it from an empty wizard.
 pub fn harness_hint(id: &str) -> String {
     if id == "native" {
-        return "built-in pi engine — pick provider, API key and the primary / vision / coder models here (recommended)".to_string();
+        return "built-in engine — pick provider, API key and the primary / vision / coder models here (recommended)".to_string();
     }
     let label = if id == "pi-host" {
         "pi"
@@ -105,7 +106,7 @@ pub fn harness_hint(id: &str) -> String {
     format!("uses this host's {label} configuration — nothing to set up here")
 }
 
-const PRIMARY_DESCRIPTION: &str =
+pub(super) const PRIMARY_DESCRIPTION: &str =
     "The primary brain answers every turn first — it is the model the phantom thinks with. The fallback, asked next, only steps in when the primary fails.";
 
 const FALLBACK_DESCRIPTION: &str =
@@ -155,12 +156,38 @@ pub trait BrainQuestions {
     fn value(&mut self, input: ValueInput) -> Option<String>;
     /// A progress fact, shown in the notice bar. Never a question.
     fn note(&mut self, title: &str, body: &str);
+    /// The restart question that ends the setup. `None` backs out. Asked as a
+    /// two-way choice unless the host has a confirm screen.
+    fn confirm_restart(&mut self, title: &str) -> Option<bool> {
+        let option = |value: &str, label: &str| ChoiceOption {
+            value: value.to_string(),
+            label: label.to_string(),
+            hint: None,
+        };
+        self.choose(ChooseInput {
+            title: title.to_string(),
+            description: None,
+            options: vec![option("restart", "Restart now"), option("later", "Later")],
+            initial: Some("restart".to_string()),
+        })
+        .map(|pick| pick == "restart")
+    }
+    /// `q.testBrain`: the live test screen, which runs `probe` and asks what
+    /// to do with the answer. `None` means this host has no such screen.
+    fn test_brain(
+        &mut self,
+        _request: TestBrainRequest,
+        _probe: &mut dyn FnMut() -> TestProbeResult,
+    ) -> Option<TestBrainOutcome> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Deps
 // ---------------------------------------------------------------------------
 
+/// The EFFECTIVE routing of one native slot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BrainRouting {
     pub provider: Option<String>,
@@ -178,37 +205,6 @@ pub struct BrainRouting {
 pub struct PiInstanceDeps {
     pub routing: BrainRouting,
     pub stored_key: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderEntryInput {
-    pub base_url: String,
-    pub models: Option<Vec<String>>,
-    pub key_available: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProviderEntryWrite {
-    Ok { path: String, changed: bool },
-    Err { error: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClearProviderEntryResult {
-    Ok {
-        path: Option<String>,
-        changed: Option<bool>,
-    },
-    Err {
-        error: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetSecretResult {
-    pub ok: bool,
-    pub persona: Option<String>,
-    pub error: Option<String>,
 }
 
 /// The data half of `BrainDeps` — what the flow reads, never calls.
@@ -237,10 +233,6 @@ pub struct BrainDepsData {
 pub trait BrainDeps {
     fn data(&self) -> &BrainDepsData;
 
-    /// The embedded engine's `pi --list-models`, with an optional env override
-    /// (`{ [envVar]: key }`).
-    fn list_models(&mut self, extra_env: Option<(&str, &str)>) -> Vec<PiModel>;
-
     /// Cheap provider-side key check, run the moment a key is entered.
     fn probe_provider_key(
         &mut self,
@@ -261,33 +253,17 @@ pub trait BrainDeps {
         crate::config::provider_model_catalog::fetch_provider_models(provider_id, key, base_url)
     }
 
-    /// Register a bring-your-own-endpoint provider in the native engine's
-    /// `models.json` (issue #694).
-    fn write_provider_entry(
-        &mut self,
-        provider_id: &str,
-        entry: ProviderEntryInput,
-    ) -> ProviderEntryWrite;
-
-    /// Whether a `models.json` writer is wired up at all. The TS flow treats a
-    /// missing writer as a hard stop; the Rust trait always has the method, so
-    /// an implementer that cannot write says so here.
-    fn can_write_provider_entry(&self) -> bool {
-        true
-    }
-
-    /// Drop a custom provider's entry — the "operator switched away" path.
-    fn clear_provider_entry(&mut self, provider_id: &str) -> ClearProviderEntryResult;
-
     fn set_secret(&mut self, value: &str, instance_id: Option<&str>) -> SetSecretResult;
 
-    fn unset_secret(&mut self, instance_id: Option<&str>);
+    fn unset_secret(&mut self, instance_id: Option<&str>) -> SetSecretResult;
 
-    fn write_auth(&mut self, provider: &str, value: &str) -> PiAuthWriteResult;
+    fn apply_chain(&mut self, chain: &[String]) -> Result<(), String>;
 
-    fn apply_chain(&mut self, chain: &[String]);
-
-    fn apply_routing(&mut self, choices: RoutingChoices, instance_id: Option<&str>);
+    fn apply_routing(
+        &mut self,
+        choices: RoutingChoices,
+        instance_id: Option<&str>,
+    ) -> Result<(), String>;
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +273,10 @@ pub trait BrainDeps {
 /// Run the flow. Returns the line to show in the notice bar — every exit,
 /// including a cancel, names what happened to the config.
 pub fn configure_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> String {
+    ask_brain(q, deps).unwrap_or_else(|error| format!("brain setup failed: {error}"))
+}
+
+fn ask_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> Result<String, String> {
     let data = deps.data().clone();
     let offered = offered_brains(&data.availability);
     let initial_of = |id: Option<&str>| -> Option<String> {
@@ -325,36 +305,18 @@ pub fn configure_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> 
         ),
     }) {
         Some(v) => v,
-        None => return "brain unchanged".to_string(),
+        None => return Ok("brain unchanged".to_string()),
     };
 
-    let fallback = match q.choose(ChooseInput {
-        title: "Fallback brain (optional)".to_string(),
-        description: Some(FALLBACK_DESCRIPTION.to_string()),
-        options: {
-            let mut opts = vec![ChoiceOption {
-                value: NONE.to_string(),
-                label: "(none)".to_string(),
-                hint: Some("no fallback if the primary fails".to_string()),
-            }];
-            for id in offered
-                .iter()
-                .filter(|id| **id != primary || *id == "native")
-            {
-                opts.push(ChoiceOption {
-                    value: id.clone(),
-                    label: harness_label(id).unwrap_or(id.as_str()).to_string(),
-                    hint: Some(harness_hint(id)),
-                });
-            }
-            opts
-        },
-        initial: Some(
-            initial_of(data.chain.get(1).map(String::as_str)).unwrap_or_else(|| NONE.to_string()),
-        ),
-    }) {
-        Some(v) => v,
-        None => return "brain unchanged".to_string(),
+    let initial =
+        initial_of(data.chain.get(1).map(String::as_str)).unwrap_or_else(|| NONE.to_string());
+    let Some(fallback) = q.choose(fallback_question(
+        &offered,
+        &primary,
+        initial,
+        &harness_hint,
+    )) else {
+        return Ok("brain unchanged".to_string());
     };
 
     let both_native = primary == "native" && fallback == "native";
@@ -368,9 +330,9 @@ pub fn configure_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> 
             } else {
                 None
             },
-        );
+        )?;
         if cancelled {
-            return "brain unchanged".to_string();
+            return Ok("brain unchanged".to_string());
         }
     }
     if fallback == "native" {
@@ -383,9 +345,9 @@ pub fn configure_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> 
             } else {
                 None
             },
-        );
+        )?;
         if cancelled {
-            return "brain unchanged".to_string();
+            return Ok("brain unchanged".to_string());
         }
     }
 
@@ -398,7 +360,7 @@ pub fn configure_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> 
         }
         chain
     };
-    deps.apply_chain(&chain);
+    deps.apply_chain(&chain)?;
     let where_ = format!("saved to {}", data.target_path);
     let persona_part = match data.persona.as_deref() {
         Some(p) if !p.is_empty() => format!(" for '{p}'"),
@@ -408,7 +370,38 @@ pub fn configure_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> 
         "Brain saved",
         &format!("chain{persona_part}: {}\n{where_}", chain.join(" → ")),
     );
-    format!("brain saved: {}", chain.join(" → "))
+    Ok(format!("brain saved: {}", chain.join(" → ")))
+}
+
+/// The second question: every other brain, and native behind native too (each
+/// occurrence is an independent slot).
+pub(super) fn fallback_question(
+    offered: &[String],
+    primary: &str,
+    initial: String,
+    hint: &dyn Fn(&str) -> String,
+) -> ChooseInput {
+    let mut options = vec![ChoiceOption {
+        value: NONE.to_string(),
+        label: "(none)".to_string(),
+        hint: Some("no fallback if the primary fails".to_string()),
+    }];
+    options.extend(
+        offered
+            .iter()
+            .filter(|id| *id != primary || *id == "native")
+            .map(|id| ChoiceOption {
+                value: id.clone(),
+                label: harness_label(id).unwrap_or(id).to_string(),
+                hint: Some(hint(id)),
+            }),
+    );
+    ChooseInput {
+        title: "Fallback brain (optional)".to_string(),
+        description: Some(FALLBACK_DESCRIPTION.to_string()),
+        options,
+        initial: Some(initial),
+    }
 }
 
 /// Configure the native harness for the slot it occupies (`primary` or
@@ -418,13 +411,13 @@ pub fn configure_brain(q: &mut dyn BrainQuestions, deps: &mut dyn BrainDeps) -> 
 /// Idempotency contract: a key is written ONLY when the operator types one.
 /// Submitting the key box empty keeps what is stored (when the provider is
 /// unchanged — `resolve_pi_api_key_write` decides), so re-running the flow and
-/// changing nothing rewrites no secret.
+/// changing nothing rewrites no secret. A routing write that fails is `Err`.
 pub fn configure_native(
     q: &mut dyn BrainQuestions,
     deps: &mut dyn BrainDeps,
     role: &str,
     instance_id: Option<&str>,
-) -> bool {
+) -> Result<bool, String> {
     let data = deps.data().clone();
     let current: PiInstanceDeps = if instance_id.is_some() {
         data.pi_instances.get(role).cloned().unwrap_or_default()
@@ -435,24 +428,7 @@ pub fn configure_native(
         }
     };
 
-    // The catalogue is fetched once and reused by every slot's list. With no
-    // catalogue (no key yet) the lists degrade to free-text rows.
-    let mut models = deps.list_models(None);
-    if let (Some(stored), Some(provider)) = (
-        current.stored_key.as_deref(),
-        current.routing.provider.as_deref(),
-    ) {
-        if models.iter().filter(|m| m.provider == provider).count() == 0 {
-            if let Some(env_var) = provider_env_var(provider) {
-                let refreshed = deps.list_models(Some((env_var, stored)));
-                if !refreshed.is_empty() {
-                    models = merge_models(&models, &refreshed);
-                }
-            }
-        }
-    }
-
-    let choices = provider_choices(&models);
+    let choices = provider_choices(&[]);
     let provider = match q.search(SearchInput {
         title: format!("Provider for the {role} brain"),
         banner: None,
@@ -467,7 +443,9 @@ pub fn configure_native(
                 hint: Some("Pi's default provider (google)".to_string()),
             }];
             for p in &choices {
-                let hint = if p.has_models {
+                let keyed = current.stored_key.is_some()
+                    && current.routing.provider.as_deref() == Some(p.id.as_str());
+                let hint = if keyed {
                     Some(format!("{} — key already configured", p.id))
                 } else if p.label.to_lowercase() != p.id.to_lowercase() {
                     Some(p.id.clone())
@@ -488,7 +466,7 @@ pub fn configure_native(
         }),
     }) {
         Some(v) => v,
-        None => return true,
+        None => return Ok(true),
     };
 
     let provider_opt = if provider.is_empty() {
@@ -497,24 +475,10 @@ pub fn configure_native(
         Some(provider.as_str())
     };
 
-    // BRING-YOUR-OWN-ENDPOINT providers (issue #694). Pi only knows
-    // `openai-compatible` / `phantomops` through a `models.json` entry that
-    // names their endpoint, so the endpoint comes BEFORE the key (there is
-    // nothing to probe without it) and before the model slots (nothing to
-    // list).
+    // BRING-YOUR-OWN-ENDPOINT providers (issue #694): the endpoint comes
+    // BEFORE the key (there is nothing to probe without it) and before the
+    // model slots (nothing to list).
     let custom = custom_provider_spec(provider_opt);
-    if let Some(c) = custom {
-        if !deps.can_write_provider_entry() {
-            q.note(
-                "Custom provider",
-                &format!(
-                    "this flow cannot register {}: no models.json writer is wired up. Nothing was changed.",
-                    c.label
-                ),
-            );
-            return true;
-        }
-    }
 
     // The STORED endpoint belongs to the stored provider. Reusing it across a
     // provider switch is how selecting PhantomOps after a self-hosted box ended
@@ -530,7 +494,7 @@ pub fn configure_native(
         if c.needs_base_url {
             match ask_base_url(q, c.id, stored_base_url.as_deref()) {
                 Some(u) => base_url = Some(u),
-                None => return true,
+                None => return Ok(true),
             }
         } else {
             base_url = resolve_custom_provider_base_url(c.id, stored_base_url.as_deref());
@@ -567,7 +531,7 @@ pub fn configure_native(
         allow_empty: true,
     });
     if key.is_none() {
-        return true;
+        return Ok(true);
     }
 
     // Validate BEFORE anything is written: a rejected key must not cost the
@@ -590,7 +554,7 @@ pub fn configure_native(
             break;
         }
         let result = deps.probe_provider_key(
-            provider_opt.unwrap_or("google"),
+            provider_opt.unwrap_or(DEFAULT_PROVIDER),
             candidate.as_deref().unwrap_or(""),
             base_url.as_deref(),
         );
@@ -613,7 +577,7 @@ pub fn configure_native(
                     allow_empty: true,
                 });
                 if key.is_none() {
-                    return true;
+                    return Ok(true);
                 }
                 continue;
             }
@@ -633,7 +597,7 @@ pub fn configure_native(
                 allow_empty: true,
             });
             if key.is_none() {
-                return true;
+                return Ok(true);
             }
             continue;
         }
@@ -649,9 +613,8 @@ pub fn configure_native(
         break;
     }
 
-    // GATE (2026-09-13 Atlas): a native slot with NO resolvable key cannot run —
-    // the embedded engine never reads the host ~/.pi and its own store is
-    // empty. So "no key" is refused here instead of being saved as a broken
+    // GATE (2026-09-13 Atlas): a native slot with NO resolvable key cannot run.
+    // So "no key" is refused here instead of being saved as a broken
     // brain: the loop re-asks until a key resolves (typed now, or already
     // stored) or the operator aborts. The re-ask is BOUNDED: a prompt source
     // that keeps answering blank must abort cleanly, never spin forever.
@@ -677,7 +640,7 @@ pub fn configure_native(
                     "no {key_label} after {MAX_NATIVE_KEY_ATTEMPTS} attempts — nothing was changed. Re-run Configure → Brain with the key to hand."
                 ),
             );
-            return true;
+            return Ok(true);
         }
         q.note(
             "API key required",
@@ -692,7 +655,7 @@ pub fn configure_native(
             allow_empty: false,
         });
         if key.is_none() {
-            return true;
+            return Ok(true);
         }
         attempt += 1;
     }
@@ -716,7 +679,7 @@ pub fn configure_native(
                         stored.error.as_deref().unwrap_or("")
                     ),
                 );
-                return true;
+                return Ok(true);
             }
             q.note(
                 "Pi API key",
@@ -725,137 +688,30 @@ pub fn configure_native(
                     stored.persona.as_deref().unwrap_or("persona")
                 ),
             );
-            // Key the NATIVE engine's own auth store too (the isolated agent
-            // dir the deps wire up — never the host's ~/.pi), so
-            // `--list-models` sees the provider. Failure degrades to an
-            // env-injected refresh, never a dead end.
-            let mut refreshed: Vec<PiModel> = Vec::new();
-            if let Some(p) = provider_opt {
-                let auth_write = deps.write_auth(p, value);
-                if auth_write.ok && auth_write.skipped.is_none() {
-                    q.note(
-                        "Pi API key",
-                        &format!("also keyed Pi's own store ({})", auth_write.path.display()),
-                    );
-                } else if !auth_write.ok {
-                    q.note(
-                        "Pi API key",
-                        &format!(
-                            "couldn't write Pi's auth store: {} — falling back to an env-injected model refresh",
-                            auth_write.reason.as_deref().unwrap_or("")
-                        ),
-                    );
-                }
-                if auth_write.ok {
-                    refreshed = deps.list_models(None);
-                }
-            }
-            if refreshed.is_empty() {
-                if let Some(p) = provider_opt {
-                    if let Some(env_var) = provider_env_var(p) {
-                        refreshed = deps.list_models(Some((env_var, value.as_str())));
-                    }
-                }
-            }
-            if !refreshed.is_empty() {
-                models = merge_models(&models, &refreshed);
-            }
         }
-        PiApiKeyWrite::Keep => {
-            let effective_key = current.stored_key.clone();
-            if let (Some(p), Some(eff)) = (provider_opt, effective_key.as_deref()) {
-                let auth_write = deps.write_auth(p, eff);
-                let mut refreshed: Vec<PiModel> = Vec::new();
-                if auth_write.ok {
-                    refreshed = deps.list_models(None);
-                }
-                if refreshed.is_empty() && models.iter().filter(|m| m.provider == p).count() == 0 {
-                    if let Some(env_var) = provider_env_var(p) {
-                        refreshed = deps.list_models(Some((env_var, eff)));
-                    }
-                }
-                if !refreshed.is_empty() {
-                    models = merge_models(&models, &refreshed);
-                }
-            }
-        }
+        PiApiKeyWrite::Keep => {}
         PiApiKeyWrite::Clear => {
             // Provider switched and nothing typed: the old key points at the
-            // wrong provider now. Clear it rather than fire it at the new
-            // `--provider`.
-            deps.unset_secret(instance_id);
-            q.note(
-                "Pi API key",
-                "provider changed and no new key entered — cleared the stale key so Pi falls back to its own local store",
-            );
+            // wrong provider now. Clear it rather than fire it at the new one.
+            // Nothing stored is nothing to clear.
+            if current.stored_key.is_some() {
+                let cleared = deps.unset_secret(instance_id);
+                let note = match cleared.error.filter(|_| !cleared.ok) {
+                    None => "provider changed and no new key entered — cleared the stale key"
+                        .to_string(),
+                    Some(error) => format!(
+                        "provider changed and no new key entered, but the stale key could not be cleared: {error}"
+                    ),
+                };
+                q.note("Pi API key", &note);
+            }
         }
     }
-
-    // REGISTER the endpoint before the pickers (issue #694). Pi knows this
-    // provider only through `models.json`, so the entry has to exist before
-    // `--list-models` (and the pickers) can see it.
     let effective_key: Option<String> = match &key_write {
         PiApiKeyWrite::Set(v) => Some(v.clone()),
         PiApiKeyWrite::Keep => current.stored_key.clone(),
         PiApiKeyWrite::Clear => None,
     };
-    if let (Some(c), Some(base)) = (custom, base_url.as_deref()) {
-        let mut seeded: Vec<PiModel> = Vec::new();
-        if let Some(p) = provider_opt {
-            seeded =
-                deps.fetch_provider_models(p, effective_key.as_deref().unwrap_or(""), Some(base));
-        }
-        let write = deps.write_provider_entry(
-            c.id,
-            ProviderEntryInput {
-                base_url: base.to_string(),
-                models: Some(seeded.iter().map(|m| m.model.clone()).collect()),
-                key_available: Some(effective_key.is_some()),
-            },
-        );
-        match write {
-            ProviderEntryWrite::Err { error } => {
-                // Without the entry the provider does not exist for pi, so
-                // saving a brain on it would be saving a brain that cannot run.
-                q.note(
-                    "Custom provider",
-                    &format!(
-                        "couldn't write the provider entry ({error}) — nothing was changed. Fix the agent directory and retry."
-                    ),
-                );
-                return true;
-            }
-            ProviderEntryWrite::Ok { path, changed } => {
-                if changed {
-                    q.note(
-                        "Custom provider",
-                        &format!("registered {} at {base} ({path})", provider),
-                    );
-                }
-            }
-        }
-        if !seeded.is_empty() {
-            models = merge_models(&models, &seeded);
-        }
-        // A fresh listing now sees the provider, so the pickers fill from it.
-        if provider_opt.is_some() {
-            let refreshed = deps.list_models(None);
-            if !refreshed.is_empty() {
-                models = merge_models(&models, &refreshed);
-            }
-        }
-    } else {
-        // Switching to a normal provider must DROP the endpoint entries: a
-        // leftover one keeps the provider (and its stale models) selectable in
-        // `pi --list-models`, i.e. a brain the operator thinks they moved away
-        // from.
-        for spec in CUSTOM_PROVIDERS {
-            let cleared = deps.clear_provider_entry(spec.id);
-            if let ClearProviderEntryResult::Err { error } = cleared {
-                q.note("Custom provider", &error);
-            }
-        }
-    }
 
     // Issue #696: PhantomOps gets NO model selector. `phantomops/auto` runs the
     // full phantom server-side and is the reason the provider exists. All
@@ -870,23 +726,7 @@ pub fn configure_native(
                 coding_model: Some(PHANTOOPS_AUTO_MODEL.to_string()),
             },
             instance_id,
-        );
-        // Keep the entry in step with the picks (same rule as the picker
-        // path): unioned, never shrunk — buildProviderEntry puts the provider
-        // default first, so `auto` is always resolvable at spawn.
-        if let Some(base) = base_url.as_deref() {
-            let write = deps.write_provider_entry(
-                PHANTOOPS_PROVIDER,
-                ProviderEntryInput {
-                    base_url: base.to_string(),
-                    models: Some(vec![PHANTOOPS_AUTO_MODEL.to_string()]),
-                    key_available: Some(effective_key.is_some()),
-                },
-            );
-            if let ProviderEntryWrite::Err { error } = write {
-                q.note("Custom provider", &error);
-            }
-        }
+        )?;
         let mut lines = vec![format!("provider: {provider}")];
         if let Some(base) = base_url.as_deref() {
             lines.push(format!("endpoint: {base}"));
@@ -897,34 +737,24 @@ pub fn configure_native(
         lines.push(String::new());
         lines.push(format!("saved to {}", data.target_path));
         q.note("Model routing saved", &lines.join("\n"));
-        return false;
+        return Ok(false);
     }
 
-    // LAST RESORT before the pickers: if Pi still lists nothing for this
-    // provider, ask the provider itself.
-    let mut scoped = models_for_provider(provider_opt, &models);
-    if scoped.is_empty() {
-        if let Some(p) = provider_opt {
-            let live = deps.fetch_provider_models(
-                p,
-                effective_key.as_deref().unwrap_or(""),
-                base_url.as_deref(),
-            );
-            if !live.is_empty() {
-                models = merge_models(&models, &live);
-                scoped = models_for_provider(Some(p), &models);
-                q.note(
-                    "Model catalogue",
-                    &format!(
-                        "Pi listed no models for {p}; fetched {} from the provider's own API.",
-                        live.len()
-                    ),
-                );
-            }
-        }
-    }
+    // The provider's own list, asked with the key just confirmed. Without a
+    // list the slots degrade to typing the model id.
+    let scoped = if effective_key.is_some() || keyless {
+        let engine = provider_opt.unwrap_or(DEFAULT_PROVIDER);
+        let live = deps.fetch_provider_models(
+            engine,
+            effective_key.as_deref().unwrap_or(""),
+            base_url.as_deref(),
+        );
+        models_for_provider(Some(engine), &live)
+    } else {
+        Vec::new()
+    };
 
-    // Slot 1 — PRIMARY. "(none)" leaves Pi on its own default model.
+    // Slot 1 — PRIMARY. "(none)" is the provider's default model.
     let primary_model = match pick_model_slot(
         q,
         "primary",
@@ -934,7 +764,7 @@ pub fn configure_native(
         true,
     ) {
         Some(m) => m,
-        None => return true,
+        None => return Ok(true),
     };
 
     // Slot 2 — VISION. When the primary sees images itself there is nothing to
@@ -962,7 +792,7 @@ pub fn configure_native(
             true,
         ) {
             Some(v) => v,
-            None => return true,
+            None => return Ok(true),
         };
         image_model = if vision_pick.is_empty() {
             None
@@ -988,7 +818,7 @@ pub fn configure_native(
         true,
     ) {
         Some(c) => c,
-        None => return true,
+        None => return Ok(true),
     };
 
     deps.apply_routing(
@@ -1007,33 +837,7 @@ pub fn configure_native(
             },
         },
         instance_id,
-    );
-    // Keep the entry in step with the PICKS: pi lists a custom provider's
-    // models FROM that entry, so a model selected here and missing there is
-    // selectable in the wizard and unresolvable at spawn.
-    if let (Some(c), Some(base), Some(_)) = (custom, base_url.as_deref(), provider_opt) {
-        let picked: Vec<String> = [
-            Some(primary_model.as_str()),
-            image_model.as_deref(),
-            Some(coding_pick.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|m| !m.is_empty())
-        .map(|m| m.to_string())
-        .collect();
-        let write = deps.write_provider_entry(
-            c.id,
-            ProviderEntryInput {
-                base_url: base.to_string(),
-                models: Some(picked),
-                key_available: Some(effective_key.is_some()),
-            },
-        );
-        if let ProviderEntryWrite::Err { error } = write {
-            q.note("Custom provider", &error);
-        }
-    }
+    )?;
     let mut lines = vec![format!(
         "provider: {}",
         if provider.is_empty() {
@@ -1063,7 +867,7 @@ pub fn configure_native(
     lines.push(String::new());
     lines.push(format!("saved to {}", data.target_path));
     q.note("Model routing saved", &lines.join("\n"));
-    false
+    Ok(false)
 }
 
 /// Ask for a bring-your-own-endpoint provider's base URL (issue #694).
@@ -1163,7 +967,7 @@ fn pick_model_slot(
             title: "Pi model".to_string(),
             banner: Some(banner),
             description: Some(
-                "No model catalogue available (no key for this provider yet). Type the model id as `pi --list-models` would print it, e.g. gpt-5.2."
+                "No model catalogue available (no key for this provider yet). Type the model id as the provider names it, e.g. gpt-5.2."
                     .to_string(),
             ),
             options,
@@ -1324,28 +1128,19 @@ mod tests {
         }
     }
 
-    type ListModelsFn = Box<dyn FnMut(Option<(&str, &str)>) -> Vec<PiModel>>;
     type ProbeFn = Box<dyn FnMut(&str, &str) -> KeyProbeResult>;
     type FetchFn = Box<dyn FnMut(&str, &str) -> Vec<PiModel>>;
 
     struct TestDeps {
         data: BrainDepsData,
-        models: Vec<PiModel>,
-        list_calls: usize,
-        list_models_fn: Option<ListModelsFn>,
         probe: ProbeFn,
         probe_calls: Vec<(String, String)>,
         fetch: FetchFn,
         fetch_calls: Vec<(String, String)>,
-        write_entry_result: Option<ProviderEntryWrite>,
-        clear_entry_result: Option<ClearProviderEntryResult>,
-        can_write: bool,
+        refuse_routing: bool,
         chains: Vec<Vec<String>>,
         routings: Vec<(RoutingChoices, Option<String>)>,
         secrets: Vec<String>,
-        auth_writes: Vec<(String, String)>,
-        entries: Vec<(String, ProviderEntryInput)>,
-        cleared: Vec<String>,
     }
 
     impl TestDeps {
@@ -1361,25 +1156,17 @@ mod tests {
                     target_path: "/tmp/personas/robbie/config.toml".to_string(),
                     persona_scope: true,
                 },
-                models: models(),
-                list_calls: 0,
-                list_models_fn: None,
                 probe: Box::new(|_, _| KeyProbeResult {
                     status: KeyProbeStatus::Verified,
                     detail: String::new(),
                 }),
                 probe_calls: Vec::new(),
-                fetch: Box::new(|_, _| Vec::new()),
+                fetch: Box::new(|_, _| models()),
                 fetch_calls: Vec::new(),
-                write_entry_result: None,
-                clear_entry_result: None,
-                can_write: true,
+                refuse_routing: false,
                 chains: Vec::new(),
                 routings: Vec::new(),
                 secrets: Vec::new(),
-                auth_writes: Vec::new(),
-                entries: Vec::new(),
-                cleared: Vec::new(),
             }
         }
     }
@@ -1387,14 +1174,6 @@ mod tests {
     impl BrainDeps for TestDeps {
         fn data(&self) -> &BrainDepsData {
             &self.data
-        }
-
-        fn list_models(&mut self, extra_env: Option<(&str, &str)>) -> Vec<PiModel> {
-            self.list_calls += 1;
-            if let Some(f) = &mut self.list_models_fn {
-                return f(extra_env);
-            }
-            self.models.clone()
         }
 
         fn probe_provider_key(
@@ -1419,40 +1198,6 @@ mod tests {
             (self.fetch)(provider_id, key)
         }
 
-        fn write_provider_entry(
-            &mut self,
-            provider_id: &str,
-            entry: ProviderEntryInput,
-        ) -> ProviderEntryWrite {
-            self.entries.push((provider_id.to_string(), entry));
-            match &self.write_entry_result {
-                Some(ProviderEntryWrite::Err { error }) => ProviderEntryWrite::Err {
-                    error: error.clone(),
-                },
-                _ => ProviderEntryWrite::Ok {
-                    path: "/tmp/.pi/agent/models.json".to_string(),
-                    changed: true,
-                },
-            }
-        }
-
-        fn can_write_provider_entry(&self) -> bool {
-            self.can_write
-        }
-
-        fn clear_provider_entry(&mut self, provider_id: &str) -> ClearProviderEntryResult {
-            self.cleared.push(provider_id.to_string());
-            match &self.clear_entry_result {
-                Some(ClearProviderEntryResult::Err { error }) => ClearProviderEntryResult::Err {
-                    error: error.clone(),
-                },
-                _ => ClearProviderEntryResult::Ok {
-                    path: Some("/tmp/.pi/agent/models.json".to_string()),
-                    changed: Some(false),
-                },
-            }
-        }
-
         fn set_secret(&mut self, value: &str, _instance_id: Option<&str>) -> SetSecretResult {
             self.secrets.push(value.to_string());
             SetSecretResult {
@@ -1462,28 +1207,31 @@ mod tests {
             }
         }
 
-        fn unset_secret(&mut self, _instance_id: Option<&str>) {
+        fn unset_secret(&mut self, _instance_id: Option<&str>) -> SetSecretResult {
             self.secrets.push("CLEARED".to_string());
-        }
-
-        fn write_auth(&mut self, provider: &str, value: &str) -> PiAuthWriteResult {
-            self.auth_writes
-                .push((provider.to_string(), value.to_string()));
-            PiAuthWriteResult {
+            SetSecretResult {
                 ok: true,
-                path: std::path::PathBuf::from("/tmp/.pi/agent/auth.json"),
-                skipped: None,
-                reason: None,
+                persona: Some("robbie".to_string()),
+                error: None,
             }
         }
 
-        fn apply_chain(&mut self, chain: &[String]) {
+        fn apply_chain(&mut self, chain: &[String]) -> Result<(), String> {
             self.chains.push(chain.to_vec());
+            Ok(())
         }
 
-        fn apply_routing(&mut self, choices: RoutingChoices, instance_id: Option<&str>) {
+        fn apply_routing(
+            &mut self,
+            choices: RoutingChoices,
+            instance_id: Option<&str>,
+        ) -> Result<(), String> {
+            if self.refuse_routing {
+                return Err("config.toml is read-only".to_string());
+            }
             self.routings
                 .push((choices, instance_id.map(|s| s.to_string())));
+            Ok(())
         }
     }
 
@@ -1527,7 +1275,6 @@ mod tests {
         assert_eq!(deps.chains, vec![vec!["pi-host".to_string()]]);
         assert!(deps.routings.is_empty());
         assert!(deps.secrets.is_empty());
-        assert!(deps.auth_writes.is_empty());
         assert!(q.searches.is_empty());
     }
 
@@ -1628,7 +1375,7 @@ mod tests {
     }
 
     #[test]
-    fn pi_lists_no_models_so_picker_is_filled_from_the_providers_own_api() {
+    fn the_picker_is_filled_from_the_providers_own_api() {
         let mut q = TestQuestions::new();
         q.with_choose(&[Some("native"), Some("CURRENT")]);
         q.with_search(&[
@@ -1638,7 +1385,6 @@ mod tests {
         ]);
         q.with_value(&[Some("sk-or-new")]);
         let mut deps = TestDeps::new();
-        deps.models = Vec::new();
         deps.fetch = Box::new(|_, _| {
             vec![
                 PiModel {
@@ -1681,24 +1427,6 @@ mod tests {
             Some("anthropic/claude-sonnet-4.6")
         );
         assert_eq!(choices.coding_model, None);
-    }
-
-    #[test]
-    fn live_catalogue_is_not_consulted_when_pi_already_listed_the_provider() {
-        let mut q = TestQuestions::new();
-        q.with_choose(&[Some("native"), Some("CURRENT")]);
-        q.with_search(&[
-            Some("openrouter"),
-            Some("gpt-5.2"),
-            Some("gpt-5.2-vision"),
-            Some("gpt-5.2"),
-        ]);
-        q.with_value(&[Some("")]);
-        let mut deps = TestDeps::new();
-        deps.data.stored_key = Some("sk-existing".to_string());
-        deps.data.routing.provider = Some("openrouter".to_string());
-        configure_brain(&mut q, &mut deps);
-        assert_eq!(deps.fetch_calls.len(), 0);
     }
 
     #[test]
@@ -1787,7 +1515,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_key_is_set_in_the_vault_and_pis_own_store() {
+    fn a_typed_key_lands_in_the_vault() {
         let mut q = TestQuestions::new();
         q.with_choose(&[Some("native"), Some("CURRENT")]);
         q.with_search(&[
@@ -1800,10 +1528,6 @@ mod tests {
         let mut deps = TestDeps::new();
         configure_brain(&mut q, &mut deps);
         assert_eq!(deps.secrets, vec!["sk-new".to_string()]);
-        assert_eq!(
-            deps.auth_writes,
-            vec![("openrouter".to_string(), "sk-new".to_string())]
-        );
         assert_eq!(deps.routings[0].0.provider.as_deref(), Some("openrouter"));
     }
 
@@ -1965,7 +1689,7 @@ mod tests {
         q.with_search(&[Some("openrouter"), Some("gpt-5.2"), Some(""), Some("")]);
         q.with_value(&[Some("sk-new")]);
         let mut deps = TestDeps::new();
-        deps.models = Vec::new();
+        deps.fetch = Box::new(|_, _| Vec::new());
         let notice = configure_brain(&mut q, &mut deps);
         assert_eq!(notice, "brain saved: native");
         assert_eq!(deps.routings[0].0.provider.as_deref(), Some("openrouter"));
@@ -1973,7 +1697,7 @@ mod tests {
     }
 
     #[test]
-    fn keeping_a_stored_key_refreshes_models_if_initially_empty() {
+    fn a_kept_key_lists_the_models_and_the_catalogue_is_asked_once() {
         let mut q = TestQuestions::new();
         q.with_choose(&[Some("native"), Some("CURRENT")]);
         q.with_search(&[
@@ -1986,30 +1710,28 @@ mod tests {
         let mut deps = TestDeps::new();
         deps.data.stored_key = Some("sk-stored".to_string());
         deps.data.routing.provider = Some("openrouter".to_string());
-        deps.models = Vec::new();
-        deps.list_models_fn = Some(Box::new(|env| match env {
-            Some(("OPENROUTER_API_KEY", "sk-stored")) => models(),
-            _ => Vec::new(),
-        }));
         let notice = configure_brain(&mut q, &mut deps);
         assert_eq!(notice, "brain saved: native");
-        assert!(deps.list_calls >= 2);
+        assert_eq!(
+            deps.fetch_calls,
+            vec![("openrouter".to_string(), "sk-stored".to_string())]
+        );
         assert_eq!(deps.routings[0].0.provider.as_deref(), Some("openrouter"));
         assert_eq!(deps.routings[0].0.primary_model, "gpt-5.2");
     }
 
     #[test]
-    fn cancelling_at_the_provider_does_not_mutate_the_shared_auth_store() {
+    fn cancelling_at_the_provider_asks_no_provider_and_writes_nothing() {
         let mut q = TestQuestions::new();
         q.with_choose(&[Some("native"), Some("CURRENT")]);
         q.with_search(&[None]);
         let mut deps = TestDeps::new();
         deps.data.stored_key = Some("sk-instance-key".to_string());
         deps.data.routing.provider = Some("openrouter".to_string());
-        deps.models = Vec::new();
         let notice = configure_brain(&mut q, &mut deps);
         assert_eq!(notice, "brain unchanged");
-        assert!(deps.auth_writes.is_empty());
+        assert!(deps.fetch_calls.is_empty());
+        assert!(deps.secrets.is_empty());
     }
 
     #[test]
@@ -2079,17 +1801,10 @@ mod tests {
                 stored_key: Some("sk-fallback-instance-key".to_string()),
             },
         );
-        deps.models = Vec::new();
-        // Each slot's own key is what refreshes its catalogue.
-        deps.list_models_fn = Some(Box::new(|env| match env {
-            Some(("OPENROUTER_API_KEY", "sk-primary-instance-key"))
-            | Some(("OPENROUTER_API_KEY", "sk-fallback-instance-key")) => models(),
-            _ => Vec::new(),
-        }));
         let notice = configure_brain(&mut q, &mut deps);
         assert_eq!(notice, "brain saved: pi-primary → pi-fallback");
         assert_eq!(
-            deps.auth_writes,
+            deps.fetch_calls,
             vec![
                 (
                     "openrouter".to_string(),
@@ -2101,7 +1816,6 @@ mod tests {
                 )
             ]
         );
-        assert!(deps.list_calls >= 2);
     }
 
     // -----------------------------------------------------------------------
@@ -2109,7 +1823,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn openai_compatible_asks_for_endpoint_accepts_no_key_and_registers_the_provider() {
+    fn openai_compatible_asks_for_endpoint_and_accepts_no_key() {
         let mut q = TestQuestions::new();
         q.with_choose(&[Some("native"), Some("")]);
         q.with_search(&[
@@ -2120,24 +1834,16 @@ mod tests {
         ]);
         q.with_value(&[Some("http://localhost:11434/v1"), Some("")]);
         let mut deps = TestDeps::new();
-        deps.models = custom_models();
+        deps.fetch = Box::new(|_, _| custom_models());
         let notice = configure_brain(&mut q, &mut deps);
         assert_eq!(notice, "brain saved: native");
         assert!(q.values[0].title.contains("base URL"));
         let secrets: Vec<&String> = deps.secrets.iter().filter(|s| *s != "CLEARED").collect();
         assert!(secrets.is_empty());
-        assert!(!deps.entries.is_empty());
-        for (id, entry) in &deps.entries {
-            assert_eq!(id, "openai-compatible");
-            assert_eq!(entry.base_url, "http://localhost:11434/v1");
-            assert_eq!(entry.key_available, Some(false));
-        }
-        let last = &deps.entries.last().unwrap().1;
-        assert!(last
-            .models
-            .as_ref()
-            .unwrap()
-            .contains(&"llama3.1".to_string()));
+        assert_eq!(
+            deps.fetch_calls,
+            vec![("openai-compatible".to_string(), String::new())]
+        );
         assert_eq!(deps.routings.len(), 1);
         let (choices, _) = &deps.routings[0];
         assert_eq!(choices.provider.as_deref(), Some("openai-compatible"));
@@ -2160,7 +1866,7 @@ mod tests {
         ]);
         q.with_value(&[Some("http://10.0.0.5:8000/v1"), Some("sk-local")]);
         let mut deps = TestDeps::new();
-        deps.models = custom_models();
+        deps.fetch = Box::new(|_, _| custom_models());
         configure_brain(&mut q, &mut deps);
         assert!(q.notes.iter().any(|(_, body)| body.contains("unencrypted")));
 
@@ -2175,7 +1881,7 @@ mod tests {
         ]);
         q2.with_value(&[Some("http://localhost:11434/v1"), Some("")]);
         let mut deps2 = TestDeps::new();
-        deps2.models = custom_models();
+        deps2.fetch = Box::new(|_, _| custom_models());
         configure_brain(&mut q2, &mut deps2);
         assert!(!q2
             .notes
@@ -2195,7 +1901,7 @@ mod tests {
         ]);
         q.with_value(&[Some("pok_live_token")]);
         let mut deps = TestDeps::new();
-        deps.models = custom_models();
+        deps.fetch = Box::new(|_, _| custom_models());
         deps.data.routing = BrainRouting {
             provider: Some("openai-compatible".to_string()),
             base_url: Some("http://old-inference.example/v1".to_string()),
@@ -2208,9 +1914,6 @@ mod tests {
             deps.routings[0].0.base_url.as_deref(),
             Some("https://phantomops.app/api/v1")
         );
-        assert_eq!(deps.entries[0].0, "phantomops");
-        assert_eq!(deps.entries[0].1.base_url, "https://phantomops.app/api/v1");
-        assert_eq!(deps.entries[0].1.key_available, Some(true));
     }
 
     #[test]
@@ -2225,7 +1928,7 @@ mod tests {
         ]);
         q.with_value(&[Some("pok_live_token")]);
         let mut deps = TestDeps::new();
-        deps.models = custom_models();
+        deps.fetch = Box::new(|_, _| custom_models());
         deps.data.routing.provider = Some("openrouter".to_string());
         configure_brain(&mut q, &mut deps);
         assert_eq!(
@@ -2235,20 +1938,32 @@ mod tests {
     }
 
     #[test]
-    fn an_unwritable_provider_entry_aborts_instead_of_saving_an_unusable_brain() {
+    fn a_routing_write_that_fails_saves_no_chain_and_says_why() {
         let mut q = TestQuestions::new();
         q.with_choose(&[Some("native"), Some("")]);
-        q.with_search(&[Some("openai-compatible")]);
-        q.with_value(&[Some("http://localhost:11434/v1"), Some("")]);
+        q.with_search(&[Some("phantomops")]);
+        q.with_value(&[Some("pok_live_token")]);
         let mut deps = TestDeps::new();
-        deps.models = custom_models();
-        deps.write_entry_result = Some(ProviderEntryWrite::Err {
-            error: "agent dir is read-only".to_string(),
-        });
+        deps.refuse_routing = true;
         let notice = configure_brain(&mut q, &mut deps);
-        assert_eq!(notice, "brain unchanged");
-        assert!(deps.routings.is_empty());
+        assert_eq!(notice, "brain setup failed: config.toml is read-only");
         assert!(deps.chains.is_empty());
+    }
+
+    #[test]
+    fn no_provider_lists_the_default_providers_models() {
+        let mut q = TestQuestions::new();
+        q.with_choose(&[Some("native"), Some("")]);
+        q.with_search(&[Some(""), Some("gemini-3-pro"), Some("")]);
+        q.with_value(&[Some("sk-google")]);
+        let mut deps = TestDeps::new();
+        configure_brain(&mut q, &mut deps);
+        assert_eq!(
+            deps.fetch_calls,
+            vec![("google".to_string(), "sk-google".to_string())]
+        );
+        assert_eq!(deps.routings[0].0.provider, None);
+        assert_eq!(deps.routings[0].0.primary_model, "gemini-3-pro");
     }
 
     #[test]
@@ -2258,7 +1973,7 @@ mod tests {
         q.with_search(&[Some("phantomops")]);
         q.with_value(&[Some("pok_live_token")]);
         let mut deps = TestDeps::new();
-        deps.models = custom_models();
+        deps.fetch = Box::new(|_, _| custom_models());
         let notice = configure_brain(&mut q, &mut deps);
         assert_eq!(notice, "brain saved: native");
         assert_eq!(q.searches.len(), 1);
@@ -2275,18 +1990,10 @@ mod tests {
         assert_eq!(choices.primary_model, "phantomops/auto");
         assert_eq!(choices.image_model.as_deref(), Some("phantomops/auto"));
         assert_eq!(choices.coding_model.as_deref(), Some("phantomops/auto"));
-        let last = &deps.entries.last().unwrap().1;
-        assert_eq!(last.base_url, "https://phantomops.app/api/v1");
-        assert_eq!(last.key_available, Some(true));
-        assert!(last
-            .models
-            .as_ref()
-            .unwrap()
-            .contains(&"phantomops/auto".to_string()));
     }
 
     #[test]
-    fn switching_to_a_catalogue_provider_drops_the_endpoint_entries() {
+    fn switching_to_a_catalogue_provider_drops_the_endpoint() {
         let mut q = TestQuestions::new();
         q.with_choose(&[Some("native"), Some("")]);
         q.with_search(&[
@@ -2303,11 +2010,6 @@ mod tests {
             ..Default::default()
         };
         configure_brain(&mut q, &mut deps);
-        assert_eq!(
-            deps.cleared,
-            vec!["openai-compatible".to_string(), "phantomops".to_string()]
-        );
-        assert!(deps.entries.is_empty());
         assert_eq!(deps.routings[0].0.provider.as_deref(), Some("openrouter"));
         assert_eq!(deps.routings[0].0.base_url, None);
     }

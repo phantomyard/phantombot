@@ -1090,16 +1090,19 @@ fn native_models(
         Some(instance) => instance.routing.as_ref(),
         None => config.harnesses.pi.routing.as_ref(),
     };
-    let Some((routing, provider)) = routing.and_then(|r| Some((r, r.provider.as_deref()?))) else {
-        return Vec::new();
-    };
     let key = native_api_key_name_for(config, id)
         .and_then(|name| {
             let spawn = crate::vault::spawn_env::harness_spawn_env(Some(persona)).ok()?;
             spawn.all.get(&name).cloned()
         })
         .unwrap_or_default();
-    fetch_provider_models_with(fetcher, provider, &key, routing.base_url.as_deref())
+    let provider = match routing.and_then(|r| r.provider.as_deref()) {
+        Some(provider) => provider,
+        None if !key.is_empty() => crate::native::provider::DEFAULT_PROVIDER,
+        None => return Vec::new(),
+    };
+    let base_url = routing.and_then(|r| r.base_url.as_deref());
+    fetch_provider_models_with(fetcher, provider, &key, base_url)
 }
 
 /// `/model list [filter]` — pi lists models; claude/codex get guidance text.

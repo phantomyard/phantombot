@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use toml::{Table, Value};
 
@@ -27,9 +27,8 @@ use crate::config::persona_config::{
     HarnessWriteHost, HarnessWriteTarget, PersonaWriteScope,
 };
 use crate::config::pi_custom_provider::{
-    clear_custom_provider_entry, custom_provider_spec, ensure_custom_provider_entry,
-    normalize_base_url, plaintext_key_warning, resolve_custom_provider_base_url,
-    stored_base_url_for_provider, uses_auto_routing, EnsureCustomProviderOptions, CUSTOM_PROVIDERS,
+    custom_provider_spec, normalize_base_url, plaintext_key_warning,
+    resolve_custom_provider_base_url, stored_base_url_for_provider, uses_auto_routing,
     OPENAI_COMPATIBLE_PROVIDER, PHANTOOPS_AUTO_MODEL,
 };
 use crate::config::pi_models::{model_id, primary_is_multimodal, provider_choices, PiModel};
@@ -40,6 +39,7 @@ use crate::config::pi_routing::{
 };
 use crate::config::{Config, PiRouting};
 use crate::decision_model_cli::SetSecretResult;
+use crate::native::provider::DEFAULT_PROVIDER;
 use crate::services::lifecycle::ServiceControl;
 use crate::turn::chain::{harness_chain_ids, pi_instance_secret_name};
 
@@ -260,8 +260,6 @@ pub trait NativeHost {
     fn unset_secret(&mut self, config: &Config, name: &str, persona: &str) -> SetSecretResult;
     /// The provider's own model list; empty when it cannot be fetched.
     fn fetch_models(&mut self, provider: &str, key: &str, base_url: Option<&str>) -> Vec<PiModel>;
-    /// The persona's native agent dir, which holds `models.json`.
-    fn agent_dir(&self, persona: &str) -> PathBuf;
 }
 
 /// The persona vault, the live provider APIs and the real data home.
@@ -285,10 +283,6 @@ impl NativeHost for LiveNativeHost {
     }
     fn fetch_models(&mut self, provider: &str, key: &str, base_url: Option<&str>) -> Vec<PiModel> {
         crate::config::provider_model_catalog::fetch_provider_models(provider, key, base_url)
-    }
-    fn agent_dir(&self, persona: &str) -> PathBuf {
-        use crate::turn::native_agent_dir::{native_agent_dir, resolve_native_data_home};
-        native_agent_dir(&resolve_native_data_home(None), Some(persona))
     }
 }
 
@@ -513,7 +507,6 @@ impl NativeSlot<'_> {
         let base_url = self.endpoint(&provider, &current)?;
         let key = self.api_key(&provider, current.provider.as_deref())?;
 
-        let agent_dir = self.host.agent_dir(&self.target.persona);
         let choices = if uses_auto_routing(Some(&provider)) {
             // PhantomOps routes server-side: a key is the whole setup (#696).
             let auto = PHANTOOPS_AUTO_MODEL.to_string();
@@ -528,51 +521,6 @@ impl NativeSlot<'_> {
             self.pick_models(&provider, base_url.as_deref(), key.as_deref(), &current)?
         };
         let writes = apply_routing(&self.target.path, &choices, self.instance)?;
-
-        // A custom provider exists only through its models.json entry, so the
-        // entry follows the picks; any other provider drops a leftover one.
-        match (&base_url, custom_provider_spec(Some(&provider))) {
-            (Some(base_url), Some(custom)) => {
-                let models = [
-                    Some(&choices.primary_model),
-                    choices.image_model.as_ref(),
-                    choices.coding_model.as_ref(),
-                ];
-                let write = ensure_custom_provider_entry(
-                    &agent_dir,
-                    custom.id,
-                    &EnsureCustomProviderOptions {
-                        base_url: base_url.clone(),
-                        models: models
-                            .into_iter()
-                            .flatten()
-                            .filter(|m| !m.is_empty())
-                            .cloned()
-                            .collect(),
-                        key_available: Some(key.is_some()),
-                        replace_on_move: true,
-                    },
-                );
-                if let Some(error) = write.error {
-                    self.note("Custom provider", &error);
-                } else if write.changed {
-                    self.note(
-                        "Custom provider",
-                        &format!(
-                            "registered {provider} at {base_url} ({})",
-                            write.path.display()
-                        ),
-                    );
-                }
-            }
-            _ => {
-                for spec in CUSTOM_PROVIDERS {
-                    if let Some(error) = clear_custom_provider_entry(&agent_dir, spec.id).error {
-                        self.note("Custom provider", &error);
-                    }
-                }
-            }
-        }
 
         let t = &writes.toml;
         let or = |v: &Option<String>, none: &str| v.clone().unwrap_or_else(|| none.to_string());
@@ -757,11 +705,12 @@ impl NativeSlot<'_> {
         key: Option<&str>,
         current: &PiRouting,
     ) -> Result<RoutingChoices, Stop> {
-        let models = if provider.is_empty() {
-            Vec::new()
-        } else {
-            self.host
-                .fetch_models(provider, key.unwrap_or_default(), base_url)
+        let models = match (provider, key) {
+            ("", None) => Vec::new(),
+            ("", Some(key)) => self.host.fetch_models(DEFAULT_PROVIDER, key, base_url),
+            _ => self
+                .host
+                .fetch_models(provider, key.unwrap_or_default(), base_url),
         };
         if models.is_empty() {
             self.note(
@@ -888,14 +837,13 @@ mod tests {
     use crate::config::HarnessInstance;
     use crate::embedding_cli::tests::cfg;
 
-    /// A vault and a model catalogue in memory; `models.json` in a temp dir.
+    /// A vault and a model catalogue in memory.
     #[derive(Default)]
     struct FakeHost {
         secrets: BTreeMap<String, String>,
         refuse_writes: bool,
         models: Vec<PiModel>,
         fetched: Vec<(String, String, Option<String>)>,
-        agent_dir: PathBuf,
     }
 
     impl NativeHost for FakeHost {
@@ -925,9 +873,6 @@ mod tests {
                 .push((p.into(), key.into(), url.map(str::to_string)));
             self.models.clone()
         }
-        fn agent_dir(&self, persona: &str) -> PathBuf {
-            self.agent_dir.join(persona)
-        }
     }
 
     fn model(id: &str, supports_images: bool) -> PiModel {
@@ -952,10 +897,7 @@ mod tests {
         config.default_persona = "robbie".into();
         config.harnesses.chain = vec!["claude".into()];
         Bench {
-            host: FakeHost {
-                agent_dir: dir.path().join("agents"),
-                ..Default::default()
-            },
+            host: FakeHost::default(),
             config,
             dir,
             available: Availability::from([(NATIVE, "/usr/bin/phantombot".to_string())]),
@@ -1218,9 +1160,6 @@ mod tests {
             b.host.secrets.get("robbie/PHANTOMBOT_PI_API_KEY"),
             Some(&"pok_live_token".to_string())
         );
-        let models = std::fs::read_to_string(b.host.agent_dir.join("robbie/models.json")).unwrap();
-        assert!(models.contains("$PHANTOOPS_API_KEY"));
-        assert!(!models.contains("pok_live_token"));
         assert!(p.notes.iter().all(|(_, body)| !body.contains("pok_live")));
     }
 
@@ -1329,13 +1268,10 @@ mod tests {
             text(&b.routing(), "base_url"),
             Some("http://localhost:11434/v1")
         );
-        let entry = b.host.agent_dir.join("robbie/models.json");
-        assert!(std::fs::read_to_string(&entry).unwrap().contains("llama3"));
-
-        // Moving to a catalog provider drops the entry.
+        // Moving to a catalog provider drops the endpoint.
         let (code, _) = b.run(None, &[NATIVE, NO_FALLBACK, "groq", "k", "llama-4", "", ""]);
         assert_eq!(code, 0);
-        assert!(!std::fs::read_to_string(&entry).unwrap().contains("llama3"));
+        assert_eq!(text(&b.routing(), "base_url"), None);
     }
 
     #[test]
