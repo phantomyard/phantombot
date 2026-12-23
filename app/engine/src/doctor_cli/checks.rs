@@ -420,9 +420,7 @@ fn read_claims(store: &Store, now: i64) -> Option<TaskClaims> {
 /// cannot name or close to a clock change; how far apart two fires are does
 /// not depend on either, so UTC stands in.
 fn cadence(schedule: &str, now: i64) -> Option<Cadence> {
-    operator_time_zone_name()
-        .and_then(|tz| classify_cadence(schedule, now, &tz))
-        .or_else(|| classify_cadence(schedule, now, "Etc/UTC"))
+    classify_cadence(schedule, now, &operator_time_zone_name()).ok()
 }
 
 /// `Math.round(ms / 60_000)`.
