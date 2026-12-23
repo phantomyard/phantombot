@@ -8,8 +8,7 @@
 //! nothing conclusive is found the result says so and the agent declines
 //! rather than half-configuring. Read-only; no secrets.
 //!
-//! Unrouted until R9 (`mcp add --discover` hands over to the TypeScript
-//! engine today).
+//! Unrouted until R9 (wired by the native `mcp add --from-url`).
 
 use std::time::Duration;
 
