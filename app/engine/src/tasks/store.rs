@@ -305,41 +305,19 @@ impl Store {
         Some(n > 0)
     }
 
-    /// `TaskStore.list`. Rows with equal sort keys are TypeScript's: SQLite
-    /// builds may break the tie differently.
+    /// `TaskStore.list`. Two tasks due at the same instant are ordinary
+    /// (`*/15` and `*/30` at the half hour). Their order is whatever the
+    /// query plan gives, so this is TypeScript's exact SQL: with `--all` the
+    /// index is walked backwards and an added tie-break would reorder them.
     pub fn list(&self, persona: &str, all: bool) -> Option<Vec<Task>> {
-        let ts = if all {
-            self.tasks(
-                "SELECT * FROM tasks WHERE persona = ? ORDER BY active DESC, next_run_at ASC",
-                [persona],
-            )?
-        } else {
-            self.tasks(
-                "SELECT * FROM tasks WHERE persona = ? AND active = 1 ORDER BY next_run_at ASC",
-                [persona],
-            )?
-        };
-        // The raw keys, as SQLite compared them.
-        let keys = self.sort_keys(persona, all)?;
-        if keys.len() != ts.len() || keys.windows(2).any(|w| w[0] == w[1]) {
-            return None;
-        }
-        Some(ts)
-    }
-
-    fn sort_keys(&self, persona: &str, all: bool) -> Option<Vec<(i64, String)>> {
-        let sql = if all {
-            "SELECT active, next_run_at FROM tasks WHERE persona = ? ORDER BY active DESC, next_run_at ASC"
-        } else {
-            "SELECT active, next_run_at FROM tasks WHERE persona = ? AND active = 1 ORDER BY next_run_at ASC"
-        };
-        let mut st = self.db.prepare(sql).ok()?;
-        let rows = st
-            .query_map([persona], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
-            .ok()?;
-        rows.collect::<Result<Vec<_>, _>>().ok()
+        self.tasks(
+            if all {
+                "SELECT * FROM tasks WHERE persona = ? ORDER BY active DESC, next_run_at ASC"
+            } else {
+                "SELECT * FROM tasks WHERE persona = ? AND active = 1 ORDER BY next_run_at ASC"
+            },
+            [persona],
+        )
     }
 
     /// `TaskStore.taskRuns`: newest 50. A tie in `fired_at` is TypeScript's.
@@ -1139,5 +1117,19 @@ mod tests {
         assert_eq!(t.command, None);
         assert!(t.command_env_names.is_empty());
         assert_eq!(t.run_count, 0);
+    }
+
+    #[test]
+    fn tasks_due_at_the_same_instant_are_listed_not_handed_over() {
+        let s = db();
+        let late = add_task(&s, "2026-12-20T17:00:00.000Z");
+        let a = add_task(&s, "2026-12-20T16:00:00.000Z");
+        let b = add_task(&s, "2026-12-20T16:00:00.000Z");
+        for all in [false, true] {
+            let ids: Vec<i64> = s.list("omar", all).unwrap().iter().map(|t| t.id).collect();
+            assert_eq!(ids.len(), 3);
+            assert!(ids[..2].contains(&a) && ids[..2].contains(&b));
+            assert_eq!(ids[2], late);
+        }
     }
 }

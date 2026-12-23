@@ -14,8 +14,7 @@
 //! one TypeScript would migrate; `--persona` naming no persona dir (its error
 //! text is TypeScript's); and any row Rust cannot print byte for byte the
 //! same ([`store`]): a time that is not the engine's own ISO form, a claim or
-//! secrets cell that is not plain JSON, a number past 2^53, a tie in the sort
-//! order SQLite may break differently, and every local time `formatLocal`
+//! secrets cell that is not plain JSON, a number past 2^53, and every local time `formatLocal`
 //! would print in a zone Rust does not name with certainty
 //! ([`crate::localtime`]).
 
