@@ -135,11 +135,20 @@ fn persist_if_cancelled(input: &BridgeTurnInput, streamed: &str, completed: bool
     // whether or not `persistInterruptedTurn` actually wrote a pair (it skips
     // `reset` and blank user messages). The write's own bool is only useful to
     // tests/logs — the call's cancel classification must not depend on it.
+    // An explicit `abort_reason` wins (the injectable seam); otherwise the
+    // signal's own reason is the TS `abortReasonString(signal.reason)` — the
+    // server aborts with "stop" / "reset" / "interrupt" after the turn has
+    // already started, so the reason must be read HERE, not at input time.
+    let signal_reason = input.signal.and_then(|s| s.abort_reason());
+    let reason = input
+        .abort_reason
+        .or(signal_reason.as_deref())
+        .unwrap_or("aborted");
     let _ = persist_interrupted_turn(&InterruptedTurnInput {
         memory: input.memory,
         persona: input.persona,
         conversation: input.conversation,
-        reason: input.abort_reason.unwrap_or("aborted"),
+        reason,
         user_message: input.user_message,
         partial_reply: Some(streamed),
         trusted: true,
@@ -602,6 +611,39 @@ mod tests {
         let reason = run_bridge_turn(&input, &mut sink).unwrap();
         assert_eq!(reason, AcpStopReason::Cancelled);
         assert!(turns(&fx, "acp:reset-abort").is_empty());
+    }
+
+    #[test]
+    fn the_signal_reason_drives_the_interrupted_persist_when_no_explicit_reason() {
+        // The server aborts AFTER the turn is running (session/cancel, /stop,
+        // /reset, a superseding prompt), so the reason is only known through
+        // the signal. A `reset` reason must still skip the interrupted pair —
+        // it would land above the watermark /reset just set.
+        let fx = fixture();
+        let signal = AbortSignal::new();
+        signal.abort_with_reason("reset");
+        let chain = vec![mock(|_| done("never sent"))];
+        let mut input = bridge(&fx, &chain, "acp:signal-reset", "do it");
+        input.signal = Some(&signal);
+        input.abort_reason = None;
+        let mut sink = RecordingSink::default();
+        let reason = run_bridge_turn(&input, &mut sink).unwrap();
+        assert_eq!(reason, AcpStopReason::Cancelled);
+        assert!(turns(&fx, "acp:signal-reset").is_empty());
+
+        // A `stop` reason writes the interrupted pair with what had streamed.
+        let fx2 = fixture();
+        let signal = AbortSignal::new();
+        signal.abort_with_reason("stop");
+        let chain = vec![mock(|_| done("never sent"))];
+        let mut input = bridge(&fx2, &chain, "acp:signal-stop", "do it");
+        input.signal = Some(&signal);
+        input.abort_reason = None;
+        let reason = run_bridge_turn(&input, &mut sink).unwrap();
+        assert_eq!(reason, AcpStopReason::Cancelled);
+        let t = turns(&fx2, "acp:signal-stop");
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[1].1, INTERRUPTED_MARKER);
     }
 
     #[test]

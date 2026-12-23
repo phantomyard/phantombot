@@ -393,6 +393,43 @@ impl TurnStore for SqliteMemoryStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    fn recent_turns_for_conversation_prefix(
+        &self,
+        persona: &str,
+        prefix: &str,
+        n: usize,
+        exclude: Option<&str>,
+    ) -> Result<Vec<(String, Role, String)>> {
+        // `exclude` is compared with `IS NOT`, not `<>`: a NULL exclude then
+        // matches nothing (`<> NULL` is NULL, which would drop every row), so
+        // binding NULL keeps the whole window. The reset watermark is
+        // CORRELATED, not bound: this spans many sibling conversations, each
+        // with its own watermark, and a sibling that was /reset must not leak
+        // its pre-reset turns back in through the cross-thread briefing.
+        let mut st = self.db.prepare_cached(
+            "SELECT conversation, role, text FROM (
+               SELECT id, conversation, role, text, created_at
+               FROM turns
+               WHERE persona = ?
+                 AND conversation LIKE ? || '%'
+                 AND conversation IS NOT ?
+                 AND id > COALESCE((SELECT r.reset_turn_id FROM conversation_reset r
+                                    WHERE r.persona = turns.persona
+                                      AND r.conversation = turns.conversation), 0)
+               ORDER BY created_at DESC, id DESC
+               LIMIT ?
+             ) ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = st.query_map(params![persona, prefix, exclude, i64_of(n)], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                role_of(&r.get::<_, String>(1)?),
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn count_user_turns(&self, persona: &str, conversation: &str) -> Result<i64> {
         Ok(self.db.query_row(
             "SELECT COUNT(*) AS n FROM turns WHERE persona = ? AND conversation = ? AND role = 'user'",
@@ -830,6 +867,50 @@ mod tests {
         assert!(ts.ends_with('Z') && ts.len() == 24, "{ts}");
         assert_eq!(s.purge_quarantined("p", "c").unwrap(), 1);
         assert_eq!(s.count_user_turns("p", "c").unwrap(), 1);
+    }
+
+    #[test]
+    fn recent_turns_for_conversation_prefix_spans_siblings_and_honours_exclude() {
+        let (_d, s) = store();
+        let mut a = turn(Role::User, "a-q");
+        a.conversation = "acp:abc:1111111111111111".into();
+        s.append_turn(&a).unwrap();
+        let mut a2 = turn(Role::Assistant, "a-a");
+        a2.conversation = "acp:abc:1111111111111111".into();
+        s.append_turn(&a2).unwrap();
+        let mut b = turn(Role::User, "b-q");
+        b.conversation = "acp:abc:2222222222222222".into();
+        s.append_turn(&b).unwrap();
+        // A different workspace does not match the prefix.
+        let mut other = turn(Role::User, "z-q");
+        other.conversation = "acp:zzz".into();
+        s.append_turn(&other).unwrap();
+
+        let rows = s
+            .recent_turns_for_conversation_prefix("p", "acp:abc", 10, None)
+            .unwrap();
+        let texts: Vec<&str> = rows.iter().map(|(_, _, t)| t.as_str()).collect();
+        assert_eq!(texts, vec!["a-q", "a-a", "b-q"]);
+        assert!(rows.iter().all(|(c, _, _)| c.starts_with("acp:abc")));
+
+        // `exclude` drops exactly the current thread's own turns.
+        let rows = s
+            .recent_turns_for_conversation_prefix(
+                "p",
+                "acp:abc",
+                10,
+                Some("acp:abc:1111111111111111"),
+            )
+            .unwrap();
+        let texts: Vec<&str> = rows.iter().map(|(_, _, t)| t.as_str()).collect();
+        assert_eq!(texts, vec!["b-q"]);
+
+        // The limit keeps the newest N, returned oldest first.
+        let rows = s
+            .recent_turns_for_conversation_prefix("p", "acp:abc", 2, None)
+            .unwrap();
+        let texts: Vec<&str> = rows.iter().map(|(_, _, t)| t.as_str()).collect();
+        assert_eq!(texts, vec!["a-a", "b-q"]);
     }
 
     #[test]
