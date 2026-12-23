@@ -422,7 +422,7 @@ impl ChatSession {
             &self.conversation,
             memory.clone() as Arc<dyn MemoryTurnStore>,
             &self.harnesses,
-            Some(self.working_dir.as_path()),
+            Some(self.agent_dir.as_path()),
             None,
         );
 
@@ -661,10 +661,12 @@ impl ChatSession {
     /// Run a slash command, or return `Ok(None)` when this text is not one and
     /// must go to the harness instead (phantombot#480).
     ///
-    /// Delegates to the shared dispatcher, so `/stop` here aborts the same way
-    /// it does on Telegram — including while a turn is streaming. `Err` is a
-    /// command that failed: the caller logs it and never runs the line as a
-    /// turn.
+    /// Delegates to the shared dispatcher, so `/stop` goes through the same
+    /// path it does on Telegram. It aborts `active_turn` when one is set, but
+    /// the session runs a turn inside `send`, so a turn that is streaming is
+    /// not reachable from here yet. The runtime shells own the out-of-borrow
+    /// abort handle. `Err` is a command that failed: the caller logs it and
+    /// never runs the line as a turn.
     pub fn command(&mut self, text: &str) -> Result<Option<ChatCommandResult>, String> {
         // Command-SHAPED but not ours: answered here rather than sent to the
         // harness, so a typo gets a list instead of a paragraph of
@@ -1193,6 +1195,42 @@ mod tests {
             .text
             .contains(crate::turn::orchestrator::INTERRUPTED_MARKER));
         assert!(turns[1].text.contains("partial"));
+    }
+
+    // ------------------------------------------------------- durable facts
+
+    #[test]
+    fn fact_extraction_runs_in_the_agent_dir_not_the_working_dir() {
+        use crate::turn::harness::ToolsMode;
+        let mut fx = fx();
+        fx.config.durable_facts = Some(crate::config::DEFAULT_DURABLE_FACTS);
+        // Seed more than the 30-turn window so the oldest rows are evicted and
+        // the post-turn extraction fires. Its harness temp files belong under
+        // the persona dir, not the project the TUI was launched from (#426).
+        for i in 0..16 {
+            append_pair(&fx.memory, &format!("u{i}"), &format!("a{i}"));
+        }
+        let seen: Arc<std::sync::Mutex<Vec<HarnessRequest>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let capture = Arc::clone(&seen);
+        let harness = mock(move |req| {
+            capture.lock().unwrap().push(req);
+            vec![done("[]")]
+        });
+        let mut session = open_with(&fx, vec![harness]);
+        session.send("hello", None, 1000);
+        let expected = fx.config.personas_dir.join("phantom");
+        let requests = seen.lock().unwrap();
+        let extraction = requests
+            .iter()
+            .find(|r| r.tools_mode == Some(ToolsMode::None) && r.mcp_none)
+            .expect("the extraction request");
+        let expected_tmp = expected.join("tmp");
+        assert_eq!(extraction.working_dir.as_deref(), Some(expected.as_path()));
+        assert_eq!(
+            extraction.tmp_base_dir.as_deref(),
+            Some(expected_tmp.as_path())
+        );
     }
 
     // ----------------------------------------------------------------- submit
