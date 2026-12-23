@@ -496,6 +496,89 @@ impl RowData {
     }
 }
 
+/// Screens this one leads to (`type Target` in `PersonaDetail.tsx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigureTarget {
+    Memory,
+    Voice,
+    Jev,
+    Mcp,
+}
+
+/// The key class this screen's `useInput` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigureKey {
+    Escape,
+    LeftArrow,
+    UpArrow,
+    DownArrow,
+    Return,
+    Other,
+}
+
+/// What a keypress asks the caller to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigureAction {
+    Back,
+    EditIdentity,
+    ChangeBrain,
+    ChangeChannels,
+    ChangeAutostart,
+    MakeDefault,
+    ToggleRelease,
+    Open(ConfigureTarget),
+}
+
+/// The cursor the settings rows are walked with (`useState(0)`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigureState {
+    pub cursor: usize,
+}
+
+/// `press(row)` — the row a Return lands on, given the two host gates.
+fn press_row(row: &str, can_set_default: bool, can_set_release: bool) -> Option<ConfigureAction> {
+    match row {
+        "identity" => Some(ConfigureAction::EditIdentity),
+        "brain" => Some(ConfigureAction::ChangeBrain),
+        "channels" => Some(ConfigureAction::ChangeChannels),
+        "autostart" => Some(ConfigureAction::ChangeAutostart),
+        // greyed out — a lone phantom IS the default, nothing to do
+        "default" => can_set_default.then_some(ConfigureAction::MakeDefault),
+        // greyed out — a persona agent may not move the host's ring
+        "release" => can_set_release.then_some(ConfigureAction::ToggleRelease),
+        "memory" => Some(ConfigureAction::Open(ConfigureTarget::Memory)),
+        "voice" => Some(ConfigureAction::Open(ConfigureTarget::Voice)),
+        "jev" => Some(ConfigureAction::Open(ConfigureTarget::Jev)),
+        "mcp" => Some(ConfigureAction::Open(ConfigureTarget::Mcp)),
+        _ => None,
+    }
+}
+
+/// Apply one keypress exactly as `PersonaDetail.tsx`'s `useInput` does.
+pub fn apply_key(
+    state: &mut ConfigureState,
+    can_set_default: bool,
+    can_set_release: bool,
+    key: ConfigureKey,
+) -> Option<ConfigureAction> {
+    match key {
+        ConfigureKey::Escape | ConfigureKey::LeftArrow => Some(ConfigureAction::Back),
+        ConfigureKey::UpArrow => {
+            state.cursor = state.cursor.saturating_sub(1);
+            None
+        }
+        ConfigureKey::DownArrow => {
+            state.cursor = (ROWS.len() - 1).min(state.cursor + 1);
+            None
+        }
+        ConfigureKey::Return => {
+            let row = ROWS[state.cursor.min(ROWS.len() - 1)];
+            press_row(row, can_set_default, can_set_release)
+        }
+        ConfigureKey::Other => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,5 +782,89 @@ mod tests {
         assert_eq!(4 + rules_above(4), 5); // Brain
         assert_eq!(5 + rules_above(5), 7); // Chat Channels
         assert_eq!(9 + rules_above(9), 11); // MCP Servers (last block)
+    }
+    #[test]
+    fn arrows_walk_the_rows_and_clamp_at_both_ends() {
+        let mut state = ConfigureState::default();
+        assert_eq!(
+            apply_key(&mut state, true, true, ConfigureKey::UpArrow),
+            None
+        );
+        assert_eq!(state.cursor, 0);
+        assert_eq!(
+            apply_key(&mut state, true, true, ConfigureKey::DownArrow),
+            None
+        );
+        assert_eq!(state.cursor, 1);
+        for _ in 0..20 {
+            apply_key(&mut state, true, true, ConfigureKey::DownArrow);
+        }
+        assert_eq!(state.cursor, ROWS.len() - 1);
+        assert_eq!(
+            apply_key(&mut state, true, true, ConfigureKey::UpArrow),
+            None
+        );
+        assert_eq!(state.cursor, ROWS.len() - 2);
+    }
+
+    #[test]
+    fn esc_and_left_leave_the_screen() {
+        let mut state = ConfigureState::default();
+        assert_eq!(
+            apply_key(&mut state, true, true, ConfigureKey::Escape),
+            Some(ConfigureAction::Back)
+        );
+        assert_eq!(
+            apply_key(&mut state, true, true, ConfigureKey::LeftArrow),
+            Some(ConfigureAction::Back)
+        );
+    }
+
+    #[test]
+    fn return_presses_the_row_the_cursor_sits_on() {
+        let mut state = ConfigureState::default();
+        let mut pressed = Vec::new();
+        for i in 0..ROWS.len() {
+            state.cursor = i;
+            pressed.push(apply_key(&mut state, true, true, ConfigureKey::Return));
+        }
+        assert_eq!(
+            pressed,
+            vec![
+                Some(ConfigureAction::ChangeAutostart),
+                Some(ConfigureAction::MakeDefault),
+                Some(ConfigureAction::ToggleRelease),
+                Some(ConfigureAction::EditIdentity),
+                Some(ConfigureAction::ChangeBrain),
+                Some(ConfigureAction::ChangeChannels),
+                Some(ConfigureAction::Open(ConfigureTarget::Memory)),
+                Some(ConfigureAction::Open(ConfigureTarget::Voice)),
+                Some(ConfigureAction::Open(ConfigureTarget::Jev)),
+                Some(ConfigureAction::Open(ConfigureTarget::Mcp)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_default_and_release_rows_are_greyed_out_without_the_host_gate() {
+        let mut state = ConfigureState {
+            cursor: ROWS.iter().position(|r| *r == "default").unwrap(),
+        };
+        assert_eq!(
+            apply_key(&mut state, false, true, ConfigureKey::Return),
+            None
+        );
+        state.cursor = ROWS.iter().position(|r| *r == "release").unwrap();
+        assert_eq!(
+            apply_key(&mut state, true, false, ConfigureKey::Return),
+            None
+        );
+        // The rows either side still act.
+        state.cursor = ROWS.iter().position(|r| *r == "channels").unwrap();
+        assert_eq!(
+            apply_key(&mut state, false, false, ConfigureKey::Return),
+            Some(ConfigureAction::ChangeChannels)
+        );
+        assert_eq!(apply_key(&mut state, true, true, ConfigureKey::Other), None);
     }
 }
