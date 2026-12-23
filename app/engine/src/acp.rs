@@ -3,9 +3,9 @@
 //!
 //! The four `acp install <editor>` handlers run natively here against the
 //! ported backends (`acp_install` for Zed/JetBrains, `acp_install_vscode` for
-//! VS Code, `acp_install_opencode` for OpenCode). The bare `acp` stdio server
-//! (src/connectors/acp/server.ts, the JSON-RPC loop) is not ported yet, so that
-//! one run handler still hands over. Behind `PHANTOMYARD_CONTRACT_ROUTE=acp`
+//! VS Code, `acp_install_opencode` for OpenCode), and the bare `acp` command
+//! runs the stdio JSON-RPC server natively ([`crate::acp_server`], the port of
+//! src/connectors/acp/server.ts). Behind `PHANTOMYARD_CONTRACT_ROUTE=acp`
 //! until R9.
 
 use crate::acp_install::{
@@ -17,14 +17,6 @@ use crate::acp_install_opencode::{
 use crate::acp_install_vscode::{install_vscode, InstallVscodeOptions, VscodeInstallAction};
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::version;
-
-/// A run the native side declines (the ACP stdio server is not ported yet):
-/// the TypeScript engine answers that one.
-const HAND_OVER: i32 = i32::MIN;
-
-fn hand_over(_a: &Parsed) -> i32 {
-    HAND_OVER
-}
 
 /// The phantombot binary the editor should spawn (TS `process.execPath`).
 fn binary_path() -> String {
@@ -209,25 +201,38 @@ const ACP: CommandDef = CommandDef {
         "Run as an ACP agent over stdio, or register with VS Code, Zed, JetBrains or OpenCode.",
     args: ACP_ARGS,
     subcommands: ACP_SUBCOMMANDS,
-    run: Some(hand_over),
+    run: Some(acp_server_run),
 };
 
-/// `acp` (the command name, then its arguments). `None` when the action
-/// itself must be answered by TypeScript.
+/// `acp` with no subcommand: the stdio JSON-RPC server
+/// (`src/connectors/acp/server.ts`). stdouts is the protocol channel — every
+/// diagnostic goes to stderr.
+fn acp_server_run(a: &Parsed) -> i32 {
+    crate::acp_server::run_acp_server(crate::acp_server::AcpServerOptions {
+        persona: a.truthy_text("persona"),
+        config: None,
+        memory: None,
+        harnesses: None,
+        input: Box::new(std::io::BufReader::new(std::io::stdin())),
+        output: Box::new(std::io::stdout()),
+        log_err: Box::new(std::io::stderr()),
+        hold_relay_poll_ms: None,
+        signal: None,
+        screen: None,
+        state_path: None,
+    })
+}
+
+/// `acp` (the command name, then its arguments).
 pub fn run(args: &[String]) -> Option<i32> {
-    let code = cli::run_command(
+    Some(cli::run_command(
         &ACP,
         args,
         Some(Parent {
             name: "phantombot",
             version: Some(version::VERSION),
         }),
-    );
-    if code == HAND_OVER {
-        None
-    } else {
-        Some(code)
-    }
+    ))
 }
 
 #[cfg(test)]
@@ -254,14 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn every_install_subcommand_runs_natively() {
-        // The four editor installers are ported; only the bare stdio server
-        // hand-over remains.
-        let hand: fn(&Parsed) -> i32 = hand_over;
+    fn every_command_runs_natively() {
+        // The four editor installers and the bare stdio server all run in Rust.
         for cmd in INSTALL_SUBCOMMANDS {
-            let run = cmd.run.expect("install subcommand has a run handler");
-            assert!(!std::ptr::fn_addr_eq(run, hand), "{}", cmd.name);
+            assert!(cmd.run.is_some(), "{}", cmd.name);
+            assert!(!std::ptr::fn_addr_eq(
+                cmd.run.expect("install subcommand has a run handler"),
+                acp_server_run as fn(&Parsed) -> i32
+            ));
         }
-        assert!(std::ptr::fn_addr_eq(ACP.run.unwrap(), hand));
+        assert!(std::ptr::fn_addr_eq(
+            ACP.run.expect("acp has a run handler"),
+            acp_server_run as fn(&Parsed) -> i32
+        ));
     }
 }

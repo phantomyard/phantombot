@@ -211,6 +211,17 @@ pub trait TurnStore {
         conversation: &str,
         n: usize,
     ) -> Result<Vec<(Role, String)>>;
+    /// `recentTurnsForConversationPrefix`: the newest `n` turns across every
+    /// conversation key starting with `prefix`, returned oldest first
+    /// (`conversation`, `role`, `text`). `exclude` drops one conversation key
+    /// — the current thread, whose turns `runTurn` replays as real history.
+    fn recent_turns_for_conversation_prefix(
+        &self,
+        persona: &str,
+        prefix: &str,
+        n: usize,
+        exclude: Option<&str>,
+    ) -> Result<Vec<(String, Role, String)>>;
     /// `countUserTurns`.
     fn count_user_turns(&self, persona: &str, conversation: &str) -> Result<i64>;
     /// `listConversations`: every conversation the persona has turns in,
