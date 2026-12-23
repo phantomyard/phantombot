@@ -8,6 +8,8 @@
 use super::canvas::Canvas;
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
 use super::layout::{put_cell, resolve_row};
+use super::log_buffer::LogLine;
+use super::log_viewport::{max_offset, nudge_offset};
 use super::theme::*;
 use crate::cli::js_number_string;
 use crate::js;
@@ -404,6 +406,370 @@ pub fn render_system_overview(
     }
 
     canvas
+}
+
+/// Which tab the System screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SystemTab {
+    #[default]
+    Overview,
+    Logs,
+}
+
+impl SystemTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            SystemTab::Overview => "overview",
+            SystemTab::Logs => "logs",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            SystemTab::Overview => SystemTab::Logs,
+            SystemTab::Logs => SystemTab::Overview,
+        }
+    }
+}
+
+/// `LogTimeRange` in `src/tui/screens/System.tsx`: how far back the log pane
+/// looks. `All` is the default (#478): the pane reads durable sources where
+/// the interesting line is usually older than the last hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogTimeRange {
+    M15,
+    H1,
+    H24,
+    #[default]
+    All,
+}
+
+impl LogTimeRange {
+    pub fn label(self) -> &'static str {
+        match self {
+            LogTimeRange::M15 => "15m",
+            LogTimeRange::H1 => "1h",
+            LogTimeRange::H24 => "24h",
+            LogTimeRange::All => "all",
+        }
+    }
+
+    /// The window in milliseconds; `None` for `all` (JS `Infinity`).
+    pub fn window_ms(self) -> Option<f64> {
+        match self {
+            LogTimeRange::M15 => Some(900_000.0),
+            LogTimeRange::H1 => Some(3_600_000.0),
+            LogTimeRange::H24 => Some(86_400_000.0),
+            LogTimeRange::All => None,
+        }
+    }
+
+    /// The next stop on `t` — `times = ["15m", "1h", "24h", "all"]`.
+    pub fn next(self) -> Self {
+        match self {
+            LogTimeRange::M15 => LogTimeRange::H1,
+            LogTimeRange::H1 => LogTimeRange::H24,
+            LogTimeRange::H24 => LogTimeRange::All,
+            LogTimeRange::All => LogTimeRange::M15,
+        }
+    }
+}
+
+/// `LogFilters` in `System.tsx`: the four selectors the log pane applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFilters {
+    pub r#type: String,
+    pub persona: String,
+    pub time: LogTimeRange,
+    pub text: String,
+}
+
+/// `filterLogs` in `System.tsx`: keep the lines matching every filter.
+///
+/// `now_ms` is the clock the time window is measured against; a line newer
+/// than `now_ms` (clock skew) stays in the window, as in TS.
+pub fn filter_logs(lines: &[LogLine], filters: &LogFilters, now_ms: f64) -> Vec<LogLine> {
+    let needle = filters.text.to_lowercase();
+    let window = filters.time.window_ms();
+    lines
+        .iter()
+        .filter(|line| {
+            (filters.r#type == "all" || line.r#type.as_deref() == Some(filters.r#type.as_str()))
+                && (filters.persona == "all"
+                    || line.persona.as_deref() == Some(filters.persona.as_str()))
+                && match window {
+                    Some(ms) => now_ms - line.at as f64 <= ms,
+                    None => true,
+                }
+                && (needle.is_empty()
+                    || format!("{} {}", line.msg, line.raw)
+                        .to_lowercase()
+                        .contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The `types` selector values (`["all", ...new Set(lines.map((l) =>
+/// l.type).filter(Boolean))]`), in first-seen order.
+pub fn log_types(lines: &[LogLine]) -> Vec<String> {
+    let mut types = vec!["all".to_string()];
+    for line in lines {
+        if let Some(kind) = line.r#type.as_deref().filter(|kind| !kind.is_empty()) {
+            if !types.iter().any(|seen| seen == kind) {
+                types.push(kind.to_string());
+            }
+        }
+    }
+    types
+}
+
+/// The System screen's `useState` set (`System.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemLogState {
+    pub tab: SystemTab,
+    pub r#type: String,
+    pub persona: String,
+    pub time: LogTimeRange,
+    pub text: String,
+    pub search_focused: bool,
+    pub source_idx: usize,
+    /// Bumped by `r`; the host re-reads the source per value.
+    pub reloads: u64,
+    /// Lines above the tail; 0 = following the newest line.
+    pub offset: i64,
+}
+
+impl Default for SystemLogState {
+    fn default() -> Self {
+        SystemLogState {
+            tab: SystemTab::Overview,
+            r#type: "all".to_string(),
+            persona: "all".to_string(),
+            time: LogTimeRange::All,
+            text: String::new(),
+            search_focused: false,
+            source_idx: 0,
+            reloads: 0,
+            offset: 0,
+        }
+    }
+}
+
+impl SystemLogState {
+    /// The filters the state currently names.
+    pub fn filters(&self) -> LogFilters {
+        LogFilters {
+            r#type: self.r#type.clone(),
+            persona: self.persona.clone(),
+            time: self.time,
+            text: self.text.clone(),
+        }
+    }
+}
+
+/// `bodyRows` in `System.tsx`: reserve the two scroll-marker rows only when
+/// there is something to hide, so a stream that fits uses the whole window.
+pub fn body_rows(filtered_len: usize, rows: i64) -> i64 {
+    if filtered_len as i64 > rows {
+        (rows - 2).max(1)
+    } else {
+        rows
+    }
+}
+
+/// The key class this screen's `useInput` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemKey {
+    Escape,
+    Tab,
+    UpArrow,
+    DownArrow,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Backspace,
+    /// `key.delete` — reported apart from Backspace on some terminals; both
+    /// erase the last character here, as in Ink.
+    Delete,
+    /// `key.return` (Enter).
+    Return,
+    /// A printable chunk (Ink's `char` argument) with Ink's `ctrl`/`meta`
+    /// flags, which the screen ignores for text entry.
+    Char {
+        ch: String,
+        ctrl: bool,
+        meta: bool,
+    },
+    Other,
+}
+
+/// What a keypress asks the host to do. Everything else the handler does is
+/// state mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemAction {
+    Back,
+    TabChanged(SystemTab),
+}
+
+/// What the screen's `useInput` closure reads from the render scope.
+pub struct SystemKeyContext<'a> {
+    /// `bodyRows` at the current render (see [`body_rows`]).
+    pub body_rows: i64,
+    /// `filtered.length` at the current render.
+    pub filtered_len: i64,
+    /// The `types` selector values (see [`log_types`]).
+    pub types: &'a [String],
+    /// `["all", ...props.personas]`.
+    pub personas: &'a [String],
+    /// `sources.length`.
+    pub source_count: usize,
+}
+
+/// The next value on a cycling selector (`list[(list.indexOf(cur) + 1) %
+/// list.length]`): a value not in the list lands on index 0, as `indexOf`
+/// returns -1. `None` when the list is empty.
+fn cycle(list: &[String], current: &str) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let index = list
+        .iter()
+        .position(|value| value == current)
+        .map(|i| i as i64)
+        .unwrap_or(-1);
+    let next = ((index + 1).rem_euclid(list.len() as i64)) as usize;
+    Some(list[next].clone())
+}
+
+/// Apply one keypress exactly as `System.tsx`'s `useInput` does.
+///
+/// The TS screen resets its scroll offset in a `useEffect` keyed on
+/// `[source, type, persona, time, text, reloads]` — which only re-runs when a
+/// value actually changes (React bails out of a same-value update). The
+/// assignments below carry that reset with them, and skip it on the
+/// same-value cases.
+pub fn apply_key(
+    state: &mut SystemLogState,
+    key: SystemKey,
+    ctx: &SystemKeyContext<'_>,
+) -> Option<SystemAction> {
+    // Scroll first, and before the search branch: arrows and page keys carry
+    // no character, so a user mid-search still expects to look back through
+    // the stream.
+    if state.tab == SystemTab::Logs {
+        let page = (ctx.body_rows - 1).max(1);
+        match &key {
+            SystemKey::UpArrow => {
+                state.offset = nudge_offset(state.offset, 1, ctx.filtered_len, ctx.body_rows);
+                return None;
+            }
+            SystemKey::DownArrow => {
+                state.offset = nudge_offset(state.offset, -1, ctx.filtered_len, ctx.body_rows);
+                return None;
+            }
+            SystemKey::PageUp => {
+                state.offset = nudge_offset(state.offset, page, ctx.filtered_len, ctx.body_rows);
+                return None;
+            }
+            SystemKey::PageDown => {
+                state.offset = nudge_offset(state.offset, -page, ctx.filtered_len, ctx.body_rows);
+                return None;
+            }
+            SystemKey::Home => {
+                state.offset = max_offset(ctx.filtered_len, ctx.body_rows);
+                return None;
+            }
+            SystemKey::End => {
+                state.offset = 0;
+                return None;
+            }
+            _ => {}
+        }
+    }
+    // The focused search box owns the rest of the keyboard until Esc.
+    if state.tab == SystemTab::Logs && state.search_focused {
+        match key {
+            SystemKey::Escape => state.search_focused = false,
+            SystemKey::Backspace | SystemKey::Delete => {
+                // `slice(0, -1)` drops one UTF-16 unit; pop drops one scalar.
+                if state.text.pop().is_some() {
+                    state.offset = 0;
+                }
+            }
+            SystemKey::Char { ch, ctrl, meta } if !ctrl && !meta && !ch.is_empty() => {
+                state.text.push_str(&ch);
+                state.offset = 0;
+            }
+            _ => {}
+        }
+        return None;
+    }
+    match &key {
+        SystemKey::Escape => return Some(SystemAction::Back),
+        SystemKey::Tab => {
+            state.tab = state.tab.toggled();
+            return Some(SystemAction::TabChanged(state.tab));
+        }
+        SystemKey::Char { ch, .. } if ch == "o" || ch == "l" => {
+            state.tab = state.tab.toggled();
+            return Some(SystemAction::TabChanged(state.tab));
+        }
+        _ => {}
+    }
+    if state.tab != SystemTab::Logs {
+        return None;
+    }
+    match key {
+        SystemKey::Char { ch, .. } if ch == "/" => state.search_focused = true,
+        SystemKey::Char { ch, .. } if ch == "v" => {
+            if let Some(next) = cycle(ctx.types, &state.r#type) {
+                if next != state.r#type {
+                    state.r#type = next;
+                    state.offset = 0;
+                }
+            }
+        }
+        SystemKey::Char { ch, .. } if ch == "p" => {
+            if let Some(next) = cycle(ctx.personas, &state.persona) {
+                if next != state.persona {
+                    state.persona = next;
+                    state.offset = 0;
+                }
+            }
+        }
+        SystemKey::Char { ch, .. } if ch == "t" => {
+            state.time = state.time.next();
+            state.offset = 0;
+        }
+        SystemKey::Char { ch, .. } if ch == "s" => {
+            let next = if ctx.source_count > 0 {
+                (state.source_idx + 1) % ctx.source_count
+            } else {
+                0
+            };
+            if next != state.source_idx {
+                state.source_idx = next;
+                state.offset = 0;
+            }
+        }
+        SystemKey::Char { ch, .. } if ch == "r" => {
+            state.reloads += 1;
+            state.offset = 0;
+        }
+        SystemKey::Backspace | SystemKey::Delete => {
+            if state.text.pop().is_some() {
+                state.offset = 0;
+            }
+        }
+        SystemKey::Char { ch, ctrl, meta } if !ctrl && !meta => {
+            state.text.push_str(&ch);
+            state.offset = 0;
+        }
+        _ => {}
+    }
+    None
 }
 
 #[cfg(test)]
@@ -808,6 +1174,538 @@ mod tests {
             "Unavailable metrics never block the terminal. Failed and delayed services remain visible until"
         );
         assert_eq!(lines[1], "their runtime markers recover.");
+    }
+
+    fn logs_state() -> SystemLogState {
+        SystemLogState {
+            tab: SystemTab::Logs,
+            ..Default::default()
+        }
+    }
+
+    fn log_line(
+        at: i64,
+        level: &str,
+        msg: &str,
+        kind: Option<&str>,
+        persona: Option<&str>,
+        raw: &str,
+    ) -> LogLine {
+        LogLine {
+            at,
+            level: level.to_string(),
+            msg: msg.to_string(),
+            r#type: kind.map(|k| k.to_string()),
+            persona: persona.map(|p| p.to_string()),
+            raw: raw.to_string(),
+        }
+    }
+
+    const LOG_NOW: f64 = 1_800_000_000_000.0;
+
+    fn fixture_lines() -> Vec<LogLine> {
+        vec![
+            log_line(
+                LOG_NOW as i64 - 60_000,
+                "info",
+                "tick fired",
+                Some("tick"),
+                Some("alice"),
+                "",
+            ),
+            log_line(
+                LOG_NOW as i64 - 600_000,
+                "warn",
+                "slow daemon",
+                Some("daemon"),
+                None,
+                "",
+            ),
+            log_line(
+                LOG_NOW as i64 - 7_200_000,
+                "error",
+                "old failure",
+                Some("daemon"),
+                Some("bob"),
+                "",
+            ),
+            log_line(
+                LOG_NOW as i64 - 90_000_000,
+                "info",
+                "ancient line",
+                Some("audit"),
+                Some("alice"),
+                "",
+            ),
+            log_line(
+                LOG_NOW as i64 - 60_000,
+                "debug",
+                "untyped line",
+                None,
+                None,
+                "",
+            ),
+        ]
+    }
+
+    fn all_filters() -> LogFilters {
+        LogFilters {
+            r#type: "all".to_string(),
+            persona: "all".to_string(),
+            time: LogTimeRange::All,
+            text: String::new(),
+        }
+    }
+
+    fn ctx<'a>(
+        types: &'a [String],
+        personas: &'a [String],
+        filtered_len: i64,
+        body_rows: i64,
+        source_count: usize,
+    ) -> SystemKeyContext<'a> {
+        SystemKeyContext {
+            body_rows,
+            filtered_len,
+            types,
+            personas,
+            source_count,
+        }
+    }
+
+    #[test]
+    fn filter_logs_default_all_keeps_every_line() {
+        let lines = fixture_lines();
+        assert_eq!(
+            filter_logs(&lines, &all_filters(), LOG_NOW).len(),
+            lines.len()
+        );
+    }
+
+    #[test]
+    fn filter_logs_matches_type_and_persona() {
+        let lines = fixture_lines();
+        let mut filters = all_filters();
+        filters.r#type = "daemon".to_string();
+        let got = filter_logs(&lines, &filters, LOG_NOW);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|l| l.r#type.as_deref() == Some("daemon")));
+
+        filters.r#type = "all".to_string();
+        filters.persona = "alice".to_string();
+        let got = filter_logs(&lines, &filters, LOG_NOW);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|l| l.persona.as_deref() == Some("alice")));
+    }
+
+    #[test]
+    fn filter_logs_window_hides_lines_older_than_the_range() {
+        let lines = fixture_lines();
+        let mut filters = all_filters();
+        filters.time = LogTimeRange::M15;
+        // 60s + 600s + 60s old; the 2h and 25h lines drop out.
+        assert_eq!(filter_logs(&lines, &filters, LOG_NOW).len(), 3);
+        filters.time = LogTimeRange::H1;
+        // The 2h line (7_200_000 ms) is still out at 1h.
+        assert_eq!(filter_logs(&lines, &filters, LOG_NOW).len(), 3);
+        filters.time = LogTimeRange::H24;
+        // 24h keeps the 7_200_000 ms line, still drops the 25h one.
+        assert_eq!(filter_logs(&lines, &filters, LOG_NOW).len(), 4);
+    }
+
+    #[test]
+    fn filter_logs_needle_reads_msg_and_raw_case_insensitively() {
+        let lines = vec![
+            log_line(
+                LOG_NOW as i64 - 10,
+                "info",
+                "TICK fired",
+                Some("tick"),
+                None,
+                "",
+            ),
+            log_line(
+                LOG_NOW as i64 - 10,
+                "info",
+                "anything",
+                Some("tick"),
+                None,
+                "raw-ONLY-NEEDLE",
+            ),
+            log_line(LOG_NOW as i64 - 10, "info", "quiet", Some("tick"), None, ""),
+        ];
+        let mut filters = all_filters();
+        filters.text = "tick".to_string();
+        assert_eq!(filter_logs(&lines, &filters, LOG_NOW).len(), 1);
+        filters.text = "needle".to_string();
+        assert_eq!(filter_logs(&lines, &filters, LOG_NOW).len(), 1);
+    }
+
+    #[test]
+    fn filter_logs_default_time_range_is_all() {
+        assert_eq!(SystemLogState::default().time, LogTimeRange::All);
+    }
+
+    #[test]
+    fn log_types_puts_all_first_then_distinct_types_in_order() {
+        let lines = fixture_lines();
+        assert_eq!(
+            log_types(&lines),
+            vec!["all", "tick", "daemon", "audit"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn body_rows_reserves_markers_only_when_the_stream_overflows() {
+        assert_eq!(body_rows(10, 20), 20);
+        assert_eq!(body_rows(21, 20), 18);
+        // A one-row window never goes below one body row.
+        assert_eq!(body_rows(5, 2), 1);
+    }
+
+    #[test]
+    fn arrows_page_and_extremes_scroll_the_log_window() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 100, 10, 1);
+        let mut state = logs_state();
+        apply_key(&mut state, SystemKey::UpArrow, &c);
+        assert_eq!(state.offset, 1);
+        apply_key(&mut state, SystemKey::UpArrow, &c);
+        assert_eq!(state.offset, 2);
+        apply_key(&mut state, SystemKey::DownArrow, &c);
+        assert_eq!(state.offset, 1);
+        apply_key(&mut state, SystemKey::DownArrow, &c);
+        assert_eq!(state.offset, 0);
+        // Down at live stays at live.
+        apply_key(&mut state, SystemKey::DownArrow, &c);
+        assert_eq!(state.offset, 0);
+        // Page = max(1, bodyRows - 1) = 9.
+        apply_key(&mut state, SystemKey::PageUp, &c);
+        assert_eq!(state.offset, 9);
+        apply_key(&mut state, SystemKey::PageDown, &c);
+        assert_eq!(state.offset, 0);
+        // Home = maxOffset(total - rows) = 90, End = live.
+        apply_key(&mut state, SystemKey::Home, &c);
+        assert_eq!(state.offset, 90);
+        apply_key(&mut state, SystemKey::End, &c);
+        assert_eq!(state.offset, 0);
+    }
+
+    #[test]
+    fn scrolling_is_clamped_and_ignored_on_the_overview_tab() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 3, 10, 1);
+        let mut state = logs_state();
+        apply_key(&mut state, SystemKey::UpArrow, &c);
+        assert_eq!(state.offset, 0);
+
+        let mut overview = SystemLogState::default();
+        apply_key(&mut overview, SystemKey::UpArrow, &c);
+        assert_eq!(overview.offset, 0);
+    }
+
+    #[test]
+    fn tab_and_o_and_l_toggle_the_tab() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 0, 10, 1);
+        let mut state = SystemLogState::default();
+        assert_eq!(
+            apply_key(&mut state, SystemKey::Tab, &c),
+            Some(SystemAction::TabChanged(SystemTab::Logs))
+        );
+        assert_eq!(state.tab, SystemTab::Logs);
+        let c_l = SystemKey::Char {
+            ch: "l".to_string(),
+            ctrl: false,
+            meta: false,
+        };
+        assert_eq!(
+            apply_key(&mut state, c_l, &c),
+            Some(SystemAction::TabChanged(SystemTab::Overview))
+        );
+        let c_o = SystemKey::Char {
+            ch: "o".to_string(),
+            ctrl: false,
+            meta: false,
+        };
+        assert_eq!(
+            apply_key(&mut state, c_o, &c),
+            Some(SystemAction::TabChanged(SystemTab::Logs))
+        );
+        assert_eq!(state.tab, SystemTab::Logs);
+    }
+
+    #[test]
+    fn escape_goes_back_from_either_tab() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 0, 10, 1);
+        let mut state = SystemLogState::default();
+        assert_eq!(
+            apply_key(&mut state, SystemKey::Escape, &c),
+            Some(SystemAction::Back)
+        );
+        state.tab = SystemTab::Logs;
+        assert_eq!(
+            apply_key(&mut state, SystemKey::Escape, &c),
+            Some(SystemAction::Back)
+        );
+    }
+
+    #[test]
+    fn typing_on_the_overview_tab_does_nothing() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 0, 10, 1);
+        let mut state = SystemLogState::default();
+        let key = SystemKey::Char {
+            ch: "x".to_string(),
+            ctrl: false,
+            meta: false,
+        };
+        assert_eq!(apply_key(&mut state, key, &c), None);
+        assert_eq!(state.text, "");
+        assert_eq!(state.tab, SystemTab::Overview);
+    }
+
+    #[test]
+    fn slash_focuses_the_search_box_and_escape_leaves_it() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 100, 10, 1);
+        let mut state = logs_state();
+        state.offset = 5;
+        let slash = SystemKey::Char {
+            ch: "/".to_string(),
+            ctrl: false,
+            meta: false,
+        };
+        assert_eq!(apply_key(&mut state, slash, &c), None);
+        assert!(state.search_focused);
+        assert_eq!(state.text, "");
+
+        let a = SystemKey::Char {
+            ch: "a".to_string(),
+            ctrl: false,
+            meta: false,
+        };
+        apply_key(&mut state, a, &c);
+        assert_eq!(state.text, "a");
+        assert_eq!(state.offset, 0);
+
+        // While focused, Esc only closes the box — it does not go back.
+        assert_eq!(apply_key(&mut state, SystemKey::Escape, &c), None);
+        assert!(!state.search_focused);
+        // Once unfocused, Esc goes back again.
+        assert_eq!(
+            apply_key(&mut state, SystemKey::Escape, &c),
+            Some(SystemAction::Back)
+        );
+    }
+
+    #[test]
+    fn focused_search_ignores_ctrl_meta_and_enter_and_pops_on_backspace() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 100, 10, 1);
+        let mut state = logs_state();
+        state.search_focused = true;
+        state.text = "ab".to_string();
+        let ctrl_a = SystemKey::Char {
+            ch: "a".to_string(),
+            ctrl: true,
+            meta: false,
+        };
+        let meta_b = SystemKey::Char {
+            ch: "b".to_string(),
+            ctrl: false,
+            meta: true,
+        };
+        apply_key(&mut state, ctrl_a, &c);
+        apply_key(&mut state, meta_b, &c);
+        apply_key(&mut state, SystemKey::Return, &c);
+        assert_eq!(state.text, "ab");
+        // Search focused still scrolls first.
+        state.offset = 3;
+        apply_key(&mut state, SystemKey::UpArrow, &c);
+        assert_eq!(state.offset, 4);
+        apply_key(&mut state, SystemKey::Backspace, &c);
+        assert_eq!(state.text, "a");
+        apply_key(&mut state, SystemKey::Delete, &c);
+        assert_eq!(state.text, "");
+        apply_key(&mut state, SystemKey::Backspace, &c);
+        assert_eq!(state.text, "");
+    }
+
+    #[test]
+    fn filters_cycle_reset_scroll_and_letter_keys_do_not_enter_text() {
+        let types = vec!["all".to_string(), "tick".to_string(), "daemon".to_string()];
+        let personas = vec!["all".to_string(), "alice".to_string()];
+        let c = ctx(&types, &personas, 100, 10, 3);
+        let mut state = logs_state();
+        state.offset = 42;
+
+        let ch = |s: &str| SystemKey::Char {
+            ch: s.to_string(),
+            ctrl: false,
+            meta: false,
+        };
+        apply_key(&mut state, ch("v"), &c);
+        assert_eq!(state.r#type, "tick");
+        assert_eq!(state.offset, 0);
+        apply_key(&mut state, ch("v"), &c);
+        assert_eq!(state.r#type, "daemon");
+        apply_key(&mut state, ch("v"), &c);
+        assert_eq!(state.r#type, "all");
+
+        state.offset = 42;
+        apply_key(&mut state, ch("p"), &c);
+        assert_eq!(state.persona, "alice");
+        assert_eq!(state.offset, 0);
+        apply_key(&mut state, ch("p"), &c);
+        assert_eq!(state.persona, "all");
+
+        state.offset = 42;
+        apply_key(&mut state, ch("t"), &c);
+        assert_eq!(state.time, LogTimeRange::M15);
+        assert_eq!(state.offset, 0);
+        for expected in [LogTimeRange::H1, LogTimeRange::H24, LogTimeRange::All] {
+            apply_key(&mut state, ch("t"), &c);
+            assert_eq!(state.time, expected);
+        }
+
+        state.offset = 42;
+        apply_key(&mut state, ch("s"), &c);
+        assert_eq!(state.source_idx, 1);
+        assert_eq!(state.offset, 0);
+        apply_key(&mut state, ch("s"), &c);
+        assert_eq!(state.source_idx, 2);
+        apply_key(&mut state, ch("s"), &c);
+        assert_eq!(state.source_idx, 0);
+
+        state.offset = 42;
+        apply_key(&mut state, ch("r"), &c);
+        assert_eq!(state.reloads, 1);
+        assert_eq!(state.offset, 0);
+
+        assert_eq!(state.text, "");
+    }
+
+    #[test]
+    fn an_unknown_cycle_value_lands_on_the_first_entry() {
+        let types = vec!["all".to_string(), "tick".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 0, 10, 1);
+        let mut state = logs_state();
+        state.r#type = "gone".to_string();
+        apply_key(
+            &mut state,
+            SystemKey::Char {
+                ch: "v".to_string(),
+                ctrl: false,
+                meta: false,
+            },
+            &c,
+        );
+        assert_eq!(state.r#type, "all");
+    }
+
+    #[test]
+    fn source_cycle_stays_at_zero_without_sources() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 0, 10, 0);
+        let mut state = logs_state();
+        state.offset = 7;
+        apply_key(
+            &mut state,
+            SystemKey::Char {
+                ch: "s".to_string(),
+                ctrl: false,
+                meta: false,
+            },
+            &c,
+        );
+        assert_eq!(state.source_idx, 0);
+        // Same-value update in React bails out, so the effect never resets.
+        assert_eq!(state.offset, 7);
+    }
+
+    #[test]
+    fn other_characters_append_to_the_filter_text_and_backspace_pops_them() {
+        let types = vec!["all".to_string()];
+        let personas = vec!["all".to_string()];
+        let c = ctx(&types, &personas, 100, 10, 1);
+        let mut state = logs_state();
+        state.offset = 9;
+        apply_key(
+            &mut state,
+            SystemKey::Char {
+                ch: "e".to_string(),
+                ctrl: false,
+                meta: false,
+            },
+            &c,
+        );
+        assert_eq!(state.text, "e");
+        assert_eq!(state.offset, 0);
+        state.offset = 9;
+        apply_key(
+            &mut state,
+            SystemKey::Char {
+                ch: "x".to_string(),
+                ctrl: false,
+                meta: false,
+            },
+            &c,
+        );
+        assert_eq!(state.text, "ex");
+        apply_key(&mut state, SystemKey::Backspace, &c);
+        assert_eq!(state.text, "e");
+        // Ctrl/meta-modified and Enter never enter the filter text.
+        apply_key(
+            &mut state,
+            SystemKey::Char {
+                ch: "q".to_string(),
+                ctrl: true,
+                meta: false,
+            },
+            &c,
+        );
+        apply_key(&mut state, SystemKey::Return, &c);
+        assert_eq!(state.text, "e");
+        // Backspace on an empty box is a same-value update: no offset reset.
+        state.text.clear();
+        state.offset = 4;
+        apply_key(&mut state, SystemKey::Backspace, &c);
+        assert_eq!(state.text, "");
+        assert_eq!(state.offset, 4);
+    }
+
+    #[test]
+    fn state_exposes_the_filters_the_log_tab_applies() {
+        let state = SystemLogState {
+            r#type: "tick".to_string(),
+            persona: "alice".to_string(),
+            time: LogTimeRange::H1,
+            text: "fired".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            state.filters(),
+            LogFilters {
+                r#type: "tick".to_string(),
+                persona: "alice".to_string(),
+                time: LogTimeRange::H1,
+                text: "fired".to_string(),
+            }
+        );
     }
 
     #[test]
