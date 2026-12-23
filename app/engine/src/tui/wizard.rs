@@ -728,7 +728,7 @@ fn describe(description: &AskDescription) -> String {
                 AskBlock::Example { .. } => None,
             })
             .collect::<Vec<_>>()
-            .join("\n\n"),
+            .join("\n"),
     }
 }
 
@@ -1108,5 +1108,30 @@ mod tests {
                 "Linux sysadmin & ops".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn picker_guidance_puts_each_block_on_its_own_row() {
+        let mut wizard = Wizard::new(WizardProps {
+            on_back: true,
+            ..WizardProps::default()
+        });
+        type_text(&mut wizard, "carol");
+        wizard.apply_key(WizardKey::Return);
+        wizard.apply_key(WizardKey::Return);
+        let tone = wizard.render(VERSION, 100, 40);
+        assert_eq!(
+            tone.line(4),
+            " You can change the communication tone anytime in Configure."
+        );
+        assert_eq!(tone.line(6), " ▸ Blunt (Concise, direct, no fluff)");
+        wizard.apply_key(WizardKey::Return);
+        let skills = wizard.render(VERSION, 100, 40);
+        assert_eq!(skills.line(4), "  phantom draws upon when answering.");
+        assert_eq!(
+            skills.line(5),
+            " Optional — press space to toggle, ↵ to confirm. Editable anytime in IDENTITY.md."
+        );
+        assert_eq!(skills.line(7), " ▸ [ ] Coding / engineering");
     }
 }

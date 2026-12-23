@@ -108,6 +108,13 @@ pub fn truncate_ellipsis(text: &str, width: usize) -> String {
 /// wrap has to reproduce it exactly. Widths are terminal columns and cuts
 /// fall between grapheme clusters.
 pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    // A newline always starts a new row, as in Ink.
+    if text.contains('\n') {
+        return text
+            .split('\n')
+            .flat_map(|line| wrap_text(line, width))
+            .collect();
+    }
     let width = width.max(1);
     let mut lines = Vec::new();
     let mut rest = text;
