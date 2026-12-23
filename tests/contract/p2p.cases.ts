@@ -4,11 +4,11 @@
  * TypeScript engine.
  *
  * Only the citty tree (help output, `--help`/`-h` resolution and the usage
- * path's colour probe) is part of this suite: the action itself — reading
- * config.toml and printing the resolved P2P settings — stays on the
- * TypeScript engine until its backend is ported, so a bare `p2p status` hands
- * over and is not a case here. A bare `p2p` with no subcommand is citty's own
- * usage + "No command specified." error, so it is.
+ * path's colour probe) is part of this suite: the action itself (`p2p status`,
+ * which reads config.toml and prints the resolved P2P settings) is native on
+ * the Rust engine now and its output is pinned by `p2p::tests` instead. A bare
+ * `p2p` with no subcommand is citty's own usage + "No command specified."
+ * error, so it is.
  */
 
 import type { Suite } from "./runner.ts";

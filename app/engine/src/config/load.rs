@@ -260,6 +260,20 @@ fn read_toml_file(path: &Path) -> Result<toml::Table> {
     read_config_toml(path).map_err(|e| MemError(format!("config: {}: {e}", path.display())))
 }
 
+/// `resolvePersonasDirSync()` (src/config.ts): resolve the personas root from
+/// the global config.toml alone — no persona layer, no vault. For sync callers
+/// that cannot `load` (CLI `acp install opencode` naming every local persona).
+/// A missing or unreadable config.toml means defaults, like the TS.
+pub fn resolve_personas_dir_sync() -> String {
+    let config_path = host_location_env("PHANTOMBOT_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| xdg_config_home().join("phantombot").join("config.toml"));
+    let global_toml = read_toml_file(&config_path).unwrap_or_default();
+    personas_dir_from(&global_toml)
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn personas_dir_from(global_toml: &toml::Table) -> PathBuf {
     if let Some(v) = host_location_env("PHANTOMBOT_PERSONAS_DIR") {
         return PathBuf::from(v);
