@@ -13,16 +13,16 @@
 //! Taken: `memory search <query>` with `--persona`, `--scope
 //! memory|kb|turns|all` and `--limit <digits>`. Everything else goes to the
 //! `PHANTOMYARD_CONTRACT_ROUTE=memory` (R1 writes, app/PLAN.md): `memory
-//! capture`, `memory backup` and `memory restore` are built alongside
-//! TypeScript but not routed until R9.
+//! capture`, `memory backup`, `memory restore` and `memory drawers` are built
+//! alongside TypeScript but not routed until R9.
 //!
 //! Since R7 the `memory` command tree, its help, usage errors and argument
 //! parser live in Rust (`crate::cli`). Ported with it: `get`, `list` and
 //! `today`, the read-only commands that touch only the persona directory (and,
 //! for a `drawers/<kind>/<id>.md` path, the drawer rows). Every other
-//! subcommand — `search`, `journal`, `index`, `drawers` — hands the run over
-//! to TypeScript after the parse, and the R1 writes (`capture`, `backup`,
-//! `restore`) keep their raw-argv paths under the contract-route gate.
+//! subcommand — `index` — hands the run over to TypeScript after the parse,
+//! and the R1 writes (`capture`, `drawers`, `backup`, `restore`) keep their
+//! raw-argv paths under the contract-route gate.
 
 pub mod api;
 pub mod backup;
@@ -35,6 +35,7 @@ pub mod drawer_ingest;
 pub mod drawer_retire;
 pub mod drawer_sync;
 pub mod drawers;
+mod drawers_cli;
 pub(crate) mod embed;
 pub mod embed_job;
 pub mod heartbeat;
@@ -879,8 +880,14 @@ const DRAWERS: CommandDef = CommandDef {
     description: "Show the ranked drawer rows every turn is shown; file, close (--discharge/--expire), export or import entries.",
     args: DRAWERS_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(drawers_run),
 };
+
+/// `phantombot memory drawers`: the ranked rows, file/close/export/import/
+/// retire/sync ([`drawers_cli`]).
+fn drawers_run(p: &Parsed) -> i32 {
+    drawers_cli::run(p)
+}
 
 const MEMORY: CommandDef = CommandDef {
     name: "memory",
