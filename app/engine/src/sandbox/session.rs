@@ -135,6 +135,16 @@ pub trait SessionHost: Send + Sync {
     fn sandbox_secrets(&self) -> SandboxSecrets {
         BTreeMap::new()
     }
+    /// Called once when the session opens: where its browser may write
+    /// screenshots, whose tabs it uses, and the signal that ends it.
+    fn session_opened(
+        &self,
+        _workspace: &Path,
+        _conversation: Option<&str>,
+        _signal: &AbortSignal,
+    ) {
+    }
+    /// `TurnBrowser.execute(request)`: the whole reply body, `{result, image?}`.
     fn browser_execute(&self, _request: &Value) -> Result<Value, String> {
         Err("browser unavailable".to_string())
     }
@@ -316,7 +326,7 @@ impl SessionState {
                 outcome = e.outcome;
             }
             self.audit_event("browser", outcome, started);
-            return out.map(|v| json!({ "result": v }));
+            return out;
         }
         if op_kind == Some("task-cancel") {
             let started = Instant::now();
@@ -595,6 +605,9 @@ pub fn create_security_session(options: SecuritySessionOptions) -> Result<Securi
     let grants_public = policy.grants.iter().map(public_grant).collect();
 
     let internal_abort = AbortSignal::new();
+    options
+        .host
+        .session_opened(&workspace, options.conversation.as_deref(), &internal_abort);
     let state = Arc::new(SessionState {
         workspace: workspace.clone(),
         persona,
@@ -1052,6 +1065,19 @@ mod tests {
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["outcome"], "unavailable");
         assert_eq!(v["error"], "browser: browser unavailable");
+
+        // The browser's own body is the reply: the image is not nested.
+        let page = json!({ "result": { "path": "/s.png" }, "image": { "data": "AA==", "mimeType": "image/png" } });
+        *host.browser.lock().unwrap() = Ok(page.clone());
+        let (status, body) = request(
+            &session,
+            &token,
+            "POST",
+            "/operation",
+            r#"{"kind":"broker","operation":{"kind":"browser","request":{"action":"screenshot"}}}"#,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), page);
 
         // No task authority: cancel is denied.
         let (status, body) = request(
