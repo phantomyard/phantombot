@@ -3,13 +3,14 @@
 //!
 //! The pieces here are the pure/IO half of `src/lib/binaryUpdate.ts` plus
 //! the S-last `phantombot` alias hook: every update recreates the permanent
-//! alias beside the binary. The command tree and the interactive flow
-//! (`src/cli/update.ts`) sit on top once the remaining R7 backends land;
-//! meanwhile this module is unrouted and judged by its own unit tests.
+//! alias beside the binary. On top sit the flow (`action.rs`, a port of
+//! `runUpdate` in `src/cli/update.ts`) and its production wiring (`host.rs`),
+//! which `maintain.rs`'s `update` command runs natively.
 
 pub mod action;
 pub mod binary;
 pub mod external_updates;
+pub mod host;
 pub mod releases;
 
 pub use releases::{
