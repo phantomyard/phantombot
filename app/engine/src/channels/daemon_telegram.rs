@@ -95,7 +95,7 @@ pub(super) async fn listen(
     let turns = drain_conversations(
         &mut incoming,
         daemon.wait_for_shutdown(),
-        |message| message.conversation_id.clone(),
+        conversation_key,
         active_turns,
         |message, signal| {
             dispatch(
@@ -129,6 +129,13 @@ struct TelegramCommand {
     token: String,
 }
 
+/// Channel-neutral conversation key shared by the turn queue, the interrupt
+/// bookkeeping and the slash dispatcher (`telegram:42`), matching the
+/// TypeScript daemon's key.
+fn conversation_key(message: &TelegramMessage) -> String {
+    format!("telegram:{}", message.conversation_id)
+}
+
 /// True for a text line the daemon answers as a slash command before the
 /// turn queue. Voice notes are never commands, and a group line waits for
 /// Telegram group addressing (a `/cmd@bot` or the sticky thread), which lands
@@ -155,7 +162,7 @@ async fn handle_commands(
         let Some(trusted) = principal(allowed, &command.message.sender_id) else {
             continue;
         };
-        let conversation = format!("telegram:{}", command.message.conversation_id);
+        let conversation = conversation_key(&command.message);
         let chat_id = command.message.conversation_id.clone();
         let runner = runner.clone();
         let poll = poll.clone();
@@ -235,7 +242,7 @@ pub(super) async fn dispatch(
     let Some(trusted) = principal(allowed, &message.sender_id) else {
         return Ok(());
     };
-    let conversation = format!("telegram:{}", message.conversation_id);
+    let conversation = conversation_key(&message);
     let text = match &message.reply_to {
         Some(quote) if message.text.is_empty() => format_reply_to_context(quote),
         Some(quote) => format!("{}\n\n{}", format_reply_to_context(quote), message.text),
@@ -323,7 +330,7 @@ impl TelegramHttp for GuardedSend<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     #[test]
     fn chat_queue_serializes_one_chat_without_blocking_another() {
@@ -466,5 +473,84 @@ mod tests {
                         "from": {"id": 42}, "voice": {"file_id": "v", "duration": 1}}
         }));
         assert!(!slash_line(&voice), "a voice note is never a command");
+    }
+
+    #[test]
+    fn slash_stop_looks_up_the_same_conversation_key_the_queue_stores() {
+        use tokio::sync::Notify;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let parse = |chat: i64, text: &str| {
+                let updates = [serde_json::json!({
+                    "update_id": 1,
+                    "message": {"chat": {"id": chat, "type": "private"},
+                                "from": {"id": 42}, "text": text}
+                })];
+                super::super::telegram_parse::parse_get_updates_result(&updates, 0.0)
+                    .updates
+                    .remove(0)
+            };
+            let first = parse(42, "hello");
+            let stop_line = parse(42, "/stop");
+            let queued_second = parse(42, "later");
+
+            let (send, mut receive) = mpsc::unbounded_channel();
+            send.send(vec![first, queued_second]).unwrap();
+            drop(send);
+
+            let turns = Arc::new(ActiveTurns::new());
+            let turns_run = turns.clone();
+            let started = Notify::new();
+            let started_run = &started;
+            let reason = RefCell::new(None);
+            let second_ran = Cell::new(false);
+
+            let drain = drain_conversations(
+                &mut receive,
+                std::future::pending(),
+                conversation_key,
+                turns_run,
+                |message, signal| {
+                    let reason = &reason;
+                    let second_ran = &second_ran;
+                    async move {
+                        match message.text.as_str() {
+                            "hello" => {
+                                started_run.notify_one();
+                                while !signal.is_aborted() {
+                                    tokio::time::sleep(Duration::from_millis(1)).await;
+                                }
+                                *reason.borrow_mut() = signal.abort_reason();
+                            }
+                            _ => second_ran.set(true),
+                        }
+                        Ok(())
+                    }
+                },
+            );
+            let driver = async {
+                started.notified().await;
+                // The slash handler builds its key from the same /stop line;
+                // it must be the key the queue stored the active turn under.
+                let key = conversation_key(&stop_line);
+                let dropped = turns.flush(&key, FlushReason::Stop);
+                assert_eq!(dropped, 1, "backlog key must match the queue key");
+                let handle = turns
+                    .active_handle(&key)
+                    .expect("active turn must be found under the slash key");
+                handle.signal.abort_with_reason("stop");
+            };
+            tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(drain, driver);
+            })
+            .await
+            .unwrap();
+            assert_eq!(reason.borrow().as_deref(), Some("stop"));
+            assert!(!second_ran.get(), "flushed backlog must not run");
+        });
     }
 }
