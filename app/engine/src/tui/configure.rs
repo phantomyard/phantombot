@@ -847,8 +847,9 @@ mod tests {
 
     #[test]
     fn the_default_and_release_rows_are_greyed_out_without_the_host_gate() {
-        let mut state = ConfigureState::default();
-        state.cursor = ROWS.iter().position(|r| *r == "default").unwrap();
+        let mut state = ConfigureState {
+            cursor: ROWS.iter().position(|r| *r == "default").unwrap(),
+        };
         assert_eq!(
             apply_key(&mut state, false, true, ConfigureKey::Return),
             None
