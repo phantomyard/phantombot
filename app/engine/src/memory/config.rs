@@ -60,7 +60,82 @@ pub enum Embeddings {
 pub const DEFAULT_GEMINI_MAX_CHUNK_CHARS: i64 = 18_000;
 pub const DEFAULT_OPENAI_COMPATIBLE_MAX_CHUNK_CHARS: i64 = 5_000;
 
-/// `EmbeddingSpace` (src/lib/embeddingSpace.ts).
+/// `EmbeddingSpace` (src/lib/embeddingSpace.ts) — the document-vector space,
+/// excluding query-only encoding choices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddingSpace {
+    pub provider: String,
+    pub model: String,
+    pub dimensions: i64,
+    pub document_prefix: String,
+    pub fingerprint: String,
+}
+
+/// `makeEmbeddingSpace(input)`: the canonical document-vector space identity.
+/// `None` when there is no usable space (empty model / non-positive dims).
+pub fn make_embedding_space(
+    provider: &str,
+    model: &str,
+    dimensions: i64,
+    document_prefix: &str,
+) -> Option<EmbeddingSpace> {
+    if model.is_empty() || dimensions <= 0 {
+        return None;
+    }
+    // JSON.stringify of the canonical object, keys in this order.
+    let canonical = format!(
+        "{{\"dimensions\":{dimensions},\"documentPrefix\":{},\"model\":{},\"provider\":{},\"version\":1}}",
+        serde_json::to_string(document_prefix).ok()?,
+        serde_json::to_string(model).ok()?,
+        serde_json::to_string(provider).ok()?,
+    );
+    let digest = Sha256::digest(canonical.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Some(EmbeddingSpace {
+        provider: provider.to_string(),
+        model: model.to_string(),
+        dimensions,
+        document_prefix: document_prefix.to_string(),
+        fingerprint: format!("v1:{hex}"),
+    })
+}
+
+/// A JSON integer (`Number.isInteger`): an integral number.
+fn json_integer(v: Option<&serde_json::Value>) -> Option<i64> {
+    let n = v?.as_f64()?;
+    if n.is_finite() && n.fract() == 0.0 {
+        Some(n as i64)
+    } else {
+        None
+    }
+}
+
+/// `embeddingSpaceForConfig` over a loaded `Config.embeddings`: the configured
+/// document space, or `None` until provider/model/dims are usable.
+pub fn embedding_space_for_config(embeddings: &serde_json::Value) -> Option<EmbeddingSpace> {
+    let provider = embeddings.get("provider")?.as_str()?;
+    match provider {
+        "gemini" => {
+            let g = embeddings.get("gemini")?;
+            let model = g.get("model").and_then(serde_json::Value::as_str)?;
+            let dimensions = json_integer(g.get("dims"))?;
+            make_embedding_space("gemini", model, dimensions, "")
+        }
+        "openai-compatible" => {
+            let o = embeddings.get("openaiCompatible")?;
+            let model = o.get("model").and_then(serde_json::Value::as_str)?;
+            let dimensions = json_integer(o.get("dims"))?;
+            let document_prefix = o
+                .get("documentPrefix")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            make_embedding_space("openai-compatible", model, dimensions, document_prefix)
+        }
+        _ => None,
+    }
+}
+
+/// `Space` — the search-side reduction of an embedding space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Space {
     pub fingerprint: String,
@@ -69,7 +144,7 @@ pub struct Space {
 }
 
 impl Embeddings {
-    /// `embeddingSpaceForConfig`.
+    /// `embeddingSpaceForConfig` over the resolved [`Embeddings`].
     pub fn space(&self) -> Option<Space> {
         let (provider, model, dims, prefix) = match self {
             Embeddings::None => return None,
@@ -81,19 +156,9 @@ impl Embeddings {
                 ..
             } => ("openai-compatible", model, *dims, document_prefix.as_str()),
         };
-        if model.is_empty() || dims <= 0 {
-            return None;
-        }
-        // JSON.stringify of the canonical object, keys in this order.
-        let canonical = format!(
-            "{{\"dimensions\":{dims},\"documentPrefix\":{},\"model\":{},\"provider\":\"{provider}\",\"version\":1}}",
-            serde_json::to_string(prefix).ok()?,
-            serde_json::to_string(model).ok()?,
-        );
-        let digest = Sha256::digest(canonical.as_bytes());
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let space = make_embedding_space(provider, model, dims, prefix)?;
         Some(Space {
-            fingerprint: format!("v1:{hex}"),
+            fingerprint: space.fingerprint,
             legacy_gemini: provider == "gemini" && model == "gemini-embedding-001" && dims == 1536,
         })
     }
@@ -432,6 +497,70 @@ mod tests {
         };
         assert!(o.space().is_none(), "dims 0 has no space");
         assert!(!o.has_query_embedder());
+    }
+
+    #[test]
+    fn embedding_space_for_config_matches_typescript() {
+        let emb = serde_json::json!({
+            "provider": "gemini",
+            "gemini": { "model": "gemini-embedding-001", "dims": 1536 }
+        });
+        let s = embedding_space_for_config(&emb).unwrap();
+        assert_eq!(s.provider, "gemini");
+        assert_eq!(s.model, "gemini-embedding-001");
+        assert_eq!(s.dimensions, 1536);
+        assert_eq!(s.document_prefix, "");
+        let canonical = r#"{"dimensions":1536,"documentPrefix":"","model":"gemini-embedding-001","provider":"gemini","version":1}"#;
+        let hex: String = Sha256::digest(canonical.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(s.fingerprint, format!("v1:{hex}"));
+
+        // openai-compatible keeps its documentPrefix in the canonical object.
+        let o = serde_json::json!({
+            "provider": "openai-compatible",
+            "openaiCompatible": { "model": "text-embedding-3-small", "dims": 1536, "documentPrefix": "doc:" }
+        });
+        let os = embedding_space_for_config(&o).unwrap();
+        assert_eq!(os.provider, "openai-compatible");
+        assert_eq!(os.document_prefix, "doc:");
+        let canonical = r#"{"dimensions":1536,"documentPrefix":"doc:","model":"text-embedding-3-small","provider":"openai-compatible","version":1}"#;
+        let hex: String = Sha256::digest(canonical.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(os.fingerprint, format!("v1:{hex}"));
+
+        // missing documentPrefix defaults to ""; dims 0, fractional dims and
+        // an unknown provider have no space.
+        let no_prefix = serde_json::json!({
+            "provider": "openai-compatible",
+            "openaiCompatible": { "model": "m", "dims": 8 }
+        });
+        assert_eq!(
+            embedding_space_for_config(&no_prefix)
+                .unwrap()
+                .document_prefix,
+            ""
+        );
+        let zero = serde_json::json!({
+            "provider": "gemini",
+            "gemini": { "model": "m", "dims": 0 }
+        });
+        assert!(embedding_space_for_config(&zero).is_none());
+        let frac = serde_json::json!({
+            "provider": "gemini",
+            "gemini": { "model": "m", "dims": 1.5 }
+        });
+        assert!(embedding_space_for_config(&frac).is_none());
+        let none = serde_json::json!({ "provider": "none" });
+        assert!(embedding_space_for_config(&none).is_none());
+        let no_model = serde_json::json!({
+            "provider": "openai-compatible",
+            "openaiCompatible": { "model": "", "dims": 8 }
+        });
+        assert!(embedding_space_for_config(&no_model).is_none());
     }
 
     #[test]
