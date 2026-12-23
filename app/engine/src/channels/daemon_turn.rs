@@ -46,6 +46,8 @@ struct TurnHooks<'a> {
     turn_indexer: Option<Box<dyn Fn()>>,
     fact_puller: Option<Box<PullFactsFn<'a>>>,
     fact_extractor: Option<Box<dyn Fn()>>,
+    #[cfg(test)]
+    embeddings: crate::memory::config::Embeddings,
 }
 
 fn build_turn_hooks<'a>(
@@ -60,19 +62,18 @@ fn build_turn_hooks<'a>(
         crate::memory::retrieval::retrieval_settings_from_config(config.retrieval.as_ref());
     let turn_indexing =
         crate::memory::turn_index::turn_indexing_from_retrieval(config.retrieval.as_ref());
-    let resolved =
-        crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
+    // The persona's own config — TS's makeRetriever/makeTurnIndexer read
+    // `config.embeddings` of the persona taking the turn, never the host or
+    // default persona's.
+    let embeddings = crate::memory::config::Embeddings::of(config);
     let index_path = crate::memory::index_path(persona);
 
     let mut turn_indexer: Option<Box<dyn Fn()>> = None;
     if let Some(settings) = turn_indexing {
-        let max_chars = resolved
-            .as_ref()
-            .and_then(|cfg| cfg.embeddings.document_chunk_chars())
+        let max_chars = embeddings
+            .document_chunk_chars()
             .unwrap_or(crate::memory::turn_index::TURN_EMBED_FALLBACK_MAX_CHARS);
-        let embedder = resolved
-            .as_ref()
-            .and_then(|cfg| crate::memory::embed_job::ConfigEmbedder::new(&cfg.embeddings));
+        let embedder = crate::memory::embed_job::ConfigEmbedder::new(&embeddings);
         let space = embedder.as_ref().and_then(|e| e.space.clone());
         let p = persona.to_string();
         let c = conversation.to_string();
@@ -101,10 +102,7 @@ fn build_turn_hooks<'a>(
     let mut retriever: Option<Box<RetrieveFn<'a>>> = None;
     if retrieval.enabled {
         let settings = retrieval.clone();
-        let embeddings = resolved
-            .as_ref()
-            .map(|c| c.embeddings.clone())
-            .unwrap_or(crate::memory::config::Embeddings::None);
+        let retriever_embeddings = embeddings.clone();
         let persona_dir = agent_dir.to_path_buf();
         let ip = index_path.clone();
         let conv = conversation.to_string();
@@ -115,7 +113,7 @@ fn build_turn_hooks<'a>(
                         query,
                         persona_dir: &persona_dir,
                         index_path: &ip,
-                        embeddings: &embeddings,
+                        embeddings: &retriever_embeddings,
                         settings: &settings,
                         conversation: Some(conv.as_str()),
                         now_ms: crate::js::now_ms(),
@@ -142,6 +140,8 @@ fn build_turn_hooks<'a>(
         turn_indexer,
         fact_puller,
         fact_extractor,
+        #[cfg(test)]
+        embeddings,
     }
 }
 
@@ -428,6 +428,65 @@ mod tests {
             assert!(turn.index_turns.is_some(), "index_turns is not wired");
             assert!(turn.pull_facts.is_some(), "pull_facts is not wired");
             assert!(turn.extract_facts.is_some(), "extract_facts is not wired");
+        });
+    }
+
+    #[test]
+    fn non_default_persona_turn_hooks_use_its_own_embeddings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_home = dir.path().join("config");
+        let host_dir = config_home.join("phantombot");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::write(
+            host_dir.join("config.toml"),
+            "default_persona = \"main\"\n[harnesses]\nchain = [\"claude\"]\n\
+             [embeddings]\nprovider = \"gemini\"\n[embeddings.gemini]\n\
+             api_key = \"host-key\"\nmodel = \"main-embedding-001\"\ndims = 1536\n",
+        )
+        .unwrap();
+        let data_home = dir.path().join("data");
+        let personas_dir = data_home.join("phantombot").join("personas");
+        std::fs::create_dir_all(personas_dir.join("other")).unwrap();
+        std::fs::write(
+            personas_dir.join("other").join("config.toml"),
+            "[embeddings]\nprovider = \"openai-compatible\"\n\
+             [embeddings.openai_compatible]\n\
+             base_url = \"http://127.0.0.1:9/v1\"\nmodel = \"other-embedding-001\"\n\
+             api_key = \"other-key\"\ndims = 8\n",
+        )
+        .unwrap();
+        let scope = crate::engine_scope::EngineScope {
+            config_home: config_home.display().to_string(),
+            data_home: data_home.display().to_string(),
+            state_home: dir.path().join("state").display().to_string(),
+            log_sink: None,
+            persona: None,
+        };
+        crate::engine_scope::run_in_engine_scope(scope, || {
+            let config = crate::config::load(Some("other")).unwrap();
+            let persona_dir = config.personas_dir.join("other");
+            assert!(persona_dir.is_dir(), "persona dir missing");
+            let mut warn: Vec<u8> = Vec::new();
+            let harnesses = build_harness_chain(&config, &mut warn, Some("other"));
+            #[allow(clippy::arc_with_non_send_sync)]
+            let memory = Arc::new(store::open(&config.memory_db_path).unwrap());
+            let hooks = build_turn_hooks(
+                &config,
+                "other",
+                "telegram:42",
+                &persona_dir,
+                &harnesses,
+                &memory,
+            );
+            match &hooks.embeddings {
+                crate::memory::config::Embeddings::OpenAi { model, dims, .. } => {
+                    assert_eq!(model, "other-embedding-001");
+                    assert_eq!(*dims, 8);
+                }
+                other => {
+                    panic!("expected the persona's own openai-compatible embeddings, got {other:?}")
+                }
+            }
         });
     }
 }
