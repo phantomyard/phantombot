@@ -49,6 +49,7 @@ pub mod scroll;
 pub mod search_list;
 pub mod slash;
 pub mod snapshot;
+pub mod stable_input;
 pub mod standalone;
 pub mod status;
 pub mod stdin;
