@@ -66,6 +66,7 @@ pub mod env_file;
 pub mod file_permissions;
 pub mod format;
 pub mod group;
+pub mod heartbeat_cli;
 pub mod importer;
 pub mod install;
 pub mod js;
