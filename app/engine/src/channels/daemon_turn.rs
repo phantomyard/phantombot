@@ -1,6 +1,10 @@
 //! Build interactive turns on the blocking worker that owns their memory handle.
 
-use std::{io::Write, path::Path, sync::Arc};
+use std::{
+    io::Write,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use crate::{
     config::{harness_availability, Config},
@@ -23,7 +27,11 @@ use super::{
 pub(super) struct DaemonTurnRunner {
     config: Config,
     persona: String,
-    harnesses: Vec<Arc<dyn Harness>>,
+    /// Shared with the slash-command dispatcher: `/harness` reorders the chain
+    /// for the next turn exactly as the TypeScript adapter's mutable array does.
+    harnesses: Mutex<Vec<Arc<dyn Harness>>>,
+    /// Wall-clock ms when this runner started (`serverStartedAt`).
+    started_at: f64,
 }
 
 pub(super) struct DaemonTurn<'a> {
@@ -210,8 +218,49 @@ impl DaemonTurnRunner {
         Ok(Self {
             config,
             persona,
-            harnesses,
+            harnesses: Mutex::new(harnesses),
+            started_at: crate::js::now_ms(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_tests(config: Config, persona: &str) -> Self {
+        Self {
+            config,
+            persona: persona.to_owned(),
+            harnesses: Mutex::new(Vec::new()),
+            started_at: crate::js::now_ms(),
+        }
+    }
+
+    pub(super) fn persona(&self) -> &str {
+        &self.persona
+    }
+
+    pub(super) fn started_at(&self) -> f64 {
+        self.started_at
+    }
+
+    /// The persona's own loaded config, cloned for the slash dispatcher: the
+    /// commands that mutate it (`/model`, `/chattiness`, `/update`) persist
+    /// through their own paths.
+    pub(super) fn config_copy(&self) -> Config {
+        self.config.clone()
+    }
+
+    /// The chain as it currently stands, for the slash dispatcher to reorder.
+    pub(super) fn harnesses_snapshot(&self) -> Vec<Arc<dyn Harness>> {
+        self.harnesses
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(super) fn replace_harnesses(&self, next: Vec<Arc<dyn Harness>>) {
+        *self
+            .harnesses
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = next;
     }
 
     pub fn run(
@@ -227,6 +276,7 @@ impl DaemonTurnRunner {
             });
         }
         let config = &self.config;
+        let harnesses = self.harnesses_snapshot();
         let agent_dir = config.personas_dir.join(&self.persona);
         let working_dir = crate::paths::home();
         // The SQLite connection is created and consumed on this worker.
@@ -248,7 +298,7 @@ impl DaemonTurnRunner {
             request.text,
             &agent_dir,
             &working_dir,
-            &self.harnesses,
+            &harnesses,
             memory.as_ref(),
             config.harness_idle_timeout_ms,
         );
@@ -280,7 +330,7 @@ impl DaemonTurnRunner {
             config,
             &self.persona,
             request.conversation,
-            self.harnesses.clone(),
+            harnesses.clone(),
             Some(memory.clone() as Arc<dyn TurnStore>),
             ScreenerDeps::default(),
         );
@@ -289,13 +339,13 @@ impl DaemonTurnRunner {
             .map_err(|error| format!("{error:?}"))?;
         let after_delivery = if result.succeeded
             && self.config.durable_facts.is_some_and(|s| s.enabled)
-            && !self.harnesses.is_empty()
+            && !self.harnesses.lock().unwrap().is_empty()
         {
             let config = self.config.clone();
             let persona = self.persona.clone();
             let conversation = request.conversation.to_string();
             let agent_dir = agent_dir.clone();
-            let harnesses = self.harnesses.clone();
+            let harnesses = self.harnesses.lock().unwrap().clone();
             let signal = signal.clone();
             Some(PostDelivery::new(move || {
                 extract_durable_facts(
@@ -330,6 +380,7 @@ impl DaemonTurnRunner {
             return Ok(None);
         }
         let config = &self.config;
+        let harnesses = self.harnesses_snapshot();
         let agent_dir = config.personas_dir.join(&self.persona);
         // The SQLite connection is created and consumed on this worker.
         #[allow(clippy::arc_with_non_send_sync)]
@@ -345,7 +396,7 @@ impl DaemonTurnRunner {
             persona: &self.persona,
             conversation,
             agent_dir: &agent_dir,
-            harnesses: &self.harnesses,
+            harnesses: &harnesses,
             memory: memory.as_ref(),
             idle_timeout_ms: config.harness_idle_timeout_ms,
             hard_timeout_ms: Some(config.harness_hard_timeout_ms),
@@ -369,9 +420,10 @@ impl DaemonTurnRunner {
     /// degrades to `Hello 👋` so onboarding never blocks on the model.
     pub fn resolve_greeting(&self, signal: &AbortSignal) -> String {
         let agent_dir = self.config.personas_dir.join(&self.persona);
+        let harnesses = self.harnesses_snapshot();
         super::phantomchat_greet::resolve_greeting(
             &super::phantomchat_greet::GreetingHarness {
-                harnesses: &self.harnesses,
+                harnesses: &harnesses,
                 persona: &self.persona,
                 agent_dir: &agent_dir,
                 idle_timeout_ms: self.config.harness_idle_timeout_ms,
@@ -406,7 +458,8 @@ mod tests {
         let runner = DaemonTurnRunner {
             config,
             persona: "kai".into(),
-            harnesses: Vec::new(),
+            harnesses: Mutex::new(Vec::new()),
+            started_at: 0.0,
         };
         let shutdown = AbortSignal::new();
         let effective = AbortSignal::any([AbortSignal::new(), shutdown.clone()]);
@@ -644,7 +697,8 @@ mod tests {
             let runner = DaemonTurnRunner {
                 config,
                 persona: "main".into(),
-                harnesses: vec![harness],
+                harnesses: Mutex::new(vec![harness]),
+                started_at: 0.0,
             };
             let outcome = runner
                 .run(

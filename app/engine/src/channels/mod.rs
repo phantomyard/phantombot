@@ -42,6 +42,7 @@ pub mod vault_secret;
 #[allow(dead_code)]
 mod daemon_facts;
 #[allow(dead_code)]
+mod daemon_interrupt;
 mod daemon_lifecycle;
 #[allow(dead_code)]
 mod daemon_phantomchat;
@@ -49,6 +50,8 @@ mod daemon_phantomchat;
 mod daemon_plan;
 #[allow(dead_code)]
 mod daemon_queue;
+#[allow(dead_code)]
+mod daemon_slash;
 #[allow(dead_code)]
 pub(crate) mod daemon_supervisor;
 #[allow(dead_code)]

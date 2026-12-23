@@ -9,8 +9,11 @@ use crate::{
 };
 
 use super::{
+    backlog::FlushReason,
+    daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
     daemon_queue::drain_conversations,
+    daemon_slash::{self, SlashRequest},
     daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
     prompts::CHAT_REPLY_INSTRUCTION,
     telegram_parse::{format_reply_to_context, TelegramMessage},
@@ -49,29 +52,175 @@ pub(super) async fn listen(
         .as_u64()
         .and_then(|seconds| u32::try_from(seconds).ok())
         .unwrap_or(30);
-    let poll =
-        TelegramPoll::new(token).map_err(|error| format!("Telegram poll startup: {error:?}"))?;
+    let poll = Arc::new(
+        TelegramPoll::new(token).map_err(|error| format!("Telegram poll startup: {error:?}"))?,
+    );
     let (batches, mut incoming) = mpsc::unbounded_channel();
+    let (commands_tx, mut commands_rx) = mpsc::unbounded_channel::<TelegramCommand>();
+    let token_owned = token.to_owned();
+    let poll_for_receive = poll.clone();
+    let requeue = batches.clone();
     let receive = async move {
-        poll.run(
-            timeout,
-            one_shot,
-            daemon.wait_for_shutdown(),
-            |batch| {
-                let _ = batches.send(batch.updates);
-            },
-            |error| eprintln!("Telegram poll failed: {error:?}"),
-        )
-        .await;
+        poll_for_receive
+            .run(
+                timeout,
+                one_shot,
+                daemon.wait_for_shutdown(),
+                |batch| {
+                    let offset = batch.next_offset.0;
+                    let mut queued = Vec::with_capacity(batch.updates.len());
+                    for message in batch.updates {
+                        // Slash commands are answered ahead of the turn queue
+                        // so `/stop` can abort a turn that is still hung.
+                        if slash_line(&message) {
+                            let _ = commands_tx.send(TelegramCommand {
+                                message,
+                                offset,
+                                token: token_owned.clone(),
+                            });
+                        } else {
+                            queued.push(message);
+                        }
+                    }
+                    if !queued.is_empty() {
+                        let _ = batches.send(queued);
+                    }
+                },
+                |error| eprintln!("Telegram poll failed: {error:?}"),
+            )
+            .await;
     };
+    let active_turns = Arc::new(ActiveTurns::new());
+    let command_turns = active_turns.clone();
     let turns = drain_conversations(
         &mut incoming,
         daemon.wait_for_shutdown(),
         |message| message.conversation_id.clone(),
-        |message| dispatch(daemon, runner.clone(), allowed, token.to_owned(), message),
+        active_turns,
+        |message, signal| {
+            dispatch(
+                daemon,
+                runner.clone(),
+                allowed,
+                token.to_owned(),
+                message,
+                signal,
+            )
+        },
     );
-    tokio::join!(receive, turns);
+    let commands = handle_commands(
+        daemon,
+        runner.clone(),
+        allowed,
+        &mut commands_rx,
+        poll,
+        command_turns,
+        requeue,
+    );
+    tokio::join!(receive, turns, commands);
     Ok(())
+}
+
+/// One command-shaped Telegram message, with the poll offset to acknowledge
+/// before a restart-triggering command.
+struct TelegramCommand {
+    message: TelegramMessage,
+    offset: f64,
+    token: String,
+}
+
+/// True for a text line the daemon answers as a slash command before the
+/// turn queue. Voice notes are never commands, and a group line waits for
+/// Telegram group addressing (a `/cmd@bot` or the sticky thread), which lands
+/// with group routing — until then it stays an ordinary message.
+fn slash_line(message: &TelegramMessage) -> bool {
+    message.voice.is_none()
+        && message.text.starts_with('/')
+        && !matches!(message.chat_type, Some("group" | "supergroup"))
+}
+
+/// Answer slash commands off the turn queue. A line the shared dispatcher
+/// does not own (`Ok(None)`) is re-queued as an ordinary turn, matching the
+/// TypeScript fall-through.
+async fn handle_commands(
+    daemon: &DaemonLifecycle,
+    runner: Arc<DaemonTurnRunner>,
+    allowed: &[Value],
+    commands: &mut mpsc::UnboundedReceiver<TelegramCommand>,
+    poll: Arc<TelegramPoll>,
+    active_turns: Arc<ActiveTurns>,
+    requeue: mpsc::UnboundedSender<Vec<TelegramMessage>>,
+) {
+    while let Some(command) = commands.recv().await {
+        let Some(trusted) = principal(allowed, &command.message.sender_id) else {
+            continue;
+        };
+        let conversation = format!("telegram:{}", command.message.conversation_id);
+        let chat_id = command.message.conversation_id.clone();
+        let runner = runner.clone();
+        let poll = poll.clone();
+        let turns = active_turns.clone();
+        let requeue = requeue.clone();
+        let worker = daemon
+            .workers
+            .lock()
+            .await
+            .spawn(AbortSignal::new(), move |effective| {
+                let mut flush = || turns.flush(&conversation, FlushReason::Stop);
+                let text = command.message.text.clone();
+                let mut request = SlashRequest {
+                    conversation: &conversation,
+                    chat_id: &chat_id,
+                    text: &text,
+                    principal: trusted,
+                    bot_username: None,
+                    phantomchat_npub: None,
+                    active_turn: turns.active_handle(&conversation),
+                    flush_backlog: Some(&mut flush),
+                    embedded: false,
+                };
+                match daemon_slash::handle(&runner, &mut request) {
+                    Ok(Some(reply)) => {
+                        let delivered = deliver(
+                            &effective,
+                            command.token,
+                            &chat_id,
+                            ChannelReply::Completed(reply.text),
+                            &crate::telegram_send::ReqwestTelegramHttp,
+                        );
+                        if let Err(error) = delivered {
+                            eprintln!("Telegram slash reply failed: {error}");
+                        }
+                        if let Some(after) = reply.after_send {
+                            // Ack the handled command first so a restart does
+                            // not leave it on the wire for the next process.
+                            if let Err(error) = ack_offset(&poll, command.offset) {
+                                eprintln!("Telegram slash ack failed: {error:?}");
+                            }
+                            daemon_slash::run_after(&runner, &mut request, after);
+                        }
+                    }
+                    // Not a command this surface owns: run it as a turn.
+                    Ok(None) => {
+                        let _ = requeue.send(vec![command.message]);
+                    }
+                    Err(error) => eprintln!("Telegram slash command failed: {error}"),
+                }
+            });
+        if let Some((_, outcome)) = worker {
+            let _ = outcome.await;
+        }
+    }
+}
+
+/// Acknowledge the handled command's offset (`ackUpdates`) on this blocking
+/// worker, matching the TypeScript daemon's pre-restart ack.
+fn ack_offset(poll: &TelegramPoll, offset: f64) -> Result<(), super::telegram_poll::PollError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| super::telegram_poll::PollError::Transport)?;
+    runtime.block_on(poll.ack_updates(offset))
 }
 
 /// Admit a message selected by the listener's conversation and command router.
@@ -81,6 +230,7 @@ pub(super) async fn dispatch(
     allowed: &[Value],
     token: String,
     message: TelegramMessage,
+    turn: AbortSignal,
 ) -> Result<(), String> {
     let Some(trusted) = principal(allowed, &message.sender_id) else {
         return Ok(());
@@ -97,42 +247,38 @@ pub(super) async fn dispatch(
         ReplyAudience::Private
     };
 
-    let worker = daemon
-        .workers
-        .lock()
-        .await
-        .spawn(AbortSignal::new(), move |effective| {
-            let DaemonTurnOutcome {
-                reply,
-                after_delivery,
-            } = runner.run(
-                DaemonTurn {
-                    channel: ReplyChannel::Telegram,
-                    conversation: &conversation,
-                    text: &text,
-                    detail: None,
-                    audience,
-                    trusted,
-                    tool_narration: true,
-                    prompt_suffix: CHAT_REPLY_INSTRUCTION.into(),
-                },
-                &effective,
-                &|_| {},
-            )?;
-            deliver(
-                &effective,
-                token,
-                &message.conversation_id,
-                reply,
-                &crate::telegram_send::ReqwestTelegramHttp,
-            )?;
-            // Durable-fact extraction starts only after the reply is sent,
-            // off the reply path, with the shutdown signal.
-            if let Some(job) = after_delivery {
-                let _ = job.spawn();
-            }
-            Ok(())
-        });
+    let worker = daemon.workers.lock().await.spawn(turn, move |effective| {
+        let DaemonTurnOutcome {
+            reply,
+            after_delivery,
+        } = runner.run(
+            DaemonTurn {
+                channel: ReplyChannel::Telegram,
+                conversation: &conversation,
+                text: &text,
+                detail: None,
+                audience,
+                trusted,
+                tool_narration: true,
+                prompt_suffix: CHAT_REPLY_INSTRUCTION.into(),
+            },
+            &effective,
+            &|_| {},
+        )?;
+        deliver(
+            &effective,
+            token,
+            &message.conversation_id,
+            reply,
+            &crate::telegram_send::ReqwestTelegramHttp,
+        )?;
+        // Durable-fact extraction starts only after the reply is sent,
+        // off the reply path, with the shutdown signal.
+        if let Some(job) = after_delivery {
+            let _ = job.spawn();
+        }
+        Ok(())
+    });
     let Some((_, result)) = worker else {
         return Ok(());
     };
@@ -216,7 +362,8 @@ mod tests {
                     &mut receive,
                     std::future::pending(),
                     |message| message.conversation_id.clone(),
-                    |message| {
+                    Arc::new(ActiveTurns::new()),
+                    |message, _signal| {
                         let other_started = &other_started;
                         let first_finished = &first_finished;
                         let observed = &observed;
@@ -289,5 +436,35 @@ mod tests {
         assert_eq!(http.calls.get(), 1);
         send().unwrap();
         assert_eq!(http.calls.get(), 1);
+    }
+
+    #[test]
+    fn slash_lines_are_private_text_commands_only() {
+        let parse = |update: Value| {
+            super::super::telegram_parse::parse_get_updates_result(&[update], 0.0)
+                .updates
+                .remove(0)
+        };
+        let dm = parse(serde_json::json!({
+            "update_id": 1,
+            "message": {"chat": {"id": 7, "type": "private"},
+                        "from": {"id": 42}, "text": "/help"}
+        }));
+        assert!(slash_line(&dm));
+        let group = parse(serde_json::json!({
+            "update_id": 2,
+            "message": {"chat": {"id": 8, "type": "group"},
+                        "from": {"id": 42}, "text": "/stop"}
+        }));
+        assert!(
+            !slash_line(&group),
+            "group slash waits for group addressing"
+        );
+        let voice = parse(serde_json::json!({
+            "update_id": 3,
+            "message": {"chat": {"id": 7, "type": "private"},
+                        "from": {"id": 42}, "voice": {"file_id": "v", "duration": 1}}
+        }));
+        assert!(!slash_line(&voice), "a voice note is never a command");
     }
 }
