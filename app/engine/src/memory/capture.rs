@@ -58,7 +58,7 @@ pub(crate) fn capture(a: &Capture) -> Option<i32> {
         return Some(code);
     }
     let host = resolve::host()?;
-    let cfg = super::config::resolve(&host)?;
+    let cfg = super::config::resolve()?;
 
     let (persona, dir) = match super::target(&host, a.persona.as_deref()) {
         Ok(t) => t,

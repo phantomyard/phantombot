@@ -268,17 +268,13 @@ pub fn run_ask(input: RunAskInput<'_>) -> i32 {
             crate::memory::turn_index::turn_indexing_from_retrieval(config.retrieval.as_ref());
         let retrieval =
             crate::memory::retrieval::retrieval_settings_from_config(config.retrieval.as_ref());
-        let resolved_cfg =
-            crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
+        let embeddings = crate::memory::config::Embeddings::of(config);
         let index_path = crate::memory::index_path(&persona);
         if let Some(settings) = turn_indexing {
-            let max_chars = resolved_cfg
-                .as_ref()
-                .and_then(|cfg| cfg.embeddings.document_chunk_chars())
+            let max_chars = embeddings
+                .document_chunk_chars()
                 .unwrap_or(crate::memory::turn_index::TURN_EMBED_FALLBACK_MAX_CHARS);
-            let embedder = resolved_cfg
-                .as_ref()
-                .and_then(|cfg| crate::memory::embed_job::ConfigEmbedder::new(&cfg.embeddings));
+            let embedder = crate::memory::embed_job::ConfigEmbedder::new(&embeddings);
             let space = embedder.as_ref().and_then(|e| e.space.clone());
             let p = persona.clone();
             let c = conversation.clone();
@@ -304,10 +300,6 @@ pub fn run_ask(input: RunAskInput<'_>) -> i32 {
         }
         if retrieval.enabled {
             let settings = retrieval.clone();
-            let embeddings = resolved_cfg
-                .as_ref()
-                .map(|c| c.embeddings.clone())
-                .unwrap_or(crate::memory::config::Embeddings::None);
             let persona_dir = agent_dir.clone();
             let ip = index_path.clone();
             let conv = conversation.clone();

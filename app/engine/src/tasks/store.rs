@@ -1,12 +1,13 @@
-//! The tasks and task_runs rows (src/lib/tasks.ts `TaskStore`), read-only.
+//! The tasks and task_runs rows (src/lib/tasks.ts `TaskStore`).
 //!
-//! Every value is read with its exact SQLite type; a row TypeScript would
-//! coerce (a number stored as text, a time it would reparse into another
-//! string, a JSON cell `JSON.parse` and serde_json might read differently)
-//! answers `None` and the command goes to TypeScript.
+//! A row the engine wrote always reads. One edited by hand reads as far as
+//! JavaScript would read it (any date `new Date` takes, a broken secrets or
+//! claim cell is none); a row past that is skipped with a warning, so it can
+//! never stop the other tasks from firing. A failed query records its reason
+//! in [`crate::vault::resolve`] and answers `None`.
 
 use crate::tasks::dispatch::{SELFTEST_CREATED_BY, SELFTEST_PROMPT};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{Connection, Row};
 use serde_json::Value;
 use std::path::Path;
 
@@ -70,34 +71,18 @@ pub struct Run {
     pub delivered: bool,
 }
 
-/// Open memory.sqlite for reading, when TypeScript's `openTaskStore` would
-/// change nothing: the file exists, is in WAL mode, and carries exactly this
-/// build's schema version (so `ensureMemoryDbSchema` would not write).
+/// Open memory.sqlite for reading, from one snapshot. Like TypeScript's
+/// `openTaskStore`, this creates a missing file and upgrades an older one.
 pub fn open(path: &Path) -> Option<Store> {
-    if !path.is_file() {
-        return None;
-    }
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    db.busy_timeout(std::time::Duration::from_millis(5000))
-        .ok()?;
-    let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return None;
-    }
-    db.execute_batch("PRAGMA query_only = 1").ok()?;
-    // One snapshot; the version is its first read, so it pins it (#858).
-    db.execute_batch("BEGIN").ok()?;
-    if !crate::memdb::native_ok(&db) {
-        return None;
-    }
-    Some(Store {
-        db,
-        path: path.to_path_buf(),
-    })
+    let st = open_write(path)?;
+    ok(st.db.execute_batch("PRAGMA query_only = 1; BEGIN"))?;
+    Some(st)
+}
+
+/// The value, or `None` with the reason recorded for the command to print.
+fn ok<T>(r: Result<T, impl std::fmt::Display>) -> Option<T> {
+    r.map_err(|e| crate::vault::resolve::fail(format!("task store: {e}")))
+        .ok()
 }
 
 /// The row [`Store::add`] inserts (`TaskAddInput`, resolved).
@@ -120,153 +105,116 @@ pub struct NewTask<'a> {
     pub deliver_to: Option<&'a str>,
 }
 
-/// Open memory.sqlite for a write (R2): the file exists and already carries
-/// exactly this build's schema version in WAL mode, so TypeScript's
-/// `openTaskStore` writes nothing before the statement itself. A missing
-/// file, another schema version, or a journal mode TypeScript would set is
-/// the TypeScript engine's.
+/// Open memory.sqlite for a write ([`crate::memory::store::open`]: created or
+/// upgraded as needed).
 pub fn open_write(path: &Path) -> Option<Store> {
-    if !path.is_file() {
-        return None;
-    }
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    db.busy_timeout(std::time::Duration::from_millis(5000))
-        .ok()?;
-    let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return None;
-    }
-    // The version is the first read inside one transaction (#858).
-    db.execute_batch("BEGIN").ok()?;
-    let ok = crate::memdb::native_ok(&db);
-    let _ = db.execute_batch("ROLLBACK");
-    ok.then_some(Store {
-        db,
+    let opened = crate::memory::store::open(path);
+    Some(Store {
+        db: ok(opened)?.db,
         path: path.to_path_buf(),
     })
 }
 
-/// A canonical `toISOString()` string, as ms; anything else is `None`.
-pub fn iso_ms(s: &str) -> Option<Ms> {
-    let ms = crate::js::parse_iso(s)?;
-    let ms = ms as i64;
-    (crate::js::iso(ms as f64) == s).then_some(ms)
+/// `new Date(x)` on a stored time, held to what [`crate::js::iso`] prints.
+fn time(s: &str) -> Option<Ms> {
+    crate::js_date::parse(s).filter(|ms| (ISO_START..ISO_4_DIGIT_END).contains(ms))
 }
 
-/// `x ? new Date(x) : undefined` on a nullable time column.
-fn opt_time(v: Option<String>) -> Option<Option<Ms>> {
-    match v {
-        None => Some(None),
-        Some(s) if s.is_empty() => Some(None),
-        Some(s) => Some(Some(iso_ms(&s)?)),
-    }
-}
-
-fn safe(n: i64) -> Option<i64> {
-    (-SAFE < n && n < SAFE).then_some(n)
-}
-
-/// 10000-01-01T00:00:00.000Z. `js::iso` prints four-digit years only; JS
-/// `toISOString()` switches to an expanded `+YYYYYY` year from here (up to
-/// `+275760-09-13`), so a later claim time is TypeScript's.
+/// 0000-01-01T00:00:00.000Z and 10000-01-01T00:00:00.000Z: the years
+/// [`crate::js::iso`] prints.
+const ISO_START: i64 = -62_167_219_200_000;
 const ISO_4_DIGIT_END: i64 = 253_402_300_800_000;
 
-/// `parseTaskClaim`: a cell serde_json reads exactly as `JSON.parse` would.
-/// Wrong field types are "no claim" in both engines; a value Rust could not
-/// print or probe identically (a fractional or huge time, a pid that is not a
-/// positive i32) is TypeScript's.
-fn claim(raw: Option<String>) -> Option<Option<Claim>> {
-    let raw = match raw {
-        None => return Some(None),
-        Some(s) if s.is_empty() => return Some(None),
-        Some(s) => s,
-    };
-    let v: Value = serde_json::from_str(&raw).ok()?;
-    let Value::Object(o) = v else {
-        return Some(None);
-    };
-    let (Some(Value::Number(at)), Some(Value::Number(pid)), Some(Value::String(host))) =
-        (o.get("claimed_at"), o.get("pid"), o.get("host"))
-    else {
-        return Some(None);
-    };
-    let at = at.as_i64().filter(|n| (0..ISO_4_DIGIT_END).contains(n))?;
-    let pid = pid.as_i64().filter(|p| *p > 0)?;
-    // budget_ms is optional and tolerant: a missing or nonsense value reads
-    // as "unknown budget" (the default TTL applies), never as an invalid
-    // claim. A value Rust could not carry exactly is TypeScript's.
-    let budget_ms = match o.get("budget_ms") {
-        None => None,
-        Some(Value::Number(n)) => {
-            let f = n.as_f64()?;
-            if f.is_finite() && f > 0.0 && f.fract() == 0.0 && f <= SAFE as f64 {
-                Some(f as i64)
-            } else {
-                None
-            }
+/// `parseTaskClaim`: a cell that is not a claim is no claim. A pid no process
+/// can have reads as 0, which is never alive, so the next tick reclaims it.
+fn claim(raw: Option<String>) -> Option<Claim> {
+    let v: Value = serde_json::from_str(&raw?).ok()?;
+    let positive = |v: &Value| v.as_f64().filter(|f| *f > 0.0);
+    Some(Claim {
+        claimed_at: v
+            .get("claimed_at")?
+            .as_f64()?
+            .clamp(0.0, (ISO_4_DIGIT_END - 1) as f64) as i64,
+        host: v.get("host")?.as_str()?.to_string(),
+        pid: match v.get("pid")? {
+            Value::Number(n) => n.as_i64().and_then(|p| p.try_into().ok()).unwrap_or(0),
+            _ => return None,
         }
-        Some(_) => None,
-    };
-    Some(Some(Claim {
-        claimed_at: at,
-        host: host.clone(),
-        pid: i32::try_from(pid).ok()?,
-        budget_ms,
-    }))
-}
-
-/// `parseCommandSecrets`: the strings of a JSON array, else none.
-fn env_names(raw: Option<String>) -> Option<Vec<String>> {
-    let Some(raw) = raw.filter(|s| !s.is_empty()) else {
-        return Some(vec![]);
-    };
-    let v: Value = serde_json::from_str(&raw).ok()?;
-    Some(match v {
-        Value::Array(a) => a
-            .into_iter()
-            .filter_map(|x| match x {
-                Value::String(s) => Some(s),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
+        .max(0),
+        // A missing or nonsense budget is "unknown" (the default TTL
+        // applies), never an invalid claim: that would allow a double fire.
+        budget_ms: v
+            .get("budget_ms")
+            .and_then(positive)
+            .map(|f| f.min(SAFE as f64) as i64)
+            .filter(|b| *b > 0),
     })
 }
 
-fn task(r: &Row) -> Option<Task> {
-    let s = |k: &str| r.get::<_, String>(k).ok();
-    let o = |k: &str| r.get::<_, Option<String>>(k).ok();
-    let i = |k: &str| r.get::<_, i64>(k).ok().and_then(safe);
-    Some(Task {
+/// `parseCommandSecrets`: the strings of a JSON array, else none.
+fn env_names(raw: Option<String>) -> Vec<String> {
+    let names = serde_json::from_str::<Vec<Value>>(&raw.unwrap_or_default());
+    names
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| Some(v.as_str()?.to_string()))
+        .collect()
+}
+
+/// One row, or the column that cannot be read.
+fn task(r: &Row) -> Result<Task, String> {
+    fn col<T: rusqlite::types::FromSql>(r: &Row, k: &str) -> Result<T, String> {
+        r.get(k).map_err(|e| format!("{k}: {e}"))
+    }
+    let s = |k: &str| col::<String>(r, k);
+    let o = |k: &str| col::<Option<String>>(r, k);
+    let i = |k: &str| col::<i64>(r, k);
+    let at = |k: &str, v: String| time(&v).ok_or(format!("{k}: not a time: {v}"));
+    let maybe_at = |k: &str| {
+        let v = o(k)?.filter(|v| !v.is_empty());
+        v.map(|v| at(k, v)).transpose()
+    };
+    Ok(Task {
         id: i("id")?,
         persona: s("persona")?,
         description: s("description")?,
         schedule: s("schedule")?,
         prompt: s("prompt")?,
-        created_at: iso_ms(&s("created_at")?)?,
-        last_run_at: opt_time(o("last_run_at")?)?,
-        next_run_at: iso_ms(&s("next_run_at")?)?,
+        created_at: at("created_at", s("created_at")?)?,
+        last_run_at: maybe_at("last_run_at")?,
+        next_run_at: at("next_run_at", s("next_run_at")?)?,
         run_count: i("run_count")?,
-        next_review_at: iso_ms(&s("next_review_at")?)?,
+        next_review_at: at("next_review_at", s("next_review_at")?)?,
         review_count: i("review_count")?,
         active: i("active")? == 1,
         one_off: i("one_off")? == 1,
-        expires_at: opt_time(o("expires_at")?)?,
-        max_runs: match r.get::<_, Option<i64>>("max_runs").ok()? {
-            None => None,
-            Some(n) => Some(safe(n)?),
-        },
+        expires_at: maybe_at("expires_at")?,
+        max_runs: col(r, "max_runs")?,
         command: o("command")?,
-        command_env_names: env_names(o("command_secrets")?)?,
-        claim: claim(o("claim")?)?,
-        trusted: r.get::<_, Option<i64>>("trusted").ok()?.unwrap_or(0) == 1,
+        command_env_names: env_names(o("command_secrets")?),
+        claim: claim(o("claim")?),
+        trusted: col::<Option<i64>>(r, "trusted")? == Some(1),
         deliver_to: o("deliver_to")?,
         created_by: s("created_by")?,
     })
+}
+
+fn task_run(r: &Row) -> Result<Run, String> {
+    let read = || -> rusqlite::Result<(String, Run)> {
+        Ok((
+            r.get("fired_at")?,
+            Run {
+                fired_at: 0,
+                status: r.get("status")?,
+                exit_code: r.get("exit_code")?,
+                output_excerpt: r.get("output_excerpt")?,
+                delivered: r.get::<_, i64>("delivered")? == 1,
+            },
+        ))
+    };
+    let (fired, run) = read().map_err(|e| e.to_string())?;
+    let fired_at = time(&fired).ok_or(format!("fired_at: not a time: {fired}"))?;
+    Ok(Run { fired_at, ..run })
 }
 
 impl Store {
@@ -276,22 +224,41 @@ impl Store {
         &self.path
     }
 
-    fn tasks(&self, sql: &str, p: impl rusqlite::Params) -> Option<Vec<Task>> {
-        let mut st = self.db.prepare(sql).ok()?;
-        let mut rows = st.query(p).ok()?;
+    /// Every row the query gives; an unreadable one is skipped with a warning.
+    fn rows<T>(
+        &self,
+        sql: &str,
+        p: impl rusqlite::Params,
+        read: impl Fn(&Row) -> Result<T, String>,
+    ) -> Option<Vec<T>> {
+        let mut st = ok(self.db.prepare(sql))?;
+        let mut rows = ok(st.query(p))?;
         let mut out = vec![];
-        while let Some(r) = rows.next().ok()? {
-            out.push(task(r)?);
+        while let Some(r) = ok(rows.next())? {
+            match read(r) {
+                Ok(v) => out.push(v),
+                Err(e) => {
+                    let id = r.get::<_, i64>("id").unwrap_or_default();
+                    crate::log::warn(
+                        "tasks: unreadable row skipped",
+                        &[("id", id.into()), ("error", e.into())],
+                    );
+                }
+            }
         }
         Some(out)
     }
 
+    fn tasks(&self, sql: &str, p: impl rusqlite::Params) -> Option<Vec<Task>> {
+        self.rows(sql, p, task)
+    }
+
     pub fn get(&self, id: i64) -> Option<Option<Task>> {
-        let mut st = self.db.prepare("SELECT * FROM tasks WHERE id = ?").ok()?;
-        let mut rows = st.query([id]).ok()?;
-        match rows.next().ok()? {
+        let mut st = ok(self.db.prepare("SELECT * FROM tasks WHERE id = ?"))?;
+        let mut rows = ok(st.query([id]))?;
+        match ok(rows.next())? {
             None => Some(None),
-            Some(r) => Some(Some(task(r)?)),
+            Some(r) => Some(Some(ok(task(r).map_err(|e| format!("task {id}: {e}")))?)),
         }
     }
 
@@ -300,9 +267,8 @@ impl Store {
     pub fn cancel(&self, id: i64) -> Option<bool> {
         let n = self
             .db
-            .execute("UPDATE tasks SET active = 0 WHERE id = ?", [id])
-            .ok()?;
-        Some(n > 0)
+            .execute("UPDATE tasks SET active = 0 WHERE id = ?", [id]);
+        Some(ok(n)? > 0)
     }
 
     /// `TaskStore.list`. Two tasks due at the same instant are ordinary
@@ -320,48 +286,13 @@ impl Store {
         )
     }
 
-    /// `TaskStore.taskRuns`: newest 50. A tie in `fired_at` is TypeScript's.
+    /// `TaskStore.taskRuns`: newest 50.
     pub fn runs(&self, task_id: i64) -> Option<Vec<Run>> {
-        let mut st = self
-            .db
-            .prepare(
-                "SELECT id, task_id, fired_at, status, exit_code, output_excerpt, delivered FROM task_runs WHERE task_id = ? ORDER BY fired_at DESC LIMIT 50",
-            )
-            .ok()?;
-        let mut rows = st.query([task_id]).ok()?;
-        let mut out: Vec<(String, Run)> = vec![];
-        while let Some(r) = rows.next().ok()? {
-            let fired: String = r.get("fired_at").ok()?;
-            out.push((
-                fired.clone(),
-                Run {
-                    fired_at: iso_ms(&fired)?,
-                    status: r.get("status").ok()?,
-                    exit_code: safe(r.get("exit_code").ok()?)?,
-                    output_excerpt: r.get("output_excerpt").ok()?,
-                    delivered: safe(r.get("delivered").ok()?)? == 1,
-                },
-            ));
-        }
-        if out.windows(2).any(|w| w[0].0 == w[1].0) {
-            return None;
-        }
-        // A tie with the 51st row would make the cut itself ambiguous.
-        if out.len() == 50 {
-            let next: Option<String> = self
-                .db
-                .query_row(
-                    "SELECT fired_at FROM task_runs WHERE task_id = ? ORDER BY fired_at DESC LIMIT 1 OFFSET 50",
-                    [task_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .ok()?;
-            if next.as_deref() == Some(out[49].0.as_str()) {
-                return None;
-            }
-        }
-        Some(out.into_iter().map(|(_, r)| r).collect())
+        self.rows(
+            "SELECT id, task_id, fired_at, status, exit_code, output_excerpt, delivered FROM task_runs WHERE task_id = ? ORDER BY fired_at DESC LIMIT 50",
+            [task_id],
+            task_run,
+        )
     }
 }
 
@@ -729,80 +660,111 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claim_times_past_year_9999_are_typescripts() {
-        let c = |at: i64| claim(Some(format!(r#"{{"claimed_at":{at},"pid":1,"host":"h"}}"#)));
-        let last = ISO_4_DIGIT_END - 1;
-        assert_eq!(crate::js::iso(last as f64), "9999-12-31T23:59:59.999Z");
-        assert_eq!(c(last).unwrap().unwrap().claimed_at, last);
-        // JS prints +010000-01-01T00:00:00.000Z here; Rust must hand over.
-        assert_eq!(c(ISO_4_DIGIT_END), None);
-        assert_eq!(c(8_640_000_000_000_000 - 1), None);
-    }
-
-    #[test]
-    fn only_canonical_times() {
-        assert_eq!(iso_ms("2026-12-20T16:05:00.000Z"), Some(1_797_782_700_000));
-        for s in [
-            "2026-12-20T16:05:00Z",
-            "2026-12-20T16:05:00.000+00:00",
-            "2026-12-20",
-            "2026-12-20T16:05:00.0000Z",
-            "garbage",
-            "",
+    fn times_read_as_a_js_date_reads_them() {
+        for (s, ms) in [
+            ("2026-12-20T16:05:00.000Z", 1_797_782_700_000),
+            ("2026-12-20T16:05:00Z", 1_797_782_700_000),
+            ("2026-12-20T17:05:00.000+01:00", 1_797_782_700_000),
+            ("2026-12-20", 1_797_724_800_000),
+            ("9999-12-31T23:59:59.999Z", ISO_4_DIGIT_END - 1),
         ] {
-            assert_eq!(iso_ms(s), None, "{s}");
+            assert_eq!(time(s), Some(ms), "{s}");
+        }
+        assert_eq!(crate::js::iso(ISO_START as f64), "0000-01-01T00:00:00.000Z");
+        for s in ["garbage", "", "+010000-01-01T00:00:00.000Z"] {
+            assert_eq!(time(s), None, "{s}");
         }
     }
 
     #[test]
     fn claims_read_as_typescript_reads_them() {
-        let c = |s: &str| claim(Some(s.into()));
-        assert_eq!(
-            c(r#"{"claimed_at":1797782700000,"host":"h","pid":42,"budget_ms":5}"#),
-            Some(Some(Claim {
-                claimed_at: 1_797_782_700_000,
-                host: "h".into(),
-                pid: 42,
-                budget_ms: Some(5),
-            }))
-        );
-        // A nonsense budget reads as no budget, never an invalid claim.
-        assert_eq!(
-            c(r#"{"claimed_at":1797782700000,"host":"h","pid":42,"budget_ms":"x"}"#),
-            Some(Some(Claim {
-                claimed_at: 1_797_782_700_000,
-                host: "h".into(),
-                pid: 42,
-                budget_ms: None,
-            }))
-        );
-        // Wrong types: no claim, in both engines.
-        assert_eq!(c(r#"{"claimed_at":"x","host":"h","pid":42}"#), Some(None));
-        assert_eq!(c(r#"[1]"#), Some(None));
-        assert_eq!(c("null"), Some(None));
-        assert_eq!(claim(Some(String::new())), Some(None));
-        // Values only TypeScript prints or probes exactly.
-        for s in [
-            r#"{"claimed_at":1.5,"host":"h","pid":42}"#,
-            r#"{"claimed_at":1797782700000,"host":"h","pid":0}"#,
-            r#"{"claimed_at":1797782700000,"host":"h","pid":-1}"#,
-            r#"{"claimed_at":1797782700000,"host":"h","pid":4.5}"#,
-            r#"{"claimed_at":1797782700000,"host":"\ud800","pid":4}"#,
-            "{not json",
+        let c = |s: &str| claim(Some(s.into())).map(|c| (c.claimed_at, c.pid, c.budget_ms));
+        let at = 1_797_782_700_000;
+        for (raw, read) in [
+            (
+                r#"{"claimed_at":1797782700000,"host":"h","pid":42,"budget_ms":5}"#,
+                (at, 42, Some(5)),
+            ),
+            // A nonsense budget reads as no budget, never an invalid claim.
+            (
+                r#"{"claimed_at":1797782700000,"host":"h","pid":42,"budget_ms":"x"}"#,
+                (at, 42, None),
+            ),
+            (
+                r#"{"claimed_at":1797782700000.5,"host":"h","pid":42}"#,
+                (at, 42, None),
+            ),
+            (
+                r#"{"claimed_at":1e18,"host":"h","pid":42}"#,
+                (ISO_4_DIGIT_END - 1, 42, None),
+            ),
+            // A pid no process can have is never alive.
+            (
+                r#"{"claimed_at":1797782700000,"host":"h","pid":-1}"#,
+                (at, 0, None),
+            ),
+            (
+                r#"{"claimed_at":1797782700000,"host":"h","pid":4.5}"#,
+                (at, 0, None),
+            ),
+            (
+                r#"{"claimed_at":1797782700000,"host":"h","pid":99999999999}"#,
+                (at, 0, None),
+            ),
         ] {
-            assert_eq!(c(s), None, "{s}");
+            assert_eq!(c(raw), Some(read), "{raw}");
         }
+        for raw in [
+            r#"{"claimed_at":"x","host":"h","pid":42}"#,
+            r#"{"claimed_at":1,"host":"h","pid":"42"}"#,
+            "[1]",
+            "null",
+            "{not json",
+            "",
+        ] {
+            assert_eq!(c(raw), None, "{raw}");
+        }
+        assert_eq!(claim(None), None);
+    }
+
+    #[test]
+    fn a_claim_with_an_impossible_pid_is_reclaimed() {
+        let c = Claim {
+            claimed_at: T0,
+            host: "me".into(),
+            pid: 0,
+            budget_ms: None,
+        };
+        assert!(claim_is_stale(
+            &c,
+            Some(T0),
+            "me",
+            crate::liveness::is_alive
+        ));
     }
 
     #[test]
     fn env_names_keep_only_strings() {
-        assert_eq!(
-            env_names(Some(r#"["A",1,"B"]"#.into())),
-            Some(vec!["A".into(), "B".into()])
-        );
-        assert_eq!(env_names(Some("{}".into())), Some(vec![]));
-        assert_eq!(env_names(None), Some(vec![]));
-        assert_eq!(env_names(Some("[".into())), None);
+        let names = |s: &str| env_names(Some(s.into()));
+        assert_eq!(names(r#"["A",1,"B"]"#), ["A", "B"]);
+        assert!(names("{}").is_empty() && names("[").is_empty() && env_names(None).is_empty());
+    }
+
+    #[test]
+    fn one_unreadable_row_does_not_hide_the_others() {
+        let s = db();
+        let good = add_task(&s, "2026-12-20T16:05:00.000Z");
+        let bad = add_task(&s, "2026-12-20T16:00:00.000Z");
+        s.db.execute(
+            "UPDATE tasks SET created_at = 'garbage' WHERE id = ?",
+            [bad],
+        )
+        .unwrap();
+        let ids = |v: Option<Vec<Task>>| v.unwrap().iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.due(T0)), [good]);
+        assert_eq!(ids(s.list("omar", true)), [good]);
+        assert_eq!(s.get(bad), None);
+        assert_eq!(s.cancel(bad), Some(true));
     }
 
     // ── R4 tick write side ──

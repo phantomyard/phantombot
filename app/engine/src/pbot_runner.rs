@@ -341,6 +341,8 @@ impl<B: ActionBackend> NativeRunner<B> {
     /// not-native answer when it declines.
     fn captured(&mut self, area: Area, call: impl FnOnce(&mut B) -> Option<i32>) -> Outcome {
         let backend = &mut self.backend;
+        // A reason an earlier command left behind is not this one's.
+        vault::resolve::take_failure();
         let (code, out, err) = vault::capture_output(|| call(backend));
         match code {
             Some(code) => Outcome {
@@ -1039,6 +1041,21 @@ mod tests {
             result.text
         );
         assert!(result.text.contains("not handled natively yet"));
+    }
+
+    #[test]
+    fn an_answer_never_carries_another_commands_reason() {
+        let ask = || {
+            let mut runner = NativeRunner::with_backend(Recording::declining());
+            run_pbot_memory(&json!({"action":"search","query":"x"}), &ctx(), &mut runner).text
+        };
+        crate::vault::resolve::fail("task store: file is not a database".into());
+        assert!(!ask().contains("task store"));
+        // Nor one recorded meanwhile by another thread.
+        std::thread::spawn(|| crate::vault::resolve::fail("elsewhere".into()))
+            .join()
+            .unwrap();
+        assert_eq!(crate::vault::resolve::take_failure(), None);
     }
 
     #[test]

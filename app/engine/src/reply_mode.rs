@@ -20,6 +20,7 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const ARGS: &[ArgDef] = &[
     ArgDef {
@@ -98,31 +99,8 @@ fn apply(a: &Parsed) -> i32 {
     let Some(mode) = normalize_request(&a.text("mode").unwrap_or_default()) else {
         return fail("mode must be one of: text, voice, default, disable");
     };
-    let path = state_path();
-    let mut state = match load(&path) {
-        Ok(e) => e,
-        Err(e) => return fail(&e),
-    };
-    let key = format!("{persona}\u{0}{conversation}");
-    // A state file holding a JSON array is kept as that array by TypeScript
-    // (`typeof [] === "object"`): assigning or deleting a named key on it is
-    // invisible to JSON.stringify, so the file stays as it was and the
-    // command still reports success.
-    if let State::Map(entries) = &mut state {
-        if mode == "default" {
-            entries.retain(|(k, _)| *k != key);
-        } else {
-            let entry = Json::Obj(vec![
-                ("mode".into(), Json::Str(mode.into())),
-                ("touchedAt".into(), Json::Str(js::iso(js::now_ms()))),
-            ]);
-            match entries.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, old)) => *old = entry,
-                None => entries.push((key.clone(), entry)),
-            }
-        }
-    }
-    if let Err(e) = save(&path, &state) {
+    let written = Overrides::new(&persona, &conversation).set(ReplyMode::parse(mode));
+    if let Err(e) = written {
         return fail(&e);
     }
     if mode == "default" {
@@ -142,6 +120,145 @@ fn out(text: &str) {
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(text.as_bytes());
     let _ = o.flush();
+}
+
+/// `DEFAULT_REPLY_MODE_OVERRIDE_TTL_MS`: an override dies after ten idle
+/// minutes in its chat.
+pub const DEFAULT_REPLY_MODE_OVERRIDE_TTL_MS: f64 = 600_000.0;
+
+/// `ReplyMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyMode {
+    Text,
+    Voice,
+}
+
+impl ReplyMode {
+    /// `normalizeReplyMode`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "text" => Some(Self::Text),
+            "voice" => Some(Self::Voice),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Voice => "voice",
+        }
+    }
+}
+
+/// `normalizeReplyModeRequest` for a turn's `meta.replyMode`: outer `None` is
+/// "no request", `Some(None)` clears the override. Unlike the CLI argument the
+/// value is matched as written, not lowercased.
+pub fn requested_mode(value: Option<&serde_json::Value>) -> Option<Option<ReplyMode>> {
+    let raw = value?.as_str()?;
+    if raw != raw.to_lowercase() {
+        return None;
+    }
+    normalize_request(raw).map(ReplyMode::parse)
+}
+
+/// One conversation's entry in the overrides file.
+pub struct Overrides {
+    path: PathBuf,
+    key: String,
+    now_ms: f64,
+}
+
+/// The daemon answers several chats at once and they share the file, so each
+/// read-modify-write holds this. (Another process can still interleave, as in
+/// TypeScript.)
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+
+impl Overrides {
+    pub fn new(persona: &str, conversation: &str) -> Self {
+        Self::at(state_path(), persona, conversation, js::now_ms())
+    }
+
+    pub(crate) fn at(path: PathBuf, persona: &str, conversation: &str, now_ms: f64) -> Self {
+        Self {
+            path,
+            key: format!("{persona}\u{0}{conversation}"),
+            now_ms,
+        }
+    }
+
+    /// `getReplyModeOverride`: the live override. An expired one is deleted.
+    pub fn get(&self) -> Result<Option<ReplyMode>, String> {
+        self.read(false)
+    }
+
+    /// `touchReplyModeOverride`: [`Overrides::get`], restarting the idle clock.
+    pub fn touch(&self) -> Result<Option<ReplyMode>, String> {
+        self.read(true)
+    }
+
+    fn read(&self, touch: bool) -> Result<Option<ReplyMode>, String> {
+        let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = load(&self.path)?;
+        let State::Map(entries) = &mut state else {
+            return Ok(None);
+        };
+        let Some(at) = entries.iter().position(|(k, _)| *k == self.key) else {
+            return Ok(None);
+        };
+        let field = |name: &str| match &entries[at].1 {
+            Json::Obj(fields) => match fields.iter().find(|(k, _)| k == name) {
+                Some((_, Json::Str(s))) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let live = field("touchedAt")
+            .and_then(|t| js::parse_iso(&t))
+            .is_some_and(|t| self.now_ms - t <= DEFAULT_REPLY_MODE_OVERRIDE_TTL_MS);
+        let mode = field("mode").and_then(|m| ReplyMode::parse(&m));
+        if !live {
+            entries.remove(at);
+            save(&self.path, &state)?;
+            return Ok(None);
+        }
+        if touch {
+            if let Json::Obj(fields) = &mut entries[at].1 {
+                for (name, value) in fields.iter_mut() {
+                    if name == "touchedAt" {
+                        *value = Json::Str(js::iso(self.now_ms));
+                    }
+                }
+            }
+            save(&self.path, &state)?;
+        }
+        Ok(mode)
+    }
+
+    /// `setReplyModeOverride`, or `clearReplyModeOverride` for `None`.
+    pub fn set(&self, mode: Option<ReplyMode>) -> Result<(), String> {
+        let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = load(&self.path)?;
+        // A state file holding a JSON array is kept as that array by TypeScript
+        // (`typeof [] === "object"`): assigning or deleting a named key on it is
+        // invisible to JSON.stringify, so the file stays as it was and the
+        // command still reports success.
+        if let State::Map(entries) = &mut state {
+            let entry = mode.map(|mode| {
+                Json::Obj(vec![
+                    ("mode".into(), Json::Str(mode.as_str().into())),
+                    ("touchedAt".into(), Json::Str(js::iso(self.now_ms))),
+                ])
+            });
+            match (entries.iter().position(|(k, _)| *k == self.key), entry) {
+                (Some(at), Some(entry)) => entries[at].1 = entry,
+                (Some(at), None) => drop(entries.remove(at)),
+                (None, Some(entry)) => entries.push((self.key.clone(), entry)),
+                (None, None) => {}
+            }
+        }
+        save(&self.path, &state)
+    }
 }
 
 /// `replyModeStatePath()`.
@@ -363,6 +480,63 @@ mod tests {
         assert_eq!(normalize_request("loud"), None);
         assert_eq!(normalize_request("text "), None);
         assert_eq!(normalize_request(""), None);
+    }
+
+    fn at(dir: &tempfile::TempDir, persona: &str, time: &str) -> Overrides {
+        let now = js::parse_iso(&format!("2026-06-16T{time}Z")).unwrap();
+        Overrides::at(dir.path().join("state.json"), persona, "telegram:1", now)
+    }
+
+    #[test]
+    fn an_override_belongs_to_one_persona_and_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        at(&dir, "kai", "10:00:00")
+            .set(Some(ReplyMode::Text))
+            .unwrap();
+        assert_eq!(at(&dir, "kai", "10:09:59").get(), Ok(Some(ReplyMode::Text)));
+        assert_eq!(at(&dir, "lena", "10:01:00").get(), Ok(None));
+        at(&dir, "kai", "10:01:00").set(None).unwrap();
+        assert_eq!(at(&dir, "kai", "10:01:00").get(), Ok(None));
+    }
+
+    #[test]
+    fn a_touch_restarts_the_idle_clock_and_a_read_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        at(&dir, "kai", "10:00:00")
+            .set(Some(ReplyMode::Voice))
+            .unwrap();
+        assert_eq!(
+            at(&dir, "kai", "10:09:00").touch(),
+            Ok(Some(ReplyMode::Voice))
+        );
+        assert_eq!(
+            at(&dir, "kai", "10:18:30").get(),
+            Ok(Some(ReplyMode::Voice))
+        );
+        assert_eq!(at(&dir, "kai", "10:19:01").get(), Ok(None));
+        let body = fs::read_to_string(dir.path().join("state.json")).unwrap();
+        assert_eq!(body, "{}\n");
+    }
+
+    #[test]
+    fn a_torn_state_file_is_an_error_and_an_unreadable_entry_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::write(&path, "{").unwrap();
+        assert!(at(&dir, "kai", "10:00:00").touch().is_err());
+        fs::write(&path, "{\"kai\\u0000telegram:1\":{\"mode\":\"voice\"}}").unwrap();
+        assert_eq!(at(&dir, "kai", "10:00:00").touch(), Ok(None));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+    }
+
+    #[test]
+    fn a_turns_request_is_matched_as_written() {
+        let ask = |v: serde_json::Value| requested_mode(Some(&v));
+        assert_eq!(ask("voice".into()), Some(Some(ReplyMode::Voice)));
+        assert_eq!(ask("disable".into()), Some(None));
+        assert_eq!(ask("VOICE".into()), None);
+        assert_eq!(ask(1.into()), None);
+        assert_eq!(requested_mode(None), None);
     }
 
     #[test]

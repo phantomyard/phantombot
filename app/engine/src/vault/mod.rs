@@ -395,7 +395,7 @@ fn exec_run(a: &Parsed) -> i32 {
         RawStr::Absent => None,
         RawStr::Str(s) => Some(s.to_string()),
         RawStr::Other if a.is_false_flag("timeout") => Some("0".to_string()),
-        RawStr::Other => return HAND_OVER,
+        RawStr::Other => return resolve::stopped("--timeout takes one value"),
     };
     match exec::run(
         &host,
