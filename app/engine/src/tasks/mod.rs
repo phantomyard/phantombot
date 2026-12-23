@@ -65,6 +65,18 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
+/// The R2 writes without the `PHANTOMYARD_CONTRACT_ROUTE=tasks` gate
+/// (`cancel`, `add`): what the `pbot_task` tool runner calls through
+/// [`crate::pbot_runner`]. The CLI front door keeps its gate until R9.
+/// `sub` is the subcommand, `rest` its arguments (without the subcommand).
+pub(crate) fn native_write(sub: &str, rest: &[String]) -> Option<i32> {
+    match sub {
+        "cancel" => cancel(rest),
+        "add" => add::run(rest),
+        _ => None,
+    }
+}
+
 fn open() -> Option<(resolve::Host, store::Store)> {
     let host = resolve::host()?;
     let cfg = config::resolve(&host)?;

@@ -18,6 +18,7 @@ mod testvec;
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::version;
+use std::cell::RefCell;
 use std::io::{IsTerminal, Read, Write};
 
 pub(crate) struct Args<'a> {
@@ -118,15 +119,68 @@ fn env_var_name(name: &str) -> bool {
 }
 
 pub(crate) fn out(text: &str) {
+    if capture_push(text, Side::Out) {
+        return;
+    }
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(text.as_bytes());
     let _ = o.flush();
 }
 
 pub(crate) fn err(text: &str) {
+    if capture_push(text, Side::Err) {
+        return;
+    }
     let mut e = std::io::stderr().lock();
     let _ = e.write_all(text.as_bytes());
     let _ = e.flush();
+}
+
+/// Which stream an [`out`] / [`err`] write belongs to, for [`capture_output`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Out,
+    Err,
+}
+
+thread_local! {
+    /// In-process capture stack for the `pbot_*` tool runner
+    /// ([`crate::pbot_runner`]): while a capture is active on this thread,
+    /// [`out`] and [`err`] append to its buffers instead of the process
+    /// streams, so the shared action layer keeps ONE code path (the CLI prints
+    /// to stdout/stderr, the tool runner collects the same text).
+    static CAPTURE: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Append to the active capture on this thread; `false` when there is none
+/// (the write goes to the real stream).
+fn capture_push(text: &str, side: Side) -> bool {
+    CAPTURE.with(|c| {
+        let mut stack = c.borrow_mut();
+        match stack.last_mut() {
+            Some((o, e)) => {
+                if side == Side::Out {
+                    o.push_str(text);
+                } else {
+                    e.push_str(text);
+                }
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+/// Run `f` with [`out`] / [`err`] captured on this thread, returning its value
+/// and the two streams' text. The previous capture state is restored on
+/// return, so a nested capture collects its own output and hands it back to
+/// its caller (an enclosing capture never sees the inner text — the bytes
+/// went to one place, as they do on a real stream).
+pub(crate) fn capture_output<T>(f: impl FnOnce() -> T) -> (T, String, String) {
+    CAPTURE.with(|c| c.borrow_mut().push((String::new(), String::new())));
+    let value = f();
+    let (captured_out, captured_err) = CAPTURE.with(|c| c.borrow_mut().pop()).unwrap_or_default();
+    (value, captured_out, captured_err)
 }
 
 /// A leaf handler's hand-over to TypeScript: never a real process exit code,
@@ -603,6 +657,40 @@ mod tests {
 
     /// Recorded from citty's `renderUsage` against the TypeScript CLI
     /// (src/cli/vault.ts) with NO_COLOR.
+    #[test]
+    fn capture_output_collects_out_and_err_and_restores_the_stream() {
+        let (value, out_text, err_text) = capture_output(|| {
+            out("hello\n");
+            err("oops\n");
+            7
+        });
+        assert_eq!(value, 7);
+        assert_eq!(out_text, "hello\n");
+        assert_eq!(err_text, "oops\n");
+        // Outside a capture the real streams answer again (nothing buffered).
+        let (_, out_after, err_after) = capture_output(|| ());
+        assert_eq!((out_after.as_str(), err_after.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn capture_output_nests_and_keeps_each_capture_separate() {
+        let (inner, outer_out, outer_err) = capture_output(|| {
+            out("before\n");
+            let inner = capture_output(|| {
+                out("inner\n");
+                err("inner-err\n");
+                1
+            });
+            out("after\n");
+            inner
+        });
+        assert_eq!(inner.0, 1);
+        assert_eq!(inner.1, "inner\n");
+        assert_eq!(inner.2, "inner-err\n");
+        assert_eq!(outer_out, "before\nafter\n");
+        assert_eq!(outer_err, "");
+    }
+
     #[test]
     fn help_texts_match_typescript() {
         assert_eq!(

@@ -19,6 +19,7 @@ use crate::mcp_oauth_client::{self, ParsedOAuthClient};
 use crate::mcp_oauth_engine::{LiveLoopbackHost, LiveOAuthAuthEngine, ReqwestOAuthHttp};
 use crate::mcp_registry::{self, EnvVars, McpAuth, McpRegistry, McpServerEntry, McpTransport};
 use crate::mcp_transport::{LiveMcpConnector, LiveMcpTransportHost};
+use crate::vault::{err, out};
 use crate::version;
 
 /// A run the native side declines (the stdio proxy server (`proxy`), and a
@@ -79,24 +80,24 @@ fn list_run(p: &Parsed) -> i32 {
     let (_, dir) = match resolve_persona_dir(p) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
     let registry = match mcp_registry::load_registry(&dir) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
     let lines = list_lines(&registry);
     if lines.is_empty() {
-        println!("(no MCP servers registered)");
+        out("(no MCP servers registered)\n");
         return 0;
     }
     for line in lines {
-        println!("{line}");
+        out(&format!("{line}\n"));
     }
     0
 }
@@ -107,14 +108,14 @@ fn remove_run(p: &Parsed) -> i32 {
     let (persona, dir) = match resolve_persona_dir(p) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
     let registry = match mcp_registry::load_registry(&dir) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
@@ -136,19 +137,19 @@ fn remove_run(p: &Parsed) -> i32 {
     };
     let (next, removed) = mcp_registry::remove_server(&registry, &id);
     if !removed {
-        eprintln!("no such MCP server: '{id}'");
+        err(&format!("no such MCP server: '{id}'\n"));
         return 1;
     }
     if let Err(e) = mcp_registry::save_registry(&dir, &next) {
-        eprintln!("{e}");
+        err(&format!("{e}\n"));
         return 1;
     }
-    println!("removed MCP server '{id}'");
+    out(&format!("removed MCP server '{id}'\n"));
     if let Some(vault) = vault {
         for k in &keys {
             let _ = vault.unset(k);
         }
-        println!("  purged vault secrets: {}", keys.join(", "));
+        out(&format!("  purged vault secrets: {}\n", keys.join(", ")));
     }
     0
 }
@@ -227,21 +228,19 @@ fn run_login_flow(
     let mut engine = LiveOAuthAuthEngine::new(vault, ReqwestOAuthHttp::default());
     let mut loopback = LiveLoopbackHost;
     let mut on_url = |url: &str| {
-        println!("Open this URL and approve:\n  {url}");
+        out(&format!("Open this URL and approve:\n  {url}\n"));
     };
     let mut on_waiting = |info: &WaitingInfo| {
-        println!(
-            "Waiting up to {}s for you to approve in the browser…",
+        out(&format!(
+            "Waiting up to {}s for you to approve in the browser…\n",
             wait_seconds_display(info.wait_ms)
-        );
-        println!(
-            "If the browser is on another machine and can't reach this host, copy the '?code='"
-        );
-        println!("value from the redirect URL and run:");
-        println!(
-            "  phantombot mcp login {id} --code <CODE> --redirect-url {}",
+        ));
+        out("If the browser is on another machine and can't reach this host, copy the '?code='\n");
+        out("value from the redirect URL and run:\n");
+        out(&format!(
+            "  phantombot mcp login {id} --code <CODE> --redirect-url {}\n",
             info.redirect_url
-        );
+        ));
     };
     let begun = mcp_login::begin_login(
         id,
@@ -269,27 +268,25 @@ fn login_run(p: &Parsed) -> i32 {
     let (persona, dir) = match resolve_persona_dir(p) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
     let registry = match mcp_registry::load_registry(&dir) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
     let Some(entry) = registry.mcp_servers.get(&id).cloned() else {
-        eprintln!("no such MCP server: '{id}'");
+        err(&format!("no such MCP server: '{id}'\n"));
         return 1;
     };
     let code = p.truthy_text("code");
     let redirect_url = p.truthy_text("redirect-url");
     if code.is_some() && redirect_url.is_none() {
-        eprintln!(
-            "completing a login with --code also needs --redirect-url (the one printed when the flow began)."
-        );
+        err("completing a login with --code also needs --redirect-url (the one printed when the flow began).\n");
         return 2;
     }
     // `openPersonaVault(dir)`: a vault Rust cannot open hands the whole command
@@ -308,20 +305,20 @@ fn login_run(p: &Parsed) -> i32 {
         wait_ms,
     ) {
         Ok(LoginCliOutcome::Authorized) => {
-            println!("'{id}' authorized.");
+            out(&format!("'{id}' authorized.\n"));
             0
         }
         Ok(LoginCliOutcome::Pending { redirect_url }) => {
             // The TS writes a leading "\nNo redirect received yet. …".
-            println!();
-            println!(
-                "No redirect received yet. Copy the '?code=' value from the redirect and run:"
-            );
-            println!("  phantombot mcp login {id} --code <CODE> --redirect-url {redirect_url}");
+            out("\n");
+            out("No redirect received yet. Copy the '?code=' value from the redirect and run:\n");
+            out(&format!(
+                "  phantombot mcp login {id} --code <CODE> --redirect-url {redirect_url}\n"
+            ));
             0
         }
         Err(message) => {
-            eprintln!("{message}");
+            err(&format!("{message}\n"));
             // Google (and some others) reject RFC 7591 DCR. When that is the
             // failure and no pre-registered client is stored yet, point the
             // agent at the skip-DCR path rather than leaving a dead end.
@@ -337,12 +334,12 @@ fn login_run(p: &Parsed) -> i32 {
                         .and_then(|r| r.ok())
                         .is_none()
                     {
-                        eprintln!();
-                        eprintln!("This server needs a pre-registered OAuth client. Have the user create one in the");
-                        eprintln!("provider's console (e.g. Google Cloud Console → Credentials → OAuth client ID →");
-                        eprintln!("Download JSON), then attach it and retry:");
-                        eprintln!("  phantombot mcp add {id} --http --url <url> --oauth --client-file <credentials.json>");
-                        eprintln!("  phantombot mcp login {id}");
+                        err("\n");
+                        err("This server needs a pre-registered OAuth client. Have the user create one in the\n");
+                        err("provider's console (e.g. Google Cloud Console → Credentials → OAuth client ID →\n");
+                        err("Download JSON), then attach it and retry:\n");
+                        err(&format!("  phantombot mcp add {id} --http --url <url> --oauth --client-file <credentials.json>\n"));
+                        err(&format!("  phantombot mcp login {id}\n"));
                     }
                 }
             }
@@ -378,30 +375,30 @@ fn describe_run(p: &Parsed) -> i32 {
     let persona = p.truthy_text("persona");
     match with_hub(persona.as_deref(), |hub| {
         if hub.entry(&id).is_none() {
-            eprintln!("no such MCP server: '{id}'");
+            err(&format!("no such MCP server: '{id}'\n"));
             return 1;
         }
         match hub.tools(&id) {
             Ok(tools) => {
-                println!("{id}: {} tool(s)", tools.len());
+                out(&format!("{id}: {} tool(s)\n", tools.len()));
                 for t in &tools {
-                    println!(
-                        "  {}  —  {}",
+                    out(&format!(
+                        "  {}  —  {}\n",
                         t.name,
                         t.description.as_deref().unwrap_or("(no description)")
-                    );
+                    ));
                 }
                 0
             }
             Err(e) => {
-                eprintln!("{e}");
+                err(&format!("{e}\n"));
                 1
             }
         }
     }) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             1
         }
     }
@@ -417,21 +414,21 @@ fn status_run(p: &Parsed) -> i32 {
             None => hub.server_ids(),
         };
         if ids.is_empty() {
-            println!("(no MCP servers registered)");
+            out("(no MCP servers registered)\n");
             return 0;
         }
         let mut any_bad = false;
         for id in ids {
             if hub.entry(&id).is_none() {
-                println!("{id}: not registered");
+                out(&format!("{id}: not registered\n"));
                 any_bad = true;
                 continue;
             }
             match hub.tools(&id) {
-                Ok(tools) => println!("{id}: OK — reachable, {} tool(s)", tools.len()),
+                Ok(tools) => out(&format!("{id}: OK — reachable, {} tool(s)\n", tools.len())),
                 Err(e) => {
                     any_bad = true;
-                    println!("{id}: NOT READY — {e}");
+                    out(&format!("{id}: NOT READY — {e}\n"));
                 }
             }
         }
@@ -443,7 +440,7 @@ fn status_run(p: &Parsed) -> i32 {
     }) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             1
         }
     }
@@ -456,23 +453,23 @@ fn search_run(p: &Parsed) -> i32 {
     match with_hub(persona.as_deref(), |hub| {
         let (hits, errors) = hub.search(&query);
         if hits.is_empty() {
-            println!("(no matching tools)");
+            out("(no matching tools)\n");
         }
         for h in &hits {
-            println!(
-                "{}  —  {}",
+            out(&format!(
+                "{}  —  {}\n",
                 h.qualified_name,
                 h.tool.description.clone().unwrap_or_default()
-            );
+            ));
         }
         for (id, msg) in &errors {
-            println!("! {id} unreachable: {msg}");
+            out(&format!("! {id} unreachable: {msg}\n"));
         }
         0
     }) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             1
         }
     }
@@ -499,33 +496,33 @@ fn call_run(p: &Parsed) -> i32 {
     let parsed_args = match parse_call_args(p.truthy_text("args").as_deref()) {
         Ok(map) => map,
         Err(e) => {
-            eprintln!("--args must be a JSON object: {e}");
+            err(&format!("--args must be a JSON object: {e}\n"));
             return 2;
         }
     };
     let persona = p.truthy_text("persona");
     match with_hub(persona.as_deref(), |hub| {
         if hub.entry(&id).is_none() {
-            eprintln!("no such MCP server: '{id}'");
+            err(&format!("no such MCP server: '{id}'\n"));
             return 1;
         }
         match hub.call(&id, &tool, &parsed_args) {
             Ok(result) => {
                 match serde_json::to_string_pretty(&result) {
-                    Ok(text) => println!("{text}"),
-                    Err(_) => println!("{result}"),
+                    Ok(text) => out(&format!("{text}\n")),
+                    Err(_) => out(&format!("{result}\n")),
                 }
                 0
             }
             Err(e) => {
-                eprintln!("{e}");
+                err(&format!("{e}\n"));
                 1
             }
         }
     }) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             1
         }
     }
@@ -714,7 +711,7 @@ fn next_steps_lines(id: &str, entry: &McpServerEntry, has_static_client: bool) -
 
 fn print_next_steps(id: &str, entry: &McpServerEntry, has_static_client: bool) {
     for line in next_steps_lines(id, entry, has_static_client) {
-        println!("{line}");
+        out(&format!("{line}\n"));
     }
 }
 
@@ -725,7 +722,9 @@ fn print_next_steps(id: &str, entry: &McpServerEntry, has_static_client: bool) {
 fn add_run(p: &Parsed) -> i32 {
     let id = p.text("id").unwrap_or_default();
     if !mcp_registry::is_valid_server_id(&id) {
-        eprintln!("invalid server id '{id}': lowercase letters, digits, '-' or '_'.");
+        err(&format!(
+            "invalid server id '{id}': lowercase letters, digits, '-' or '_'.\n"
+        ));
         return 2;
     }
 
@@ -734,10 +733,10 @@ fn add_run(p: &Parsed) -> i32 {
         Some(url) => {
             let d = mcp_discovery::discover_from_url(url, mcp_discovery::DISCOVERY_TIMEOUT_MS);
             for note in &d.notes {
-                println!("• {note}");
+                out(&format!("• {note}\n"));
             }
             if !d.actionable && !p.truthy("stdio") && !p.truthy("http") {
-                eprintln!("Discovery was inconclusive — not writing a registration. Ask the user for details or treat as unsupported.");
+                err("Discovery was inconclusive — not writing a registration. Ask the user for details or treat as unsupported.\n");
                 return 1;
             }
             Some(d)
@@ -746,7 +745,7 @@ fn add_run(p: &Parsed) -> i32 {
     };
 
     let Some(transport) = pick_transport(p, discovered.as_ref()) else {
-        eprintln!("Specify a transport: --stdio (local) or --http (remote), or use --from-url.");
+        err("Specify a transport: --stdio (local) or --http (remote), or use --from-url.\n");
         return 2;
     };
 
@@ -757,7 +756,7 @@ fn add_run(p: &Parsed) -> i32 {
     } {
         Ok(entry) => entry,
         Err(msg) => {
-            eprintln!("{msg}");
+            err(&format!("{msg}\n"));
             return 2;
         }
     };
@@ -774,7 +773,7 @@ fn add_run(p: &Parsed) -> i32 {
     let mut pre_client: Option<ParsedOAuthClient> = None;
     if client_file.is_some() || client_id.is_some() {
         if !matches!(entry.auth, McpAuth::OAuth { .. }) {
-            eprintln!("--client-file/--client-id only apply to an oauth server (add --oauth too).");
+            err("--client-file/--client-id only apply to an oauth server (add --oauth too).\n");
             return 2;
         }
         let parsed = match &client_file {
@@ -790,7 +789,7 @@ fn add_run(p: &Parsed) -> i32 {
         match parsed {
             Ok(client) => pre_client = Some(client),
             Err(msg) => {
-                eprintln!("{msg}");
+                err(&format!("{msg}\n"));
                 return 2;
             }
         }
@@ -809,12 +808,12 @@ fn add_run(p: &Parsed) -> i32 {
                 .as_deref()
                 .map(|s| !s.is_empty())
                 .unwrap_or(false);
-            println!(
-                "  would store pre-registered client {} (secret: {}) in vault key {}",
+            out(&format!(
+                "  would store pre-registered client {} (secret: {}) in vault key {}\n",
                 client.client_id,
                 if secret { "yes" } else { "no" },
                 mcp_auth_provider::static_client_vault_key(token_ref)
-            );
+            ));
         }
         print_next_steps(&id, &entry, pre_client.is_some());
         return 0;
@@ -823,7 +822,7 @@ fn add_run(p: &Parsed) -> i32 {
     let (persona, dir) = match resolve_persona_dir(p) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
@@ -842,31 +841,29 @@ fn add_run(p: &Parsed) -> i32 {
             token_ref,
             &mcp_oauth_client::to_client_information(client),
         );
-        println!(
-            "  stored pre-registered OAuth client {} in the vault (DCR will be skipped for this server)",
-            client.client_id
-        );
+        out(&format!("  stored pre-registered OAuth client {} in the vault (DCR will be skipped for this server)\n",
+            client.client_id));
     }
 
     let registry = match mcp_registry::load_registry(&dir) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
     let next = match mcp_registry::upsert_server(&registry, &id, &entry) {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("{e}");
+            err(&format!("{e}\n"));
             return 1;
         }
     };
     if let Err(e) = mcp_registry::save_registry(&dir, &next) {
-        eprintln!("{e}");
+        err(&format!("{e}\n"));
         return 1;
     }
-    println!("registered MCP server '{id}' ({transport})");
+    out(&format!("registered MCP server '{id}' ({transport})\n"));
     print_next_steps(&id, &entry, pre_client.is_some());
     0
 }
