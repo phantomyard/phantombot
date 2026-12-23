@@ -33,9 +33,10 @@
 //! than one that says so in a row.
 //!
 //! The TS `read(limit, signal)` aborts a child that is still running when the
-//! pane is gone. Here the service read runs the same argv with `follow: false`,
-//! so the child exits on its own after `lines` rows — there is no long-lived
-//! tailer to abort, and the read is a single blocking [`CommandRunner::run`].
+//! pane is gone. Here `read_with_cancel` carries the same cancellation as a
+//! [`CancelToken`]: the service read runs the same argv with `follow: false`
+//! through [`CommandRunner::run`], and a child still running when the token
+//! fires is killed and reaped rather than left behind as a tailer.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -97,25 +98,103 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
+/// Cancellation flag for a source read: the caller (the TUI, when the pane is
+/// switched, reloaded or closed) sets it and a service read that is still
+/// waiting on its child kills the child instead of leaving a tailer behind.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// The child process the `service` source shells out to (journalctl / tail /
 /// PowerShell). Injected so the read path is testable off a real host.
-pub trait CommandRunner: std::fmt::Debug {
-    fn run(&self, cmd: &str, args: &[String]) -> Result<CommandOutput, String>;
+pub trait CommandRunner: std::fmt::Debug + Send + Sync {
+    /// Runs `cmd args` to completion, or kills and reaps the child if `cancel`
+    /// is set while it is still running (returns `Err("cancelled")`).
+    fn run(
+        &self,
+        cmd: &str,
+        args: &[String],
+        cancel: &CancelToken,
+    ) -> Result<CommandOutput, String>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProcessRunner;
 
 impl CommandRunner for ProcessRunner {
-    fn run(&self, cmd: &str, args: &[String]) -> Result<CommandOutput, String> {
-        let out = std::process::Command::new(cmd)
+    fn run(
+        &self,
+        cmd: &str,
+        args: &[String],
+        cancel: &CancelToken,
+    ) -> Result<CommandOutput, String> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(cmd)
             .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("{e}"))?;
+        // Drain both pipes on their own threads so a talkative child can never
+        // block on a full pipe while we wait for it to exit.
+        let mut out_pipe = child.stdout.take();
+        let mut err_pipe = child.stderr.take();
+        let out_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(p) = out_pipe.as_mut() {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let err_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(p) = err_pipe.as_mut() {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let cancelled = loop {
+            if cancel.is_cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                break true;
+            }
+            match child.try_wait() {
+                Ok(Some(_)) => break false,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{e}"));
+                }
+            }
+        };
+        let stdout = out_reader.join().unwrap_or_default();
+        let stderr = err_reader.join().unwrap_or_default();
+        if cancelled {
+            return Err("cancelled".to_string());
+        }
         Ok(CommandOutput {
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
 }
@@ -205,9 +284,12 @@ pub fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let size = file.metadata()?.len();
     if size <= max_bytes {
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
-        return Ok(text);
+        // Decode lossily like the truncated branch: one bad byte must not
+        // reject every other valid record in the file (TS `Bun.file().text()`
+        // replaces malformed UTF-8 too).
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        return Ok(String::from_utf8_lossy(&bytes).into_owned());
     }
     file.seek(SeekFrom::Start(size - max_bytes))?;
     let mut buf = vec![0u8; max_bytes as usize];
@@ -295,6 +377,7 @@ fn read_service(
     platform: Platform,
     location_command: &str,
     runner: &dyn CommandRunner,
+    cancel: &CancelToken,
     now_ms: i64,
     limit: usize,
 ) -> Vec<LogLine> {
@@ -315,7 +398,7 @@ fn read_service(
             now_ms,
         );
     };
-    match runner.run(&spec.cmd, &spec.args) {
+    match runner.run(&spec.cmd, &spec.args, cancel) {
         Ok(out) => {
             let parsed: Vec<LogLine> = out
                 .stdout
@@ -703,6 +786,13 @@ impl LogSource {
     /// Newest last, at most `limit` lines. Never fails: a source that cannot be
     /// read explains itself in a single `warn` row.
     pub fn read(&self, limit: usize) -> Vec<LogLine> {
+        self.read_with_cancel(limit, &CancelToken::new())
+    }
+
+    /// Newest last, at most `limit` lines. Never fails: a source that cannot be
+    /// read explains itself in a single `warn` row. A service read whose child
+    /// is still running when `cancel` is set kills and reaps that child.
+    pub fn read_with_cancel(&self, limit: usize, cancel: &CancelToken) -> Vec<LogLine> {
         match &self.kind {
             SourceKind::Session { lines } => {
                 let picked = tail_vec(lines.clone(), limit);
@@ -721,7 +811,14 @@ impl LogSource {
                 location_command,
                 runner,
                 now_ms,
-            } => read_service(*platform, location_command, runner.as_ref(), *now_ms, limit),
+            } => read_service(
+                *platform,
+                location_command,
+                runner.as_ref(),
+                cancel,
+                *now_ms,
+                limit,
+            ),
             SourceKind::Audit { dirs, now_ms } => read_audit(dirs, *now_ms, limit),
             SourceKind::State { path, now_ms } => read_state(path, *now_ms, limit),
             SourceKind::Tasks { dbs, now_ms } => read_tasks(dbs, *now_ms, limit),
@@ -1144,6 +1241,9 @@ mod tests {
     #[derive(Debug)]
     struct FakeRunner {
         result: Result<(String, String), String>,
+        /// Waits until the cancel token fires, like a child that is still
+        /// running when the operator switches or closes the pane.
+        block: bool,
         calls: Mutex<Vec<String>>,
     }
 
@@ -1151,23 +1251,43 @@ mod tests {
         fn ok(stdout: &str, stderr: &str) -> Arc<Self> {
             Arc::new(FakeRunner {
                 result: Ok((stdout.to_string(), stderr.to_string())),
+                block: false,
                 calls: Mutex::new(Vec::new()),
             })
         }
         fn err(message: &str) -> Arc<Self> {
             Arc::new(FakeRunner {
                 result: Err(message.to_string()),
+                block: false,
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+        fn blocking() -> Arc<Self> {
+            Arc::new(FakeRunner {
+                result: Err("cancelled".to_string()),
+                block: true,
                 calls: Mutex::new(Vec::new()),
             })
         }
     }
 
     impl CommandRunner for FakeRunner {
-        fn run(&self, cmd: &str, args: &[String]) -> Result<CommandOutput, String> {
+        fn run(
+            &self,
+            cmd: &str,
+            args: &[String],
+            cancel: &CancelToken,
+        ) -> Result<CommandOutput, String> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(format!("{cmd} {}", args.join(" ")));
+            if self.block {
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                return Err("cancelled".to_string());
+            }
             match &self.result {
                 Ok((stdout, stderr)) => Ok(CommandOutput {
                     stdout: stdout.clone(),
@@ -1220,6 +1340,85 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].msg.contains("could not run 'journalctl'"));
         assert!(lines[0].msg.contains("No such file or directory"));
+    }
+
+    #[test]
+    fn service_read_cancels_a_blocking_child_and_returns_promptly() {
+        let (_tmp, personas, _dir) = host_with_persona("service-cancel");
+        let runner = FakeRunner::blocking();
+        let list = sources(
+            LogSourcesInput::new(personas)
+                .with_now(fixture_now())
+                .with_platform(Platform::Linux)
+                .with_runner(runner),
+        );
+        let source = find(&list, LogSourceId::Service);
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let lines = source.read_with_cancel(10, &token);
+                let _ = tx.send(lines);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cancel.cancel();
+            let lines = rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("cancelled read must return promptly");
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].level, "warn");
+            assert!(lines[0].msg.contains("cancelled"));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_runner_kills_a_running_child_instead_of_leaving_a_tailer_behind() {
+        // A real child that stays running until cancelled — without the kill it
+        // would keep the read blocked for the full 5 seconds.
+        let cmd = "sleep";
+        let args = vec!["5".to_string()];
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let result = ProcessRunner.run(cmd, &args, &token);
+                let _ = tx.send(result);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            cancel.cancel();
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("runner must kill the child and return promptly");
+            assert!(result.is_err());
+            assert_eq!(result.unwrap_err(), "cancelled");
+        });
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn read_tail_keeps_valid_records_after_a_bad_byte_in_a_small_file() {
+        let tmp = TempDir::new("lossy-tail");
+        let path = tmp.path().join("state-audit.log");
+        let mut bytes = b"corrupt \xff byte\n".to_vec();
+        bytes.extend_from_slice(
+            b"{\"ts\":\"2026-09-01T10:00:00.000Z\",\"kind\":\"switch\",\"note\":\"to kai\"}\n",
+        );
+        fs::write(&path, &bytes).unwrap();
+        let body = read_tail(&path, MAX_TAIL_BYTES).unwrap();
+        assert!(body.contains('\u{fffd}'));
+        assert!(body.contains("to kai"));
+        let list = sources(
+            LogSourcesInput::new(Vec::new())
+                .with_now(fixture_now())
+                .with_audit_path(path),
+        );
+        let lines = find(&list, LogSourceId::State).read(10);
+        assert!(lines.len() >= 2);
+        assert!(lines.iter().any(|l| l.msg.contains("to kai")));
     }
 
     #[test]
