@@ -421,6 +421,63 @@ mod tests {
         assert_eq!(rows.unwrap()[0].status, McpProbeStatus::Unknown);
     }
 
+    #[test]
+    fn a_probe_in_flight_shows_probing_and_a_deleted_row_gets_no_verdict() {
+        let mut rows = Some(vec![
+            row("alpha", McpProbeStatus::Unknown, &[]),
+            row("beta", McpProbeStatus::Unknown, &[]),
+        ]);
+        start_probe(&mut rows, "alpha");
+        // The row is painted probing while the probe is still out.
+        {
+            let list = rows.as_ref().unwrap();
+            assert_eq!(list[0].status, McpProbeStatus::Probing);
+            assert_eq!(list[0].detail, None);
+            assert_eq!(list[1].status, McpProbeStatus::Unknown);
+        }
+        // A delete lands between the two halves: the row is gone by name.
+        rows.as_mut().unwrap().retain(|r| r.name != "alpha");
+        finish_probe(
+            &mut rows,
+            "alpha",
+            Ok(ProbeResult {
+                ok: true,
+                tools: Some(2),
+                detail: "2 tool(s)".to_string(),
+            }),
+        );
+        let list = rows.as_ref().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "beta");
+        assert_eq!(list[0].status, McpProbeStatus::Unknown);
+        assert_eq!(list[0].tools, None);
+        assert_eq!(list[0].detail, None);
+    }
+
+    #[test]
+    fn a_probe_verdict_lands_on_the_row_that_asked_even_after_a_delete_shifts_it() {
+        let mut rows = Some(vec![
+            row("alpha", McpProbeStatus::Unknown, &[]),
+            row("beta", McpProbeStatus::Unknown, &[]),
+        ]);
+        start_probe(&mut rows, "beta");
+        rows.as_mut().unwrap().remove(0); // alpha deleted; beta slides to index 0
+        finish_probe(
+            &mut rows,
+            "beta",
+            Ok(ProbeResult {
+                ok: false,
+                tools: None,
+                detail: "401 Unauthorized".to_string(),
+            }),
+        );
+        let list = rows.as_ref().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "beta");
+        assert_eq!(list[0].status, McpProbeStatus::Bad);
+        assert_eq!(list[0].detail.as_deref(), Some("401 Unauthorized"));
+    }
+
     // -- remove -------------------------------------------------------------
 
     #[test]
