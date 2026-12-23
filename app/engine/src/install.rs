@@ -831,7 +831,7 @@ fn default_prompt_password(username: &str, saved: Option<&str>) -> Option<String
 
 /// Read the saved Windows password from the persona vault, or `None`. Never
 /// creates a vault: if none exists yet there's nothing to reuse.
-fn default_read_vault_windows_password(persona: &str) -> Option<String> {
+pub(crate) fn default_read_vault_windows_password(persona: &str) -> Option<String> {
     let host = crate::vault::resolve::host()?;
     if !crate::vault::resolve::plain_name(persona) {
         return None;

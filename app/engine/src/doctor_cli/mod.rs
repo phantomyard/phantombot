@@ -548,7 +548,7 @@ fn memory_db_report(path: &Path, persona_dir: &Path, db: IntegrityResult) -> Mem
 
 /// Vector search is live only when the selected provider has enough
 /// configuration to make a request. Informational: absence is not a fault.
-fn embeddings_report(embeddings: &Value) -> EmbeddingsReport {
+pub(crate) fn embeddings_report(embeddings: &Value) -> EmbeddingsReport {
     let provider = embeddings
         .get("provider")
         .and_then(Value::as_str)
@@ -727,7 +727,7 @@ const DOCTOR: CommandDef = CommandDef {
 
 /// `promptForNativeKey` over the terminal. Without a TTY it always declines
 /// and the report names the command to run instead.
-fn ask_key_live(question: &str) -> Option<String> {
+pub(crate) fn ask_key_live(question: &str) -> Option<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         return None;
