@@ -35,7 +35,9 @@ use super::{
     },
     phantomchat_profile::{allowed_principal_hexes, channel_profile_content, publish_profile},
 };
-use crate::{config::Config, log, p2p, run_lock::LockConflict, turn::harness::AbortSignal};
+use crate::{
+    config::Config, log, p2p, run_lock::LockConflict, run_startup, turn::harness::AbortSignal,
+};
 
 /// Direct wraps kept while the channel is busy with earlier ones.
 const DIRECT_WRAPS: usize = 256;
@@ -94,11 +96,48 @@ pub(crate) async fn run(one_shot: bool) -> Result<(), DaemonError> {
     .await
 }
 
-/// Startup work that runs once the run lock is held and before any listener
-/// starts. Item 12's `run_startup::after_lock` (host maintenance: stale update
-/// artifacts, Windows boot schema, memory store, restart notify) plugs in here.
-fn after_lock(_plan: &DaemonPlan) -> Result<(), String> {
+/// [`crate::run_startup`], once the run lock is held and before any listener
+/// starts. On its own thread: its Telegram and PhantomChat sends each start a
+/// runtime, which panics on a thread that is already driving one.
+fn after_lock(plan: &DaemonPlan) -> Result<(), String> {
+    let mut config = plan
+        .configs
+        .get(&plan.default_persona)
+        .cloned()
+        .ok_or_else(|| format!("no host config for '{}'", plan.default_persona))?;
+    let roster = roster(plan);
+    let step = std::thread::scope(|s| {
+        s.spawn(|| run_startup::after_lock(&mut config, &roster, &mut std::io::stdout()))
+            .join()
+    });
+    if step.is_err() {
+        // No startup step may keep the daemon down; the panic is on stderr.
+        crate::log::warn("run: a startup step panicked", &[]);
+    }
     Ok(())
+}
+
+fn roster(plan: &DaemonPlan) -> run_startup::Roster {
+    let mut persona_configs: Vec<(String, Config)> = plan
+        .configs
+        .iter()
+        .filter(|(name, _)| **name != plan.default_persona)
+        .map(|(name, config)| (name.clone(), config.clone()))
+        .collect();
+    persona_configs.sort_by(|a, b| a.0.cmp(&b.0));
+    run_startup::Roster {
+        telegram: plan
+            .telegram
+            .iter()
+            .map(|l| run_startup::TelegramListener {
+                persona: l.persona.clone(),
+                source: l.source.clone(),
+                account: l.account.clone(),
+            })
+            .collect(),
+        phantomchat: plan.phantomchat.iter().map(|(p, _, _)| p.clone()).collect(),
+        persona_configs,
+    }
 }
 
 async fn run_with(

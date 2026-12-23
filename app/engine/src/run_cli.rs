@@ -2,13 +2,13 @@
 //! arguments, and how a daemon that ended becomes an exit code and a message.
 //! Planning, the run lock and the listeners belong to the daemon supervisor
 //! (item 6); [`crate::run_startup`] is the host upkeep it runs in between.
-//! `run_native` routes `run` here once that supervisor is on `rust`.
 
 use std::io::Write;
 
 use serde_json::json;
 
-use crate::cli::{ArgDef, ArgKind, CommandDef, Parsed};
+use crate::channels::daemon_supervisor::{self, DaemonError};
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::log;
 use crate::run_lock::LockConflict;
 use crate::services::lifecycle::status_command;
@@ -23,20 +23,39 @@ const RUN_ARGS: &[ArgDef] = &[ArgDef {
     alias: None,
 }];
 
-/// The command, over the function that runs the daemon.
-pub const fn command(run: fn(&Parsed) -> i32) -> CommandDef {
-    CommandDef {
-        name: "run",
-        description: "Run in the foreground: channels and harness loop. Ctrl-C to stop.",
-        args: RUN_ARGS,
-        subcommands: &[],
-        run: Some(run),
-    }
+const RUN: CommandDef = CommandDef {
+    name: "run",
+    description: "Run in the foreground: channels and harness loop. Ctrl-C to stop.",
+    args: RUN_ARGS,
+    subcommands: &[],
+    run: Some(run_daemon),
+};
+
+pub fn run(args: &[String]) -> i32 {
+    cli::run_command(
+        &RUN,
+        args,
+        Some(Parent {
+            name: "phantombot",
+            version: Some(crate::version::VERSION),
+        }),
+    )
+}
+
+fn run_daemon(args: &Parsed) -> i32 {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let end = match runtime {
+        Ok(runtime) => RunEnd::from(runtime.block_on(daemon_supervisor::run(false))),
+        Err(e) => RunEnd::Failed(e.to_string()),
+    };
+    exit_code(&end, args.truthy("if-not-running"), &mut std::io::stderr())
 }
 
 /// How the daemon ended.
 #[derive(Debug)]
-pub enum RunEnd {
+enum RunEnd {
     /// Every listener drained after a shutdown signal.
     Stopped,
     /// Nothing runnable is configured. The planner has already said why.
@@ -46,7 +65,17 @@ pub enum RunEnd {
     Failed(String),
 }
 
-pub fn exit_code(end: &RunEnd, if_not_running: bool, err: &mut dyn Write) -> i32 {
+impl From<Result<(), DaemonError>> for RunEnd {
+    fn from(result: Result<(), DaemonError>) -> Self {
+        match result {
+            Ok(()) => RunEnd::Stopped,
+            Err(DaemonError::AlreadyRunning(lock)) => RunEnd::AlreadyRunning(lock),
+            Err(DaemonError::Failed(e)) => RunEnd::Failed(e),
+        }
+    }
+}
+
+fn exit_code(end: &RunEnd, if_not_running: bool, err: &mut dyn Write) -> i32 {
     match end {
         RunEnd::Stopped => 0,
         RunEnd::NotConfigured => 2,
