@@ -129,6 +129,7 @@ pub mod update;
 pub mod vault;
 pub mod version;
 pub mod voice;
+pub mod windows_path;
 pub mod workspace;
 pub mod workspace_lock;
 
