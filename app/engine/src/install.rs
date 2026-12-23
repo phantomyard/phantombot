@@ -1457,8 +1457,13 @@ mod action_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut launchctl = FakeLaunchctl::default();
         let calls = launchctl.calls.clone();
+        // Hermetic: never let the test derive personas from the real config
+        // (TS tests inject `personas` for the same reason). `None` = the
+        // pre-init box, which installs the legacy single-persona heartbeat.
+        let no_personas = || -> Option<Vec<String>> { None };
         let mut seams = InstallSeams {
             launchctl: Some(&mut launchctl),
+            personas: Some(&no_personas),
             ..Default::default()
         };
         let mut input = RunInstallInput {
