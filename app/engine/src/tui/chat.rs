@@ -13,10 +13,15 @@
 //! now a non-user line is drawn as plain prose rows (exactly what
 //! `markdownLines` returns for prose with no markup).
 
+use std::rc::Rc;
+
+use crate::localtime;
+
 use super::canvas::Canvas;
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
 use super::layout::truncate_ellipsis;
 use super::markdown;
+use super::prompt_box;
 use super::theme::*;
 
 /// Columns every body row is indented by (`ROW_INDENT` in `transcript.ts`).
@@ -28,128 +33,24 @@ pub const MIN_BODY_COLUMNS: usize = 20;
 /// The type-ahead never eats more than this many rows (`MAX_COMMAND_HINTS`).
 pub const MAX_COMMAND_HINTS: usize = 5;
 
-/// The most prompt rows shown at once (`MAX_PROMPT_ROWS` in `promptBox.ts`).
-pub const MAX_PROMPT_ROWS: usize = 6;
-
 /// The columns the bare frame consumes: the body's `paddingX={1}` on both
 /// sides (`frameChromeColumns("bare")`).
 const FRAME_CHROME_COLUMNS: usize = 2;
 
-/// One slash command in the terminal's menu (`commands.ts`); the command
-/// surface itself (advertised set, hints, completion, the `/…` vs path rule)
-/// lives in [`super::slash`].
-pub use super::slash::TuiCommand;
+/// The command surface (advertised set, hints, completion, the `/…` vs path
+/// rule) lives in [`super::slash`], derived from the canonical
+/// `channels::commands::TELEGRAM_BOT_COMMANDS` table — never retyped here.
+pub use super::slash::{command_hints, tui_commands, TuiCommand};
 
-/// `TELEGRAM_BOT_COMMANDS` (`src/channels/commands.ts`), in menu order.
-pub const TELEGRAM_BOT_COMMANDS: &[TuiCommand] = &[
-    TuiCommand {
-        name: "start",
-        description: "Show this command list",
-    },
-    TuiCommand {
-        name: "stop",
-        description: "Abort the current turn and drop anything queued behind it",
-    },
-    TuiCommand {
-        name: "reset",
-        description: "Start a fresh context window here (history is kept and stays searchable)",
-    },
-    TuiCommand {
-        name: "status",
-        description: "Show harness, uptime, context usage",
-    },
-    TuiCommand {
-        name: "harness",
-        description: "List or switch the active harness",
-    },
-    TuiCommand {
-        name: "update",
-        description: "Install the latest phantombot release (resign — macOS-only: re-sign the current binary in place, no update/restart)",
-    },
-    TuiCommand {
-        name: "restart",
-        description: "Restart the phantombot service",
-    },
-    TuiCommand {
-        name: "coder",
-        description: "Force the coding brain on for this chat (off | default to revert)",
-    },
-    TuiCommand {
-        name: "chattiness",
-        description: "Show/hide progress bubbles here (on | off | <on|off> default)",
-    },
-    TuiCommand {
-        name: "model",
-        description: "Show or switch the active harness model (list | <slug> | coding|image <slug> | clear)",
-    },
-    TuiCommand {
-        name: "help",
-        description: "Show this command list",
-    },
-];
-
-pub use super::slash::{command_hints, tui_commands};
-
-/// Who wrote a message (`ChatMessage.role`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    User,
-    Assistant,
-}
-
-/// One tool call note above an assistant body (the legacy history shape).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolCall {
-    pub title: String,
-    /// Formatted duration, or `…` while the call is still running.
-    pub duration: String,
-}
-
-/// One message of the conversation, as far as the transcript rows need it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChatMessage {
-    pub role: Role,
-    pub text: String,
-    /// `HH:MM` shown after the speaker badge; empty for history with no stamp.
-    pub time: String,
-    /// A system line: no speaker badge, plain text, never markdown.
-    pub notice: bool,
-    /// Set when the message failed: the error text is wrapped verbatim and
-    /// never reinterpreted as markdown.
-    pub error: Option<String>,
-    /// Tool notes that ran for this message (shown above the body).
-    pub tools: Vec<ToolCall>,
-}
-
-impl ChatMessage {
-    pub fn user(text: &str, time: &str) -> Self {
-        ChatMessage {
-            role: Role::User,
-            text: text.to_string(),
-            time: time.to_string(),
-            notice: false,
-            error: None,
-            tools: Vec::new(),
-        }
-    }
-
-    pub fn assistant(text: &str, time: &str) -> Self {
-        ChatMessage {
-            role: Role::Assistant,
-            text: text.to_string(),
-            time: time.to_string(),
-            notice: false,
-            error: None,
-            tools: Vec::new(),
-        }
-    }
-}
+/// The conversation model is the session-owned one (`transcript_store`,
+/// `chatSession.ts`); the screen only lays its messages out.
+pub use super::transcript_store::{ChatMessage, ChatMessagePart, ChatRole, ChatToolCall};
 
 /// One transcript row (`TranscriptLine`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptLine {
     Header {
-        role: Role,
+        role: ChatRole,
         name: String,
         time: String,
     },
@@ -212,25 +113,37 @@ fn hard_wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Plain-prose wrapping for an assistant line (`wrapSpans` in
-/// `markdown.ts`): words wrap on JavaScript whitespace, measured in terminal
-/// columns, and trailing whitespace never starts a row.
-fn prose_rows(text: &str, width: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    for line in text.split('\n') {
-        let span = markdown::Span {
-            text: line.to_string(),
-            bold: false,
-            italic: false,
-            code: false,
-            underline: false,
-            tone: None,
-        };
-        for row in markdown::wrap_spans(&[span], width) {
-            rows.push(row.into_iter().map(|s| s.text).collect::<String>());
-        }
+/// `14:07`, or nothing at all — history from the store carries no timestamp
+/// (`timeOf` in `transcript.ts`).
+fn time_of(at: f64) -> String {
+    if at == 0.0 || !at.is_finite() {
+        return String::new();
     }
-    rows
+    match localtime::local_hour_minute(at as i64) {
+        Some((h, m)) => format!("{h:02}:{m:02}"),
+        None => String::new(),
+    }
+}
+
+/// A tool's duration, or `…` while the call is still running
+/// (`formatDuration` in `Chat.tsx`).
+fn format_duration(ms: Option<f64>) -> String {
+    match ms {
+        None => "…".to_string(),
+        Some(ms) => human_duration(ms),
+    }
+}
+
+/// Assistant prose rendered by the markdown flattener (`markdownLines`),
+/// already wrapped to `width` columns with its list/code indent.
+fn rich_rows(text: &str, width: usize) -> Vec<TranscriptLine> {
+    markdown::markdown_lines(text, width)
+        .into_iter()
+        .map(|line| TranscriptLine::Rich {
+            indent: line.indent,
+            text: line.spans.iter().map(|s| s.text.as_str()).collect(),
+        })
+        .collect()
 }
 
 /// ` name ` badge plus `  HH:MM`, as the header row draws it.
@@ -272,7 +185,7 @@ fn fit_tool_title(title: &str, duration: &str, width: usize) -> String {
 
 /// Every row of the conversation, oldest first (`transcriptLines`).
 pub fn transcript_lines(
-    messages: &[ChatMessage],
+    messages: &[Rc<ChatMessage>],
     columns: usize,
     persona_name: &str,
 ) -> Vec<TranscriptLine> {
@@ -290,12 +203,12 @@ pub fn transcript_lines(
             lines.push(TranscriptLine::Gap);
             continue;
         }
-        let is_user = message.role == Role::User;
-        let name = if is_user { "you" } else { persona_name };
+        let is_user = message.role == ChatRole::User;
+        let time = time_of(message.at);
         lines.push(TranscriptLine::Header {
             role: message.role,
-            name: fit_name(name, &message.time, box_cols),
-            time: message.time.clone(),
+            name: fit_name(if is_user { "you" } else { persona_name }, &time, box_cols),
+            time,
         });
         if let Some(error) = &message.error {
             for row in hard_wrap(error, width) {
@@ -311,21 +224,47 @@ pub fn transcript_lines(
                     error: false,
                 });
             }
+        } else if !message.parts.is_empty() {
+            // The ordered timeline: narration text runs and tool calls in the
+            // order they happened, with a gap row between consecutive text
+            // runs (`transcript.ts`).
+            let mut prev_was_text = false;
+            for part in &message.parts {
+                match part {
+                    ChatMessagePart::Tool {
+                        title, duration_ms, ..
+                    } => {
+                        let duration = format_duration(*duration_ms);
+                        for title in title.split('\n') {
+                            lines.push(TranscriptLine::Tool {
+                                title: fit_tool_title(title, &duration, width),
+                                duration: duration.clone(),
+                            });
+                        }
+                        prev_was_text = false;
+                    }
+                    ChatMessagePart::Text { text } => {
+                        if prev_was_text {
+                            lines.push(TranscriptLine::Gap);
+                        }
+                        lines.extend(rich_rows(text, width));
+                        prev_was_text = true;
+                    }
+                }
+            }
         } else {
+            // Legacy shape (history replayed from the store): tools above the
+            // body.
             for tool in &message.tools {
+                let duration = format_duration(tool.duration_ms);
                 for title in tool.title.split('\n') {
                     lines.push(TranscriptLine::Tool {
-                        title: fit_tool_title(title, &tool.duration, width),
-                        duration: tool.duration.clone(),
+                        title: fit_tool_title(title, &duration, width),
+                        duration: duration.clone(),
                     });
                 }
             }
-            for row in prose_rows(&message.text, width) {
-                lines.push(TranscriptLine::Rich {
-                    indent: 0,
-                    text: row,
-                });
-            }
+            lines.extend(rich_rows(&message.text, width));
         }
         lines.push(TranscriptLine::Gap);
     }
@@ -355,90 +294,24 @@ pub fn transcript_window(lines: &[TranscriptLine], rows: usize, offset: usize) -
     }
 }
 
-/// One logical prompt line wrapped the way `layoutLine` does it: words wrap on
-/// whitespace (hanging spaces are never drawn), text columns leave one cell
-/// free for the caret.
-fn layout_prompt_line(line: &str, text_cols: usize) -> Vec<String> {
-    let gs = super::markdown::graphemes(line);
-    let is_space = |g: &str| g.chars().all(super::markdown::js_space);
-    let mut rows: Vec<Vec<&str>> = vec![Vec::new()];
-    let mut used = 0usize;
-    let mut i = 0usize;
-    while i < gs.len() {
-        if is_space(gs[i]) {
-            rows.last_mut().unwrap().push(gs[i]);
-            used += super::markdown::text_width(gs[i]);
-            i += 1;
-            continue;
-        }
-        let mut j = i;
-        let mut word_w = 0usize;
-        while j < gs.len() && !is_space(gs[j]) {
-            word_w += super::markdown::text_width(gs[j]);
-            j += 1;
-        }
-        if used > 0 && used + word_w > text_cols {
-            rows.push(Vec::new());
-            used = 0;
-        }
-        for &g in &gs[i..j] {
-            let w = super::markdown::text_width(g);
-            // Hard split; a lone cluster wider than a whole row is taken anyway.
-            if used > 0 && used + w > text_cols {
-                rows.push(Vec::new());
-                used = 0;
-            }
-            rows.last_mut().unwrap().push(g);
-            used += w;
-        }
-        i = j;
-    }
-    // drawRow stops at the text columns: hanging whitespace is not drawn.
-    rows.into_iter()
-        .map(|r| {
-            let mut used = 0usize;
-            let mut out = String::new();
-            for g in r {
-                let w = super::markdown::text_width(g);
-                if used > 0 && used + w > text_cols {
-                    break;
-                }
-                used += w;
-                out.push_str(g);
-            }
-            out
-        })
+/// The prompt strip's rows as plain text for the canvas (`promptRows` in
+/// `promptBox.ts`; the caret is an inverse-video flag on a segment, and the
+/// canvas draws text only).
+fn prompt_row_texts(view: &ChatView, prompt_width: usize) -> Vec<String> {
+    let state = prompt_box::prompt_state(&view.input);
+    prompt_box::prompt_rows(&state.text, state.cursor, prompt_width, false)
+        .into_iter()
+        .map(|row| row.iter().map(|seg| seg.text.as_str()).collect())
         .collect()
 }
 
-/// The rows of the prompt box, pre-wrapped to `width` columns (`promptRows`).
-///
-/// The `› ` prefix sits on the first row overall; every later row aligns
-/// under the text with two spaces. At most `MAX_PROMPT_ROWS` rows are shown.
-pub fn prompt_rows(text: &str, width: usize) -> Vec<String> {
-    let budget = width.saturating_sub(2).max(1);
-    let text_cols = budget.saturating_sub(1).max(1);
-    let mut rows: Vec<String> = Vec::new();
-    for line in text.split('\n') {
-        for row in layout_prompt_line(line, text_cols) {
-            let lead = if rows.is_empty() { "› " } else { "  " };
-            rows.push(format!("{lead}{row}"));
-        }
-    }
-    if rows.len() > MAX_PROMPT_ROWS {
-        let keep = rows.len() - MAX_PROMPT_ROWS;
-        rows.drain(..keep);
-    }
-    rows
-}
-
 /// The chat screen's state as the frame needs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChatView {
     pub persona: String,
     /// Title-bar status: release ring and autostart state.
     pub status: String,
-    pub messages: Vec<ChatMessage>,
+    pub messages: Vec<Rc<ChatMessage>>,
     /// What is typed in the prompt box.
     pub input: String,
     /// `^k` raw key inspector is open.
@@ -564,7 +437,7 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
         .saturating_sub(FRAME_CHROME_COLUMNS)
         .saturating_sub(2)
         .max(8);
-    let prompt = prompt_rows(&view.input, prompt_width);
+    let prompt = prompt_row_texts(view, prompt_width);
 
     // Bottom-up: [marginBottom 1] [bottom rule] [prompt rows] [top rule]
     // [key inspector] [hints] [activity] [transcript ...]
@@ -677,6 +550,28 @@ mod tests {
 
     const VERSION: &str = "0.1.0-dev";
 
+    /// A Unix-ms instant whose local clock reads `h:m` (stepped minute by
+    /// minute from a fixed UTC midnight, so the test is zone-independent).
+    fn at_local(h: u32, m: u32) -> f64 {
+        let mut ms =
+            crate::js::parse_iso("2026-12-22T00:00:00.000Z").expect("fixed instant") as i64;
+        for _ in 0..(60 * 48) {
+            if localtime::local_hour_minute(ms) == Some((h, m)) {
+                return ms as f64;
+            }
+            ms += 60_000;
+        }
+        panic!("no local {h:02}:{m:02} in the next 48 hours");
+    }
+
+    fn user(text: &str, h: u32, m: u32) -> Rc<ChatMessage> {
+        Rc::new(ChatMessage::new(ChatRole::User, text, at_local(h, m)))
+    }
+
+    fn assistant(text: &str, h: u32, m: u32) -> Rc<ChatMessage> {
+        Rc::new(ChatMessage::new(ChatRole::Assistant, text, at_local(h, m)))
+    }
+
     fn golden(name: &str) -> Vec<String> {
         let path: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../app/tui-frames")
@@ -704,6 +599,17 @@ mod tests {
         ChatView::new("bob", "channel: stable · autostart: off")
     }
 
+    fn prompt_text(input: &str, width: usize) -> Vec<String> {
+        let view = ChatView {
+            input: input.to_string(),
+            ..bob()
+        };
+        prompt_row_texts(&view, width)
+            .into_iter()
+            .map(|r| r.trim_end().to_string())
+            .collect()
+    }
+
     #[test]
     fn chat_empty_frame_matches_the_ink_golden() {
         let view = bob();
@@ -715,11 +621,8 @@ mod tests {
     fn chat_transcript_frame_matches_the_ink_golden() {
         let mut view = ChatView::new("alice", "channel: stable · autostart: login");
         view.messages = vec![
-            ChatMessage::user("what is on the plan today?", "09:30"),
-            ChatMessage::assistant(
-                "Three reviews waiting: #858, #859 and the plan PR.",
-                "09:30",
-            ),
+            user("what is on the plan today?", 9, 30),
+            assistant("Three reviews waiting: #858, #859 and the plan PR.", 9, 30),
         ];
         let canvas = render_chat(&view, VERSION, 100, 40);
         assert_frame(&canvas, "chat-transcript");
@@ -768,14 +671,14 @@ mod tests {
 
     #[test]
     fn prompt_rows_prefix_the_first_row_and_wrap_like_prompt_box() {
-        let rows = prompt_rows("", 96);
-        assert_eq!(rows, vec!["› ".to_string()]);
-        let rows = prompt_rows("/", 96);
+        let rows = prompt_text("", 96);
+        assert_eq!(rows, vec!["›".to_string()]);
+        let rows = prompt_text("/", 96);
         assert_eq!(rows, vec!["› /".to_string()]);
         // A word that does not fit the 93-column text area moves to a
         // continuation row, which indents under the prefix.
         let long = "a".repeat(100);
-        let rows = prompt_rows(&long, 96);
+        let rows = prompt_text(&long, 96);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], format!("› {}", "a".repeat(93)));
         assert_eq!(rows[1], format!("  {}", "a".repeat(7)));
@@ -784,11 +687,11 @@ mod tests {
     #[test]
     fn prompt_rows_measure_wide_glyphs_in_columns() {
         // width 7 -> text area of 4 columns: 日本語 wraps 2 columns at a time.
-        let rows = prompt_rows("日本語", 7);
+        let rows = prompt_text("日本語", 7);
         assert_eq!(rows, vec!["› 日本".to_string(), "  語".to_string()]);
         // A ZWJ cluster is one grapheme and is never split across rows, even
         // when it is wider than the text area.
-        let rows = prompt_rows("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", 5);
+        let rows = prompt_text("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", 5);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0], "› \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}");
     }
@@ -809,13 +712,60 @@ mod tests {
 
     #[test]
     fn transcript_wraps_long_text_and_windows_overflowing_rows() {
-        let msg = ChatMessage::user(&"word ".repeat(40), "09:30");
+        let msg = user(&"word ".repeat(40), 9, 30);
         let lines = transcript_lines(&[msg], 100, "alice");
         assert!(lines.len() > 3);
         let rows = transcript_window(&lines, 3, 0);
         assert_eq!(rows.lines.len(), 3);
         assert!(rows.above > 0);
         assert_eq!(rows.below, 0);
+    }
+
+    #[test]
+    fn transcript_renders_the_ordered_parts_timeline() {
+        let mut msg = ChatMessage::new(ChatRole::Assistant, "", at_local(9, 30));
+        msg.parts = vec![
+            ChatMessagePart::Text {
+                text: "first".to_string(),
+            },
+            ChatMessagePart::Tool {
+                title: "read_file".to_string(),
+                started_at: 0.0,
+                duration_ms: Some(1_400.0),
+            },
+            ChatMessagePart::Text {
+                text: "second".to_string(),
+            },
+            ChatMessagePart::Text {
+                text: "third".to_string(),
+            },
+        ];
+        let lines = transcript_lines(&[Rc::new(msg)], 100, "alice");
+        // header, rich(first), tool, rich(second), gap, rich(third), gap
+        assert!(matches!(lines[1], TranscriptLine::Rich { .. }));
+        assert!(matches!(&lines[2], TranscriptLine::Tool { duration, .. } if duration == "1s"));
+        assert!(matches!(lines[3], TranscriptLine::Rich { .. }));
+        assert!(matches!(lines[4], TranscriptLine::Gap));
+        assert!(matches!(lines[5], TranscriptLine::Rich { .. }));
+    }
+
+    #[test]
+    fn running_tool_duration_is_an_ellipsis() {
+        let mut msg = ChatMessage::new(ChatRole::Assistant, "hi", at_local(9, 30));
+        msg.tools = vec![ChatToolCall {
+            title: "thinking".to_string(),
+            started_at: 0.0,
+            duration_ms: None,
+        }];
+        let lines = transcript_lines(&[Rc::new(msg)], 100, "alice");
+        assert!(matches!(&lines[1], TranscriptLine::Tool { duration, .. } if duration == "…"));
+    }
+
+    #[test]
+    fn history_without_a_timestamp_draws_no_time() {
+        let msg = Rc::new(ChatMessage::new(ChatRole::User, "old", 0.0));
+        let lines = transcript_lines(&[msg], 100, "alice");
+        assert!(matches!(&lines[0], TranscriptLine::Header { time, .. } if time.is_empty()));
     }
 
     #[test]

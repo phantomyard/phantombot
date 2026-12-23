@@ -9,9 +9,9 @@
 //! engine, no GUI crates, no terminal library — the engine stays lean and the
 //! frames stay reproducible.
 
+pub mod ask;
 pub mod brain_flow;
 pub mod brain_test;
-pub mod ask;
 pub mod canvas;
 pub mod chat;
 pub mod choose;
