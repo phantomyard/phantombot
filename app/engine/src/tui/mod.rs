@@ -41,6 +41,7 @@ pub mod prompt_box;
 pub mod prompts;
 pub mod reembed;
 pub mod scroll;
+pub mod search_list;
 pub mod slash;
 pub mod status;
 pub mod stdin;
