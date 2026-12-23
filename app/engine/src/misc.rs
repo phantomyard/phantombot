@@ -2,17 +2,18 @@
 //! browser,embedding,heartbeat,voice}.ts, R7): the one-shot and configuration
 //! command trees.
 //!
-//! Only the help, usage errors and parser are ported here; the actions
-//! themselves (a harness turn, the Chrome browser worker, the embedding and
-//! voice setups and the mechanical heartbeat) stay on the TypeScript engine
-//! until their backends are ported, so each run handler hands over. Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
+//! `ask`'s action is ported too ([`crate::ask`]) — the one-shot turn
+//! through the persona's harness chain. The remaining actions (the Chrome
+//! browser worker, the embedding and voice setups, the mechanical heartbeat)
+//! stay on the TypeScript engine until their backends are ported, so their
+//! run handlers hand over. Behind `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::version;
+use std::io::Write;
 
-/// A run the native side declines (the harness, browser and configuration
-/// backends are not ported yet): the TypeScript engine answers that one.
+/// A run the native side declines (the browser and configuration backends
+/// are not ported yet): the TypeScript engine answers that one.
 const HAND_OVER: i32 = i32::MIN;
 
 const ASK_ARGS: &[ArgDef] = &[
@@ -161,8 +162,53 @@ const ASK: CommandDef = CommandDef {
     description: "Run one prompt through the persona and harness chain and print the reply.",
     args: ASK_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(ask_run),
 };
+
+/// `ask`'s run handler (src/cli/ask.ts): where the prompt comes from, then
+/// [`crate::ask::run_ask`].
+fn ask_run(a: &Parsed) -> i32 {
+    use std::io::IsTerminal;
+    let stdin_is_tty = std::io::stdin().is_terminal();
+    let prompt_arg = a.text("prompt");
+    let source = crate::ask::prompt_source(prompt_arg.as_deref(), a.raw_args(), stdin_is_tty);
+    let prompt = match source {
+        crate::ask::PromptSource::Missing => {
+            let _ = std::io::stderr().write_all(crate::ask::MISSING_PROMPT.as_bytes());
+            return 2;
+        }
+        crate::ask::PromptSource::Arg(p) => p,
+        crate::ask::PromptSource::Stdin => {
+            let stdin = std::io::stdin();
+            let mut lock = stdin.lock();
+            match crate::ask::read_all_stdin(&mut lock, stdin_is_tty) {
+                Ok(p) => p,
+                Err(msg) => {
+                    let _ = writeln!(std::io::stderr(), "phantombot ask: {msg}");
+                    return 2;
+                }
+            }
+        }
+    };
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    crate::ask::run_ask(crate::ask::RunAskInput {
+        prompt,
+        persona: a.truthy_text("persona"),
+        conversation: a.truthy_text("conversation"),
+        history: a.truthy("history"),
+        stream: a.truthy("stream"),
+        config: None,
+        harnesses: None,
+        screen: None,
+        memory: None,
+        working_dir: None,
+        registry_dir: None,
+        digest_dir: None,
+        out: &mut out,
+        err: &mut err,
+    })
+}
 
 const BROWSER: CommandDef = CommandDef {
     name: "browser",

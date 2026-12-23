@@ -186,6 +186,9 @@ fn kebab_case(input: &str) -> String {
 #[derive(Debug)]
 pub struct Parsed {
     values: Vec<(String, Value)>,
+    /// The argv the parse consumed, in order (citty's `rawArgs`): `ask` needs
+    /// it to see a bare `-` that parsing swallowed as an option.
+    raw: Vec<String>,
 }
 
 impl Parsed {
@@ -207,6 +210,11 @@ impl Parsed {
     /// JavaScript truthiness of the value (`args.x ? ...`).
     pub fn truthy(&self, name: &str) -> bool {
         self.raw(name).map(Value::truthy).unwrap_or(false)
+    }
+
+    /// The argv this parse consumed (citty's `rawArgs`).
+    pub fn raw_args(&self) -> &[String] {
+        &self.raw
     }
 
     /// JavaScript `args.x === true`: a repeated flag parses as a list, which
@@ -601,7 +609,10 @@ pub fn parse_args(raw: &[String], defs: &[ArgDef]) -> Result<Parsed, String> {
             }
         }
     }
-    Ok(Parsed { values })
+    Ok(Parsed {
+        values,
+        raw: raw.to_vec(),
+    })
 }
 
 fn utf16_len(s: &str) -> usize {
