@@ -6,10 +6,6 @@ use super::store::{Claim, Run, Task};
 use crate::js::iso;
 use crate::localtime::format_local;
 
-fn local(ms: i64) -> Option<String> {
-    format_local(ms)
-}
-
 fn truthy(s: &Option<String>) -> Option<&str> {
     s.as_deref().filter(|c| !c.is_empty())
 }
@@ -56,7 +52,7 @@ pub fn one_line(t: &Task, me: &str) -> Option<String> {
     let running = match &t.claim {
         None => String::new(),
         Some(c) if stale(c, me) => "  claim=STALE (runner died; next tick reclaims)".into(),
-        Some(c) => format!("  running={}", local(c.claimed_at)?),
+        Some(c) => format!("  running={}", format_local(c.claimed_at)),
     };
     let schedule = if t.schedule.is_empty() {
         String::new()
@@ -67,7 +63,7 @@ pub fn one_line(t: &Task, me: &str) -> Option<String> {
         "[{}] {}{flag}  type={kind}{mode}  next={}  runs={}{schedule}{running}",
         t.id,
         t.description,
-        local(t.next_run_at)?,
+        format_local(t.next_run_at),
         t.run_count
     ))
 }
@@ -105,19 +101,19 @@ pub fn full(t: &Task) -> Option<String> {
         );
     }
     let last = match t.last_run_at {
-        Some(ms) => local(ms)?,
+        Some(ms) => format_local(ms),
         None => "(never)".into(),
     };
     s += &format!("last run:     {last}\n");
-    s += &format!("next run:     {}\n", local(t.next_run_at)?);
+    s += &format!("next run:     {}\n", format_local(t.next_run_at));
     s += &format!("runs:         {}", t.run_count);
     if let Some(m) = t.max_runs {
         s += &format!(" / {m} max");
     }
     s += "\n";
-    s += &format!("next review:  {}\n", local(t.next_review_at)?);
+    s += &format!("next review:  {}\n", format_local(t.next_review_at));
     if let Some(e) = t.expires_at {
-        s += &format!("expires:      {}\n", local(e)?);
+        s += &format!("expires:      {}\n", format_local(e));
     }
     s += &format!("reviews:      {}\n", t.review_count);
     if let Some(cmd) = truthy(&t.command) {

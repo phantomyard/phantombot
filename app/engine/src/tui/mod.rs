@@ -10,6 +10,7 @@
 //! frames stay reproducible.
 
 pub mod actions;
+pub mod app;
 pub mod ask;
 pub mod brain_flow;
 pub mod brain_test;
@@ -47,6 +48,7 @@ pub mod scroll;
 pub mod search_list;
 pub mod slash;
 pub mod snapshot;
+pub mod standalone;
 pub mod status;
 pub mod stdin;
 pub mod system;

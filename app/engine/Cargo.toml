@@ -51,11 +51,21 @@ zeroize = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
+# The native harness's model wires (#861 item 9): requests, streams and
+# provider dialects. No default features: it sends through our reqwest client.
+rig-core = { version = "0.47.2", default-features = false }
 # The native harness's `read` tool shrinks images to what providers accept.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
+# The IANA time zone database, for hosts without one (Windows). Data only.
+jiff-tzdb = "1.0.0"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The Windows zone as an IANA name (`Intl`'s own answer comes from the same API).
+iana-time-zone = "0.1.65"
 
 [lib]
 name = "phantomyard_engine"

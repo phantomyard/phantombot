@@ -233,8 +233,6 @@ fn group_references_normalise_like_group_conversation() {
     }
 }
 
-// Creating a row needs `format_local`, which is Linux only.
-#[cfg(target_os = "linux")]
 mod creates {
     use super::*;
 
@@ -254,7 +252,7 @@ mod creates {
         );
         assert_eq!(t.next_review_at, T0 + 30 * 86_400_000);
         assert_eq!(t.created_by, "cli");
-        let local = format_local(T0 + 600_000).unwrap();
+        let local = format_local(T0 + 600_000);
         assert_eq!(
             out,
             format!(
@@ -378,5 +376,29 @@ mod creates {
             ..i
         };
         assert_eq!(f.add(&forced).0, Some(0));
+    }
+
+    #[test]
+    fn a_bad_schedule_or_an_impossible_date_is_refused() {
+        let f = Fixture::new("badcron");
+        let refused = |i: AddInput, want: &str| {
+            let (code, _, err) = f.add(&i);
+            assert_eq!((code, err.as_str()), (Some(2), want));
+        };
+        refused(
+            AddInput {
+                schedule: some("61 * * * *"),
+                ..input()
+            },
+            "task add failed: bad cron: Constraint error, got value 61 expected range 0-59\n",
+        );
+        refused(
+            AddInput {
+                rel_in: some("99999999w"),
+                ..input()
+            },
+            "too far in the future: 99999999w\n",
+        );
+        assert!(f.rows().is_empty());
     }
 }

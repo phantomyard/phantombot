@@ -28,7 +28,7 @@ use super::tick::{
 use crate::config::Config;
 use crate::log;
 use crate::memory::api::{Drawers, FactSource, Journal, TurnOrigin, TurnStore};
-use crate::schedule::next_fire;
+use crate::schedule::next_operator_fire;
 use crate::tasks::dispatch::is_system_task;
 use crate::turn::harness::{AbortSignal, Harness, HarnessChunk};
 use crate::turn::orchestrator::{
@@ -692,10 +692,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         );
         input.store.record_review(task.id, decision, now);
     } else {
-        input.store.record_run(task.id, now, |expr, from| {
-            let tz = crate::schedule::operator_time_zone_name()?;
-            next_fire(expr, from, &tz)
-        });
+        input.store.record_run(task.id, now, next_operator_fire);
     }
     input.store.release_claim(task.id);
 

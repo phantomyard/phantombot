@@ -13,17 +13,13 @@
  * memory.sqlite holds afterwards (its version stamp, journal mode and every
  * task row), which proves Rust never writes it.
  *
- * Cases that print a local time are `unixOnly`: on Windows Rust hands every
- * local time to TypeScript (app/engine/src/localtime.rs), and Bun there does
- * not take its zone from `TZ`. The date-free cases run everywhere. On macOS
- * Rust hands every local time to TypeScript too (Bun there uses Apple's ICU,
- * which joins date and time with " at "), so there the local-time cases are
- * hand-over cases and normText folds " at " back to the recorded ", ".
+ * Cases that print a local time are `unixOnly`: Bun on Windows does not take
+ * its zone from `TZ`. On macOS Bun joins date and time with " at " (Apple's
+ * ICU), which normText folds back to the recorded ", ".
  *
- * `fallback` cases are the ones Rust hands to TypeScript on purpose: a zone
- * Rust does not name with certainty, a time not in the engine's ISO form, a
- * tie in the sort order, a cell that is not plain JSON, a database
- * TypeScript would stamp or create, a `--persona` with no persona dir.
+ * `fallback` cases are the ones Rust still hands to TypeScript: a time not in
+ * the engine's ISO form, a cell that is not plain JSON, an id it would have to
+ * coerce, a database to create or migrate, a `--persona` with no persona dir.
  */
 
 import { Database } from "bun:sqlite";
@@ -227,9 +223,8 @@ function dbSnapshot(c: Ctx): string[] {
 const AMS = { TZ: "Europe/Amsterdam" };
 /** Plain output everywhere: consola colors on Windows by default. */
 const PLAIN = { ...AMS, NO_COLOR: "1" };
-const MAC = process.platform === "darwin";
-/** On macOS every local time is TypeScript's (app/engine/src/localtime.rs). */
-const macHandsOver = (cs: Suite["cases"]): Suite["cases"] => (MAC ? cs.map((c) => (c.unixOnly ? { ...c, fallback: true } : c)) : cs);
+// Local times are the engine's everywhere now (app/engine/src/localtime.rs
+// reads the bundled zone database, so no platform hands over for zones).
 const step = (args: string[], env: Record<string, string> = AMS, color?: boolean) => ({
   args: () => ["task", ...args],
   env,
@@ -243,7 +238,7 @@ export const tasksSuite: Suite = {
   // The recording machine's hostname must not leak into the expected file:
   // CI runners have other names. "some-other-host" stays literal on purpose.
   normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").replace(/\bGMT\+0\b/g, "GMT").replace(/(\d{4}) at (\d{1,2}:\d{2})/g, "$1, $2").split(`(host ${hostname()},`).join("(host <HOST>,"),
-  cases: macHandsOver([
+  cases: [
     {
       name: "an empty queue, and ids that are not there",
       setup: prime,
@@ -315,14 +310,12 @@ export const tasksSuite: Suite = {
     {
       // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0` (normText folds both).
       name: "a zone at a zero offset (London in winter)",
-      fallback: true,
       unixOnly: true,
       setup: seedQueue,
       steps: [step(["list"], { TZ: "Europe/London" }), step(["log", "2"], { TZ: "Europe/Lisbon" })],
     },
     {
       name: "a zone with an abbreviated name (CST)",
-      fallback: true,
       unixOnly: true,
       setup: seedQueue,
       steps: [step(["list"], { TZ: "America/Tegucigalpa" }), step(["show", "2"], { TZ: "America/New_York" })],
@@ -339,7 +332,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "two tasks due at the same instant",
-      fallback: true,
       unixOnly: true,
       setup: (c) => {
         prime(c);
@@ -464,7 +456,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "add: a persona with no dir is refused before the store is touched",
-      fallback: true,
       setup: seedQueue,
       steps: [
         step(["add", "p", "d", "--in", "10m", "--trusted", "--persona", "nobody"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
@@ -521,5 +512,5 @@ export const tasksSuite: Suite = {
       setup: prime,
       steps: [step(["show", "0x10"]), step(["show", "1.5"]), step(["show", "1e3"])],
     },
-  ]),
+  ],
 };

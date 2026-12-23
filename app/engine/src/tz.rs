@@ -6,18 +6,14 @@
 //! and where a wall-clock time lands on the UTC timeline — are computed here
 //! from the zone's own TZif file (the same data ICU and the C library read).
 //!
-//! Rust answers only what it can prove, and `None` (the command goes to
-//! TypeScript) otherwise:
+//! A zone is read from the system's zoneinfo directory when there is one, and
+//! from the copy of the IANA database built into the binary otherwise (Windows
+//! has none). Past the last listed transition the file's POSIX rule decides,
+//! so "slim" zoneinfo files and years after 2037 are covered.
 //!
-//! - the zone must be a plain IANA name with a TZif file under
-//!   `/usr/share/zoneinfo` (or `TZDIR`);
-//! - the instant asked about must be inside the file's explicit transitions
-//!   (2026-2037 for the fleet's zones). Past the last transition the file's
-//!   POSIX rule takes over, and this reader does not implement it;
-//! - a wall-clock time in a DST gap or overlap resolves the way Luxon and V8
-//!   both do (checked against both): in an overlap the earlier instant, in a
-//!   gap the instant the pre-transition offset gives (the wall clock jumps
-//!   forward by the gap).
+//! A wall-clock time in a DST gap or overlap resolves the way Luxon and
+//! JavaScript both do: in an overlap the earlier instant, in a gap the instant
+//! the pre-transition offset gives (the wall clock jumps forward by the gap).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,6 +29,166 @@ pub struct Zone {
     types: Vec<(i64, bool)>,
     /// The zone's first defined type, used before the first transition.
     first: usize,
+    /// The rule after the last transition (the file's footer).
+    rule: Option<Rule>,
+}
+
+/// A POSIX `TZ` rule, `CET-1CEST,M3.5.0,M10.5.0/3`. Offsets are seconds east.
+#[derive(Debug, Clone, PartialEq)]
+struct Rule {
+    std: i64,
+    dst: Option<(i64, Change, Change)>,
+}
+
+/// When a rule switches: a day of the year and a local time in seconds.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    day: Day,
+    time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Day {
+    /// `Mm.w.d`: weekday `d` of week `w` (5 = last) of month `m`.
+    Month(i64, i64, i64),
+    /// `Jn`: 1-365, February 29 is never counted.
+    Julian(i64),
+    /// `n`: 0-365, February 29 counts.
+    Zero(i64),
+}
+
+impl Change {
+    /// The switch in year `y`, as local seconds since the epoch.
+    fn local_secs(&self, y: i64) -> i64 {
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let day = match self.day {
+            Day::Zero(n) => days_from_civil(y, 1, 1) + n,
+            Day::Julian(n) => days_from_civil(y, 1, 1) + n - 1 + i64::from(leap && n >= 60),
+            Day::Month(m, w, d) => {
+                let first = days_from_civil(y, m, 1);
+                let mut day = first + (d - (first + 4)).rem_euclid(7) + (w - 1) * 7;
+                let next = if m == 12 {
+                    days_from_civil(y + 1, 1, 1)
+                } else {
+                    days_from_civil(y, m + 1, 1)
+                };
+                while day >= next {
+                    day -= 7;
+                }
+                day
+            }
+        };
+        day * 86_400 + self.time
+    }
+}
+
+impl Rule {
+    fn parse(s: &str) -> Option<Rule> {
+        let mut c = Cursor(s.as_bytes());
+        c.name()?;
+        let std = -c.time()?;
+        if c.0.is_empty() {
+            return Some(Rule { std, dst: None });
+        }
+        c.name()?;
+        let off = if c.0.first() == Some(&b',') {
+            std + 3600
+        } else {
+            -c.time()?
+        };
+        let start = c.change()?;
+        let end = c.change()?;
+        c.0.is_empty().then_some(Rule {
+            std,
+            dst: Some((off, start, end)),
+        })
+    }
+
+    /// (offset seconds, is-dst) at a UTC second.
+    fn at(&self, secs: i64) -> (i64, bool) {
+        let Some((off, start, end)) = &self.dst else {
+            return (self.std, false);
+        };
+        let (y, _, _) = civil_from_days((secs + self.std).div_euclid(86_400));
+        let a = start.local_secs(y) - self.std;
+        let b = end.local_secs(y) - off;
+        let dst = if a < b {
+            a <= secs && secs < b
+        } else {
+            !(b <= secs && secs < a)
+        };
+        if dst {
+            (*off, true)
+        } else {
+            (self.std, false)
+        }
+    }
+}
+
+struct Cursor<'a>(&'a [u8]);
+
+impl Cursor<'_> {
+    fn eat(&mut self, b: u8) -> bool {
+        let hit = self.0.first() == Some(&b);
+        if hit {
+            self.0 = &self.0[1..];
+        }
+        hit
+    }
+    fn name(&mut self) -> Option<()> {
+        let n = if self.0.first() == Some(&b'<') {
+            self.0.iter().position(|b| *b == b'>')? + 1
+        } else {
+            self.0
+                .iter()
+                .take_while(|b| b.is_ascii_alphabetic())
+                .count()
+        };
+        self.0 = &self.0[n..];
+        (n >= 3).then_some(())
+    }
+    fn num(&mut self) -> Option<i64> {
+        let n = self.0.iter().take_while(|b| b.is_ascii_digit()).count();
+        let v = std::str::from_utf8(&self.0[..n]).ok()?.parse().ok()?;
+        self.0 = &self.0[n..];
+        Some(v)
+    }
+    /// `[+-]hh[:mm[:ss]]`, in seconds.
+    fn time(&mut self) -> Option<i64> {
+        let neg = self.eat(b'-');
+        if !neg {
+            self.eat(b'+');
+        }
+        let mut v = self.num()? * 3600;
+        if self.eat(b':') {
+            v += self.num()? * 60;
+            if self.eat(b':') {
+                v += self.num()?;
+            }
+        }
+        Some(if neg { -v } else { v })
+    }
+    /// `,date[/time]`.
+    fn change(&mut self) -> Option<Change> {
+        if !self.eat(b',') {
+            return None;
+        }
+        let day = if self.eat(b'M') {
+            let m = self.num()?;
+            let w = self.eat(b'.').then(|| self.num())??;
+            let d = self.eat(b'.').then(|| self.num())??;
+            if !(1..=12).contains(&m) || !(1..=5).contains(&w) || d > 6 {
+                return None;
+            }
+            Day::Month(m, w, d)
+        } else if self.eat(b'J') {
+            Day::Julian(self.num()?)
+        } else {
+            Day::Zero(self.num()?)
+        };
+        let time = if self.eat(b'/') { self.time()? } else { 7200 };
+        Some(Change { day, time })
+    }
 }
 
 fn read_u32(b: &[u8], o: usize) -> Option<u32> {
@@ -63,7 +219,19 @@ fn header(b: &[u8], o: usize) -> Option<(u8, [usize; 6], usize)> {
 }
 
 impl Zone {
-    /// Load a zone by IANA name from the system's zoneinfo directory.
+    /// UTC, the last-resort zone.
+    pub fn utc() -> Zone {
+        Zone {
+            transitions: vec![],
+            indices: vec![],
+            types: vec![(0, false)],
+            first: 0,
+            rule: None,
+        }
+    }
+
+    /// Load a zone by IANA name: the system's zoneinfo, else the built-in copy
+    /// (which also takes a name in any case, as `Intl` does).
     pub fn load(name: &str) -> Option<Zone> {
         if !plain_name(name) {
             return None;
@@ -71,10 +239,17 @@ impl Zone {
         for dir in zone_dirs() {
             let path: PathBuf = dir.join(name);
             if let Ok(b) = std::fs::read(&path) {
-                return Zone::parse(&b);
+                if let Some(z) = Zone::parse(&b) {
+                    return Some(z);
+                }
             }
         }
-        None
+        Zone::built_in(name)
+    }
+
+    /// The copy of the IANA database in this binary.
+    pub fn built_in(name: &str) -> Option<Zone> {
+        Zone::parse(jiff_tzdb::get(name)?.1)
     }
 
     pub fn parse(b: &[u8]) -> Option<Zone> {
@@ -88,7 +263,7 @@ impl Zone {
         };
         let timecnt = c[3];
         let typecnt = c[4];
-        if timecnt == 0 || typecnt == 0 {
+        if typecnt == 0 {
             return None;
         }
         let mut transitions = Vec::with_capacity(timecnt);
@@ -120,57 +295,62 @@ impl Zone {
             return None;
         }
         let first = types.iter().position(|t| !t.1).unwrap_or(0);
+        // The footer after the 64-bit block: "\n<rule>\n".
+        let rule = if wide {
+            let at = types_at + typecnt * 6 + c[5] + c[2] * 12 + c[1] + c[0];
+            b.get(at..)
+                .and_then(|f| f.strip_prefix(b"\n"))
+                .and_then(|f| f.split(|x| *x == b'\n').next())
+                .and_then(|f| std::str::from_utf8(f).ok())
+                .and_then(Rule::parse)
+        } else {
+            None
+        };
         Some(Zone {
             transitions,
             indices,
             types,
             first,
+            rule,
         })
     }
 
-    /// The UTC offset (seconds east) in effect at `utc_ms`, or `None` when
-    /// the instant is outside the file's explicit transitions.
-    pub fn offset_at(&self, utc_ms: i64) -> Option<i64> {
+    /// (UTC offset in ms, is-dst) in effect at `utc_ms`.
+    fn at(&self, utc_ms: i64) -> (i64, bool) {
         let secs = utc_ms.div_euclid(1000);
-        let last = *self.transitions.last()?;
-        if secs >= last {
-            return None;
-        }
-        let i = match self.transitions.binary_search(&secs) {
-            Ok(i) => i,
-            Err(0) => {
+        let (off, dst) = match self.transitions.binary_search(&secs) {
+            Err(0) if self.rule.is_none() || !self.transitions.is_empty() => {
                 // Before the first transition: the first standard type.
-                return Some(self.types[self.first].0 * 1000);
+                self.types[self.first]
             }
-            Err(i) => i - 1,
+            Ok(i) | Err(i) if i >= self.transitions.len() && self.rule.is_some() => {
+                self.rule.as_ref().map_or((0, false), |r| r.at(secs))
+            }
+            Ok(i) => self.types[usize::from(self.indices[i])],
+            Err(i) => self.types[usize::from(self.indices[i - 1])],
         };
-        Some(self.types[usize::from(self.indices[i])].0 * 1000)
+        (off * 1000, dst)
     }
 
-    /// Whether a DST transition instant lies in `(from_ms, to_ms]`.
-    ///
-    /// The cron search hands a day to TypeScript when a transition is near it:
-    /// cron-parser's skipped/repeated-hour rules are subtle, and the port does
-    /// not reproduce them.
-    pub fn has_transition_between(&self, from_ms: i64, to_ms: i64) -> bool {
-        let a = from_ms.div_euclid(1000);
-        let b = to_ms.div_euclid(1000);
-        let i = match self.transitions.binary_search(&a) {
-            Ok(i) => i + 1,
-            Err(i) => i,
-        };
-        self.transitions.get(i).is_some_and(|&t| t <= b)
+    /// The UTC offset (ms east) in effect at `utc_ms`.
+    pub fn offset_at(&self, utc_ms: i64) -> i64 {
+        self.at(utc_ms).0
+    }
+
+    /// Whether daylight saving time is in effect at `utc_ms`.
+    pub fn is_dst_at(&self, utc_ms: i64) -> bool {
+        self.at(utc_ms).1
     }
 
     /// Wall-clock fields of an instant (year, month 1-12, day, hour, minute,
     /// second, weekday 0=Sunday).
-    pub fn local_of(&self, utc_ms: i64) -> Option<Local> {
-        let off = self.offset_at(utc_ms)?;
+    pub fn local_of(&self, utc_ms: i64) -> Local {
+        let off = self.offset_at(utc_ms);
         let l = utc_ms + off;
         let days = l.div_euclid(86_400_000);
         let rem = l.rem_euclid(86_400_000);
         let (y, m, d) = civil_from_days(days);
-        Some(Local {
+        Local {
             year: y,
             month: m,
             day: d,
@@ -180,48 +360,25 @@ impl Zone {
             millis: (rem % 1000) as u32,
             weekday: (days + 4).rem_euclid(7) as u32,
             offset_ms: off,
-        })
+        }
     }
 
     /// The UTC instant a wall-clock time names, in this zone.
     ///
-    /// In a DST overlap the earlier instant; in a gap the pre-transition
-    /// offset's instant (the wall clock runs on by the gap) — the resolution
-    /// Luxon and V8 agree on. `None` when the zone's data does not cover the
-    /// answer.
-    #[allow(clippy::too_many_arguments)]
-    pub fn to_utc(
-        &self,
-        y: i64,
-        m: i64,
-        d: i64,
-        hh: i64,
-        mm: i64,
-        ss: i64,
-        ms: i64,
-    ) -> Option<i64> {
-        if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
-            return None;
-        }
-        let wall =
-            days_from_civil(y, m, d) * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1000 + ms;
+    /// `wall` is the wall clock read as if it were UTC, in ms. In a DST overlap
+    /// the earlier instant; in a gap the pre-transition offset's instant (the
+    /// wall clock runs on by the gap) — the resolution Luxon and JavaScript
+    /// agree on.
+    pub fn to_utc(&self, wall: i64) -> i64 {
         // The offsets on either side of the wall clock.
-        let before = self.offset_at(wall - 86_400_000)?;
-        let after = self.offset_at(wall + 86_400_000)?;
-        let mut valid: Vec<i64> = vec![];
-        for off in [before, after] {
-            let t = wall - off;
-            if self.offset_at(t) == Some(off) && !valid.contains(&t) {
-                valid.push(t);
-            }
-        }
-        match valid.len() {
-            1 => Some(valid[0]),
-            // Overlap: the earlier instant.
-            2 => valid.into_iter().min(),
-            // Gap: the pre-transition offset.
-            _ => Some(wall - before),
-        }
+        let before = self.offset_at(wall - 86_400_000);
+        let after = self.offset_at(wall + 86_400_000);
+        [before, after]
+            .into_iter()
+            .filter(|off| self.offset_at(wall - off) == *off)
+            .map(|off| wall - off)
+            .min()
+            .unwrap_or(wall - before)
     }
 }
 
@@ -261,59 +418,64 @@ pub fn plain_name(name: &str) -> bool {
         })
 }
 
-/// The host's zone name, as `Intl.DateTimeFormat().resolvedOptions().timeZone`
-/// reports it — the `/etc/localtime` link or `/etc/timezone` text on Linux,
-/// the `/var/db/timezone/zoneinfo` link on macOS.
-pub fn host_zone_name() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(link) = std::fs::read_link("/etc/localtime") {
-            if let Some((_, name)) = link.to_str().and_then(|s| s.rsplit_once("zoneinfo/")) {
-                if plain_name(name) {
-                    return Some(name.to_string());
-                }
+/// The zone this process's local times are in, as JavaScript picks it: `TZ`
+/// when it is set (an unknown name reads as UTC), else the host's zone.
+pub fn process_zone_name() -> String {
+    match std::env::var("TZ") {
+        Ok(tz) => {
+            let name = tz.strip_prefix(':').unwrap_or(&tz);
+            if load_cached(name).is_some() {
+                name.to_string()
+            } else {
+                "UTC".into()
             }
         }
-        if let Ok(text) = std::fs::read_to_string("/etc/timezone") {
-            let name = text.trim();
-            if plain_name(name) {
-                return Some(name.to_string());
-            }
-        }
-        None
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let link = std::fs::read_link("/var/db/timezone/zoneinfo/./localtime")
-            .or_else(|_| std::fs::read_link("/etc/localtime"))
-            .ok()?;
-        let (_, name) = link.to_str()?.rsplit_once("zoneinfo/")?;
-        plain_name(name).then(|| name.to_string())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        None
+        Err(_) => host_zone_name().unwrap_or_else(|| "UTC".into()),
     }
 }
 
-/// The zone a process-local wall clock is read in, by name — `TZ` when it
-/// names a zone, else the `/etc/localtime` link (Linux).
-pub fn process_zone() -> Option<Zone> {
-    if let Ok(tz) = std::env::var("TZ") {
-        let tz = tz.strip_prefix(':').unwrap_or(&tz);
-        return Zone::load(tz);
+/// [`process_zone_name`], loaded.
+pub fn process_zone() -> &'static Zone {
+    static UTC: std::sync::OnceLock<Zone> = std::sync::OnceLock::new();
+    load_cached(&process_zone_name()).unwrap_or_else(|| UTC.get_or_init(Zone::utc))
+}
+
+/// The host's own zone, `TZ` aside.
+fn host_zone_name() -> Option<String> {
+    static HOST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| find_host_zone().filter(|n| load_cached(n).is_some()))
+        .clone()
+}
+
+/// The `/etc/localtime` link, else `/etc/timezone`, else the zone whose file
+/// `/etc/localtime` is a copy of (containers).
+#[cfg(unix)]
+fn find_host_zone() -> Option<String> {
+    let linked = std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|l| Some(l.to_str()?.rsplit_once("zoneinfo/")?.1.to_string()));
+    if linked.as_deref().is_some_and(plain_name) {
+        return linked;
     }
-    #[cfg(target_os = "linux")]
-    {
-        let link = std::fs::read_link("/etc/localtime").ok()?;
-        let link = link.to_str()?;
-        let (_, name) = link.rsplit_once("zoneinfo/")?;
-        Zone::load(name)
+    if let Ok(text) = std::fs::read_to_string("/etc/timezone") {
+        let name = text.trim();
+        if plain_name(name) {
+            return Some(name.to_string());
+        }
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    let copy = std::fs::read("/etc/localtime").ok()?;
+    jiff_tzdb::available()
+        .find(|name| {
+            zone_dirs()
+                .iter()
+                .any(|d| std::fs::read(d.join(name)).is_ok_and(|b| b == copy))
+        })
+        .map(str::to_string)
+}
+
+#[cfg(windows)]
+fn find_host_zone() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
 }
 
 /// Cached zones by name, for the cron search.
@@ -331,7 +493,7 @@ pub fn load_cached(name: &str) -> Option<&'static Zone> {
     z
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -341,7 +503,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -369,40 +531,116 @@ mod tests {
         Zone::load("Europe/Amsterdam").expect("Europe/Amsterdam zoneinfo")
     }
 
+    fn wall(y: i64, m: i64, d: i64, hh: i64, mm: i64) -> i64 {
+        (days_from_civil(y, m, d) * 1440 + hh * 60 + mm) * 60_000
+    }
+
     #[test]
     fn offsets_follow_dst() {
         let z = ams();
         // 2026-01-10T00:00Z → CET (+1h); 2026-07-10T00:00Z → CEST (+2h).
-        assert_eq!(z.offset_at(1_768_003_200_000), Some(3_600_000));
-        assert_eq!(z.offset_at(1_783_641_600_000), Some(7_200_000));
+        assert_eq!(z.offset_at(1_768_003_200_000), 3_600_000);
+        assert_eq!(z.offset_at(1_783_641_600_000), 7_200_000);
+        assert!(z.is_dst_at(1_783_641_600_000) && !z.is_dst_at(1_768_003_200_000));
     }
 
     #[test]
     fn wall_clock_in_a_gap_jumps_forward() {
         let z = ams();
-        // 2026-03-29 02:30 local does not exist: 01:30Z (03:30 CEST), as V8 and Luxon answer.
-        assert_eq!(z.to_utc(2026, 3, 29, 2, 30, 0, 0), Some(1_774_747_800_000));
-        assert_eq!(z.to_utc(2026, 3, 29, 2, 0, 0, 0), Some(1_774_746_000_000));
-        assert_eq!(z.to_utc(2026, 3, 29, 3, 0, 0, 0), Some(1_774_746_000_000));
+        // 2026-03-29 02:30 local does not exist: 01:30Z (03:30 CEST).
+        assert_eq!(z.to_utc(wall(2026, 3, 29, 2, 30)), 1_774_747_800_000);
+        assert_eq!(z.to_utc(wall(2026, 3, 29, 2, 0)), 1_774_746_000_000);
+        assert_eq!(z.to_utc(wall(2026, 3, 29, 3, 0)), 1_774_746_000_000);
     }
 
     #[test]
     fn overlap_picks_the_earlier_instant() {
         let z = ams();
-        // 2026-10-25 02:30 local happens twice; V8 (and Luxon) answer 00:30Z.
-        assert_eq!(z.to_utc(2026, 10, 25, 2, 30, 0, 0), Some(1_792_888_200_000));
-        assert_eq!(z.to_utc(2026, 10, 25, 2, 0, 0, 0), Some(1_792_886_400_000));
+        // 2026-10-25 02:30 local happens twice; JavaScript answers 00:30Z.
+        assert_eq!(z.to_utc(wall(2026, 10, 25, 2, 30)), 1_792_888_200_000);
+        assert_eq!(z.to_utc(wall(2026, 10, 25, 2, 0)), 1_792_886_400_000);
     }
 
     #[test]
     fn local_of_round_trips() {
-        let z = ams();
-        let l = z.local_of(1_774_747_800_000).unwrap();
+        let l = ams().local_of(1_774_747_800_000);
         assert_eq!(
             (l.year, l.month, l.day, l.hour, l.minute),
             (2026, 3, 29, 3, 30)
         );
         assert_eq!(l.weekday, 0);
         assert_eq!(l.offset_ms, 7_200_000);
+    }
+
+    /// Every built-in zone parses, and its footer rule continues the listed
+    /// transitions: the years 2030-2037 are explicit in the system's files and
+    /// a rule in the built-in ones, so the two must agree there.
+    #[test]
+    fn the_built_in_zones_agree_with_the_system() {
+        let mut compared = 0;
+        for name in jiff_tzdb::available() {
+            let z = Zone::built_in(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(z.rule.is_some(), "{name} has no footer rule");
+            if name != "Europe/Amsterdam" && name != "America/New_York" {
+                continue;
+            }
+            let Some(sys) = std::fs::read(format!("/usr/share/zoneinfo/{name}"))
+                .ok()
+                .and_then(|b| Zone::parse(&b))
+            else {
+                continue;
+            };
+            for h in 0..24 * 365 * 12 {
+                let t = 1_893_456_000_000 + h * 3_600_000; // from 2030-01-01
+                assert_eq!(z.at(t), sys.at(t), "{name} at {t}");
+            }
+            compared += 1;
+        }
+        assert!(cfg!(windows) || compared == 2, "{compared}");
+    }
+
+    #[test]
+    fn footer_rules_cover_odd_shapes() {
+        let at = |rule: &str, iso: &str| {
+            Rule::parse(rule)
+                .unwrap()
+                .at(crate::js::parse_iso(iso).unwrap() as i64 / 1000)
+        };
+        // Southern hemisphere: DST spans the new year.
+        let syd = "AEST-10AEDT,M10.1.0,M4.1.0/3";
+        assert_eq!(at(syd, "2040-01-01T00:00:00Z"), (39_600, true));
+        assert_eq!(at(syd, "2040-07-01T00:00:00Z"), (36_000, false));
+        // Quoted names, half hours, a negative switch time.
+        assert_eq!(at("<+0545>-5:45", "2040-07-01T00:00:00Z"), (20_700, false));
+        let nuuk = "<-02>2<-01>,M3.5.0/-1,M10.5.0/0";
+        assert_eq!(at(nuuk, "2040-07-01T00:00:00Z"), (-3600, true));
+        // Julian days skip February 29; zero-based days count it.
+        let j = Change {
+            day: Day::Julian(60),
+            time: 0,
+        };
+        assert_eq!(j.local_secs(2028), days_from_civil(2028, 3, 1) * 86_400);
+        let n = Change {
+            day: Day::Zero(59),
+            time: 0,
+        };
+        assert_eq!(n.local_secs(2028), days_from_civil(2028, 2, 29) * 86_400);
+        for bad in ["", "CET", "CET-1CEST,M13.1.0,M4.1.0", "CET-1CEST,M3.5.0"] {
+            assert_eq!(Rule::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_load_in_any_case_and_nonsense_does_not() {
+        assert!(Zone::load("europe/amsterdam").is_some());
+        assert!(Zone::load("UTC").is_some());
+        for bad in ["", "Bogus/Zone", "../etc/passwd", "CET-1CEST"] {
+            assert!(Zone::load(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn this_host_has_a_zone() {
+        assert!(load_cached(&process_zone_name()).is_some());
     }
 }

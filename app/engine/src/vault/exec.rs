@@ -3,13 +3,12 @@
 //!
 //! The environment is the caller's (the CLI's own process, or the turn's env
 //! for the `pbot_vault` tool) with every name the target vault holds
-//! removed, then the requested ones put back. TypeScript also removes the
-//! names its bootstrap injected (`vaultTrackedKeys`), but it only injects a
-//! name the caller's environment did not have, so in Rust, which injects
-//! nothing, that removal has nothing to remove.
+//! removed, then the requested ones put back. The names the start-up
+//! bootstrap injected (`vaultTrackedKeys`) go too: they come from the launch
+//! persona's vault, which may not be the target's.
 //!
 //! The command runs in its own session, so the timeout kills the whole tree
-//! (Unix only; on Windows `exec` stays TypeScript).
+//! (on Windows a kill-on-close Job Object does the same).
 
 use super::{env_var_name, err, out, resolve, store};
 use std::collections::BTreeMap;
@@ -159,7 +158,10 @@ pub fn run<'a>(
                 err(&format!("{n} not set\n"));
                 return Some(1);
             }
-            Ok(Some(Err(store::Undecryptable))) => return None,
+            Ok(Some(Err(store::Undecryptable))) => {
+                resolve::fail(store::UNDECRYPTABLE.into());
+                return None;
+            }
             Ok(Some(Ok(v))) => values.push((n.clone(), v)),
         }
     }
@@ -167,9 +169,7 @@ pub fn run<'a>(
     spawn(command, env, &all, &values, timeout_s)
 }
 
-#[cfg(unix)]
-/// `None` when bash cannot be started at all: nothing has been printed yet,
-/// so TypeScript answers with its own error.
+/// `None` when bash cannot be started at all, with the error recorded.
 fn spawn(
     command: &str,
     env: Option<&BTreeMap<String, String>>,
@@ -177,7 +177,6 @@ fn spawn(
     values: &[(String, String)],
     timeout_s: f64,
 ) -> Option<i32> {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -187,8 +186,15 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(env) = env {
-        cmd.env_clear().envs(env);
+    match env {
+        Some(env) => {
+            cmd.env_clear().envs(env);
+        }
+        None => {
+            for k in super::bootstrap::injected() {
+                cmd.env_remove(k);
+            }
+        }
     }
     for k in all {
         cmd.env_remove(k);
@@ -196,17 +202,51 @@ fn spawn(
     for (k, v) in values {
         cmd.env(k, v);
     }
-    // SAFETY: setsid is async-signal-safe and touches no Rust state.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and touches no Rust state.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
-    let mut child = cmd.spawn().ok()?;
-    let pid = child.id() as libc::pid_t;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // `windowsHide: true` — suppress the console window Windows opens for
+        // every child of a GUI/service process (issue #271).
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| resolve::fail("Executable not found in $PATH: \"bash\"".into()))
+        .ok()?;
+    let pid = child.id();
+    // Windows: TS's `spawnInNewSession` owns the whole descendant tree with a
+    // kill-on-close Job Object, assigned right after the spawn. POSIX has no
+    // equivalent here — the fresh session from `setsid` already does it.
+    #[cfg(windows)]
+    let job = match crate::turn::windows_job::create_windows_job() {
+        Some(job) => {
+            if job.assign(pid) {
+                Some(job)
+            } else {
+                job.close();
+                crate::log::warn(
+                    "processGroup: could not assign child to a Windows Job Object",
+                    &[("pid", serde_json::json!(pid))],
+                );
+                None
+            }
+        }
+        None => None,
+    };
     let reader = |mut pipe: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut buf = vec![];
@@ -229,6 +269,8 @@ fn spawn(
     let mut timed_out = false;
     let mut status: Option<std::process::ExitStatus> = None;
     let mut wait_failed = false;
+    #[cfg(windows)]
+    let mut job_closed = false;
     loop {
         if status.is_none() && !wait_failed {
             match child.try_wait() {
@@ -238,19 +280,43 @@ fn spawn(
             }
         }
         let exited = status.is_some() || wait_failed;
+        // Windows: the leader's exit resolves `proc.exited`, whose `.finally`
+        // closes the Job — killing every still-running descendant, which in
+        // turn closes the pipes. A POSIX run keeps a background child alive
+        // until the deadline instead; that difference is TS's own.
+        #[cfg(windows)]
+        if exited && !job_closed {
+            job_closed = true;
+            if let Some(job) = &job {
+                job.close();
+            }
+        }
         if exited && so.is_finished() && se.is_finished() {
             break;
         }
         if Instant::now() >= deadline {
             timed_out = true;
+            #[cfg(unix)]
             // SAFETY: plain syscall on the child's own process group, which
             // outlives the leader while any member still runs.
             unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+            // `signalProcessGroup(pid, "SIGKILL")` is `taskkill /T /F` on
+            // Windows (`windowsKillTree`); its result is ignored by TS here.
+            #[cfg(windows)]
+            {
+                let _ = crate::turn::windows_job::windows_kill_tree(pid);
             }
             if !exited {
                 let _ = child.kill();
                 status = child.wait().ok();
+                #[cfg(windows)]
+                if !job_closed {
+                    if let Some(job) = &job {
+                        job.close();
+                    }
+                }
             }
             break;
         }
@@ -276,25 +342,31 @@ fn spawn(
         return Some(124);
     }
     Some(match status {
-        Some(s) => s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)),
+        Some(s) => exit_code(&s),
         None => 1,
     })
+}
+
+/// `proc.exited`: the signal-augmented code on POSIX, the plain code on
+/// Windows (a terminated Windows process reports its exit code directly).
+fn exit_code(status: &std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        128 + status.signal().unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        1
+    }
 }
 
 /// `new Response(stream).text()`: the same decode as TextDecoder.
 fn text(bytes: &[u8]) -> String {
     store::text_decode(bytes)
-}
-
-#[cfg(not(unix))]
-fn spawn(
-    _: &str,
-    _: Option<&BTreeMap<String, String>>,
-    _: &[String],
-    _: &[(String, String)],
-    _: f64,
-) -> Option<i32> {
-    unreachable!("vault exec is not taken natively off Unix")
 }
 
 #[cfg(test)]

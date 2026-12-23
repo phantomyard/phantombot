@@ -4,10 +4,14 @@
 //! The tools here answer a model in pi's exact wording, so a prompt written
 //! for the pi-based engine keeps working.
 
+pub mod agent;
 pub mod edit;
 pub mod files;
+pub mod http;
 pub mod image;
 mod output;
 pub mod paths;
+pub mod provider;
 pub mod shell;
+pub mod tools;
 pub mod truncate;
