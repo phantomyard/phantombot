@@ -5,19 +5,13 @@
 //! string, a JSON cell `JSON.parse` and serde_json might read differently)
 //! answers `None` and the command goes to TypeScript.
 
+use crate::tasks::dispatch::{SELFTEST_CREATED_BY, SELFTEST_PROMPT};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::Value;
 use std::path::Path;
 
 /// 2^53: past it a JavaScript number no longer holds every integer.
 const SAFE: i64 = 9_007_199_254_740_992;
-
-/// `SELFTEST_CREATED_BY`: the `created_by` stamp of the scheduler selftest row.
-pub const SELFTEST_CREATED_BY: &str = "selftest";
-
-/// `SELFTEST_PROMPT` — the selftest's prompt, a constant authored by the
-/// runtime, never by a caller.
-pub const SELFTEST_PROMPT: &str = "This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.";
 
 pub struct Store {
     db: Connection,
