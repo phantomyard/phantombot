@@ -798,7 +798,7 @@ fn build_legacy_voice_config(toml_voice: &Value) -> Value {
         return json!({
             "provider": "azure_edge",
             "sttTimeoutMs": stt_timeout_ms,
-            "azureEdge": {
+            "azure_edge": {
                 "voice": str_at(a, "voice").unwrap_or_else(|| "en-US-JennyNeural".into()),
                 "rate": str_at(a, "rate").unwrap_or_else(|| "+0%".into()),
                 "pitch": str_at(a, "pitch").unwrap_or_else(|| "+0Hz".into()),
@@ -1169,7 +1169,7 @@ fn build_turn_indexing_json(raw_retrieval: &Value) -> Value {
         .unwrap_or(d_enabled);
     let interval = env_int("PHANTOMBOT_RETRIEVAL_TURN_INDEXING_INTERVAL")
         .or_else(|| int_at(ti, "interval"))
-        .unwrap_or(30)
+        .unwrap_or(3)
         .clamp(1, 10_000);
     let batch_size = env_int("PHANTOMBOT_RETRIEVAL_TURN_INDEXING_BATCH_SIZE")
         .or_else(|| int_at(ti, "batch_size"))
@@ -2157,5 +2157,24 @@ mod tests {
             Some(false)
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn turn_indexing_interval_defaults_to_three() {
+        // TS parity: DEFAULT_TURN_INDEXING.interval = 3 (config.ts), so an
+        // omitted [retrieval.turn_indexing].interval indexes every 3 turns.
+        let v = build_turn_indexing_json(&Value::Null);
+        assert_eq!(v["interval"], 3);
+        assert_eq!(v["enabled"], true);
+        assert_eq!(v["batchSize"], 200);
+    }
+
+    #[test]
+    fn legacy_azure_edge_voice_keeps_the_ts_key_spelling() {
+        let raw = json!({ "provider": "azure_edge" });
+        let v = build_legacy_voice_config(&raw);
+        assert_eq!(v["provider"], "azure_edge");
+        assert!(v.get("azure_edge").is_some());
+        assert!(v.get("azureEdge").is_none());
     }
 }
