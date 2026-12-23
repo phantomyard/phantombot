@@ -43,7 +43,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # R6 browser session: WHATWG URL parsing for validateRequest (`new URL(...)`).
 # Already in the lock via app/src-tauri, so no new crates.
 url = "2"
-tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "signal"] }
 nostr = { version = "0.44", default-features = false, features = ["std", "nip44"] }
 serde = { version = "1.0.230", features = ["derive"] }
 base64 = "0.22"

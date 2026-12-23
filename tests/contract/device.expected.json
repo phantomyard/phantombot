@@ -88,5 +88,60 @@
       }
     ],
     "files": {}
+  },
+  "an untrusted turn may not use the principal's PC": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; the principal's PC is for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; the principal's PC is for trusted turns only\n"
+      }
+    ],
+    "files": {}
+  },
+  "call checks its JSON and timeout before anything else": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--args must be JSON, e.g. '{\"command\":\"ls\"}'\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--timeout must be 1 .. 600 seconds\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--timeout must be 1 .. 600 seconds\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--timeout must be 1 .. 600 seconds\n"
+      }
+    ],
+    "files": {}
+  },
+  "a persona without a PhantomChat channel has no device": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "persona 'ana' has no PhantomChat channel (no phantomchat.json)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "persona 'kai' has no PhantomChat channel (no phantomchat.json)\n"
+      }
+    ],
+    "files": {}
   }
 }
