@@ -156,22 +156,8 @@ pub trait BrainQuestions {
     fn value(&mut self, input: ValueInput) -> Option<String>;
     /// A progress fact, shown in the notice bar. Never a question.
     fn note(&mut self, title: &str, body: &str);
-    /// The restart question that ends the setup. `None` backs out. Asked as a
-    /// two-way choice unless the host has a confirm screen.
-    fn confirm_restart(&mut self, title: &str) -> Option<bool> {
-        let option = |value: &str, label: &str| ChoiceOption {
-            value: value.to_string(),
-            label: label.to_string(),
-            hint: None,
-        };
-        self.choose(ChooseInput {
-            title: title.to_string(),
-            description: None,
-            options: vec![option("restart", "Restart now"), option("later", "Later")],
-            initial: Some("restart".to_string()),
-        })
-        .map(|pick| pick == "restart")
-    }
+    /// The restart question that ends the setup; backing out is "no".
+    fn confirm_restart(&mut self, title: &str) -> bool;
     /// `q.testBrain`: the live test screen, which runs `probe` and asks what
     /// to do with the answer. `None` means this host has no such screen.
     fn test_brain(
@@ -1126,6 +1112,10 @@ mod tests {
         fn note(&mut self, title: &str, body: &str) {
             self.notes.push((title.to_string(), body.to_string()));
         }
+
+        fn confirm_restart(&mut self, _: &str) -> bool {
+            unreachable!("this flow offers no restart")
+        }
     }
 
     type ProbeFn = Box<dyn FnMut(&str, &str) -> KeyProbeResult>;
@@ -1490,6 +1480,9 @@ mod tests {
             }
             fn note(&mut self, t: &str, b: &str) {
                 self.0.note(t, b)
+            }
+            fn confirm_restart(&mut self, _: &str) -> bool {
+                unreachable!("this flow offers no restart")
             }
         }
         let mut deps = TestDeps::new();

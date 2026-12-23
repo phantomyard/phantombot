@@ -233,6 +233,63 @@ impl brain_flow::BrainQuestions for QuestionBridge<'_> {
     fn note(&mut self, title: &str, body: &str) {
         self.host.note(title, body);
     }
+
+    fn confirm_restart(&mut self, title: &str) -> bool {
+        channels_flow::ChannelsQuestions::confirm(
+            self,
+            channels_flow::ConfirmInput {
+                title: title.to_string(),
+                consequence: channels_flow::Consequence {
+                    summary: String::new(),
+                    detail: String::new(),
+                    long_running: false,
+                    restarts: true,
+                },
+                danger: false,
+            },
+        )
+    }
+
+    fn test_brain(
+        &mut self,
+        request: decision_model_flow::TestBrainRequest,
+        probe: &mut dyn FnMut() -> decision_model_flow::TestProbeResult,
+    ) -> Option<decision_model_flow::TestBrainOutcome> {
+        Some(self.live_test(request, probe))
+    }
+}
+
+impl QuestionBridge<'_> {
+    /// `askBrainTest`: the live test screen, shared by the brain and the
+    /// decision-model flows.
+    fn live_test(
+        &mut self,
+        request: decision_model_flow::TestBrainRequest,
+        probe: &mut dyn FnMut() -> decision_model_flow::TestProbeResult,
+    ) -> decision_model_flow::TestBrainOutcome {
+        let screen_request = BrainTestRequest {
+            persona: request.persona,
+            harness: request.harness,
+            frame_title: Some(request.frame_title),
+            description: Some(request.description),
+        };
+        let mut wrapped = || {
+            let answer = probe();
+            ProbeAnswer {
+                ok: answer.ok,
+                detail: answer.detail,
+            }
+        };
+        let result = self.host.ask_brain_test(screen_request, &mut wrapped);
+        match result {
+            BrainTestResult::Success { apply, detail } => {
+                decision_model_flow::TestBrainOutcome::Ok { apply, detail }
+            }
+            BrainTestResult::Failure { retry, detail } => {
+                decision_model_flow::TestBrainOutcome::Fail { retry, detail }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -452,28 +509,7 @@ impl decision_model_flow::DecisionModelQuestions for QuestionBridge<'_> {
         request: decision_model_flow::TestBrainRequest,
         probe: &mut dyn FnMut() -> decision_model_flow::TestProbeResult,
     ) -> Option<decision_model_flow::TestBrainOutcome> {
-        let screen_request = BrainTestRequest {
-            persona: request.persona,
-            harness: request.harness,
-            frame_title: Some(request.frame_title),
-            description: Some(request.description),
-        };
-        let mut wrapped = || {
-            let answer = probe();
-            ProbeAnswer {
-                ok: answer.ok,
-                detail: answer.detail,
-            }
-        };
-        let result = self.host.ask_brain_test(screen_request, &mut wrapped);
-        Some(match result {
-            BrainTestResult::Success { apply, detail } => {
-                decision_model_flow::TestBrainOutcome::Ok { apply, detail }
-            }
-            BrainTestResult::Failure { retry, detail } => {
-                decision_model_flow::TestBrainOutcome::Fail { retry, detail }
-            }
-        })
+        Some(self.live_test(request, probe))
     }
 }
 
@@ -1040,5 +1076,38 @@ mod tests {
             })
         );
         assert_eq!(host.probe_calls, 1);
+    }
+
+    #[test]
+    fn the_brain_setup_confirms_its_restart_and_runs_its_test_on_screens() {
+        let mut host = TestHost {
+            confirms: [true].into(),
+            brain_answer: Some(BrainTestResult::Success {
+                apply: true,
+                detail: "ready".into(),
+            }),
+            ..Default::default()
+        };
+        let mut bridge = QuestionBridge::new(&mut host);
+        assert!(bridge.confirm_restart("Restart?"));
+        let request = decision_model_flow::TestBrainRequest {
+            persona: "kai".into(),
+            harness: "Native".into(),
+            frame_title: vec!["brain".into()],
+            description: "d".into(),
+        };
+        let mut probe = || decision_model_flow::TestProbeResult {
+            ok: true,
+            detail: "ready".into(),
+        };
+        assert_eq!(
+            BrainQuestions::test_brain(&mut bridge, request, &mut probe),
+            Some(decision_model_flow::TestBrainOutcome::Ok {
+                apply: true,
+                detail: "ready".into(),
+            })
+        );
+        assert!(host.seen_confirms[0].consequence.restarts);
+        assert_eq!(host.brain_requests[0].harness, "Native");
     }
 }

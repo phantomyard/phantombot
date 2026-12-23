@@ -573,7 +573,7 @@ impl Prompter for RestartQuestions<'_> {
         None
     }
     fn confirm(&mut self, input: &ConfirmPrompt) -> Option<bool> {
-        self.0.confirm_restart(&input.title)
+        Some(self.0.confirm_restart(&input.title))
     }
 }
 
@@ -597,6 +597,7 @@ mod tests {
         notes: Vec<(String, String)>,
         screen: Option<Screen>,
         tested: Vec<TestBrainRequest>,
+        restarts_offered: usize,
     }
 
     fn script(answers: &[&str]) -> Script {
@@ -622,6 +623,11 @@ mod tests {
         }
         fn note(&mut self, title: &str, body: &str) {
             self.notes.push((title.to_string(), body.to_string()));
+        }
+        fn confirm_restart(&mut self, title: &str) -> bool {
+            assert_eq!(title, RESTART_QUESTION);
+            self.restarts_offered += 1;
+            true
         }
         fn test_brain(
             &mut self,
@@ -824,12 +830,12 @@ mod tests {
             ..Default::default()
         };
         on_a_host_with(&mut service, "", |b| {
-            let mut q = script(&["claude", "pi-host", "test", "restart"]);
+            let mut q = script(&["claude", "pi-host", "test"]);
             let r = run_brain_onboarding(&mut q, b);
             assert!(r.landing_is_chat);
             assert_eq!(r.notice, "brain verified: claude → pi-host");
             assert_eq!(b.probed, ["claude"]);
-            assert_eq!(q.asked.last().unwrap().title, RESTART_QUESTION);
+            assert_eq!(q.restarts_offered, 1);
             let saved = crate::config::load(Some("kai")).unwrap();
             assert_eq!(
                 harness_chain_ids(&saved, Some("kai")),
