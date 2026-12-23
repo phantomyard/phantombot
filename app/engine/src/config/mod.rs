@@ -10,12 +10,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::memory::api::{MemError, Result};
+use crate::memory::api::Result;
 
 pub mod harness_availability;
 pub mod harness_bin_path;
 pub mod harness_config_repair;
 pub mod harness_reconcile;
+pub mod load;
 pub mod native_key_copy;
 pub mod openai_compatible_credentials;
 pub mod persona_config;
@@ -339,17 +340,15 @@ pub fn with_host_harness_bins(persona_config: Config, host: &Config) -> Config {
     out
 }
 
-/// `loadConfig(persona?)`. R1 port pending.
-pub fn load(_persona: Option<&str>) -> Result<Config> {
-    Err(MemError("config::load not ported yet (R1)".into()))
+/// `loadConfig(persona?)` — the R1 loader (src/config.ts).
+pub fn load(persona: Option<&str>) -> Result<Config> {
+    load::load(persona)
 }
 
 /// `loadConfigForPersona`: host config with the persona layer deep-merged
-/// over it (`applyPersonaLayer`). R1 port pending.
-pub fn load_for_persona(_persona: &str) -> Result<Config> {
-    Err(MemError(
-        "config::load_for_persona not ported yet (R1)".into(),
-    ))
+/// over it (`applyPersonaLayer`), keeping host harness bins unless pinned.
+pub fn load_for_persona(persona: &str) -> Result<Config> {
+    load::load_for_persona(persona)
 }
 
 #[cfg(test)]
