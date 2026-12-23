@@ -181,7 +181,7 @@ impl<'a> PersonaConfigs<'a> {
 }
 
 /// `defaultTickLockPath`: `$XDG_STATE_HOME/phantombot/tick.lock`.
-fn group_id(deliver_to: &str) -> Option<&str> {
+pub(crate) fn group_id(deliver_to: &str) -> Option<&str> {
     let reference = deliver_to.trim();
     let group_id = reference.strip_prefix("phantomchat:group:").or_else(|| {
         (!reference.contains(|c: char| c == ':' || c == '/' || c.is_whitespace()))

@@ -62,6 +62,63 @@ impl PhantomchatOneShotSend for RelayOneShotSend {
     }
 }
 
+/// `transport.sendGroupMessage` + `flush` for a one-shot sender: one plain group
+/// message, wrapped per member plus ourselves. Like TS, a wrap no relay accepted
+/// is logged, not an error, and the delivery retry ladder (cancelled by the
+/// one-shot's close) never runs.
+pub async fn send_group_message(
+    keys: &Keys,
+    relays: &[String],
+    group_id: &str,
+    members: &[String],
+    text: &str,
+) -> Result<(), String> {
+    let mut others: Vec<PublicKey> = Vec::new();
+    for member in members {
+        let member = PublicKey::from_hex(member).map_err(|e| e.to_string())?;
+        if member != keys.public_key() && !others.contains(&member) {
+            others.push(member);
+        }
+    }
+    if others.is_empty() {
+        return Ok(());
+    }
+    let now = crate::js::now_ms() as u64;
+    let payload = json!({
+        "content": text,
+        "type": "text",
+        "id": format!("grp-{now}-{:06x}", rand::random::<u32>() & 0x00ff_ffff),
+        "timestamp": now,
+    });
+    let group = super::crypto::wrap_group(keys, &others, payload.to_string(), group_id, now)
+        .map_err(|e| e.to_string())?;
+    let mut pool = OutboundRelayPool::new(relays.to_vec(), keys.clone(), ReadbackTiming::default())
+        .map_err(|e| format!("{e:?}"))?;
+    let mut sent = Ok(());
+    // Small batches: the pool bounds its in-flight publishes.
+    for batch in group.wraps.chunks(16) {
+        for event in batch {
+            match pool.publish(event.clone()).await {
+                Ok(true) => {}
+                Ok(false) => log::emit(
+                    Level::Warn,
+                    "phantomchat: publish failed on all relays",
+                    &[
+                        ("relays", json!(relays.len())),
+                        ("eventId", json!(event.id.to_hex())),
+                    ],
+                ),
+                Err(e) => sent = Err(format!("{e:?}")),
+            }
+        }
+        if let Err(e) = pool.flush().await {
+            sent = Err(format!("{e:?}"));
+        }
+    }
+    pool.close().await;
+    sent
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

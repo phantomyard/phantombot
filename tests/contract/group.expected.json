@@ -93,5 +93,85 @@
       }
     ],
     "files": {}
+  },
+  "an untrusted turn may not change or post into a group": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; group changes are for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; group changes are for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; group changes are for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; posting into a group is for trusted turns only\n"
+      }
+    ],
+    "files": {}
+  },
+  "a group command needs a group": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not in a PhantomChat group or session (pass --group <id>)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not in a PhantomChat group or session (pass --group <id>)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not a PhantomChat group id: room\n"
+      }
+    ],
+    "files": {}
+  },
+  "a request is validated before it is sent": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "add_member needs a member: a name, npub or hex pubkey\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "rename needs a title\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "nothing to post — pass a message\n"
+      }
+    ],
+    "files": {}
+  },
+  "a persona without a PhantomChat channel has no group": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "persona 'ana' has no PhantomChat channel (no phantomchat.json)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "post failed: persona 'ana' has no PhantomChat channel (no phantomchat.json)\n"
+      }
+    ],
+    "files": {}
   }
 }

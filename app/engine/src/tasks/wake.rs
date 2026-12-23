@@ -356,6 +356,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     let mut final_text = String::new();
     let mut run_error: Option<String> = None;
     let mut held = false;
+    let mut silent_reply = false;
     let mut exit_code = 0;
 
     let system_screen: Option<&ScreenFn<'_>> = if system_task {
@@ -507,6 +508,9 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     ti.origin = Some(TurnOrigin::Task);
     ti.trusted = owner_trusted;
     ti.screen = system_screen;
+    // A loop with nothing to report ends on SILENT (invariant 90): run_turn
+    // empties the reply and the group delivery below posts nothing.
+    ti.explicit_silence = task.deliver_to.is_some() && !is_review;
     ti.system_prompt_suffix = group_suffix;
     ti.now_ms = input.now_ms;
     ti.registry_dir = input.registry_dir.map(Path::to_path_buf);
@@ -552,6 +556,9 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
                             final_text = ft;
                             if meta.get("screenedHold") == Some(&Value::Bool(true)) {
                                 held = true;
+                            }
+                            if meta.get("silentReply") == Some(&Value::Bool(true)) {
+                                silent_reply = true;
                             }
                         }
                         _ => {}
@@ -641,6 +648,8 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         }
     } else if held {
         format!("HELD by threat judge — nothing ran. {final_text}")
+    } else if silent_reply {
+        "SILENT: nothing posted to the group.".to_string()
     } else {
         final_text.clone()
     };
@@ -779,6 +788,8 @@ This fire of scheduled task #{task_id} is bound to PhantomChat group
 member. Write it as the group's update card — a 1-2 line plain-text summary,
 then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
 Do not call `phantombot notify` for this report; the runtime delivers it.
+If this fire changed nothing worth reporting, end with exactly SILENT as your
+final text: nothing is posted.
 When the work is finished, cancel the loop: `pbot_task {{action:"cancel",
 id:{task_id}}}`.
 
@@ -1381,6 +1392,60 @@ mod tests {
         assert!(!active, "loop deactivated after left the group");
         assert!(claim.is_none());
         assert!(String::from_utf8(out).unwrap().contains("group deleted"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn group_bound_fire_ending_on_silent_posts_nothing() {
+        let f = fixture(&insert_task(", deliver_to", ", 'group:abc'"));
+        let h = script_harness(|| {
+            vec![
+                HarnessChunk::Text("Checking first.SILENT".into()),
+                HarnessChunk::Done {
+                    final_text: "Checking first.SILENT".into(),
+                    final_segment: Some("SILENT".into()),
+                    meta: serde_json::Map::new(),
+                },
+            ]
+        });
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(&f);
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h];
+        let post = |_: &Config, _: &str, _: &str, _: &str| -> GroupDelivery {
+            panic!("must not publish SILENT")
+        };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
+        let mut out: Vec<u8> = Vec::new();
+        let mut input = WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now: T0,
+            pid: 1,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            index_path: Some(&idx),
+            digest_dir: Some(&f.digest_dir),
+            budget_ms: Some(600_000),
+            screen: Some(&pass_screen),
+            group_gone: None,
+            post_group: Some(&post),
+            out: &mut out,
+        };
+        assert_eq!(run_task_wake(&mut input), 0);
+        let (active, _, _, claim) = task_row(&f);
+        assert!(active, "a silent fire keeps the loop");
+        assert!(claim.is_none());
+        assert_eq!(runs(&f)[0].0, "ok");
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

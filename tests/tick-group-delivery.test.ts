@@ -167,6 +167,31 @@ describe("runTaskWake — group delivery", () => {
     expect(store.taskRuns(task.id).at(-1)?.status).toBe("ok");
   });
 
+  test("a loop ending on SILENT after its tools posts nothing and stays bound", async () => {
+    const now = new Date("2026-12-21T10:00:00Z");
+    const task = boundTask(now);
+    const harness = new ScriptedHarness("h", [
+      { type: "text", text: "Checking the tracker before editing." },
+      { type: "progress", note: "read", tool: { toolCallId: "t1", kind: "read", title: "read", status: "completed" } } as never,
+      { type: "text", text: "SILENT" },
+      { type: "done", finalText: "Checking the tracker before editing.SILENT" },
+    ]);
+    expect(await runTaskWake(task.id, wakeInput(harness) as never)).toBe(0);
+    expect(posts).toHaveLength(0);
+    expect(store.get(task.id)!.active).toBe(true);
+    expect(store.taskRuns(task.id).at(-1)?.status).toBe("ok");
+    expect(store.taskRuns(task.id).at(-1)?.outputExcerpt).toContain("SILENT");
+    expect(harness.requests[0]!.systemPrompt).toContain("end with exactly SILENT");
+  });
+
+  test("a report that merely mentions SILENT is posted", async () => {
+    const task = boundTask(new Date("2026-12-21T10:00:00Z"));
+    const text = "Fixed the SILENT leak in loop posts.";
+    const harness = new ScriptedHarness("h", [{ type: "done", finalText: text }]);
+    await runTaskWake(task.id, wakeInput(harness) as never);
+    expect(posts.map((p) => p.text)).toEqual([text]);
+  });
+
   test("an unbound task posts nothing", async () => {
     const now = new Date("2026-12-21T10:00:00Z");
     const task = boundTask(now, { deliverTo: null });
