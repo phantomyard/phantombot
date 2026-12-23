@@ -1814,10 +1814,10 @@ export async function runPhantomchatServer(
     const sendBubble = async (
       text: string,
       kind: "narration" | "final" = "final",
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       // No card where it cannot be drawn: keep the summary, drop the fence.
       if (!cardsAllowed) text = stripOpenUiCards(text);
-      if (text.trim().length === 0 || (kind === "narration" && wokenByPhantom && isSilenceToken(text))) return;
+      if (text.trim().length === 0 || (kind === "narration" && wokenByPhantom && isSilenceToken(text))) return true;
       // A bubble with no letters or digits ("⚡", "👍") is a sign-off, not an
       // answer. It reaches here as the streamed leftover: the splitter cut the
       // real bubble at a sentence boundary and PUBLISHED it, so there is
@@ -1831,7 +1831,7 @@ export async function runPhantomchatServer(
       // that emoji IS the answer and has to ship even though narration
       // already went out — otherwise the push notification becomes the
       // narration and the confirmation never arrives.
-      if (!hasTextSubstance(text) && finalBubblesSent > 0) return;
+      if (!hasTextSubstance(text) && finalBubblesSent > 0) return true;
       try {
         if (msg.groupId) {
           const recipients = recipientsFor(msg);
@@ -1855,11 +1855,14 @@ export async function runPhantomchatServer(
         }
         if (kind === "narration") narrationBubblesSent++;
         if (kind === "final") finalBubblesSent++;
+        return true;
       } catch (e) {
         log.warn("phantomchat: bubble send failed", {
           error: (e as Error).message,
           sender: senderHex.slice(0, 12) + "…",
         });
+        // Not settled: the publish failed, so this text is still undelivered.
+        return false;
       }
     };
 
@@ -1960,7 +1963,9 @@ export async function runPhantomchatServer(
     const narration = createNarrationController({
       streaming,
       enabled: narrationEnabled,
-      send: (text) => sendBubble(text, "narration"),
+      send: async (text) => {
+        await sendBubble(text, "narration");
+      },
     });
 
     // Markdown-aware splitter: emit only completed sentence/block boundaries as
@@ -2021,16 +2026,21 @@ export async function runPhantomchatServer(
     let recoveryText: string | undefined;
 
     // A text reply, routed like any final answer: a whole handoff in one
-    // bubble, anything else split; then, in a team group, a notice for an
-    // @name that matches nobody.
-    const sendTextReply = async (text: string): Promise<void> => {
-      if (text.trim().length === 0) return;
+    // bubble, anything else split. Returns how many chars of `text` actually
+    // reached the wire — the successfully published prefix, stopping at the
+    // first failed segment so the unsent tail can be retried later (#1132
+    // review: a mixed-success publish is not a delivered answer).
+    const sendTextReply = async (text: string): Promise<number> => {
+      if (text.trim().length === 0) return 0;
+      let delivered = 0;
       if (isWholeHandoff(text)) {
-        await sendBubble(text.trim());
+        if (await sendBubble(text.trim())) delivered = text.length;
       } else {
         const finalSegments = splitIntoSegments(text, segmenterOptions);
         for (let i = 0; i < finalSegments.length; i++) {
-          await sendBubble(finalSegments[i]!);
+          const settled = await sendBubble(finalSegments[i]!);
+          if (!settled) break;
+          delivered += finalSegments[i]!.length;
           if (i < finalSegments.length - 1 && streaming.bubbleDelayMs > 0) {
             await sleep(streaming.bubbleDelayMs);
           }
@@ -2054,6 +2064,7 @@ export async function runPhantomchatServer(
             );
         }
       }
+      return delivered;
     };
 
     // The model finished its reply, but `done` only comes once the subprocess
@@ -2080,7 +2091,31 @@ export async function runPhantomchatServer(
       const sentBefore = finalBubblesSent;
       // Collapse the activity bubble first, like the end of the turn does.
       void flushActivity(true);
-      await sendTextReply(pending);
+      const delivered = await sendTextReply(pending);
+      // A publish that failed partway is NOT a delivery: keep the candidate
+      // and advance the marks past only what landed, so `done` (or a later
+      // replyComplete heartbeat) retries exactly the segment(s) that never
+      // reached the wire (#1132 review: the old finalBubblesSent count
+      // treated a mixed-success publish as delivered and lost the failed
+      // segment, suppressing recovery).
+      if (delivered < pending.length) {
+        if (delivered > 0) {
+          finalCandidateSentChars += delivered;
+          // Keep the post-loop suffix in sync too, but only while the
+          // candidate still aligns with streamedReply at the consumed offset —
+          // a reformatted harness reply falls back to done resending the
+          // whole answer (duplication over loss, the file's stated
+          // preference).
+          if (
+            streamedReply
+              .slice(consumedReplyChars)
+              .startsWith(finalCandidateText.slice(0, delivered))
+          ) {
+            consumedReplyChars += delivered;
+          }
+        }
+        return;
+      }
       // Nothing went out (every publish failed): leave it for `done` to retry.
       if (finalBubblesSent === sentBefore) return;
       consumedReplyChars = streamedReply.length;

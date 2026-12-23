@@ -7372,7 +7372,7 @@ describe("phantomchat activity bubble", () => {
         .map((e) => JSON.parse(nip44Decrypt(e.content, getConversationKey(sk, botHex))) as ActivityPayload);
     };
     const stop = async () => { ac.abort(); await done; };
-    return { feed, repliesTo, activityFor, pool, stop };
+    return { feed, repliesTo, activityFor, pool, transport, stop };
   }
 
   const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 3000) => {
@@ -7483,6 +7483,38 @@ describe("phantomchat activity bubble", () => {
     await new Promise((r) => setTimeout(r, 300));
     await srv.stop();
     expect(await srv.repliesTo(userSk)).toEqual(["All good."]);
+  });
+
+  test("a partly failed multi-bubble publish is retried by done, not lost", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    // Two-sentence answer, split into two bubbles; the FIRST publish fails,
+    // so nothing is on the wire yet. The early send must not mark the reply
+    // delivered, and `done` must land both bubbles exactly once.
+    const harness = new ScriptedHarness("fake", [
+      { type: "text", text: "First sentence.\nSecond sentence." },
+      { type: "heartbeat", replyComplete: true },
+      { type: "done", finalText: "First sentence.\nSecond sentence." },
+    ]);
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    // Fail the first DM publish inside the transport — the exact throw
+    // sendBubble's catch exists for — then let the rest through.
+    const origSend = srv.transport.sendMessage.bind(srv.transport);
+    let failed = false;
+    srv.transport.sendMessage = async (
+      conversationId: string,
+      text: string,
+    ) => {
+      if (!failed) {
+        failed = true;
+        throw new Error("relay down");
+      }
+      return origSend(conversationId, text);
+    };
+    srv.feed(userSk, "go", BOTH);
+    await waitFor(async () => (await srv.repliesTo(userSk)).length >= 2);
+    await srv.stop();
+    expect(await srv.repliesTo(userSk)).toEqual(["First sentence.", "Second sentence."]);
   });
 
   test("text that arrives after an early send is still delivered, once", async () => {
