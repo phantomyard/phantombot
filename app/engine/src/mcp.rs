@@ -158,13 +158,13 @@ fn with_hub<T>(persona: Option<&str>, f: impl FnOnce(&mut McpHub) -> T) -> Resul
     let persona = crate::ask::resolve_persona(persona, &cfg);
     let dir = cfg.personas_dir.join(&persona);
     let registry = mcp_registry::load_registry(&dir)?;
-    let vault = crate::vault::resolve::host()
-        .and_then(|h| h.target(Some(&persona)))
-        .ok_or_else(|| format!("could not open the {persona} vault"))?;
-    let mut hub = McpHub::new(
-        registry,
-        Box::new(LiveMcpConnector::new(LiveMcpTransportHost::new(), vault)),
+    let vault = std::rc::Rc::new(
+        crate::vault::resolve::host()
+            .and_then(|h| h.target(Some(&persona)))
+            .ok_or_else(|| format!("could not open the {persona} vault"))?,
     );
+    let host = LiveMcpTransportHost::with_vault(std::rc::Rc::clone(&vault));
+    let mut hub = McpHub::new(registry, Box::new(LiveMcpConnector::new(host, vault)));
     let out = f(&mut hub);
     hub.close();
     Ok(out)
@@ -207,7 +207,7 @@ fn describe_run(p: &Parsed) -> i32 {
 
 /// `runMcpStatus`: whether server(s) are reachable + authenticated.
 fn status_run(p: &Parsed) -> i32 {
-    let only = p.text("id");
+    let only = p.truthy_text("id");
     let persona = p.truthy_text("persona");
     match with_hub(persona.as_deref(), |hub| {
         let ids = match &only {
@@ -1573,6 +1573,14 @@ mod tests {
             mcp_registry::render_entry_document("gh", &http),
             "{\n  \"gh\": {\n    \"transport\": \"http\",\n    \"url\": \"https://api.test/mcp\",\n    \"auth\": {\n      \"type\": \"oauth\",\n      \"tokenRef\": \"MCP_GH_OAUTH\",\n      \"scopes\": [\n        \"read\"\n      ]\n    },\n    \"note\": \"https://docs\"\n  }\n}\n"
         );
+    }
+
+    #[test]
+    fn status_empty_id_reads_as_absent_like_truthy_string_mapping() {
+        let raw: Vec<String> = vec![String::new()];
+        let p = cli::parse_args(&raw, STATUS_ARGS).expect("valid mcp status argv");
+        assert_eq!(p.text("id").as_deref(), Some(""));
+        assert_eq!(p.truthy_text("id"), None);
     }
 
     #[test]

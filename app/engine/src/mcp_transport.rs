@@ -17,12 +17,15 @@
 //!   fails as unauthorized so [`crate::mcp_client::connect_server`] surfaces
 //!   the actionable `mcp login` message. No refresh happens mid-connection.
 //! - `tools/list` reads one page (`client.listTools()` sends no cursor either).
-//! - SSE responses are read as one complete body and the matching JSON-RPC
-//!   response is picked out of the stream.
+//! - An SSE response is read chunk by chunk: reading stops as soon as a
+//!   complete event carrying the awaited JSON-RPC response has arrived (the
+//!   SDK aborts the stream at the same point), so a server that leaves the
+//!   stream open after its response does not stall the request.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -39,8 +42,27 @@ use crate::mcp_client::{
 use crate::mcp_hub::{McpConnection, McpConnector, McpToolInfo};
 use crate::mcp_registry::{McpServerEntry, SecretLookup};
 
-/// The protocol revision the client asks for during `initialize`.
-pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// The protocol revision the client asks for during `initialize`
+/// (`LATEST_PROTOCOL_VERSION` in `@modelcontextprotocol/sdk@1.30.0`).
+pub const PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// The revisions the SDK accepts back (`SUPPORTED_PROTOCOL_VERSIONS`).
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    PROTOCOL_VERSION,
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+    "2024-10-07",
+];
+
+/// `Client.connect`'s check of the `initialize` reply's `protocolVersion`.
+fn negotiated_protocol(result: &Value) -> Result<String, String> {
+    match result.get("protocolVersion").and_then(Value::as_str) {
+        Some(v) if SUPPORTED_PROTOCOL_VERSIONS.contains(&v) => Ok(v.to_string()),
+        Some(v) => Err(format!("Server's protocol version is not supported: {v}")),
+        None => Err("Server sent invalid initialize result: missing protocolVersion".to_string()),
+    }
+}
 
 /// The SDK's default per-request timeout (`DEFAULT_REQUEST_TIMEOUT_MSEC`).
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 60_000;
@@ -217,6 +239,30 @@ impl Drop for StdioMcpClient {
 
 // ── streamable HTTP ────────────────────────────────────────────────────────
 
+/// Read an SSE body chunk by chunk. With an expected response id, stop as soon
+/// as a complete event carrying that JSON-RPC response has been parsed (the
+/// SDK aborts the stream right after the response it awaited); without one,
+/// read to the end.
+async fn read_sse_body(mut res: reqwest::Response, want_id: Option<i64>) -> Result<String, String> {
+    let mut text = String::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| format!("HTTP response read failed: {e}"))?
+    {
+        text.push_str(&String::from_utf8_lossy(&chunk));
+        if let Some(id) = want_id {
+            if sse_messages(&text)
+                .iter()
+                .any(|m| is_response(m) && m.get("id").and_then(Value::as_i64) == Some(id))
+            {
+                break;
+            }
+        }
+    }
+    Ok(text)
+}
+
 /// A connected streamable HTTP endpoint (`StreamableHTTPClientTransport`).
 struct HttpMcpClient {
     url: String,
@@ -261,10 +307,13 @@ impl HttpMcpClient {
     }
 
     /// One POST of `body` with the transport's headers; returns
-    /// `(status, content-type, text, session-id)`.
+    /// `(status, content-type, text, session-id)`. With `want_id`, a
+    /// `text/event-stream` body is read chunk by chunk and the read stops as
+    /// soon as a complete event carries the JSON-RPC response for `want_id`.
     fn post(
         &mut self,
         body: String,
+        want_id: Option<i64>,
     ) -> Result<(u16, String, String, Option<String>), TransportError> {
         let client = self.client.clone();
         let url = self.url.clone();
@@ -302,10 +351,13 @@ impl HttpMcpClient {
                 .get("mcp-session-id")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            let text = res
-                .text()
-                .await
-                .map_err(|e| format!("HTTP response read failed: {e}"))?;
+            let text = if content_type.contains("text/event-stream") {
+                read_sse_body(res, want_id).await?
+            } else {
+                res.text()
+                    .await
+                    .map_err(|e| format!("HTTP response read failed: {e}"))?
+            };
             Ok::<(u16, String, String, Option<String>), String>((
                 status,
                 content_type,
@@ -349,7 +401,7 @@ impl HttpMcpClient {
             message.insert("params".into(), params);
         }
         let body = Value::Object(message).to_string();
-        let (status, content_type, text, _) = self.post(body)?;
+        let (status, content_type, text, _) = self.post(body, Some(id))?;
         if !(200..300).contains(&status) {
             return Err(Self::status_error(status, &text));
         }
@@ -378,7 +430,7 @@ impl HttpMcpClient {
     /// Send a JSON-RPC notification (no id, no response body expected).
     fn notify(&mut self, method: &str) -> Result<(), TransportError> {
         let message = json!({ "jsonrpc": "2.0", "method": method });
-        let (status, _content_type, text, _) = self.post(message.to_string())?;
+        let (status, _content_type, text, _) = self.post(message.to_string(), None)?;
         if !(200..300).contains(&status) {
             return Err(Self::status_error(status, &text));
         }
@@ -443,6 +495,17 @@ pub struct LiveMcpTransportHost {
 impl LiveMcpTransportHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The production host: `oauth` token lookups read the persona vault row
+    /// named by `<tokenRef>` (the `OAuthTokens` JSON `mcp login` stores).
+    pub fn with_vault(vault: Rc<crate::vault::store::Vault>) -> Self {
+        LiveMcpTransportHost {
+            request_timeout_ms: None,
+            oauth_tokens: Some(Box::new(move |token_ref: &str| {
+                SecretLookup::get(vault.as_ref(), token_ref)
+            })),
+        }
     }
 
     fn timeout_ms(&self) -> u64 {
@@ -528,7 +591,14 @@ impl McpTransportHost for LiveMcpTransportHost {
             next_id: 0,
             timeout: Duration::from_millis(timeout_ms),
         };
-        if let Err(message) = client.request("initialize", initialize_params()) {
+        let initialized = match client.request("initialize", initialize_params()) {
+            Ok(result) => result,
+            Err(message) => {
+                let _ = client.close();
+                return Err(TransportError::new(message));
+            }
+        };
+        if let Err(message) = negotiated_protocol(&initialized) {
             let _ = client.close();
             return Err(TransportError::new(message));
         }
@@ -561,11 +631,8 @@ impl McpTransportHost for LiveMcpTransportHost {
         }
         let mut client = HttpMcpClient::new(url, headers, self.timeout_ms())?;
         let result = client.rpc("initialize", initialize_params())?;
-        let negotiated = result
-            .get("protocolVersion")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        client.protocol_version = Some(negotiated.unwrap_or_else(|| PROTOCOL_VERSION.to_string()));
+        let negotiated = negotiated_protocol(&result).map_err(TransportError::new)?;
+        client.protocol_version = Some(negotiated);
         client.notify("notifications/initialized")?;
         Ok(Box::new(client))
     }
@@ -581,6 +648,12 @@ impl SecretLookup for crate::vault::store::Vault {
             .ok()
             .flatten()
             .and_then(|r| r.ok())
+    }
+}
+
+impl SecretLookup for Rc<crate::vault::store::Vault> {
+    fn get(&self, name: &str) -> Option<String> {
+        SecretLookup::get(self.as_ref(), name)
     }
 }
 
@@ -1029,6 +1102,179 @@ done
             .err()
             .expect("expected an error");
         assert_eq!(err.name(), "McpAuthRequiredError");
+    }
+
+    fn open_sse_http(event: String) -> FakeHttp {
+        use std::io::BufRead as _;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = seen.clone();
+        thread::spawn(move || {
+            let mut first = true;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if line.to_ascii_lowercase().starts_with("content-length:") {
+                        content_length = line
+                            .split(':')
+                            .nth(1)
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
+                    }
+                    request.push_str(&line);
+                }
+                if content_length > 0 {
+                    let mut buf = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut buf);
+                    request.push_str(&String::from_utf8_lossy(&buf));
+                }
+                seen_thread.lock().unwrap().push(request);
+                if first {
+                    first = false;
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.write_all(event.as_bytes());
+                    let _ = stream.flush();
+                    // Leave the SSE stream open well past the request timeout.
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_secs(20));
+                        drop(stream);
+                    });
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+        FakeHttp {
+            url: format!("http://{addr}/mcp"),
+            seen,
+        }
+    }
+
+    #[test]
+    fn http_host_stops_reading_an_open_sse_stream_at_its_response() {
+        let event = format!(
+            "event: message\ndata: {}\n\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "fake", "version": "1" }
+                }
+            })
+        );
+        let server = open_sse_http(event);
+        let entry = http_entry(&server.url, McpAuth::None);
+        let vault = vault(&[]);
+        let mut host = LiveMcpTransportHost::new();
+        host.request_timeout_ms = Some(2_000);
+        let started = std::time::Instant::now();
+        let connected = connect_server(&mut host, "fake", &entry, &vault, &opts());
+        assert!(
+            connected.is_ok(),
+            "{:?}",
+            connected.err().map(|e| e.message())
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "read to EOF instead of stopping at the response"
+        );
+    }
+
+    #[test]
+    fn initialize_asks_for_the_sdk_latest_protocol_and_validates_the_reply() {
+        assert_eq!(initialize_params()["protocolVersion"], "2025-11-25");
+        assert_eq!(
+            negotiated_protocol(&json!({"protocolVersion": "2025-06-18"})).unwrap(),
+            "2025-06-18"
+        );
+        assert_eq!(
+            negotiated_protocol(&json!({"protocolVersion": "1999-01-01"})).unwrap_err(),
+            "Server's protocol version is not supported: 1999-01-01"
+        );
+        assert!(negotiated_protocol(&json!({})).is_err());
+    }
+
+    #[test]
+    fn http_host_rejects_an_unsupported_negotiated_protocol() {
+        let server = fake_http(vec![(
+            init_head(false),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": "1999-01-01",
+                    "capabilities": {},
+                    "serverInfo": { "name": "old", "version": "1" }
+                }
+            })
+            .to_string(),
+        )]);
+        let entry = http_entry(&server.url, McpAuth::None);
+        let vault = vault(&[]);
+        let mut host = LiveMcpTransportHost::new();
+        let err = connect_server(&mut host, "fake", &entry, &vault, &opts())
+            .err()
+            .expect("expected an error");
+        assert_eq!(
+            err.message(),
+            "Server's protocol version is not supported: 1999-01-01"
+        );
+    }
+
+    #[test]
+    fn production_host_reads_the_vault_oauth_token() {
+        let server = fake_http(vec![
+            (init_head(false), init_body(1)),
+            (
+                "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\n".to_string(),
+                String::new(),
+            ),
+        ]);
+        let entry = http_entry(
+            &server.url,
+            McpAuth::OAuth {
+                token_ref: "MCP_FAKE_OAUTH".to_string(),
+                scopes: None,
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(crate::vault::store::vault_path(dir.path()), b"").unwrap();
+        let key: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
+        let tokens = json!({"access_token": "at-from-vault", "token_type": "Bearer"}).to_string();
+        let vault = {
+            let v = crate::vault::store::Vault::open_existing(dir.path(), &key).unwrap();
+            v.set("MCP_FAKE_OAUTH", &tokens).unwrap();
+            Rc::new(v)
+        };
+        let host = LiveMcpTransportHost::with_vault(Rc::clone(&vault));
+        let mut connector = LiveMcpConnector::new(host, Rc::clone(&vault));
+        let _conn = connector.connect("fake", &entry).unwrap();
+        let seen = server.seen.lock().unwrap().clone();
+        assert!(
+            seen[0]
+                .to_uppercase()
+                .contains("AUTHORIZATION: BEARER AT-FROM-VAULT"),
+            "{}",
+            seen[0]
+        );
     }
 
     #[test]
