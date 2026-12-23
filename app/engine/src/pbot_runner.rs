@@ -12,16 +12,21 @@
 //! the CLI route cannot drift.
 //!
 //! Two shapes of call. Requests that carry free text (memory `search` and
-//! `capture`, task `add`, notify) go in typed. The rest go in as the CLI's
+//! `capture`, task `add`, notify, browser, device, group) go in typed. The rest go in as the CLI's
 //! argv, mirroring `src/pbot/tools.ts`: the same flags and the same defaults
 //! (`list` defaults its path to `.`, an absent `limit` stays absent, …).
 //!
-//! Native: memory, vault, task, mcp and notify, every action. Browser (item
-//! 11) and group + device (item 13) answer [`not_native`] until they land. A
-//! request the action itself declines — a sandboxed session, a date or a zone
-//! Rust cannot print exactly ([`crate::localtime`], [`crate::schedule`]) —
-//! answers the same way, keeping whatever the action printed.
+//! Every action is native. A request the action itself declines — a sandboxed
+//! session, a date or a zone Rust cannot print exactly
+//! ([`crate::localtime`], [`crate::schedule`]) — answers [`not_native`],
+//! keeping whatever the action printed.
 
+use crate::browser_cli::{run_browser, BrowserRun};
+use crate::browser_worker::live_browser_call;
+use crate::channels::phantomchat::group_requests::GroupAction;
+use crate::channels::phantomchat::local_tools::DEFAULT_GRACE;
+use crate::device::{run_device_call, run_device_list, DeviceCall, DeviceInput};
+use crate::group::{run_group, run_group_post, GroupInput, GroupPostInput};
 use crate::memory::capture::Capture;
 use crate::memory::SearchInput;
 use crate::pbot_tools::{
@@ -30,6 +35,7 @@ use crate::pbot_tools::{
 };
 use crate::tasks::add::AddInput;
 use crate::vault;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// The shared action area a request runs in (the CLI command name).
@@ -86,6 +92,26 @@ pub trait ActionBackend {
 
     /// `runNotify` for `persona`.
     fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32>;
+
+    /// `runBrowser`. `request` is the worker's JSON request. This and the two
+    /// below take the TURN's env, for the same reason as `task_add`.
+    fn browser(&mut self, request: &Value, ctx: &PbotContext) -> Option<i32>;
+
+    /// `runDeviceList` / `runDeviceCall`.
+    fn device(&mut self, args: &DeviceArgs, ctx: &PbotContext) -> Option<i32>;
+
+    /// `runGroup` / `runGroupPost`.
+    fn group(&mut self, args: &GroupArgs, ctx: &PbotContext) -> Option<i32>;
+}
+
+/// Run an action that writes to its own sinks and pass both on to the shared
+/// [`vault::out`] / [`vault::err`].
+fn sinks(action: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> i32) -> Option<i32> {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = action(&mut out, &mut err);
+    vault::out(&String::from_utf8_lossy(&out));
+    vault::err(&String::from_utf8_lossy(&err));
+    Some(code)
 }
 
 /// The live backend: the ported action entry points, in process.
@@ -131,21 +157,116 @@ impl ActionBackend for NativeBackend {
     }
 
     fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32> {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::notify::run_notify(
-            crate::notify::RunNotifyInput {
-                message: args.message.clone(),
-                voice: args.voice.clone(),
-                persona: persona.map(str::to_string),
-                ..Default::default()
-            },
-            &mut out,
-            &mut err,
-        );
-        vault::out(&String::from_utf8_lossy(&out));
-        vault::err(&String::from_utf8_lossy(&err));
-        Some(code)
+        let input = crate::notify::RunNotifyInput {
+            message: args.message.clone(),
+            voice: args.voice.clone(),
+            persona: persona.map(str::to_string),
+            ..Default::default()
+        };
+        sinks(|out, err| crate::notify::run_notify(input, out, err))
     }
+
+    fn browser(&mut self, request: &Value, ctx: &PbotContext) -> Option<i32> {
+        let input = BrowserRun {
+            request: request.clone(),
+            persona: ctx.persona.as_deref(),
+            config: None,
+            env: &ctx.env,
+            call: &|root, request| live_browser_call(root, request, None, None),
+        };
+        sinks(|out, err| run_browser(input, out, err))
+    }
+
+    fn device(&mut self, args: &DeviceArgs, ctx: &PbotContext) -> Option<i32> {
+        let input = DeviceInput {
+            persona: ctx.persona.as_deref(),
+            config: None,
+            wait_s: None,
+            json: args.action == "list",
+            env: &ctx.env,
+        };
+        if args.action == "list" {
+            return sinks(|out, err| run_device_list(&input, out, err));
+        }
+        let call = DeviceCall {
+            device: args.device.as_deref().unwrap_or_default(),
+            tool: args.tool.as_deref().unwrap_or_default(),
+            args: &args.args_json,
+            timeout_s: args.timeout_s,
+            group: None,
+            grace: DEFAULT_GRACE,
+            cancel: Default::default(),
+            on_signals: false,
+        };
+        sinks(|out, err| run_device_call(&input, &call, out, err))
+    }
+
+    fn group(&mut self, args: &GroupArgs, ctx: &PbotContext) -> Option<i32> {
+        let persona = ctx.persona.as_deref();
+        let action = match args.action.as_str() {
+            "add_member" => GroupAction::AddMember,
+            "remove_member" => GroupAction::RemoveMember,
+            "rename" => GroupAction::Rename,
+            _ => {
+                let input = GroupPostInput {
+                    message: args.message.as_deref().unwrap_or_default(),
+                    group: args.group.as_deref(),
+                    persona,
+                    env: &ctx.env,
+                    config: None,
+                };
+                return sinks(|out, err| run_group_post(&input, out, err));
+            }
+        };
+        let input = GroupInput {
+            action,
+            member: args.member.as_deref(),
+            title: args.title.as_deref(),
+            asked: args.asked,
+            group: None,
+            persona,
+            wait_s: None,
+            json: true,
+            env: &ctx.env,
+            config: None,
+        };
+        sinks(|out, err| run_group(&input, out, err))
+    }
+}
+
+/// The `BrowserRequest` the arguments describe; one not given is left out.
+fn browser_request(args: &BrowserArgs) -> Value {
+    let mut request = json!({ "action": args.action });
+    for (key, value) in [
+        ("url", &args.url),
+        ("selector", &args.selector),
+        ("text", &args.text),
+        ("key", &args.key),
+        ("session", &args.session),
+    ] {
+        if let Some(v) = value {
+            request[key] = json!(v);
+        }
+    }
+    for (key, value) in [
+        ("dx", args.dx),
+        ("dy", args.dy),
+        ("width", args.width),
+        ("height", args.height),
+    ] {
+        // As `JSON.stringify` writes it: 800, never 800.0.
+        if let Some(n) = value {
+            request[key] = if n.fract() == 0.0 && n.abs() < 9e15 {
+                json!(n as i64)
+            } else {
+                json!(n)
+            };
+        }
+    }
+    if let Some(agent) = &args.user_agent {
+        request["userAgent"] = json!(agent);
+    }
+    request
 }
 
 /// The answer for a request the native engine does not handle yet.
@@ -428,16 +549,16 @@ impl<B: ActionBackend> PbotActionRunner for NativeRunner<B> {
         self.captured(Area::Notify, |b| b.notify(&args, ctx.persona.as_deref()))
     }
 
-    fn browser(&mut self, _args: BrowserArgs, _ctx: &PbotContext) -> Outcome {
-        not_native(Area::Browser)
+    fn browser(&mut self, args: BrowserArgs, ctx: &PbotContext) -> Outcome {
+        self.captured(Area::Browser, |b| b.browser(&browser_request(&args), ctx))
     }
 
-    fn device(&mut self, _args: DeviceArgs, _ctx: &PbotContext) -> Outcome {
-        not_native(Area::Device)
+    fn device(&mut self, args: DeviceArgs, ctx: &PbotContext) -> Outcome {
+        self.captured(Area::Device, |b| b.device(&args, ctx))
     }
 
-    fn group(&mut self, _args: GroupArgs, _ctx: &PbotContext) -> Outcome {
-        not_native(Area::Group)
+    fn group(&mut self, args: GroupArgs, ctx: &PbotContext) -> Outcome {
+        self.captured(Area::Group, |b| b.group(&args, ctx))
     }
 }
 
@@ -478,7 +599,6 @@ fn js_num(n: f64) -> String {
 mod tests {
     use super::*;
     use crate::pbot_tools::{pbot_context_from_env, run_pbot_memory, run_pbot_tool, PbotResult};
-    use serde_json::{json, Value};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -491,6 +611,9 @@ mod tests {
         Capture(Capture),
         Add(Box<AddInput>, BTreeMap<String, String>),
         Notify(NotifyArgs, Option<String>),
+        Browser(Value),
+        Device(DeviceArgs),
+        Group(GroupArgs),
     }
 
     /// Records every call's argv and answers with a canned exit code
@@ -546,6 +669,15 @@ mod tests {
         }
         fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32> {
             self.typed(Request::Notify(args.clone(), persona.map(str::to_string)))
+        }
+        fn browser(&mut self, request: &Value, _: &PbotContext) -> Option<i32> {
+            self.typed(Request::Browser(request.clone()))
+        }
+        fn device(&mut self, args: &DeviceArgs, _: &PbotContext) -> Option<i32> {
+            self.typed(Request::Device(args.clone()))
+        }
+        fn group(&mut self, args: &GroupArgs, _: &PbotContext) -> Option<i32> {
+            self.typed(Request::Group(args.clone()))
         }
     }
 
@@ -867,31 +999,78 @@ mod tests {
     }
 
     #[test]
-    fn a_stub_area_answers_not_native_without_calling_the_backend() {
-        for (tool, args, command) in [
-            (
+    fn browser_device_and_group_go_in_typed() {
+        assert_eq!(
+            one_typed(
                 "pbot_browser",
-                json!({"action":"read","session":"s"}),
-                "browser",
+                json!({"action":"open","url":"https://x","width":800,"dy":-1.5,"user_agent":null}),
             ),
-            ("pbot_device", json!({"action":"list"}), "device"),
+            Request::Browser(
+                json!({"action":"open","url":"https://x","width":800,"dy":-1.5,"userAgent":null})
+            )
+        );
+        assert_eq!(
+            one_typed("pbot_browser", json!({"action":"read","session":"s"})),
+            Request::Browser(json!({"action":"read","session":"s"}))
+        );
+        assert_eq!(
+            one_typed(
+                "pbot_device",
+                json!({"action":"call","device":"Desk","tool":"bash","args":{"command":"ls"},"timeout_s":9}),
+            ),
+            Request::Device(DeviceArgs {
+                action: "call".into(),
+                device: Some("Desk".into()),
+                tool: Some("bash".into()),
+                args_json: r#"{"command":"ls"}"#.into(),
+                timeout_s: Some(9.0),
+            })
+        );
+        assert_eq!(
+            one_typed(
+                "pbot_group",
+                json!({"action":"rename","title":"New","asked":true}),
+            ),
+            Request::Group(GroupArgs {
+                action: "rename".into(),
+                member: None,
+                title: Some("New".into()),
+                asked: true,
+                message: None,
+                group: None,
+            })
+        );
+    }
+
+    /// The live backend reads the TURN's env: an untrusted turn is refused
+    /// before the host config, a relay or a browser is touched.
+    #[test]
+    fn an_untrusted_turn_is_refused_by_the_live_actions() {
+        for (tool, args, reason) in [
+            (
+                "pbot_device",
+                json!({"action":"list"}),
+                "not a trusted turn",
+            ),
             (
                 "pbot_group",
                 json!({"action":"post","message":"hi"}),
-                "group",
+                "trusted",
+            ),
+            (
+                "pbot_group",
+                json!({"action":"add","member":"kai"}),
+                "trusted",
+            ),
+            (
+                "pbot_browser",
+                json!({"action":"read"}),
+                "require a live runtime broker session",
             ),
         ] {
-            let rec = Recording::ok();
-            let mut runner = NativeRunner::with_backend(rec.clone());
-            let c = ctx();
-            let result = run_pbot_tool(tool, &args, &c, &mut runner);
+            let result = run_pbot_tool(tool, &args, &ctx(), &mut NativeRunner::new());
             assert!(result.is_error, "{tool}: {}", result.text);
-            assert!(
-                result.text.contains(&format!("phantombot {command}:")),
-                "{tool}: {}",
-                result.text
-            );
-            assert!(rec.calls().is_empty(), "{tool} reached the backend");
+            assert!(result.text.contains(reason), "{tool}: {}", result.text);
         }
     }
 
@@ -934,6 +1113,15 @@ mod tests {
             fn notify(&mut self, _: &NotifyArgs, _: Option<&str>) -> Option<i32> {
                 None
             }
+            fn browser(&mut self, _: &Value, _: &PbotContext) -> Option<i32> {
+                None
+            }
+            fn device(&mut self, _: &DeviceArgs, _: &PbotContext) -> Option<i32> {
+                None
+            }
+            fn group(&mut self, _: &GroupArgs, _: &PbotContext) -> Option<i32> {
+                None
+            }
             fn run(&mut self, _area: Area, _argv: &[String]) -> Option<i32> {
                 vault::out("line one\n");
                 vault::err("warn\n");
@@ -958,6 +1146,15 @@ mod tests {
                 None
             }
             fn notify(&mut self, _: &NotifyArgs, _: Option<&str>) -> Option<i32> {
+                None
+            }
+            fn browser(&mut self, _: &Value, _: &PbotContext) -> Option<i32> {
+                None
+            }
+            fn device(&mut self, _: &DeviceArgs, _: &PbotContext) -> Option<i32> {
+                None
+            }
+            fn group(&mut self, _: &GroupArgs, _: &PbotContext) -> Option<i32> {
                 None
             }
             fn run(&mut self, _area: Area, _argv: &[String]) -> Option<i32> {
