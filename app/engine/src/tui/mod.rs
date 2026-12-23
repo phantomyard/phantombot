@@ -39,6 +39,7 @@ pub mod multi_choose;
 pub mod new_persona;
 pub mod prompt_box;
 pub mod prompts;
+pub mod reembed;
 pub mod scroll;
 pub mod slash;
 pub mod status;
