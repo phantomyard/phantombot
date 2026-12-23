@@ -6,10 +6,10 @@
  *
  * Only the citty tree (help output, the `--help`/`-h` resolution and the
  * usage path's colour probe) is part of this suite: the actions themselves —
- * the Telegram and Nostr channel wizards, the harness probe, the nightly
- * sweep and the setup wizard — stay on the TypeScript engine until their
- * backends are ported, so a bare invocation hands over and is not a case
- * here.
+ * the Telegram and Nostr channel wizards, the harness probe and the setup
+ * wizard — stay on the TypeScript engine until their backends are ported, so a
+ * bare invocation hands over and is not a case here. (`nightly` runs natively
+ * on Rust already: `nightly_cli` over `turn::nightly_driver`.)
  */
 
 import type { Suite } from "./runner.ts";

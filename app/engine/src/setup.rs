@@ -2,11 +2,12 @@
 //! {telegram,phantomchat,harness,nightly,init}.ts, R7): the channel-setup,
 //! harness-chain and nightly command trees.
 //!
-//! Only the help, usage errors and parser are ported here; the actions
-//! themselves (the Telegram and Nostr channel wizards, the harness probe, the
-//! nightly sweep and the setup wizard) stay on the TypeScript engine until
-//! their backends are ported, so each run handler hands over. Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=setup` until R9.
+//! `nightly` runs natively ([`nightly_run`] → `crate::nightly_cli`). Only the
+//! help, usage errors and parser are ported for the other four; their actions
+//! (the Telegram and Nostr channel wizards, the harness probe and the setup
+//! wizard) stay on the TypeScript engine until their backends are ported, so
+//! their run handlers hand over. Behind `PHANTOMYARD_CONTRACT_ROUTE=setup`
+//! until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::version;
@@ -182,12 +183,49 @@ const HARNESS: CommandDef = CommandDef {
     run: Some(hand_over),
 };
 
+/// `--max-dates`: TypeScript `Number(s)` when the returned text is non-empty
+/// and finite, else unset. A cap counts dates, so a fraction floors; a
+/// negative or non-finite value leaves the sweep uncapped.
+fn max_dates_arg(raw: &str) -> Option<usize> {
+    let n: f64 = raw.parse().ok()?;
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    Some(n as usize)
+}
+
+/// `phantombot nightly`: the cognitive distillation sweep, native on rust
+/// ([`crate::nightly_cli`]).
+fn nightly_run(a: &Parsed) -> i32 {
+    let persona = a.truthy_text("persona");
+    let today = a.truthy_text("date");
+    let max_dates = a.truthy_text("max-dates").and_then(|s| max_dates_arg(&s));
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    crate::nightly_cli::run_nightly_cli(crate::nightly_cli::RunNightlyCliInput {
+        config: None,
+        persona: persona.as_deref(),
+        today: today.as_deref(),
+        max_dates,
+        force: a.truthy("force"),
+        skip_compaction: a.truthy("no-compact"),
+        skip_commitment_review: a.truthy("no-review"),
+        now: std::time::SystemTime::now(),
+        out: &mut out,
+        err: &mut err,
+        harnesses: None,
+        run_stage: None,
+        refresh_index: None,
+        is_process_alive: None,
+    })
+}
+
 const NIGHTLY: CommandDef = CommandDef {
     name: "nightly",
     description: "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base.",
     args: NIGHTLY_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(nightly_run),
 };
 
 const INIT: CommandDef = CommandDef {
@@ -267,6 +305,24 @@ mod tests {
         assert!(!parsed.truthy("force"));
         assert!(!parsed.truthy("no-compact"));
         assert!(!parsed.truthy("no-review"));
+    }
+
+    #[test]
+    fn max_dates_reads_a_finite_count_and_ignores_the_rest() {
+        assert_eq!(max_dates_arg("3"), Some(3));
+        assert_eq!(max_dates_arg("2.9"), Some(2));
+        assert_eq!(max_dates_arg("0"), Some(0));
+        assert_eq!(max_dates_arg("abc"), None);
+        assert_eq!(max_dates_arg("Infinity"), None);
+        assert_eq!(max_dates_arg("-1"), None);
+    }
+
+    #[test]
+    fn nightly_installs_its_own_run_handler() {
+        // The other four trees still hand over through `hand_over`; nightly
+        // runs natively here, so its tree carries a real handler.
+        assert!(NIGHTLY.run.is_some());
+        assert_eq!(NIGHTLY.name, "nightly");
     }
 
     #[test]
