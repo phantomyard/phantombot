@@ -14,7 +14,8 @@
 //! `logs`/`start`/`stop`/`restart`, `update`/`fix-signing`/`backfill-identity`,
 //! `install`/`uninstall`, `mcp`, `p2p`, `decision-model`/`jev`, `group`,
 //! `acp`, `device` and `notify` (help/usage/parser only, the action stays
-//! TypeScript) (R7).
+//! TypeScript), plus `nightly` (action native on `turn::nightly_driver`,
+//! `nightly_cli`) (R7).
 //!
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
@@ -101,6 +102,7 @@ pub mod migrate;
 pub mod misc;
 pub mod model_command;
 pub mod narration_stream_gate;
+pub mod nightly_cli;
 pub mod notify;
 pub mod p2p;
 pub mod p2p_frame;
