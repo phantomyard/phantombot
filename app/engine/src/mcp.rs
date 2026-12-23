@@ -1,11 +1,10 @@
 //! `phantombot mcp` (src/cli/mcp.ts, R7): the MCP server management tree.
 //!
-//! `help`, `add`, `list` and `remove` run natively on the ported registry,
-//! discovery, OAuth-client parser and the vault (`--purge` / `--client-file`).
-//! The hub-backed subcommands (`describe`, `status`, `search`, `call`,
-//! `login`, `proxy`) still hand over to the TypeScript engine: the live MCP
-//! transport host (`@modelcontextprotocol/sdk`) is not ported yet. Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
+//! `help`, `add`, `list`, `describe`, `status`, `search`, `call` and `remove`
+//! run natively on the ported registry, discovery, OAuth-client parser, vault
+//! and the live MCP transport host ([`crate::mcp_transport`]). The OAuth login
+//! flow (`login`) and the stdio proxy server (`proxy`) still hand over to the
+//! TypeScript engine. Behind `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
 
 use std::path::PathBuf;
 
@@ -13,12 +12,14 @@ use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::mcp_auth_provider;
 use crate::mcp_discovery::{self, DiscoverySuggestion, SuggestedAuth};
 use crate::mcp_help::MCP_HELP;
+use crate::mcp_hub::McpHub;
 use crate::mcp_oauth_client::{self, ParsedOAuthClient};
 use crate::mcp_registry::{self, EnvVars, McpAuth, McpRegistry, McpServerEntry, McpTransport};
+use crate::mcp_transport::{LiveMcpConnector, LiveMcpTransportHost};
 use crate::version;
 
-/// A run the native side declines (the hub-backed subcommands need the live
-/// MCP transport host): the TypeScript engine answers that one.
+/// A run the native side declines (`login` needs the SDK's OAuth engine,
+/// `proxy` the SDK's stdio server): the TypeScript engine answers that one.
 const HAND_OVER: i32 = i32::MIN;
 
 fn hand_over(_a: &Parsed) -> i32 {
@@ -150,6 +151,184 @@ fn remove_run(p: &Parsed) -> i32 {
 
 /// `defaultEnvVaultKey`: `MCP_<norm(id)>_<norm(var)>`, upper-cased and
 /// shell-safe (a run of characters outside A-Z0-9 becomes one `_`).
+/// `withHub`: the persona's registry and vault behind one hub. A vault Rust
+/// cannot open is reported instead of contacting any server.
+fn with_hub<T>(persona: Option<&str>, f: impl FnOnce(&mut McpHub) -> T) -> Result<T, String> {
+    let cfg = crate::config::load(None).map_err(|e| e.to_string())?;
+    let persona = crate::ask::resolve_persona(persona, &cfg);
+    let dir = cfg.personas_dir.join(&persona);
+    let registry = mcp_registry::load_registry(&dir)?;
+    let vault = crate::vault::resolve::host()
+        .and_then(|h| h.target(Some(&persona)))
+        .ok_or_else(|| format!("could not open the {persona} vault"))?;
+    let mut hub = McpHub::new(
+        registry,
+        Box::new(LiveMcpConnector::new(LiveMcpTransportHost::new(), vault)),
+    );
+    let out = f(&mut hub);
+    hub.close();
+    Ok(out)
+}
+
+/// `runMcpDescribe`: one server's tools + descriptions.
+fn describe_run(p: &Parsed) -> i32 {
+    let id = p.text("id").unwrap_or_default();
+    let persona = p.truthy_text("persona");
+    match with_hub(persona.as_deref(), |hub| {
+        if hub.entry(&id).is_none() {
+            eprintln!("no such MCP server: '{id}'");
+            return 1;
+        }
+        match hub.tools(&id) {
+            Ok(tools) => {
+                println!("{id}: {} tool(s)", tools.len());
+                for t in &tools {
+                    println!(
+                        "  {}  —  {}",
+                        t.name,
+                        t.description.as_deref().unwrap_or("(no description)")
+                    );
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        }
+    }) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `runMcpStatus`: whether server(s) are reachable + authenticated.
+fn status_run(p: &Parsed) -> i32 {
+    let only = p.text("id");
+    let persona = p.truthy_text("persona");
+    match with_hub(persona.as_deref(), |hub| {
+        let ids = match &only {
+            Some(id) => vec![id.clone()],
+            None => hub.server_ids(),
+        };
+        if ids.is_empty() {
+            println!("(no MCP servers registered)");
+            return 0;
+        }
+        let mut any_bad = false;
+        for id in ids {
+            if hub.entry(&id).is_none() {
+                println!("{id}: not registered");
+                any_bad = true;
+                continue;
+            }
+            match hub.tools(&id) {
+                Ok(tools) => println!("{id}: OK — reachable, {} tool(s)", tools.len()),
+                Err(e) => {
+                    any_bad = true;
+                    println!("{id}: NOT READY — {e}");
+                }
+            }
+        }
+        if any_bad {
+            1
+        } else {
+            0
+        }
+    }) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `runMcpSearch`: lazy tool discovery across every registered server.
+fn search_run(p: &Parsed) -> i32 {
+    let query = p.text("query").unwrap_or_default();
+    let persona = p.truthy_text("persona");
+    match with_hub(persona.as_deref(), |hub| {
+        let (hits, errors) = hub.search(&query);
+        if hits.is_empty() {
+            println!("(no matching tools)");
+        }
+        for h in &hits {
+            println!(
+                "{}  —  {}",
+                h.qualified_name,
+                h.tool.description.clone().unwrap_or_default()
+            );
+        }
+        for (id, msg) in &errors {
+            println!("! {id} unreachable: {msg}");
+        }
+        0
+    }) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `--args`: a JSON object of tool arguments (`{}` when omitted).
+fn parse_call_args(
+    raw: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let Some(raw) = raw else {
+        return Ok(serde_json::Map::new());
+    };
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Object(map)) => Ok(map),
+        Ok(_) => Err("expected a JSON object".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `runMcpCall`: invoke one tool on a server.
+fn call_run(p: &Parsed) -> i32 {
+    let id = p.text("id").unwrap_or_default();
+    let tool = p.text("tool").unwrap_or_default();
+    let parsed_args = match parse_call_args(p.truthy_text("args").as_deref()) {
+        Ok(map) => map,
+        Err(e) => {
+            eprintln!("--args must be a JSON object: {e}");
+            return 2;
+        }
+    };
+    let persona = p.truthy_text("persona");
+    match with_hub(persona.as_deref(), |hub| {
+        if hub.entry(&id).is_none() {
+            eprintln!("no such MCP server: '{id}'");
+            return 1;
+        }
+        match hub.call(&id, &tool, &parsed_args) {
+            Ok(result) => {
+                match serde_json::to_string_pretty(&result) {
+                    Ok(text) => println!("{text}"),
+                    Err(_) => println!("{result}"),
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        }
+    }) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 fn default_env_vault_key(server_id: &str, env_var: &str) -> String {
     fn norm(s: &str) -> String {
         let mut out = String::new();
@@ -808,7 +987,7 @@ const DESCRIBE: CommandDef = CommandDef {
     description: "Show one server's tools + schemas (connects to it).",
     args: DESCRIBE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(describe_run),
 };
 
 const STATUS: CommandDef = CommandDef {
@@ -816,7 +995,7 @@ const STATUS: CommandDef = CommandDef {
     description: "Check whether server(s) are reachable + authenticated.",
     args: STATUS_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(status_run),
 };
 
 const SEARCH: CommandDef = CommandDef {
@@ -824,7 +1003,7 @@ const SEARCH: CommandDef = CommandDef {
     description: "Lazy tool discovery across registered servers.",
     args: SEARCH_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(search_run),
 };
 
 const CALL: CommandDef = CommandDef {
@@ -832,7 +1011,7 @@ const CALL: CommandDef = CommandDef {
     description: "Invoke a tool on a server.",
     args: CALL_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(call_run),
 };
 
 const LOGIN: CommandDef = CommandDef {
@@ -971,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn help_list_remove_and_add_are_native_and_the_hub_commands_hand_over() {
+    fn hub_backed_commands_run_natively_and_login_and_proxy_hand_over() {
         let is_fn = |slot: Option<fn(&Parsed) -> i32>, want: fn(&Parsed) -> i32| {
             slot.is_some_and(|f| std::ptr::fn_addr_eq(f, want))
         };
@@ -979,10 +1158,27 @@ mod tests {
         assert!(is_fn(ADD.run, add_run));
         assert!(is_fn(LIST.run, list_run));
         assert!(is_fn(REMOVE.run, remove_run));
-        // The hub-backed subcommands still hand over to TypeScript.
-        for c in [DESCRIBE, STATUS, SEARCH, CALL, LOGIN, PROXY] {
+        assert!(is_fn(DESCRIBE.run, describe_run));
+        assert!(is_fn(STATUS.run, status_run));
+        assert!(is_fn(SEARCH.run, search_run));
+        assert!(is_fn(CALL.run, call_run));
+        // The SDK's OAuth engine and stdio server are still TypeScript's.
+        for c in [LOGIN, PROXY] {
             assert!(is_fn(c.run, hand_over));
         }
+    }
+
+    #[test]
+    fn call_args_parse_a_json_object_and_reject_anything_else() {
+        assert!(parse_call_args(None).unwrap().is_empty());
+        let map = parse_call_args(Some(r#"{"q":"hi","n":1}"#)).unwrap();
+        assert_eq!(map.get("q"), Some(&serde_json::json!("hi")));
+        assert_eq!(map.get("n"), Some(&serde_json::json!(1)));
+        assert_eq!(
+            parse_call_args(Some("[1]")).err().as_deref(),
+            Some("expected a JSON object")
+        );
+        assert!(parse_call_args(Some("{oops")).is_err());
     }
 
     fn parsed(argv: &[&str]) -> Parsed {
