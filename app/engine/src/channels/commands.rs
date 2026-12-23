@@ -2128,6 +2128,14 @@ mod dispatcher_tests {
 
     #[test]
     fn update_without_config_fails_loud_and_writes_no_marker() {
+        // `/update` is a lifecycle command: it takes the process-global lock
+        // before the config check, so serialize against the other
+        // lifecycle-command tests or a concurrent holder turns the reply into
+        // "already in progress".
+        let _serial = crate::lifecycle_lock::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::lifecycle_lock::reset_lifecycle_lock();
         let (_d, mem) = temp_memory();
         let mut h = default_chain();
         let mut ctx = base_ctx(&mem, &mut h);
