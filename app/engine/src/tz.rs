@@ -596,7 +596,9 @@ mod tests {
             }
             compared += 1;
         }
-        assert!(cfg!(windows) || compared == 2, "{compared}");
+        // A host without the system tables has nothing to compare against.
+        let tables = std::path::Path::new("/usr/share/zoneinfo/UTC").exists();
+        assert!(!tables || compared == 2, "{compared}");
     }
 
     #[test]

@@ -165,6 +165,7 @@ struct Plan {
 /// The last instant with a four-digit year, the form every stored time has.
 const LAST_MS: i64 = 253_402_300_799_999;
 
+/// Rust's own refusal: TypeScript would store a year no other reader takes.
 fn storable(ms: i64, raw: &str) -> Result<i64, String> {
     if ms > LAST_MS {
         return Err(format!("too far in the future: {raw}"));
@@ -266,7 +267,7 @@ fn describe_expiry(p: &Plan, is_command: bool) -> String {
 pub(crate) fn create(input: &AddInput, env: Env) -> Option<i32> {
     // --- resolveTaskPersona(config, input.persona, err, { requireDir: true })
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let requested = truthy(&input.persona);
     let persona = requested
         .map(str::to_string)
@@ -275,9 +276,6 @@ pub(crate) fn create(input: &AddInput, env: Env) -> Option<i32> {
     resolve::check_name(&persona)?;
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
-        if dir.exists() {
-            return None; // existsSync true for a file: TS decides
-        }
         err(&if requested.is_some() {
             format!("no persona '{persona}' at {}\n", dir.display())
         } else {

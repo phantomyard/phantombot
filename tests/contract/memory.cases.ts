@@ -392,6 +392,41 @@ export const memorySuite: Suite = {
       steps: [{ ...S("rustacean", "--limit", "1"), env: { PHANTOMBOT_GEMINI_API_KEY: "from-env" } }],
     },
     {
+      name: "embeddings on the PhantomOps endpoint are kept or turned off by the brain that pays for them",
+      setup: (c) => {
+        const emb = '[embeddings]\nprovider = "openai-compatible"\n[embeddings.openai_compatible]\nbase_url = "https://phantomops.app/api/v1"\nmodel = "phantomops/embeddings"\ndims = 8\napi_key = "k"\n';
+        seed(c, emb);
+        c.write(
+          pdir(c, "lena"),
+          "config.toml",
+          `[harnesses]\nchain = ["pi"]\n[harnesses.pi.routing]\nprovider = "phantomops"\nprimary_model = "m"\n${emb}`,
+        );
+        writeNotes(c, "lena");
+      },
+      steps: [
+        S("rustacean", "--limit", "1"),
+        { ...S("rustacean", "--limit", "1"), env: { PHANTOMBOT_DEFAULT_PERSONA: "lena" } },
+      ],
+    },
+    {
+      name: "a persona layer naming a host-only key is warned about, not refused",
+      setup: (c) => {
+        seed(c);
+        c.write(pdir(c, "phantom"), "config.toml", 'memory_db = "/nowhere/else.sqlite"\n');
+      },
+      steps: [S("kospel", "--limit", "1")],
+    },
+    {
+      name: "loosely typed retrieval and embedding settings are read as loadConfig reads them",
+      setup: (c) =>
+        seed(c, '[retrieval.graph_expansion]\nenabled = "off"\nhops = "2"\nmax_add = 1.7\n[embeddings]\nprovider = "gemini"\n[embeddings.gemini]\ndims = "768"\n'),
+      steps: [
+        S("gateway", "--limit", "2"),
+        { ...S("gateway", "--limit", "2"), env: { PHANTOMBOT_RETRIEVAL_GRAPH_HOPS: "two", PHANTOMBOT_RETRIEVAL_GRAPH_MAX_ADD: " 2 " } },
+        { ...S("gateway", "--limit", "2"), env: { PHANTOMBOT_RETRIEVAL_GRAPH_EXPANSION_ENABLED: "1" } },
+      ],
+    },
+    {
       name: "a persona that does not exist",
       setup: (c) => seed(c),
       steps: [S("rustacean", "--persona", "ghost")],

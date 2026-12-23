@@ -415,21 +415,17 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     // DEFAULT_RETRIEVAL, the same resolution the turn indexer applies.
     let retrieval =
         crate::memory::retrieval::retrieval_settings_from_config(input.config.retrieval.as_ref());
-    let resolved =
-        crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
+    let embeddings = crate::memory::config::Embeddings::of(input.config);
     let index_path = input
         .index_path
         .map(Path::to_path_buf)
         .unwrap_or_else(|| crate::memory::index_path(&task.persona));
     let mut turn_indexer: Option<Box<HookFn<'_>>> = None;
     if let Some(settings) = turn_indexing {
-        let max_chars = resolved
-            .as_ref()
-            .and_then(|cfg| cfg.embeddings.document_chunk_chars())
+        let max_chars = embeddings
+            .document_chunk_chars()
             .unwrap_or(crate::memory::turn_index::TURN_EMBED_FALLBACK_MAX_CHARS);
-        let embedder = resolved
-            .as_ref()
-            .and_then(|cfg| crate::memory::embed_job::ConfigEmbedder::new(&cfg.embeddings));
+        let embedder = crate::memory::embed_job::ConfigEmbedder::new(&embeddings);
         let space = embedder.as_ref().and_then(|e| e.space.clone());
         let persona = task.persona.clone();
         let conversation = conversation.clone();
@@ -466,10 +462,6 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     let mut retriever: Option<Box<RetrieveFn<'_>>> = None;
     if retrieval.enabled {
         let settings = retrieval.clone();
-        let embeddings = resolved
-            .as_ref()
-            .map(|c| c.embeddings.clone())
-            .unwrap_or(crate::memory::config::Embeddings::None);
         let persona_dir = input.agent_dir.to_path_buf();
         let index_path = index_path.clone();
         let conv = conversation.clone();

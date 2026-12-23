@@ -90,7 +90,7 @@ pub struct RotateLogDirResult {
 
 /// `Number(raw)` as the ECMAScript engine evaluates it: trimmed whitespace,
 /// decimal or `0x`/`0b`/`0o` radix prefixes, `±Infinity`, NaN otherwise.
-fn js_number_str(s: &str) -> f64 {
+pub(crate) fn js_number_str(s: &str) -> f64 {
     let t = js::trim(s);
     if t.is_empty() {
         return 0.0;

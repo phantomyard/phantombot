@@ -16,10 +16,6 @@
  * Cases that print a local time are `unixOnly`: Bun on Windows does not take
  * its zone from `TZ`. On macOS Bun joins date and time with " at " (Apple's
  * ICU), which normText folds back to the recorded ", ".
- *
- * `fallback` cases are the ones Rust still hands to TypeScript: a time not in
- * the engine's ISO form, a cell that is not plain JSON, an id it would have to
- * coerce, a database to create or migrate, a `--persona` with no persona dir.
  */
 
 import { Database } from "bun:sqlite";
@@ -322,7 +318,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "a time not in the engine's ISO form",
-      fallback: true,
       unixOnly: true,
       setup: (c) => {
         prime(c);
@@ -344,7 +339,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "a secrets cell that is not JSON, a fractional claim time",
-      fallback: true,
       unixOnly: true,
       setup: (c) => {
         prime(c);
@@ -357,7 +351,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "an unstamped database is stamped by TypeScript; no database is created",
-      fallback: true,
       setup: (c) => {
         prime(c);
         const db = new Database(memoryDb(c));
@@ -368,7 +361,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "no memory.sqlite yet",
-      fallback: true,
       setup: (c) => {
         prime(c);
         for (const s of ["", "-wal", "-shm"]) rmSync(memoryDb(c) + s, { force: true });
@@ -378,13 +370,11 @@ export const tasksSuite: Suite = {
     },
     {
       name: "a persona that does not exist",
-      fallback: true,
       setup: prime,
       steps: [step(["list", "--persona", "ghost"], {})],
     },
     {
       name: "cancel on a database TypeScript would stamp",
-      fallback: true,
       setup: (c) => {
         prime(c);
         insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
@@ -396,7 +386,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "cancel on a database not in WAL mode",
-      fallback: true,
       setup: (c) => {
         prime(c);
         insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
@@ -408,7 +397,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "cancel with no database yet",
-      fallback: true,
       setup: (c) => {
         prime(c);
         for (const s of ["", "-wal", "-shm"]) rmSync(memoryDb(c) + s, { force: true });
@@ -418,7 +406,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "cancel with an id TypeScript has to coerce",
-      fallback: true,
       setup: (c) => {
         prime(c);
         insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
@@ -463,7 +450,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "add: a refusal on a database Rust will not open still refuses (and creates it)",
-      fallback: true,
       setup: (c) => seedPersonaDir(c, "phantom"),
       steps: [
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
@@ -508,7 +494,6 @@ export const tasksSuite: Suite = {
     },
     {
       name: "number-coerced ids hand over to TypeScript",
-      fallback: true,
       setup: prime,
       steps: [step(["show", "0x10"]), step(["show", "1.5"]), step(["show", "1e3"])],
     },
