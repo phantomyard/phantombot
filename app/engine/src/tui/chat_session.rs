@@ -342,20 +342,16 @@ impl ChatSession {
         let retrieval = crate::memory::retrieval::retrieval_settings_from_config(
             self.config.retrieval.as_ref(),
         );
-        let resolved =
-            crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
+        let embeddings = crate::memory::config::Embeddings::of(&self.config);
         let index_path = crate::memory::index_path(&self.persona);
         let memory = Arc::clone(&self.memory);
 
         let mut turn_indexer: Option<Box<dyn Fn()>> = None;
         if let Some(settings) = turn_indexing {
-            let max_chars = resolved
-                .as_ref()
-                .and_then(|cfg| cfg.embeddings.document_chunk_chars())
+            let max_chars = embeddings
+                .document_chunk_chars()
                 .unwrap_or(crate::memory::turn_index::TURN_EMBED_FALLBACK_MAX_CHARS);
-            let embedder = resolved
-                .as_ref()
-                .and_then(|cfg| crate::memory::embed_job::ConfigEmbedder::new(&cfg.embeddings));
+            let embedder = crate::memory::embed_job::ConfigEmbedder::new(&embeddings);
             let space = embedder.as_ref().and_then(|e| e.space.clone());
             let p = self.persona.clone();
             let c = self.conversation.clone();
@@ -384,10 +380,6 @@ impl ChatSession {
         let mut retriever: Option<Box<Retriever<'_>>> = None;
         if retrieval.enabled {
             let settings = retrieval.clone();
-            let embeddings = resolved
-                .as_ref()
-                .map(|c| c.embeddings.clone())
-                .unwrap_or(crate::memory::config::Embeddings::None);
             let persona_dir = self.agent_dir.clone();
             let ip = index_path.clone();
             let conv = self.conversation.clone();

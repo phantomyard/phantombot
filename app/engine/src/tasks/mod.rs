@@ -63,14 +63,14 @@ pub(crate) fn native_cancel(rest: &[String]) -> Option<i32> {
 
 fn open() -> Option<(resolve::Host, store::Store)> {
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let st = store::open(&cfg.memory_db)?;
     Some((host, st))
 }
 
 fn open_write() -> Option<(resolve::Host, store::Store)> {
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let st = store::open_write(&cfg.memory_db)?;
     Some((host, st))
 }

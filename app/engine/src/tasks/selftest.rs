@@ -18,7 +18,7 @@ pub fn run(rest: &[String]) -> Option<i32> {
 
     // --- resolveTaskPersona(config, input.persona, err, { requireDir: true })
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let persona = match a.value("persona") {
         Some(p) => {
             let dir = host.personas_dir.join(p);

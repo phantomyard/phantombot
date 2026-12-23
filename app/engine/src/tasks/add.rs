@@ -267,7 +267,7 @@ fn describe_expiry(p: &Plan, is_command: bool) -> String {
 pub(crate) fn create(input: &AddInput, env: Env) -> Option<i32> {
     // --- resolveTaskPersona(config, input.persona, err, { requireDir: true })
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let requested = truthy(&input.persona);
     let persona = requested
         .map(str::to_string)

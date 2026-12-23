@@ -168,15 +168,11 @@ pub(crate) fn check_name(name: &str) -> Option<()> {
     None
 }
 
-/// The host paths, personas and config layers a command resolves from.
+/// The host paths and personas a command resolves from.
 pub struct Host {
     pub(crate) personas_dir: PathBuf,
     pub(crate) default_persona: String,
     pub(crate) env_persona: Option<String>,
-    /// The host config.toml, parsed (empty when missing).
-    pub(crate) global: toml::Table,
-    /// The default persona's own config.toml layer, parsed (empty when missing).
-    pub(crate) default_layer: toml::Table,
 }
 
 impl Host {
@@ -238,14 +234,13 @@ fn resolve() -> Result<Host, String> {
             return Err(bad_name(name));
         }
     }
-    // loadConfig also reads the default persona's own layer.
-    let default_layer = read_toml(&personas_dir.join(&default_persona).join("config.toml"))?;
+    // loadConfig also reads the default persona's own layer, so a broken one
+    // stops every command.
+    read_toml(&personas_dir.join(&default_persona).join("config.toml"))?;
     Ok(Host {
         personas_dir,
         default_persona,
         env_persona,
-        global,
-        default_layer,
     })
 }
 

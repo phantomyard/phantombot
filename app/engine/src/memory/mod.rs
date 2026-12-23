@@ -145,7 +145,7 @@ fn target(
 /// the host or the persona name cannot be used, with the error recorded.
 fn context(p: &Parsed) -> Option<(String, std::path::PathBuf, config::SearchConfig)> {
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let explicit = match p.str_value("persona") {
         RawStr::Other => {
             resolve::fail("--persona takes one name".into());
@@ -956,7 +956,7 @@ fn live_search(rest: &[String]) -> Option<i32> {
         },
     };
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let persona = a
         .value("persona")
         .or(host.env_persona.as_deref())
@@ -1023,7 +1023,7 @@ pub(crate) fn search_action(input: &SearchInput) -> Option<i32> {
         return Some(code);
     }
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let (persona, dir) = match target(&host, input.persona.as_deref()) {
         Ok(t) => t,
         Err(code) => return Some(code),
