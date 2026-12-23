@@ -2,6 +2,9 @@
 //! JS number formatting, keys in the order the TypeScript objects have them,
 //! `undefined` fields left out.
 
+use super::api::JournalEntry;
+use super::journal_ingest::JournalIngestResult;
+use super::journal_render::JournalRenderResult;
 use super::search::{Hit, Snip};
 
 /// `String(n)` for a finite double: shortest round-trip digits, decimal
@@ -83,6 +86,84 @@ pub fn output(persona: &str, query: &str, hits: &[Hit]) -> String {
     )
 }
 
+/// `JSON.stringify(items, null, 2)` for a string array at `pad` indentation.
+/// An empty array is `[]` on the same line, as JavaScript prints it.
+fn string_array(items: &[String], pad: &str) -> String {
+    if items.is_empty() {
+        return "[]".into();
+    }
+    let inner = format!("{pad}  ");
+    let body: Vec<String> = items
+        .iter()
+        .map(|s| format!("{inner}{}", string(s)))
+        .collect();
+    format!("[\n{}\n{pad}]", body.join(",\n"))
+}
+
+/// One `JournalEntry`, keys in the order the TypeScript object has them
+/// (`createdAt` a `Date`, so an ISO string; `conversation` omitted when
+/// undefined).
+fn journal_entry(e: &JournalEntry, pad: &str) -> String {
+    let inner = format!("{pad}  ");
+    let mut fields: Vec<(&str, String)> = vec![
+        ("id", string(&e.id)),
+        ("persona", string(&e.persona)),
+        ("date", string(&e.date)),
+        ("content", string(&e.content)),
+        ("tags", string_array(&e.tags, &inner)),
+        ("source", string(e.source.as_str())),
+    ];
+    if let Some(c) = &e.conversation {
+        fields.push(("conversation", string(c)));
+    }
+    fields.push((
+        "createdAt",
+        string(&crate::js::iso(crate::js::ms_of(e.created_at))),
+    ));
+    let body: Vec<String> = fields
+        .iter()
+        .map(|(k, v)| format!("{inner}\"{k}\": {v}"))
+        .collect();
+    format!("{{\n{}\n{pad}}}", body.join(",\n"))
+}
+
+/// `memory journal --json`: the day's rows as an array, two-space indented.
+pub fn journal_entries(entries: &[JournalEntry]) -> String {
+    if entries.is_empty() {
+        return "[]".into();
+    }
+    let items: Vec<String> = entries
+        .iter()
+        .map(|e| format!("  {}", journal_entry(e, "  ")))
+        .collect();
+    format!("[\n{}\n]", items.join(",\n"))
+}
+
+/// `absorbDay`'s `JournalIngestResult`, or `null` when there was no file.
+pub fn journal_ingest(r: Option<&JournalIngestResult>) -> String {
+    let Some(r) = r else {
+        return "null".into();
+    };
+    format!(
+        "{{\n  \"date\": {},\n  \"parsed\": {},\n  \"inserted\": {},\n  \"merged\": {}\n}}",
+        string(&r.date),
+        r.parsed,
+        r.inserted,
+        r.merged
+    )
+}
+
+/// `renderClosedDays`'s `JournalRenderResult`.
+pub fn journal_render(r: &JournalRenderResult) -> String {
+    format!(
+        "{{\n  \"rendered\": {},\n  \"failed\": {},\n  \"pruned\": {},\n  \"backlogDays\": {}\n}}",
+        string_array(&r.rendered, "  "),
+        string_array(&r.failed, "  "),
+        string_array(&r.pruned, "  "),
+        r.backlog_days
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +186,58 @@ mod tests {
         ] {
             assert_eq!(js_number(n), s, "{n}");
         }
+    }
+
+    #[test]
+    fn journal_entries_are_json_stringify_with_two_spaces() {
+        use crate::memory::api::{JournalEntry, JournalSource};
+        use crate::memory::journal_ingest::JournalIngestResult;
+        use crate::memory::journal_render::JournalRenderResult;
+        assert_eq!(journal_entries(&[]), "[]");
+        let at = crate::memory::store::time_of("2026-12-01T00:00:00.000Z");
+        let e = JournalEntry {
+            id: "abc".into(),
+            persona: "p".into(),
+            date: "2026-12-01".into(),
+            content: "hi \"there\"".into(),
+            tags: vec!["decision".into(), "lesson".into()],
+            source: JournalSource::SelfWritten,
+            conversation: Some("tick:1".into()),
+            created_at: at,
+        };
+        let bare = JournalEntry {
+            tags: vec![],
+            conversation: None,
+            ..e.clone()
+        };
+        assert_eq!(
+            journal_entries(&[e]),
+            "[\n  {\n    \"id\": \"abc\",\n    \"persona\": \"p\",\n    \"date\": \"2026-12-01\",\n    \"content\": \"hi \\\"there\\\"\",\n    \"tags\": [\n      \"decision\",\n      \"lesson\"\n    ],\n    \"source\": \"self\",\n    \"conversation\": \"tick:1\",\n    \"createdAt\": \"2026-12-01T00:00:00.000Z\"\n  }\n]"
+        );
+        // Empty tags stay `[]` on the line; an absent conversation is omitted.
+        assert_eq!(
+            journal_entries(&[bare]),
+            "[\n  {\n    \"id\": \"abc\",\n    \"persona\": \"p\",\n    \"date\": \"2026-12-01\",\n    \"content\": \"hi \\\"there\\\"\",\n    \"tags\": [],\n    \"source\": \"self\",\n    \"createdAt\": \"2026-12-01T00:00:00.000Z\"\n  }\n]"
+        );
+        assert_eq!(journal_ingest(None), "null");
+        assert_eq!(
+            journal_ingest(Some(&JournalIngestResult {
+                date: "2026-12-01".into(),
+                parsed: 3,
+                inserted: 2,
+                merged: 1,
+            })),
+            "{\n  \"date\": \"2026-12-01\",\n  \"parsed\": 3,\n  \"inserted\": 2,\n  \"merged\": 1\n}"
+        );
+        assert_eq!(
+            journal_render(&JournalRenderResult {
+                rendered: vec!["2026-12-01".into()],
+                failed: vec![],
+                pruned: vec![],
+                backlog_days: 0,
+            }),
+            "{\n  \"rendered\": [\n    \"2026-12-01\"\n  ],\n  \"failed\": [],\n  \"pruned\": [],\n  \"backlogDays\": 0\n}"
+        );
     }
 
     #[test]
