@@ -509,26 +509,7 @@ pub fn run(p: &Parsed) -> i32 {
                     }
                 }
                 if e.outcome == ImportOutcome::Superseded {
-                    let (mk, mid) = match &e.marker {
-                        Some((k, i)) => (k.as_str(), i.as_str()),
-                        None => (kind.as_str(), e.id.as_str()),
-                    };
-                    let superseded_id = e.superseded_id.as_deref().unwrap_or(e.id.as_str());
-                    let named = if superseded_id != e.id {
-                        format!(" (marker named {mk}:{})", e.id)
-                    } else {
-                        String::new()
-                    };
-                    let prev =
-                        serde_json::to_string(&e.previous_content.clone().unwrap_or_default())
-                            .unwrap_or_else(|_| "\"\"".into());
-                    let cur = serde_json::to_string(&e.content).unwrap_or_else(|_| "\"\"".into());
-                    log_entries.push((
-                        format!(
-                            "drawer-import: superseded {mk}:{superseded_id}{named} -> {mid}: {prev} -> {cur}"
-                        ),
-                        SystemTime::now(),
-                    ));
+                    log_entries.push((supersede_audit_content(*kind, e), SystemTime::now()));
                 }
             }
         }
@@ -675,6 +656,28 @@ pub fn run(p: &Parsed) -> i32 {
     0
 }
 
+/// The `drawer-import: superseded …` audit row `onSupersede` writes
+/// (src/cli/memory.ts:1049-1062): the retired row is `supersededId` (not the
+/// marker's id once a lineage is >1 deep), the destination is the row just
+/// filed `id`, and `named` fires only when `supersededId !== marker.id`.
+fn supersede_audit_content(kind: DrawerKind, e: &drawer_import::ImportEntryResult) -> String {
+    let out_id = e.id.as_str();
+    let (mk, marker_id) = match &e.marker {
+        Some((k, i)) => (k.as_str(), i.as_str()),
+        None => (kind.as_str(), out_id),
+    };
+    let superseded_id = e.superseded_id.as_deref().unwrap_or(out_id);
+    let named = if superseded_id != marker_id {
+        format!(" (marker named {mk}:{marker_id})")
+    } else {
+        String::new()
+    };
+    let prev = serde_json::to_string(&e.previous_content.clone().unwrap_or_default())
+        .unwrap_or_else(|_| "\"\"".into());
+    let cur = serde_json::to_string(&e.content).unwrap_or_else(|_| "\"\"".into());
+    format!("drawer-import: superseded {mk}:{superseded_id}{named} -> {out_id}: {prev} -> {cur}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,6 +744,51 @@ mod tests {
                 }]
             ),
             "{\n  \"persona\": \"p\",\n  \"drawers\": [\n    {\n      \"kind\": \"norms\",\n      \"entries\": [],\n      \"total\": 0\n    }\n  ]\n}"
+        );
+    }
+
+    #[test]
+    fn supersede_audit_line_matches_the_typescript_depth_1_and_depth_2() {
+        use crate::memory::drawer_export::format_id_marker;
+        use crate::memory::drawer_import::{import_drawer_markdown, ImportOptions};
+        use crate::memory::drawers::drawer_entry_id;
+        use crate::memory::store::open;
+
+        let dir = tempfile::tempdir().unwrap();
+        let st = open(&dir.path().join("memory.sqlite")).unwrap();
+        let id1 = drawer_entry_id("p", DrawerKind::Norms, "old");
+        let doc = |content: &str| {
+            format!(
+                "# Norms\n\n> Generated from drawer_entries by `phantombot memory drawers --export`.\n\n## 2026-12-20\n\n- {content}\n{}\n",
+                format_id_marker(DrawerKind::Norms, &id1)
+            )
+        };
+        let opts = ImportOptions::default();
+
+        // Seed id1.
+        import_drawer_markdown(&st, "p", DrawerKind::Norms, &doc("old"), &opts).unwrap();
+
+        // Depth 1: marker M (=id1) superseded by new row N; N's id != M.
+        let r1 = import_drawer_markdown(&st, "p", DrawerKind::Norms, &doc("new"), &opts).unwrap();
+        let e1 = &r1.entries[0];
+        let n = e1.id.clone();
+        assert_ne!(n, id1);
+        assert_eq!(
+            supersede_audit_content(DrawerKind::Norms, e1),
+            format!("drawer-import: superseded norms:{id1} -> {n}: \"old\" -> \"new\"")
+        );
+
+        // Depth 2: file still names M (=id1) while live row is N; new row P.
+        let r2 = import_drawer_markdown(&st, "p", DrawerKind::Norms, &doc("newer"), &opts).unwrap();
+        let e2 = &r2.entries[0];
+        let p = e2.id.clone();
+        assert_ne!(p, n);
+        assert_eq!(e2.superseded_id.as_deref(), Some(n.as_str()));
+        assert_eq!(
+            supersede_audit_content(DrawerKind::Norms, e2),
+            format!(
+                "drawer-import: superseded norms:{n} (marker named norms:{id1}) -> {p}: \"new\" -> \"newer\""
+            )
         );
     }
 }
