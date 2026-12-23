@@ -880,6 +880,7 @@ export class PiHarness implements Harness {
         // finished answer, so a narration-only mid-task exit falls through to the
         // next harness rather than being stored as the reply (issue #352).
         requireCompletion: true,
+        replyComplete: piReplyComplete,
       });
     }.bind(this);
 
@@ -1270,6 +1271,15 @@ export function parsePiEvent(parsed: unknown): ParseEventResult {
   }
 
   return undefined;
+}
+
+/**
+ * pi emits `turn_end` after EVERY model round, including failed ones it then
+ * retries, so only a round that stopped by itself ends the reply.
+ */
+export function piReplyComplete(parsed: unknown): boolean {
+  if (!isObject(parsed) || parsed.type !== "turn_end") return false;
+  return isObject(parsed.message) && parsed.message.stopReason === "stop";
 }
 
 export function piToolBoundary(parsed: unknown) {

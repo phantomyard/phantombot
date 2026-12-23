@@ -7425,6 +7425,82 @@ describe("phantomchat activity bubble", () => {
     }
   });
 
+  // The harness finished the reply but its subprocess has not exited yet.
+  function lingeringHarness(before: HarnessChunk[], after: HarnessChunk[]) {
+    let release!: () => void;
+    const exited = new Promise<void>((r) => (release = r));
+    const harness: Harness = {
+      id: "lingering",
+      async available() {
+        return true;
+      },
+      async *invoke() {
+        yield* before;
+        await exited;
+        yield* after;
+      },
+    };
+    return { harness, release };
+  }
+
+  test("the held answer goes out when the reply is complete, not when the harness exits", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const { harness, release } = lingeringHarness(
+      [...SCRIPT.slice(0, -1), { type: "heartbeat", replyComplete: true }],
+      [SCRIPT.at(-1)!],
+    );
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "ship it?", BOTH);
+    await waitFor(async () => (await srv.repliesTo(userSk)).length > 0);
+    const beforeExit = await srv.repliesTo(userSk);
+    const bubbleBeforeExit = srv.activityFor(userSk).at(-1)!;
+    // Longer than the 2s refresh: it must not reopen the closed bubble.
+    await new Promise((r) => setTimeout(r, 2300));
+    release();
+    await new Promise((r) => setTimeout(r, 200));
+    await srv.stop();
+
+    expect(beforeExit).toEqual(["Prod is held."]);
+    expect(bubbleBeforeExit.done).toBe(true);
+    // `done` adds nothing: no duplicate answer, no second closing event.
+    expect(await srv.repliesTo(userSk)).toEqual(["Prod is held."]);
+    expect(srv.activityFor(userSk).filter((p) => p.done)).toHaveLength(1);
+    expect(srv.activityFor(userSk).at(-1)!.done).toBe(true);
+  });
+
+  test("a harness that fails while exiting does not put an apology under a delivered answer", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const { harness, release } = lingeringHarness(
+      [{ type: "text", text: "All good." }, { type: "heartbeat", replyComplete: true }],
+      [{ type: "error", error: "exited with code 1", recoverable: false }],
+    );
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "status?", BOTH);
+    await waitFor(async () => (await srv.repliesTo(userSk)).length > 0);
+    release();
+    await new Promise((r) => setTimeout(r, 300));
+    await srv.stop();
+    expect(await srv.repliesTo(userSk)).toEqual(["All good."]);
+  });
+
+  test("text that arrives after an early send is still delivered, once", async () => {
+    const userSk = generateSecretKey();
+    const botSk = generateSecretKey();
+    const harness = new ScriptedHarness("fake", [
+      { type: "text", text: "First." },
+      { type: "heartbeat", replyComplete: true },
+      { type: "text", text: "Second." },
+      { type: "done", finalText: "First.Second." },
+    ]);
+    const srv = activityServer({ botSk, allowedHex: [getPublicKey(userSk)], harness });
+    srv.feed(userSk, "go", BOTH);
+    await waitFor(async () => (await srv.repliesTo(userSk)).length > 1);
+    await srv.stop();
+    expect(await srv.repliesTo(userSk)).toEqual(["First.", "Second."]);
+  });
+
   test("only a long-running useful step reaches the bubble, and only once it has run ~3s", async () => {
     const userSk = generateSecretKey();
     const botSk = generateSecretKey();

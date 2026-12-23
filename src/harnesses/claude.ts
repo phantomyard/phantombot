@@ -299,6 +299,9 @@ export class ClaudeHarness implements Harness {
       // exit-0 run without the marker is a truncated stream that must fall
       // through to the next harness, not a succeeded narration-only turn.
       requireCompletion: true,
+      // parseStreamJson maps only a SUCCESSFUL `result` envelope to `done`,
+      // and there is exactly one per run.
+      replyComplete: () => true,
       buildDoneMeta: () => ({
         harnessId: this.id,
         model: this.config.model,

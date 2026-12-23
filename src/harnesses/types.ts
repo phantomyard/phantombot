@@ -198,8 +198,13 @@ export type HarnessChunk =
    * Channel adapters use these to refresh their typing/working
    * indicator — when heartbeats stop, the indicator naturally
    * expires, which is the truthful "frozen" signal.
+   *
+   * `replyComplete: true` marks the tick sent the moment the model finished
+   * its reply, while the subprocess is still shutting down (~0.5s for claude).
+   * A channel that holds text may send it now. It is a delivery hint, never
+   * success: only `done` ends the turn, and an error can still follow.
    */
-  | { type: "heartbeat" }
+  | { type: "heartbeat"; replyComplete?: true }
   /**
    * Out-of-band progress with a human-readable note (e.g. "running tool X").
    * `note` remains the presentational title every consumer already reads.

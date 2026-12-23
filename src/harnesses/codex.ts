@@ -117,6 +117,8 @@ export class CodexHarness implements Harness {
       // narration-only-succeeded failure mode claude had), so gate on the
       // marker instead of trusting the exit code.
       requireCompletion: true,
+      // One `turn.completed` per exec run; a failed turn never emits it.
+      replyComplete: () => true,
       buildDoneMeta: (_finalText, captured) => ({
         harnessId: this.id,
         model: this.config.model || "(default)",

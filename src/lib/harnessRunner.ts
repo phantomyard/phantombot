@@ -608,6 +608,14 @@ export interface HarnessProcessSpec {
    */
   requireCompletion?: boolean;
   /**
+   * Is this parsed line the model's successful end of the WHOLE reply? When it
+   * is, and reply text followed the last tool, the engine yields a heartbeat
+   * with `replyComplete: true` at once instead of leaving the channel to wait
+   * for the process to exit. Must be false for a failed or retried round.
+   * Omit for no early signal.
+   */
+  replyComplete?: (parsed: unknown) => boolean;
+  /**
    * Wall-clock cap (ms) on one parser-identified in-flight tool. The idle
    * watchdog is suspended while tools run; this separate timer bounds both
    * silent and chattery tools without replaying them through fallback.
@@ -834,6 +842,15 @@ export async function* runHarnessProcess(
     if (c.type === "done") {
       captured = c.meta;
       sawCompletion = true;
+      // Same conditions as the exit-0 gates below, minus the exit itself.
+      if (
+        !sawErrorChunk &&
+        finalText.trim().length > 0 &&
+        (!sawTool || textAfterLastTool) &&
+        spec.replyComplete?.(parsed)
+      ) {
+        yield { type: "heartbeat", replyComplete: true };
+      }
       return;
     }
     yield c;

@@ -1394,6 +1394,33 @@ describe("runHarnessProcess — post-tool-text guard", () => {
     expect(dones[0].finalText).toBe("narrationthe answer");
   });
 
+  test("replyComplete arrives before the process exits, and only for a finished reply", async () => {
+    const ev = (t: string) => JSON.stringify({ t });
+    const slowExit = (lines: string[]) => ({
+      ...mkSpec([]),
+      proc: spawnInNewSession(
+        ["sh", "-c", `printf '%s\\n' ${lines.map((l) => `'${l}'`).join(" ")}; sleep 0.6`],
+        { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+      ),
+      replyComplete: () => true,
+    });
+    let completeAt = 0;
+    let doneAt = 0;
+    for await (const c of runHarnessProcess(slowExit([ev("tool-start"), ev("tool-end"), ev("reply"), ev("done")]) as any)) {
+      if (c.type === "heartbeat" && c.replyComplete) completeAt = performance.now();
+      if (c.type === "done") doneAt = performance.now();
+    }
+    expect(completeAt).toBeGreaterThan(0);
+    expect(doneAt - completeAt).toBeGreaterThan(300);
+
+    // Narration before a tool, an earlier error, or no opt-in: no signal.
+    const signals = async (spec: unknown) =>
+      (await run(spec as any)).filter((c) => c.replyComplete).length;
+    expect(await signals(slowExit([ev("text"), ev("tool-start"), ev("tool-end"), ev("done")]))).toBe(0);
+    expect(await signals(slowExit([ev("error"), ev("reply"), ev("done")]))).toBe(0);
+    expect(await signals(mkSpec([ev("reply"), ev("done")]))).toBe(0);
+  });
+
   test("tool round with NO end boundary then completion marker → guard still fires", async () => {
     // A start with no end (stream died mid-tool, marker fired anyway) is the
     // same truncation shape — both phases reset the text tracker.

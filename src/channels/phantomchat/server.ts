@@ -1800,6 +1800,10 @@ export async function runPhantomchatServer(
         : willReplyWithVoice
           ? void transport.sendRecording(senderHex)
           : void transport.sendTyping(senderHex);
+    const sendTypingStop = () =>
+      msg.groupId
+        ? void transport.sendGroupTyping(msg.groupId, recipientsFor(msg), true)
+        : void transport.sendTyping(senderHex, true);
     const firstTypingTick = setTimeout(sendTypingTick, 0);
 
     // Publish one chat bubble — a progress/narration line or a slice of the
@@ -1874,8 +1878,9 @@ export async function runPhantomchatServer(
     //
     // With the activity bubble on, EVERY segment is held: text before a tool
     // belongs in the bubble, and only the tool boundary (or the end of the
-    // turn) tells narration from answer. The answer then lands whole at the
-    // end instead of sentence by sentence; the live bubble covers the wait.
+    // reply) tells narration from answer. The answer then lands whole, as soon
+    // as the model finishes it (deliverCompletedReply), instead of sentence by
+    // sentence; the live bubble covers the wait.
     const holdFinal = (): boolean =>
       activityOn ||
       (teamRosters.has(msg.conversationId) &&
@@ -1979,10 +1984,16 @@ export async function runPhantomchatServer(
       holdSegment = undefined;
     };
 
+    // The whole reply so far went out before the harness exited. Any later
+    // text or tool call clears it.
+    let replyDelivered = false;
+
     // Refresh the typing dots every 2s AND flush any pending narration, so a
     // long tool run (during which runTurn emits no chunks) still surfaces the
     // "working on…" line buffered before the tool started.
     const typingTimer = setInterval(() => {
+      // The answer is out; do not bring the dots or the live bubble back.
+      if (replyDelivered) return;
       sendTypingTick();
       void narration.flush();
       void flushActivity();
@@ -2006,6 +2017,78 @@ export async function runPhantomchatServer(
     const turnSignal = input.signal
       ? AbortSignal.any([input.signal, controller.signal])
       : controller.signal;
+    // Set when the turn failed: the recovery reply that REPLACES the answer.
+    let recoveryText: string | undefined;
+
+    // A text reply, routed like any final answer: a whole handoff in one
+    // bubble, anything else split; then, in a team group, a notice for an
+    // @name that matches nobody.
+    const sendTextReply = async (text: string): Promise<void> => {
+      if (text.trim().length === 0) return;
+      if (isWholeHandoff(text)) {
+        await sendBubble(text.trim());
+      } else {
+        const finalSegments = splitIntoSegments(text, segmenterOptions);
+        for (let i = 0; i < finalSegments.length; i++) {
+          await sendBubble(finalSegments[i]!);
+          if (i < finalSegments.length - 1 && streaming.bubbleDelayMs > 0) {
+            await sleep(streaming.bubbleDelayMs);
+          }
+        }
+      }
+      // A team group holds the final text until here, so this is the answer
+      // itself. An @name that matches nobody fails silently: say so in the group
+      // (the human can act now) and to our own next turn there.
+      if (holdFinal() && !recoveryText) {
+        const members = teamMembers(msg.conversationId) ?? [];
+        const vain = unmatchedMentions(text, members);
+        if (vain.length > 0) {
+          unmatched.set(msg.conversationId, vain);
+          log.warn("phantomchat: mention matches no group member", {
+            persona: input.persona, group: msg.groupId, names: vain,
+          });
+          await transport
+            .sendGroupMessage(msg.groupId!, recipientsFor(msg), unmatchedNotice(vain, members))
+            .catch((e: unknown) =>
+              log.warn("phantomchat: mention notice failed", { error: (e as Error).message }),
+            );
+        }
+      }
+    };
+
+    // The model finished its reply, but `done` only comes once the subprocess
+    // has exited (~0.5s on claude). Send what is still held now; `done` then
+    // finds nothing left to send. A phantom-woken turn waits for `done`, which
+    // carries the SILENT verdict, and so does a reply that will be spoken.
+    const deliverCompletedReply = async (): Promise<void> => {
+      if (wokenByPhantom || willReplyWithVoice || controller.signal.aborted) return;
+      const pending = finalCandidateText.slice(finalCandidateSentChars);
+      if (pending.trim().length === 0) return;
+      // The model may have switched this reply to voice mid-turn.
+      const override = await getReplyModeOverride({
+        persona: input.persona,
+        conversation: conversationKey,
+        ttlMs: DEFAULT_REPLY_MODE_OVERRIDE_TTL_MS,
+      });
+      if (
+        resolveWillReplyWithVoice(override) &&
+        narrationBubblesSent === 0 &&
+        finalBubblesSent === 0
+      ) {
+        return;
+      }
+      const sentBefore = finalBubblesSent;
+      // Collapse the activity bubble first, like the end of the turn does.
+      void flushActivity(true);
+      await sendTextReply(pending);
+      // Nothing went out (every publish failed): leave it for `done` to retry.
+      if (finalBubblesSent === sentBefore) return;
+      consumedReplyChars = streamedReply.length;
+      resetFinalCandidate();
+      replyDelivered = true;
+      sendTypingStop();
+    };
+
     try {
       for await (const chunk of runTurn({
         persona: input.persona,
@@ -2114,6 +2197,7 @@ export async function runPhantomchatServer(
           // so a quick one is not revealed later by the 3s activity gate.
           activity?.toolDone();
           streamedReply += chunk.text;
+          replyDelivered = false;
           // Voice-out: don't stream text bubbles — the whole reply is
           // synthesized once at the end. Just keep accumulating streamedReply.
           if (!willReplyWithVoice && !wokenByPhantom) {
@@ -2124,6 +2208,7 @@ export async function runPhantomchatServer(
         if (chunk.type === "heartbeat") {
           // Tool completed or model is thinking — a chance to surface narration.
           await narration.flush();
+          if (chunk.replyComplete) await deliverCompletedReply();
         }
         if (chunk.type === "progress") {
           // Surface the latest progress note on the turn handle so /status can
@@ -2134,6 +2219,7 @@ export async function runPhantomchatServer(
           // is liveness: as a boundary it would split the answer and drop
           // the text before it from the spoken reply. Twin of core/engine.ts.
           if (chunk.tool) {
+            replyDelivered = false;
             // Text held for a possible handoff is complete here: a handoff
             // goes out whole, anything else exactly as it would have streamed.
             if (!activity && holdForSegment() && finalCandidateText.trim().length > 0) {
@@ -2217,11 +2303,9 @@ export async function runPhantomchatServer(
       clearInterval(typingTimer);
       // Collapse the bubble to its summary. Before the typing STOP, so the
       // app never shows neither.
-      void flushActivity(true);
-      if (msg.groupId) {
-        void transport.sendGroupTyping(msg.groupId, recipientsFor(msg), true);
-      } else {
-        void transport.sendTyping(senderHex, true);
+      if (!replyDelivered) {
+        void flushActivity(true);
+        sendTypingStop();
       }
     }
 
@@ -2268,8 +2352,14 @@ export async function runPhantomchatServer(
     // language-matched "hit a snag, mind trying again?" and deliver that as an
     // ordinary reply. If even recovery produces nothing, fall back to a fixed
     // marker rather than going quiet: silence here is the whole bug.
-    let recoveryText: string | undefined;
-    if (errored) {
+    if (errored && replyDelivered) {
+      // The whole answer is already in the chat; only the subprocess's exit
+      // went wrong. An apology under a finished answer would be false.
+      log.warn("phantomchat: turn failed after its reply was delivered", {
+        conversation: conversationKey,
+        error: errored,
+      });
+    } else if (errored) {
       log.error("phantomchat: turn failed; generating recovery reply", {
         conversation: conversationKey,
         error: errored,
@@ -2291,11 +2381,7 @@ export async function runPhantomchatServer(
       } finally {
         clearTimeout(recoveryFirstTick);
         clearInterval(recoveryTypingTimer);
-        if (msg.groupId) {
-          void transport.sendGroupTyping(msg.groupId, recipientsFor(msg), true);
-        } else {
-          void transport.sendTyping(senderHex, true);
-        }
+        sendTypingStop();
       }
       if (!recoveryText?.trim() || (wokenByPhantom && isSilenceToken(recoveryText))) {
         recoveryText = "⚠️ That turn failed before I could finish — please ask me again.";
@@ -2354,42 +2440,6 @@ export async function runPhantomchatServer(
     ) {
       willReplyWithVoice = false;
     }
-
-    // A text reply, routed like any final answer: a whole handoff in one
-    // bubble, anything else split; then, in a team group, a notice for an
-    // @name that matches nobody.
-    const sendTextReply = async (text: string): Promise<void> => {
-      if (text.trim().length === 0) return;
-      if (isWholeHandoff(text)) {
-        await sendBubble(text.trim());
-      } else {
-        const finalSegments = splitIntoSegments(text, segmenterOptions);
-        for (let i = 0; i < finalSegments.length; i++) {
-          await sendBubble(finalSegments[i]!);
-          if (i < finalSegments.length - 1 && streaming.bubbleDelayMs > 0) {
-            await sleep(streaming.bubbleDelayMs);
-          }
-        }
-      }
-      // A team group holds the final text until here, so this is the answer
-      // itself. An @name that matches nobody fails silently: say so in the group
-      // (the human can act now) and to our own next turn there.
-      if (holdFinal() && !recoveryText) {
-        const members = teamMembers(msg.conversationId) ?? [];
-        const vain = unmatchedMentions(text, members);
-        if (vain.length > 0) {
-          unmatched.set(msg.conversationId, vain);
-          log.warn("phantomchat: mention matches no group member", {
-            persona: input.persona, group: msg.groupId, names: vain,
-          });
-          await transport
-            .sendGroupMessage(msg.groupId!, recipientsFor(msg), unmatchedNotice(vain, members))
-            .catch((e: unknown) =>
-              log.warn("phantomchat: mention notice failed", { error: (e as Error).message }),
-            );
-        }
-      }
-    };
 
     // Voice-out: speak only the answer — the text after the last tool, not the
     // pre-tool narration the model wrote anyway (resolveSpokenReply) — as ONE

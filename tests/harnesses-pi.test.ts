@@ -14,6 +14,7 @@ import { resolve, join } from "node:path";
 import {
   PiHarness,
   parsePiEvent,
+  piReplyComplete,
   piActivity,
   piToolBoundary,
   renderPayload,
@@ -320,6 +321,15 @@ describe("parsePiEvent", () => {
     ]) {
       expect(parsePiEvent({ type: t })).toBeUndefined();
     }
+  });
+
+  test("only a turn_end that stopped by itself completes the reply", () => {
+    const end = (stopReason?: string) => ({ type: "turn_end", message: { stopReason }, toolResults: [] });
+    expect(piReplyComplete(end("stop"))).toBe(true);
+    for (const r of ["toolUse", "error", "aborted", "length", undefined]) {
+      expect(piReplyComplete(end(r))).toBe(false);
+    }
+    expect(piReplyComplete({ type: "agent_end", message: { stopReason: "stop" } })).toBe(false);
   });
 
   test("turn_end → done completion marker (payload-less, drives requireCompletion)", () => {
