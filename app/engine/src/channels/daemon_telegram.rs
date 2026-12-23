@@ -1,9 +1,10 @@
 //! Telegram admission and reply delivery for the native daemon.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::{
+    log,
     telegram_send::{HttpTelegramSender, TelegramBody, TelegramHttp},
     turn::{harness::AbortSignal, orchestrator::ReplyAudience},
 };
@@ -21,7 +22,71 @@ use super::{
     turn_reply::{ChannelReply, ReplyChannel},
 };
 
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
+
+/// Startup facts the Telegram command path carries into the shared slash
+/// dispatcher: this bot's own `@username` (getMe) and the persona's
+/// PhantomChat npub (shown on `/status`). Both stay `None` when unknown.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct StartupIdent {
+    bot_username: Option<String>,
+    phantomchat_npub: Option<String>,
+}
+
+/// One-time startup handshake, best-effort: learn our own `@username` so a
+/// `/cmd@OtherBot` DM falls through to an ordinary turn instead of acting on
+/// this bot. A refused or failed call leaves the username unknown.
+async fn identify_self(poll: &TelegramPoll, persona: &str) -> Option<String> {
+    match poll.get_me().await {
+        Ok(Some(username)) => {
+            log::info(
+                "telegram: identified self",
+                &[("username", json!(username)), ("persona", json!(persona))],
+            );
+            Some(username)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            log::warn(
+                "telegram: getMe failed at startup",
+                &[("error", json!(format!("{error:?}")))],
+            );
+            None
+        }
+    }
+}
+
+/// This persona's PhantomChat npub (its `/status` address), read once at
+/// startup through the same side-effect-free loader the channel uses: no
+/// key creation, `None` when the persona has no PhantomChat identity.
+fn phantomchat_npub(agent_dir: &Path) -> Option<String> {
+    super::phantomchat::persona_store::load(agent_dir).map(|channel| channel.identity.npub)
+}
+
+/// The shared dispatcher request for one Telegram slash line. Every field the
+/// dispatcher needs from this surface — including the channel-neutral
+/// conversation key and the startup identity — is set here.
+fn slash_request<'a>(
+    ident: &'a StartupIdent,
+    conversation: &'a str,
+    chat_id: &'a str,
+    text: &'a str,
+    principal: bool,
+    active_turn: Option<super::commands::ActiveTurnHandle>,
+    flush_backlog: Option<&'a mut dyn FnMut() -> u64>,
+) -> SlashRequest<'a> {
+    SlashRequest {
+        conversation,
+        chat_id,
+        text,
+        principal,
+        bot_username: ident.bot_username.as_deref(),
+        phantomchat_npub: ident.phantomchat_npub.as_deref(),
+        active_turn,
+        flush_backlog,
+        embedded: false,
+    }
+}
 
 /// Open bots accept input without granting principal authority.
 fn principal(allowed: &[Value], sender_id: &str) -> Option<bool> {
@@ -55,6 +120,10 @@ pub(super) async fn listen(
     let poll = Arc::new(
         TelegramPoll::new(token).map_err(|error| format!("Telegram poll startup: {error:?}"))?,
     );
+    let ident = Arc::new(StartupIdent {
+        bot_username: identify_self(&poll, runner.persona()).await,
+        phantomchat_npub: phantomchat_npub(&runner.persona_dir()),
+    });
     let (batches, mut incoming) = mpsc::unbounded_channel();
     let (commands_tx, mut commands_rx) = mpsc::unbounded_channel::<TelegramCommand>();
     let token_owned = token.to_owned();
@@ -116,6 +185,7 @@ pub(super) async fn listen(
         poll,
         command_turns,
         requeue,
+        ident,
     );
     tokio::join!(receive, turns, commands);
     Ok(())
@@ -149,6 +219,7 @@ fn slash_line(message: &TelegramMessage) -> bool {
 /// Answer slash commands off the turn queue. A line the shared dispatcher
 /// does not own (`Ok(None)`) is re-queued as an ordinary turn, matching the
 /// TypeScript fall-through.
+#[allow(clippy::too_many_arguments)]
 async fn handle_commands(
     daemon: &DaemonLifecycle,
     runner: Arc<DaemonTurnRunner>,
@@ -157,6 +228,7 @@ async fn handle_commands(
     poll: Arc<TelegramPoll>,
     active_turns: Arc<ActiveTurns>,
     requeue: mpsc::UnboundedSender<Vec<TelegramMessage>>,
+    ident: Arc<StartupIdent>,
 ) {
     while let Some(command) = commands.recv().await {
         let Some(trusted) = principal(allowed, &command.message.sender_id) else {
@@ -168,6 +240,7 @@ async fn handle_commands(
         let poll = poll.clone();
         let turns = active_turns.clone();
         let requeue = requeue.clone();
+        let ident = ident.clone();
         let worker = daemon
             .workers
             .lock()
@@ -175,17 +248,16 @@ async fn handle_commands(
             .spawn(AbortSignal::new(), move |effective| {
                 let mut flush = || turns.flush(&conversation, FlushReason::Stop);
                 let text = command.message.text.clone();
-                let mut request = SlashRequest {
-                    conversation: &conversation,
-                    chat_id: &chat_id,
-                    text: &text,
-                    principal: trusted,
-                    bot_username: None,
-                    phantomchat_npub: None,
-                    active_turn: turns.active_handle(&conversation),
-                    flush_backlog: Some(&mut flush),
-                    embedded: false,
-                };
+                let active_turn = turns.active_handle(&conversation);
+                let mut request = slash_request(
+                    &ident,
+                    &conversation,
+                    &chat_id,
+                    &text,
+                    trusted,
+                    active_turn,
+                    Some(&mut flush),
+                );
                 match daemon_slash::handle(&runner, &mut request) {
                     Ok(Some(reply)) => {
                         let delivered = deliver(
@@ -399,6 +471,59 @@ mod tests {
             .unwrap();
             assert!(observed.get());
         });
+    }
+
+    #[test]
+    fn slash_request_carries_startup_identity_and_channel_neutral_key() {
+        let parse = |update: Value| {
+            super::super::telegram_parse::parse_get_updates_result(&[update], 0.0)
+                .updates
+                .remove(0)
+        };
+        let stop = parse(serde_json::json!({
+            "update_id": 1,
+            "message": {"chat": {"id": 42, "type": "private"},
+                        "from": {"id": 42}, "text": "/status@kai_bot"}
+        }));
+        let ident = StartupIdent {
+            bot_username: Some("kai_bot".into()),
+            phantomchat_npub: Some("npub1example".into()),
+        };
+        let conversation = conversation_key(&stop);
+        let request = slash_request(
+            &ident,
+            &conversation,
+            &stop.conversation_id,
+            &stop.text,
+            true,
+            None,
+            None,
+        );
+        assert_eq!(request.conversation, "telegram:42");
+        assert_eq!(request.bot_username, Some("kai_bot"));
+        assert_eq!(request.phantomchat_npub, Some("npub1example"));
+    }
+
+    #[test]
+    fn phantomchat_npub_is_read_without_creating_a_key() {
+        use nostr::nips::nip19::ToBech32;
+        let dir = std::env::temp_dir().join(format!("kai-tg-npub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(phantomchat_npub(&dir), None, "no key is created");
+        assert!(!dir.join("identity.json").exists());
+        assert!(!dir.join("phantomchat.json").exists());
+        // A persona with an identity gets its npub from the same loader.
+        let keys = nostr::Keys::generate();
+        let nsec = crate::vault::identity::encode_nsec(&keys.secret_key().to_secret_bytes());
+        std::fs::write(
+            dir.join("phantomchat.json"),
+            serde_json::json!({ "nsec": nsec }).to_string(),
+        )
+        .unwrap();
+        let npub = phantomchat_npub(&dir).expect("npub from phantomchat.json");
+        assert_eq!(npub, keys.public_key().to_bech32().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

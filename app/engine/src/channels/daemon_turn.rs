@@ -237,6 +237,11 @@ impl DaemonTurnRunner {
         &self.persona
     }
 
+    /// The persona's agent directory (`personas_dir/<persona>`).
+    pub(super) fn persona_dir(&self) -> std::path::PathBuf {
+        self.config.personas_dir.join(&self.persona)
+    }
+
     pub(super) fn started_at(&self) -> f64 {
         self.started_at
     }

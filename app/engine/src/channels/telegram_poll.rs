@@ -12,6 +12,7 @@ const ALLOWED_UPDATES: &str = "%5B%22message%22%2C%22message_reaction%22%5D";
 
 pub struct TelegramPoll {
     client: reqwest::Client,
+    base: String,
     endpoint: String,
 }
 
@@ -29,10 +30,30 @@ impl TelegramPoll {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| PollError::Transport)?;
+        let base = format!("https://api.telegram.org/bot{token}");
         Ok(Self {
             client,
-            endpoint: format!("https://api.telegram.org/bot{token}/getUpdates"),
+            endpoint: format!("{base}/getUpdates"),
+            base,
         })
+    }
+
+    /// `getMe`: this bot's `@username`, used to validate `/cmd@BotName` and
+    /// strip group mentions. `Ok(None)` when Telegram refuses or the body is
+    /// not a getMe answer — startup treats both as "username unknown".
+    pub async fn get_me(&self) -> Result<Option<String>, PollError> {
+        let response = self
+            .client
+            .get(format!("{}/getMe", self.base))
+            .timeout(Duration::from_millis(TELEGRAM_CONTROL_TIMEOUT_MS))
+            .send()
+            .await
+            .map_err(|_| PollError::Transport)?;
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+        let bytes = response.bytes().await.map_err(|_| PollError::Transport)?;
+        Ok(parse_get_me(&bytes))
     }
 
     /// The caller owns the offset and advances it before enqueuing the batch,
@@ -144,6 +165,20 @@ impl TelegramPoll {
     }
 }
 
+fn parse_get_me(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let result = value.get("result")?;
+    // `telegramGetMe` requires a numeric id as well as the username.
+    result.get("id").and_then(Value::as_f64)?;
+    result
+        .get("username")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 fn parse_response(body: &[u8], offset: f64) -> Result<ParsedUpdates, PollError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| PollError::InvalidResponse)?;
     if value.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -175,6 +210,23 @@ mod tests {
                 parse_response(body.as_bytes(), 40.0),
                 Err(PollError::InvalidResponse)
             );
+        }
+    }
+
+    #[test]
+    fn get_me_requires_ok_username_and_numeric_id() {
+        assert_eq!(
+            parse_get_me(br#"{"ok":true,"result":{"id":42,"username":"kai_bot"}}"#),
+            Some("kai_bot".to_string())
+        );
+        for body in [
+            "<html>",
+            r#"{"ok":false,"description":"Unauthorized"}"#,
+            r#"{"ok":true,"result":{"id":42}}"#,
+            r#"{"ok":true,"result":{"id":42,"username":7}}"#,
+            r#"{"ok":true,"result":{"username":"kai_bot"}}"#,
+        ] {
+            assert_eq!(parse_get_me(body.as_bytes()), None, "{body}");
         }
     }
 
