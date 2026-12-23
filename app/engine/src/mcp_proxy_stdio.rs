@@ -20,20 +20,33 @@
 //! - `ping` — `{}` (`Server`'s built-in ping handler).
 //! - `tools/list` — `ProxyHandlers::list_tools` (no pagination cursor: the
 //!   handler returns the whole live list).
-//! - `tools/call` — `ProxyHandlers::call_tool`, then `notifications/tools/
-//!   list_changed` when the call loaded a lazy tool (`sendToolListChanged`,
-//!   best effort — emitted after the response, as the SDK's async send does).
+//! - `tools/call` — `ProxyHandlers::call_tool`; when the call loaded a lazy
+//!   tool, `notifications/tools/list_changed` is written **before** the
+//!   response (`sendToolListChanged`'s write completes synchronously in the
+//!   handler, before the SDK sends the result).
 //! - anything else with an id — JSON-RPC `-32601 Method not found`.
 //!
 //! Deliberate divergences from the SDK, noted for parity review:
 //! - JSON-RPC batches (a top-level array) are rejected with `-32600 Invalid
 //!   Request`: MCP removed batching in 2025-06-18 and this server asks for
 //!   2025-11-25.
-//! - `tools/call` handler rejections are reported as `-32602 Invalid params`
-//!   with the message (the SDK maps an `McpError` with `InvalidParams` the
-//!   same way; its `-32603` branch is for handler throws that are not
-//!   argument validation, and the only handler error here is the argument
-//!   validation in [`crate::mcp_proxy::ProxyServer::call_tool`]).
+//! - Malformed `tools/call` params (missing/non-string `name`, or
+//!   `arguments` not an object — `null` included) are rejected before the
+//!   handler like the SDK's `CallToolRequestSchema` parse, and answered with
+//!   `-32603 Internal error` (the SDK's ZodError has no numeric code so
+//!   Protocol's error branch maps it to `-32603`). The message is our own
+//!   wording, not Zod's JSON issue list.
+//! - A line that fails to parse is answered `-32700 Parse error`; the SDK
+//!   transport drops it silently (calls `onerror`, no reply).
+//! - `initialize` without a string `protocolVersion` (or without
+//!   `capabilities` / `clientInfo`) is still answered — the requested
+//!   revision falls back to LATEST — where the SDK's `InitializeRequestSchema`
+//!   rejects it before the handler.
+//! - `id: null` (or any id that is not a string/integer) fails both
+//!   `JSONRPCRequestSchema` and `JSONRPCNotificationSchema` and is dropped,
+//!   like the SDK transport's unknown-message path.
+//! - The read buffer is unbounded; the SDK's `ReadBuffer` caps a buffered
+//!   message at 10 MB and closes the transport past it.
 //! - A message that is neither a request nor a notification (no `method`) is
 //!   ignored — the server sends no requests, so no response is expected.
 
@@ -99,6 +112,49 @@ fn notification(method: &str) -> Value {
     json!({ "jsonrpc": "2.0", "method": method })
 }
 
+/// `CallToolRequestParamsSchema`: `name` is a required string and
+/// `arguments`, when present, a record (a JSON object) — `arguments: null`
+/// is rejected by the SDK's Zod schema, not treated as absent.
+fn validate_call_tool_params(params: &Value) -> Result<(), String> {
+    let Some(obj) = params.as_object() else {
+        return Err(format!(
+            "Invalid input: expected object, received {}",
+            json_type_name(params)
+        ));
+    };
+    match obj.get("name") {
+        Some(Value::String(_)) => {}
+        Some(other) => {
+            return Err(format!(
+                "Invalid input: expected string, received {}",
+                json_type_name(other)
+            ))
+        }
+        None => return Err("Invalid input: expected string, received undefined".to_string()),
+    }
+    if let Some(arguments) = obj.get("arguments") {
+        if !arguments.is_object() {
+            return Err(format!(
+                "Invalid input: expected record, received {}",
+                json_type_name(arguments)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The JSON type name Zod would print for a received value.
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
 /// The responses one incoming message produces, in the order they go out.
 ///
 /// `params` is the request's params object (or `{}` when absent), matching
@@ -110,8 +166,16 @@ fn handle_request(handlers: &SharedHandlers, msg: &Value) -> Vec<Value> {
         // is a response we never asked for — ignore it.
         None => return Vec::new(),
     };
-    let is_notification = !msg.as_object().is_some_and(|m| m.contains_key("id"));
-    let id = msg.get("id").cloned().unwrap_or(Value::Null);
+    let id_value = msg.get("id");
+    let is_notification = id_value.is_none();
+    let id = match id_value {
+        None => Value::Null,
+        Some(v) if v.is_string() || v.is_i64() || v.is_u64() => v.clone(),
+        // `RequestIdSchema` is `string | integer`: a message with `id: null`
+        // (or a float/object id) fits neither the request nor the
+        // notification schema and is dropped, as the SDK transport does.
+        Some(_) => return Vec::new(),
+    };
     let params = match msg.get("params") {
         None | Some(Value::Null) => Value::Object(Map::new()),
         Some(v) => v.clone(),
@@ -141,18 +205,27 @@ fn handle_request(handlers: &SharedHandlers, msg: &Value) -> Vec<Value> {
             if is_notification {
                 return Vec::new();
             }
+            // `parseWithCompat(CallToolRequestSchema, request)` runs before
+            // the handler; a schema failure is a ZodError (no numeric code) →
+            // Protocol answers `-32603 Internal error` with its message.
+            if let Err(message) = validate_call_tool_params(&params) {
+                return vec![error_response(id, -32603, &message)];
+            }
             match handlers.borrow_mut().call_tool(&params) {
                 Ok(CallToolOutcome {
                     result,
                     list_changed,
                 }) => {
-                    let mut out = vec![ok_response(id, result)];
+                    // `sendToolListChanged()` writes synchronously inside the
+                    // handler, before Protocol sends the tools/call result.
+                    let mut out = Vec::new();
                     if list_changed {
                         out.push(notification(NOTIFICATION_TOOLS_LIST_CHANGED));
                     }
+                    out.push(ok_response(id, result));
                     out
                 }
-                Err(message) => vec![error_response(id, -32602, &message)],
+                Err(message) => vec![error_response(id, -32603, &message)],
             }
         }
         // Notifications (initialized, cancelled, progress, ...) never get a
@@ -506,12 +579,12 @@ mod tests {
             "\n",
         ));
         assert_eq!(msgs.len(), 3);
-        assert_eq!(msgs[0]["id"], 1);
-        assert_eq!(msgs[0]["result"]["content"][0]["text"], "loaded");
-        // The announcement follows the response it belongs to.
-        assert_eq!(msgs[1]["method"], NOTIFICATION_TOOLS_LIST_CHANGED);
-        assert_eq!(msgs[1]["id"], Value::Null);
-        assert!(msgs[1].get("id").is_none());
+        // The announcement is written before the tools/call response, as the
+        // SDK handler's synchronous sendToolListChanged lands first.
+        assert_eq!(msgs[0]["method"], NOTIFICATION_TOOLS_LIST_CHANGED);
+        assert!(msgs[0].get("id").is_none());
+        assert_eq!(msgs[1]["id"], 1);
+        assert_eq!(msgs[1]["result"]["content"][0]["text"], "loaded");
         assert_eq!(msgs[2]["id"], 2);
         assert_eq!(msgs[2]["result"]["isError"], true);
     }
@@ -527,17 +600,46 @@ mod tests {
     }
 
     #[test]
-    fn bad_params_are_invalid_params_and_unknown_methods_are_not_found() {
+    fn malformed_tools_call_params_are_internal_errors_and_unknown_methods_are_not_found() {
         let (msgs, _) = run(concat!(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":7}}"#,
             "\n",
-            r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pbot_tools","arguments":null}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"pbot_tools","arguments":[1]}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
             "\n",
         ));
-        assert_eq!(msgs.len(), 2);
-        assert_eq!(msgs[0]["error"]["code"], -32602);
-        assert_eq!(msgs[1]["error"]["code"], -32601);
-        assert_eq!(msgs[1]["error"]["message"], "Method not found");
+        assert_eq!(msgs.len(), 5);
+        // CallToolRequestSchema failures: -32603 (the SDK's ZodError has no
+        // numeric code), and `arguments: null` is rejected, not treated as `{}`.
+        for (i, msg) in msgs.iter().enumerate().take(4) {
+            assert_eq!(msg["error"]["code"], -32603, "case {}", i + 1);
+            assert!(msg.get("result").is_none());
+        }
+        assert!(msgs[2]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("null"));
+        assert_eq!(msgs[4]["error"]["code"], -32601);
+        assert_eq!(msgs[4]["error"]["message"], "Method not found");
+    }
+
+    #[test]
+    fn a_null_request_id_is_dropped_like_the_sdk_transport() {
+        let (msgs, _) = run(concat!(
+            r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            "\n",
+        ));
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["id"], 2);
     }
 
     #[test]
@@ -624,7 +726,7 @@ mod tests {
         struct Echo;
         impl crate::mcp_catalog::PbotTool<()> for Echo {
             fn name(&self) -> &str {
-                "pbot_memory"
+                "pbot_task"
             }
             fn description(&self) -> &str {
                 "memory"
@@ -676,12 +778,12 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(names, vec!["pbot_memory", "pbot_tools"]);
+        assert_eq!(names, vec!["pbot_tools"]);
 
         // A pbot tool call round-trips through the catalog.
         let mut args = Map::new();
         args.insert("q".into(), json!("hi"));
-        let called = proxy.call("pbot_memory", &args);
+        let called = proxy.call("pbot_task", &args);
         assert_eq!(called["content"][0]["text"], "echo:hi");
         assert!(called.get("isError").is_none());
 
@@ -693,12 +795,18 @@ mod tests {
         proxy.close().unwrap();
         assert_eq!(*closed.borrow(), 1);
 
-        // A discovery describe loads a lazy tool for the live list.
+        // A discovery describe loads a lazy tool for the live list: the
+        // catalog held only `pbot_tools` before, so this proves the load.
         let mut describe = Map::new();
         describe.insert("action".into(), json!("describe"));
-        describe.insert("name".into(), json!("pbot_memory"));
+        describe.insert("name".into(), json!("pbot_task"));
         let _ = proxy.call("pbot_tools", &describe);
-        assert_eq!(proxy.active_tools().len(), 2);
+        let names: Vec<String> = proxy
+            .active_tools()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, vec!["pbot_tools", "pbot_task"]);
 
         // Unknown action is an isError result, never a panic.
         let mut bad = Map::new();
