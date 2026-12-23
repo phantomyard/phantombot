@@ -2040,6 +2040,26 @@ pub fn print_opencode_install(
     }
 }
 
+/// Write sink for the process stdout (CLI default).
+pub struct StdoutSink;
+
+impl WriteSink for StdoutSink {
+    fn write(&self, chunk: &str) {
+        use std::io::Write as _;
+        let _ = std::io::stdout().write_all(chunk.as_bytes());
+    }
+}
+
+/// Write sink for the process stderr (CLI default).
+pub struct StderrSink;
+
+impl WriteSink for StderrSink {
+    fn write(&self, chunk: &str) {
+        use std::io::Write as _;
+        let _ = std::io::stderr().write_all(chunk.as_bytes());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
