@@ -16,6 +16,7 @@ pub mod brain_test;
 pub mod canvas;
 pub mod channels_flow;
 pub mod chat;
+pub mod chat_session;
 pub mod choose;
 pub mod chrome;
 pub mod configure;
