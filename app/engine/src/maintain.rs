@@ -70,8 +70,20 @@ const UPDATE: CommandDef = CommandDef {
         "Fetch the latest release, verify its SHA256, swap the binary, optionally restart.",
     args: UPDATE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(update_run),
 };
+
+/// `phantombot update` (src/cli/update.ts): the ported `update/action.rs`
+/// flow against the production host in `update/host.rs`.
+fn update_run(p: &Parsed) -> i32 {
+    let input = crate::update::action::RunUpdateInput {
+        check: p.truthy("check"),
+        force: p.truthy("force"),
+        restart: p.truthy("restart"),
+    };
+    let mut host = crate::update::host::SystemUpdateHost::new();
+    crate::update::action::run_update(&input, &mut host)
+}
 
 const FIX_SIGNING: CommandDef = CommandDef {
     name: "fix-signing",
