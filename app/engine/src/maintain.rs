@@ -133,8 +133,8 @@ fn backfill_identity_run(p: &Parsed) -> i32 {
     let names = crate::persona_default::list_persona_dirs(&cfg);
     if let Some(name) = &persona {
         if !names.contains(name) {
-            eprint!(
-                "persona '{name}' not found under {}\n",
+            eprintln!(
+                "persona '{name}' not found under {}",
                 cfg.personas_dir.display()
             );
             return 2;
