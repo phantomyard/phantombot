@@ -11,6 +11,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod app_effects;
 pub mod app_mcp;
 pub mod app_questions;
 pub mod app_settings;
