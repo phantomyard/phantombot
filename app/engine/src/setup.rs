@@ -2,10 +2,9 @@
 //! {telegram,phantomchat,harness,nightly,init}.ts, R7): the channel-setup,
 //! harness-chain and nightly command trees.
 //!
-//! `nightly`, `telegram` and `phantomchat` run natively
-//! ([`crate::nightly_cli`], [`crate::telegram_cli`],
-//! [`crate::phantomchat_cli`]). Only the help, usage errors and parser are
-//! ported for `harness` and `init`, so their run handlers hand over. Behind
+//! They all run natively ([`crate::nightly_cli`],
+//! [`crate::telegram_cli`], [`crate::phantomchat_cli`],
+//! [`crate::harness_cli`], [`crate::init_cli`]). Behind
 //! `PHANTOMYARD_CONTRACT_ROUTE=setup` until R9.
 
 use std::io::Write;
@@ -16,14 +15,6 @@ use crate::cli_prompt::LinePrompter;
 use crate::config::Config;
 use crate::telegram_api::{telegram_get_me, ReqwestGetMeFetch};
 use crate::version;
-
-/// A run the native side declines (the harness probe and the setup wizard are
-/// not ported yet): the TypeScript engine answers that one.
-const HAND_OVER: i32 = i32::MIN;
-
-fn hand_over(_a: &Parsed) -> i32 {
-    HAND_OVER
-}
 
 const TELEGRAM_ARGS: &[ArgDef] = &[ArgDef {
     name: "persona",
@@ -228,6 +219,44 @@ fn phantomchat_run(a: &Parsed) -> i32 {
     })
 }
 
+/// `phantombot harness`: the `--check` probe or the chain wizard
+/// ([`crate::harness_cli`]).
+fn harness_run(a: &Parsed) -> i32 {
+    use crate::harness_cli::{
+        detect_availability, run_harness, run_harness_check, LiveNativeHost, RunHarnessInput,
+    };
+    let mut err = std::io::stderr();
+    let persona = a
+        .truthy_text("persona")
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty() && !a.truthy("check"));
+    let config = match load_config(persona.as_deref()) {
+        Ok(config) => config,
+        Err(e) => {
+            let _ = writeln!(err, "harness: {e}");
+            return 1;
+        }
+    };
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    let availability = detect_availability(&config, &path_env);
+    let state_path = crate::state::state_path();
+    let stdin = std::io::stdin();
+    let mut prompter = LinePrompter::new(stdin.lock(), std::io::stdout());
+    if a.truthy("check") {
+        return run_harness_check(&config, &availability, &state_path, &mut prompter, &mut err);
+    }
+    run_harness(RunHarnessInput {
+        persona: persona.as_deref(),
+        config: &config,
+        availability: &availability,
+        state_path: &state_path,
+        prompter: &mut prompter,
+        err: &mut err,
+        native: &mut LiveNativeHost,
+        service: &mut *crate::services::platform::default_service_control(),
+    })
+}
+
 const TELEGRAM: CommandDef = CommandDef {
     name: "telegram",
     description:
@@ -251,7 +280,7 @@ const HARNESS: CommandDef = CommandDef {
     description: "Set the harness chain — primary then fallbacks — from binaries detected on PATH.",
     args: HARNESS_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(harness_run),
 };
 
 /// `--max-dates`: TypeScript `Number(s)` when the returned text is non-empty
@@ -299,12 +328,44 @@ const NIGHTLY: CommandDef = CommandDef {
     run: Some(nightly_run),
 };
 
+/// `phantombot init`: the fresh-install wizard
+/// ([`crate::init_cli`]). Its persona step is the persona menu.
+fn init_run(_a: &Parsed) -> i32 {
+    let stdin = std::io::stdin();
+    let mut prompter = LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut err = std::io::stderr();
+    let mut persona_step = |p: &mut dyn crate::cli_prompt::Prompter| -> i32 {
+        let config = match crate::config::load(None) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "persona: {e}");
+                return 1;
+            }
+        };
+        let mut service = crate::services::platform::default_service_control();
+        let mut out = std::io::stdout();
+        let mut err = std::io::stderr();
+        crate::persona_cli::run_persona_menu(
+            &config,
+            &crate::state::state_path(),
+            p,
+            &mut *service,
+            &mut out,
+            &mut err,
+        )
+    };
+    let mut host = crate::init_cli::LiveInitHost {
+        persona_step: &mut persona_step,
+    };
+    crate::init_cli::run_init(&mut host, &mut prompter, &mut err)
+}
+
 const INIT: CommandDef = CommandDef {
     name: "init",
     description: "Launch the unified setup wizard for a fresh install.",
     args: &[],
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(init_run),
 };
 
 /// `telegram | phantomchat | harness | nightly | init` (the command name,
@@ -319,19 +380,14 @@ pub fn run(command: &str, args: &[String]) -> Option<i32> {
         "init" => &INIT,
         _ => return None,
     };
-    let code = cli::run_command(
+    Some(cli::run_command(
         cmd,
         args,
         Some(Parent {
             name: "phantombot",
             version: Some(version::VERSION),
         }),
-    );
-    if code == HAND_OVER {
-        None
-    } else {
-        Some(code)
-    }
+    ))
 }
 
 #[cfg(test)]
@@ -392,8 +448,6 @@ mod tests {
 
     #[test]
     fn nightly_installs_its_own_run_handler() {
-        // `harness` and `init` still hand over through `hand_over`; nightly
-        // runs natively here, so its tree carries a real handler.
         assert!(NIGHTLY.run.is_some());
         assert_eq!(NIGHTLY.name, "nightly");
     }

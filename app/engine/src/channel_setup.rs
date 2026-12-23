@@ -130,6 +130,7 @@ pub(crate) mod testing {
         pub values: Vec<ValuePrompt>,
         pub confirms: Vec<ConfirmPrompt>,
         pub outros: Vec<String>,
+        pub notes: Vec<(String, String)>,
     }
 
     impl FakePrompter {
@@ -146,7 +147,9 @@ pub(crate) mod testing {
         fn outro(&mut self, m: &str) {
             self.outros.push(m.to_string());
         }
-        fn note(&mut self, _t: &str, _b: &str) {}
+        fn note(&mut self, t: &str, b: &str) {
+            self.notes.push((t.to_string(), b.to_string()));
+        }
         fn choose(&mut self, i: &ChoosePrompt) -> Option<String> {
             self.chosen.push(i.clone());
             self.answers.pop_front()

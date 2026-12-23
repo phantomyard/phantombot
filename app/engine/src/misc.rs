@@ -235,6 +235,7 @@ fn embedding_run(_a: &Parsed) -> i32 {
         err: &mut err,
         deps: &mut deps,
         service: &mut *crate::services::platform::default_service_control(),
+        embedded: false,
     });
     let _ = err.flush();
     code
@@ -279,6 +280,7 @@ fn voice_run(a: &Parsed) -> i32 {
         http: &mut crate::voice::LiveVoiceHttp,
         write_secret: &mut crate::voice_cli::live_write_secret,
         service: &mut *crate::services::platform::default_service_control(),
+        embedded: false,
     })
 }
 
