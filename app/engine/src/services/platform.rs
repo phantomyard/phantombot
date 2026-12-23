@@ -10,10 +10,16 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use super::launchd::{heartbeat_plist_label_for, launchd_log_paths, launchd_logs_dir};
+use super::launchd::{
+    heartbeat_plist_label_for, launchd_log_paths, launchd_logs_dir, DefaultLaunchdServiceControl,
+    LaunchdServiceControl,
+};
 use super::lifecycle::{Platform, RerenderResult, ServiceControl, ServiceControlResult};
-use super::systemd::heartbeat_instance_timer;
-use super::task_scheduler::{task_log_paths, task_logs_dir, task_names, TaskLabel};
+use super::systemd::{heartbeat_instance_timer, DefaultSystemdServiceControl};
+use super::task_scheduler::{
+    task_log_paths, task_logs_dir, task_names, DefaultTaskSchedulerServiceControl, TaskLabel,
+    TaskSchedulerServiceControl,
+};
 
 /// `isSandbox(env)`: truthy iff `PHANTOMBOT_SANDBOX` is set to something other
 /// than `""` / `"0"`. The raw value is JS `String.prototype.trim`-ed first.
@@ -77,7 +83,7 @@ impl<C: ServiceControl> ServiceControl for SandboxServiceControl<C> {
                 ("op", json!("rerenderUnitIfStale")),
             ],
         );
-        RerenderResult { rerendered: false }
+        RerenderResult::default()
     }
 }
 
@@ -123,7 +129,141 @@ impl ServiceControl for NoopServiceControl {
     }
 
     fn rerender_unit_if_stale(&mut self) -> RerenderResult {
-        RerenderResult { rerendered: false }
+        RerenderResult::default()
+    }
+}
+
+/// Adapts a [`LaunchdServiceControl`] (macOS) to the lifecycle
+/// [`ServiceControl`] the router hands out.
+pub struct LaunchdServiceControlAdapter<C: LaunchdServiceControl> {
+    inner: C,
+}
+
+impl<C: LaunchdServiceControl> LaunchdServiceControlAdapter<C> {
+    pub fn new(inner: C) -> Self {
+        LaunchdServiceControlAdapter { inner }
+    }
+}
+
+impl<C: LaunchdServiceControl> ServiceControl for LaunchdServiceControlAdapter<C> {
+    fn is_active(&mut self) -> bool {
+        self.inner.is_active()
+    }
+    fn start(&mut self) -> ServiceControlResult {
+        let r = self.inner.start();
+        ServiceControlResult {
+            ok: r.ok,
+            stderr: r.stderr,
+        }
+    }
+    fn stop(&mut self) -> ServiceControlResult {
+        let r = self.inner.stop();
+        ServiceControlResult {
+            ok: r.ok,
+            stderr: r.stderr,
+        }
+    }
+    fn restart(&mut self) -> ServiceControlResult {
+        let r = self.inner.restart();
+        ServiceControlResult {
+            ok: r.ok,
+            stderr: r.stderr,
+        }
+    }
+    fn rerender_unit_if_stale(&mut self) -> RerenderResult {
+        let r = self.inner.rerender_unit_if_stale();
+        RerenderResult {
+            rerendered: r.rerendered,
+            backup_path: r.backup_path.map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+/// Adapts a [`TaskSchedulerServiceControl`] (Windows) to the lifecycle
+/// [`ServiceControl`] the router hands out.
+pub struct TaskSchedulerServiceControlAdapter<C: TaskSchedulerServiceControl> {
+    inner: C,
+}
+
+impl<C: TaskSchedulerServiceControl> TaskSchedulerServiceControlAdapter<C> {
+    pub fn new(inner: C) -> Self {
+        TaskSchedulerServiceControlAdapter { inner }
+    }
+}
+
+impl<C: TaskSchedulerServiceControl> ServiceControl for TaskSchedulerServiceControlAdapter<C> {
+    fn is_active(&mut self) -> bool {
+        self.inner.is_active()
+    }
+    fn start(&mut self) -> ServiceControlResult {
+        let r = self.inner.start();
+        ServiceControlResult {
+            ok: r.ok,
+            stderr: r.stderr,
+        }
+    }
+    fn stop(&mut self) -> ServiceControlResult {
+        let r = self.inner.stop();
+        ServiceControlResult {
+            ok: r.ok,
+            stderr: r.stderr,
+        }
+    }
+    fn restart(&mut self) -> ServiceControlResult {
+        let r = self.inner.restart();
+        ServiceControlResult {
+            ok: r.ok,
+            stderr: r.stderr,
+        }
+    }
+    fn rerender_unit_if_stale(&mut self) -> RerenderResult {
+        let r = self.inner.rerender_unit_if_stale();
+        RerenderResult {
+            rerendered: r.rerendered,
+            backup_path: r.backup_path.map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+/// `process.platform` for the host, in Node's naming (`win32`, `darwin`).
+fn node_platform_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+/// `defaultServiceControl(env = process.env)`: the ServiceControl wired to the
+/// host's backend, wrapped in the sandbox's write-suppression when
+/// `PHANTOMBOT_SANDBOX` is set.
+pub fn default_service_control() -> Box<dyn ServiceControl> {
+    default_service_control_for(
+        Platform::current(),
+        std::env::var("PHANTOMBOT_SANDBOX").ok().as_deref(),
+    )
+}
+
+/// [`default_service_control`] over an explicit platform and sandbox value so
+/// the routing is testable on any host.
+pub fn default_service_control_for(
+    platform: Platform,
+    sandbox_env: Option<&str>,
+) -> Box<dyn ServiceControl> {
+    let backend: Box<dyn ServiceControl> = match platform {
+        Platform::Linux => Box::new(DefaultSystemdServiceControl::new()),
+        Platform::Darwin => Box::new(LaunchdServiceControlAdapter::new(
+            DefaultLaunchdServiceControl::new(),
+        )),
+        Platform::Windows => Box::new(TaskSchedulerServiceControlAdapter::new(
+            DefaultTaskSchedulerServiceControl::production(),
+        )),
+        Platform::Unsupported => Box::new(NoopServiceControl::new(node_platform_name())),
+    };
+    if is_sandbox(sandbox_env) {
+        Box::new(SandboxServiceControl::new(backend))
+    } else {
+        backend
     }
 }
 
@@ -420,7 +560,10 @@ mod tests {
             self.restart.clone()
         }
         fn rerender_unit_if_stale(&mut self) -> RerenderResult {
-            RerenderResult { rerendered: true }
+            RerenderResult {
+                rerendered: true,
+                backup_path: None,
+            }
         }
     }
 
@@ -679,5 +822,56 @@ mod tests {
         assert!(!win.journal);
         assert_eq!(win.paths.len(), 2);
         assert!(win.paths[0].ends_with("phantombot.out.log"));
+    }
+
+    #[test]
+    fn default_service_control_unsupported_is_a_noop_naming_the_host() {
+        let mut svc = default_service_control_for(Platform::Unsupported, None);
+        assert!(!svc.is_active());
+        let r = svc.start();
+        assert!(!r.ok);
+        assert_eq!(
+            r.stderr.as_deref(),
+            Some(
+                format!(
+                    "phantombot has no service-manager backend on {}",
+                    node_platform_name()
+                )
+                .as_str()
+            )
+        );
+        assert!(!svc.stop().ok);
+        assert!(!svc.restart().ok);
+        let rr = svc.rerender_unit_if_stale();
+        assert!(!rr.rerendered);
+        assert!(rr.backup_path.is_none());
+    }
+
+    #[test]
+    fn default_service_control_wraps_in_the_sandbox_control_when_set() {
+        let mut svc = default_service_control_for(Platform::Unsupported, Some("1"));
+        assert!(!svc.is_active());
+        let r = svc.start();
+        assert!(r.ok);
+        assert_eq!(
+            r.stderr.as_deref(),
+            Some("sandbox: service change suppressed (PHANTOMBOT_SANDBOX, start)")
+        );
+        let rr = svc.rerender_unit_if_stale();
+        assert!(!rr.rerendered);
+    }
+
+    #[test]
+    fn default_service_control_real_backends_construct_on_their_platform() {
+        // Constructing a backend must not run the service manager until a verb
+        // is called; these are the three wiring arms.
+        for platform in [Platform::Linux, Platform::Darwin, Platform::Windows] {
+            let mut svc = default_service_control_for(platform, Some("1"));
+            // In the sandbox control every mutation is suppressed — safe on
+            // any host, including hosts with a live phantombot.service.
+            assert!(svc.start().ok);
+            assert!(svc.stop().ok);
+            assert!(svc.restart().ok);
+        }
     }
 }
