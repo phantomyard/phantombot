@@ -44,6 +44,7 @@ mod daemon_phantomchat_live;
 mod daemon_plan;
 mod daemon_queue;
 mod daemon_slash;
+mod daemon_startup;
 pub(crate) mod daemon_supervisor;
 mod daemon_telegram;
 pub(crate) mod daemon_turn;

@@ -23,7 +23,7 @@ use super::{
     daemon_phantomchat,
     daemon_phantomchat_intake::{BotProfiles, HoldNotices, Intake},
     daemon_plan::{prepare_daemon, DaemonPlan},
-    daemon_telegram,
+    daemon_startup, daemon_telegram,
     daemon_turn::DaemonTurnRunner,
     phantomchat::{
         channel_keys, channel_relays,
@@ -96,10 +96,10 @@ pub(crate) async fn run(one_shot: bool) -> Result<(), DaemonError> {
     .await
 }
 
-/// [`crate::run_startup`], once the run lock is held and before any listener
-/// starts. On its own thread: its Telegram and PhantomChat sends each start a
+/// [`crate::run_startup`] and then [`daemon_startup`], once the run lock is
+/// held and before any listener starts. On its own thread: its Telegram and PhantomChat sends each start a
 /// runtime, which panics on a thread that is already driving one.
-fn after_lock(plan: &DaemonPlan) -> Result<(), String> {
+fn after_lock(plan: &mut DaemonPlan) -> Result<(), String> {
     let mut config = plan
         .configs
         .get(&plan.default_persona)
@@ -107,8 +107,20 @@ fn after_lock(plan: &DaemonPlan) -> Result<(), String> {
         .ok_or_else(|| format!("no host config for '{}'", plan.default_persona))?;
     let roster = roster(plan);
     let step = std::thread::scope(|s| {
-        s.spawn(|| run_startup::after_lock(&mut config, &roster, &mut std::io::stdout()))
-            .join()
+        s.spawn(|| {
+            let mut out = std::io::stdout();
+            run_startup::after_lock(&mut config, &roster, &mut out);
+            daemon_startup::prepare_channels(
+                plan,
+                &daemon_startup::Network {
+                    fetch_relays: &super::relays_source::fetch_canonical_relays,
+                    back_online: &daemon_startup::back_online,
+                },
+                &mut out,
+                &mut std::io::stderr(),
+            );
+        })
+        .join()
     });
     if step.is_err() {
         // No startup step may keep the daemon down; the panic is on stderr.
@@ -144,13 +156,13 @@ async fn run_with(
     lock_path: &Path,
     one_shot: bool,
     mut warn: impl FnMut(String),
-    after_lock: impl FnOnce(&DaemonPlan) -> Result<(), String>,
+    after_lock: impl FnOnce(&mut DaemonPlan) -> Result<(), String>,
 ) -> Result<(), DaemonError> {
     // Plan and validate every listener before taking the lock: same order as
     // TS runRun, so a config error surfaces even while another instance runs.
-    let plan = prepare_daemon(&mut warn)?;
+    let mut plan = prepare_daemon(&mut warn)?;
     let daemon = DaemonLifecycle::acquire(lock_path).map_err(DaemonError::AlreadyRunning)?;
-    if let Err(error) = after_lock(&plan) {
+    if let Err(error) = after_lock(&mut plan) {
         return Err(DaemonError::Failed(error));
     }
     let tasks = listener_tasks(&daemon, plan, one_shot).map_err(DaemonError::Failed)?;

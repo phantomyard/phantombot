@@ -58,8 +58,8 @@ fn run_daemon(args: &Parsed) -> i32 {
 enum RunEnd {
     /// Every listener drained after a shutdown signal.
     Stopped,
-    /// Nothing runnable is configured. The planner has already said why.
-    NotConfigured,
+    /// Nothing runnable is configured.
+    NotConfigured(String),
     AlreadyRunning(LockConflict),
     /// A listener failed, and its siblings have drained.
     Failed(String),
@@ -70,6 +70,7 @@ impl From<Result<(), DaemonError>> for RunEnd {
         match result {
             Ok(()) => RunEnd::Stopped,
             Err(DaemonError::AlreadyRunning(lock)) => RunEnd::AlreadyRunning(lock),
+            Err(DaemonError::NotConfigured(why)) => RunEnd::NotConfigured(why),
             Err(DaemonError::Failed(e)) => RunEnd::Failed(e),
         }
     }
@@ -78,7 +79,10 @@ impl From<Result<(), DaemonError>> for RunEnd {
 fn exit_code(end: &RunEnd, if_not_running: bool, err: &mut dyn Write) -> i32 {
     match end {
         RunEnd::Stopped => 0,
-        RunEnd::NotConfigured => 2,
+        RunEnd::NotConfigured(why) => {
+            let _ = writeln!(err, "{why}");
+            2
+        }
         RunEnd::AlreadyRunning(lock) if if_not_running => {
             log::debug(
                 "run: already running, supervisor no-op",
@@ -166,7 +170,10 @@ mod tests {
     #[test]
     fn the_other_ends_map_to_their_exit_codes() {
         assert_eq!(end(RunEnd::Stopped, false), (0, String::new()));
-        assert_eq!(end(RunEnd::NotConfigured, true), (2, String::new()));
+        assert_eq!(
+            end(RunEnd::NotConfigured("no channels".into()), true),
+            (2, "no channels\n".into())
+        );
         assert_eq!(
             end(RunEnd::Failed("telegram: boom".into()), true),
             (1, "telegram: boom\n".into())
