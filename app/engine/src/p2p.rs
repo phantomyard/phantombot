@@ -25,7 +25,7 @@ const DEFAULT_STUN: [&str; 2] = [
 
 /// The resolved `P2PSettings` — `enabled` and `stunServers`, with the TS
 /// defaults when the config has no `[p2p]` table.
-fn resolved_p2p(p2p: Option<&Value>) -> (bool, Vec<String>) {
+pub(crate) fn resolved_p2p(p2p: Option<&Value>) -> (bool, Vec<String>) {
     let enabled = p2p
         .and_then(|v| v.get("enabled"))
         .and_then(|v| v.as_bool())

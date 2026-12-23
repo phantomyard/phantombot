@@ -17,6 +17,7 @@ use std::{
 use nostr::Keys;
 use serde_json::Value;
 
+use crate::p2p::node::P2pLink;
 use crate::turn::{
     fallback::{run_with_fallback, RunWithFallbackOptions},
     harness::{AbortSignal, Harness, HarnessChunk, HarnessRequest},
@@ -24,7 +25,7 @@ use crate::turn::{
 
 use super::phantomchat::{
     crypto::V2Context,
-    relay_pool::{OutboundRelayPool, ReadbackTiming},
+    relay_pool::{OutboundRelayPool, ReadbackTiming, Resend},
 };
 
 /// The greeting used when persona-flavored generation is unavailable.
@@ -195,6 +196,7 @@ pub(crate) async fn greet_pending_npubs(
     persona_dir: &Path,
     keys: Keys,
     relays: &[String],
+    direct: Option<P2pLink>,
     allowed_npubs: &[String],
     greeted_npubs: &[String],
     greeting: &str,
@@ -224,6 +226,10 @@ pub(crate) async fn greet_pending_npubs(
                 return outcome;
             }
         };
+
+    if let Some(link) = direct {
+        pool.set_direct(link);
+    }
 
     for npub in pending {
         let Some(hex) = crate::persona::decode_npub_to_hex(&npub) else {
@@ -271,6 +277,7 @@ pub(crate) async fn greet_pending_npubs(
         }
         outcome.greeted.push(npub);
     }
+    pool.finish_retries().await;
     pool.close().await;
     outcome
 }
@@ -284,12 +291,13 @@ async fn send_greeting(
     effective: &AbortSignal,
 ) -> Result<(), String> {
     let recipient = nostr::PublicKey::from_hex(recipient_hex).map_err(|e| e.to_string())?;
-    let (event, _rumor) = V2Context::new(keys.clone())
+    let v2 = V2Context::new(keys.clone());
+    let (event, rumor) = v2
         .wrap(&recipient, text, None, crate::js::now_ms() as u64)
         .map_err(|e| format!("{e:?}"))?;
     let event_id = event.id.to_hex();
     let accepted = pool
-        .publish_guarded(event, effective.clone())
+        .publish_message(event, effective.clone(), Resend::dm(v2, recipient, rumor))
         .await
         .map_err(|e| format!("{e:?}"))?;
     let reports = pool.flush().await.map_err(|e| format!("{e:?}"))?;
@@ -374,6 +382,7 @@ mod tests {
                     dir.path(),
                     keys,
                     &[],
+                    None,
                     &["not-an-npub".to_string(), NPUB_A.to_string()],
                     &[NPUB_A.to_string()],
                     FALLBACK_GREETING,
@@ -399,6 +408,7 @@ mod tests {
                     dir.path(),
                     Keys::generate(),
                     &[],
+                    None,
                     &[NPUB_B.to_string()],
                     &[NPUB_B.to_string()],
                     FALLBACK_GREETING,
@@ -425,6 +435,7 @@ mod tests {
                     dir.path(),
                     Keys::generate(),
                     &[],
+                    None,
                     &[NPUB_A.to_string()],
                     &[],
                     FALLBACK_GREETING,

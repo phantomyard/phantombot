@@ -40,6 +40,23 @@ struct Outbound {
 }
 
 impl P2pLink {
+    /// A link whose peer always gives the same answer, and the wraps it was sent.
+    #[cfg(test)]
+    pub(crate) fn answering(
+        accepted: bool,
+    ) -> (Self, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (outbound, mut frames) = unbounded_channel::<Outbound>();
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = sent.clone();
+        tokio::spawn(async move {
+            while let Some(outbound) = frames.recv().await {
+                log.lock().unwrap().push(outbound.id);
+                let _ = outbound.acked.send(accepted);
+            }
+        });
+        (Self(outbound), sent)
+    }
+
     /// `routeOutbound`: true once the reader's app has confirmed it took `wrap`.
     /// False for anything but a gift wrap to someone else, and after
     /// [`ACK_TIMEOUT`].

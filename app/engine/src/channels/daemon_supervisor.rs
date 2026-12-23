@@ -11,7 +11,10 @@ use std::{
 };
 
 use futures_util::{stream::FuturesUnordered, FutureExt};
-use tokio::sync::Mutex;
+use tokio::{
+    sync::{mpsc, Mutex},
+    time::Instant,
+};
 
 use super::{
     daemon_facts,
@@ -29,7 +32,10 @@ use super::{
     },
     phantomchat_profile::{allowed_principal_hexes, channel_profile_content, publish_profile},
 };
-use crate::{config::Config, run_lock::LockConflict, turn::harness::AbortSignal};
+use crate::{config::Config, log, p2p, run_lock::LockConflict, turn::harness::AbortSignal};
+
+/// Direct wraps kept while the channel is busy with earlier ones.
+const DIRECT_WRAPS: usize = 256;
 
 /// Why the native daemon did not start (or stopped).
 ///
@@ -151,14 +157,47 @@ fn listener_tasks<'a>(
         let keys = channel_keys(&dir, &channel)
             .ok_or_else(|| format!("phantomchat: persona '{persona}' has no channel identity"))?;
         let roster = group_roster(&channel);
-        let outbound = Mutex::new(
-            OutboundRelayPool::new(
-                channel_relays(&channel),
-                keys.clone(),
-                ReadbackTiming::default(),
-            )
-            .map_err(|error| format!("phantomchat: relay pool for '{persona}': {error:?}"))?,
-        );
+        let mut outbound = OutboundRelayPool::new(
+            channel_relays(&channel),
+            keys.clone(),
+            ReadbackTiming::default(),
+        )
+        .map_err(|error| format!("phantomchat: relay pool for '{persona}': {error:?}"))?;
+        // The direct way to each peer's app, next to the relays: without it the
+        // chat still works.
+        let (mut link, mut direct) = (None, None);
+        let (enabled, stun_servers) = p2p::resolved_p2p(config.p2p.as_ref());
+        if enabled {
+            let (wraps, arriving) = mpsc::channel(DIRECT_WRAPS);
+            // Refusing a wrap sends no receipt, so its sender counts on the relays.
+            let deliver = move |wrap| wraps.try_send((wrap, Instant::now())).is_ok();
+            let relays = channel_relays(&channel);
+            match p2p::node::start(&persona, keys.clone(), &relays, stun_servers, deliver) {
+                Ok((to_node, node)) => {
+                    println!("  [p2p:{persona}] WebRTC node up (relay fallback active)");
+                    outbound.set_direct(to_node.clone());
+                    (link, direct) = (Some(to_node), Some(arriving));
+                    tasks.push(
+                        async move {
+                            tokio::select! {
+                                _ = daemon.wait_for_shutdown() => {}
+                                _ = node => {}
+                            }
+                            Ok(())
+                        }
+                        .boxed_local(),
+                    );
+                }
+                Err(error) => {
+                    log::warn(
+                        &format!("p2p[{persona}]: node failed to start"),
+                        &[("error", error.into())],
+                    );
+                    eprintln!("warning: p2p node failed to start — chat still works over relays");
+                }
+            }
+        }
+        let outbound = Mutex::new(outbound);
         let recent = Mutex::new(super::reactions::RecentOutbound::new());
         // Register/refresh this persona's public profile (NIP-01 kind 0) so the
         // PWA shows a real name and a bot badge, exactly like TS run: published
@@ -222,6 +261,7 @@ fn listener_tasks<'a>(
                         &greet_dir,
                         greet_keys,
                         &greet_relays,
+                        link,
                         &greet_allowed,
                         &greet_done,
                         &greeting,
@@ -274,6 +314,7 @@ fn listener_tasks<'a>(
                     &channel,
                     now_seconds,
                     &own_hex,
+                    direct,
                     &roster.siblings,
                     &self_name,
                     &roster.names,
@@ -448,13 +489,16 @@ mod tests {
             phantomchat.push((
                 persona.to_string(),
                 persona_dir,
-                serde_json::json!({ "nsec": keys.secret_key().to_secret_hex() }),
+                serde_json::json!({
+                    "nsec": keys.secret_key().to_secret_hex(),
+                    "relays": ["ws://127.0.0.1:1"],
+                }),
             ));
         }
-        let plan = DaemonPlan {
+        let plan = || DaemonPlan {
             default_persona: "good".into(),
             telegram: Vec::new(),
-            phantomchat,
+            phantomchat: phantomchat.clone(),
             configs: std::collections::HashMap::from([
                 (
                     "good".to_string(),
@@ -463,12 +507,25 @@ mod tests {
                 ("empty".to_string(), plan_config(dir.path(), Vec::new())),
             ]),
         };
-        run_in_engine_scope(empty_scope(dir.path()), || {
-            let daemon = DaemonLifecycle::acquire(&lock).unwrap();
-            let tasks = listener_tasks(&daemon, plan, false).unwrap();
-            // The good persona's profile publish + listener, plus the facts drain.
-            assert_eq!(tasks.len(), 3);
-        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // The node connects as soon as it is made.
+        let _runtime = runtime.enter();
+        // The good persona's profile publish + listener, plus the facts drain,
+        // plus its P2P node unless that is switched off.
+        for (enabled, expected) in [(false, 3), (true, 4)] {
+            let mut plan = plan();
+            for config in plan.configs.values_mut() {
+                config.p2p = Some(serde_json::json!({ "enabled": enabled, "stunServers": [] }));
+            }
+            run_in_engine_scope(empty_scope(dir.path()), || {
+                let daemon = DaemonLifecycle::acquire(&lock).unwrap();
+                let tasks = listener_tasks(&daemon, plan, false).unwrap();
+                assert_eq!(tasks.len(), expected);
+            });
+        }
     }
 
     #[test]

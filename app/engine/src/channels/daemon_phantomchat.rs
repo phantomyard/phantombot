@@ -26,9 +26,11 @@ use super::{
         group_control::load_membership,
         ingress::Inbound,
         reactions::{parse_reaction_event, ReactionTracker},
-        relay_pool::OutboundRelayPool,
+        relay_pool::{OutboundRelayPool, Resend},
         relay_session::Error,
-        transport::{group_id, message_text, LiveGroupDelivery, RelayTransport, TransportStep},
+        transport::{
+            group_id, message_text, DirectWraps, LiveGroupDelivery, RelayTransport, TransportStep,
+        },
     },
     reactions::{ChannelReaction, RecentOutbound},
     turn_reply::{ChannelReply, ReplyChannel},
@@ -193,6 +195,7 @@ pub(super) async fn listen<Turn: Future<Output = Result<(), String>>, Reaction, 
     config: &Value,
     now_seconds: u64,
     own_hex: &str,
+    direct: Option<DirectWraps>,
     siblings: &HashSet<PublicKey>,
     name: &str,
     configured_names: &[String],
@@ -215,6 +218,7 @@ where
             config,
             now_seconds,
             own_hex,
+            direct,
             daemon.wait_for_shutdown(),
             siblings,
             name,
@@ -282,6 +286,7 @@ pub(super) async fn receive(
     config: &Value,
     now_seconds: u64,
     own_hex: &str,
+    direct: Option<DirectWraps>,
     shutdown: impl Future<Output = ()>,
     siblings: &HashSet<PublicKey>,
     name: &str,
@@ -300,6 +305,7 @@ pub(super) async fn receive(
         persona_dir,
         v2.clone(),
         now_seconds,
+        direct,
         shutdown,
         siblings,
         name,
@@ -601,7 +607,7 @@ async fn publish_reply(
         return Ok(());
     }
     let now = crate::js::now_ms() as u64;
-    let events = if let Some(group) = group_id(inbound) {
+    let group = if let Some(group) = group_id(inbound) {
         let Some(membership) = load_membership(persona_dir, group)
             .map_err(|error| error.to_string())?
             .filter(|membership| !membership.left)
@@ -625,21 +631,33 @@ async fn publish_reply(
         });
         crypto::wrap_group(v2.keys(), &recipients, payload.to_string(), group, now)
             .map_err(|error| format!("{error:?}"))?
-            .wraps
     } else {
         let sender = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
         return publish_dm(v2, outbound, recent, &sender.to_hex(), &text, effective).await;
     };
     let mut outbound = outbound.lock().await;
-    for event in events {
+    // The last wrap is the persona's own copy: losing it loses no message.
+    let mut seals = group.member_seals.into_iter();
+    for event in group.wraps {
         if effective.is_aborted() {
             break;
         }
         outbound.make_room().await;
-        outbound
-            .publish_guarded(event, effective.clone())
-            .await
-            .map_err(|error| format!("{error:?}"))?;
+        let sent = match seals.next() {
+            Some((member, seal)) => {
+                let resend = Resend {
+                    label: "group",
+                    rewrap: Box::new(move || {
+                        crypto::create_gift_wrap(&seal, &member, crate::js::now_ms() as u64)
+                    }),
+                };
+                outbound
+                    .publish_message(event, effective.clone(), resend)
+                    .await
+            }
+            None => outbound.publish_guarded(event, effective.clone()).await,
+        };
+        sent.map_err(|error| format!("{error:?}"))?;
     }
     Ok(())
 }
@@ -666,10 +684,11 @@ async fn publish_dm(
     if effective.is_aborted() {
         return Ok(());
     }
+    let resend = Resend::dm(v2.clone(), peer, rumor);
     let mut outbound = outbound.lock().await;
     outbound.make_room().await;
     outbound
-        .publish_guarded(event, effective)
+        .publish_message(event, effective, resend)
         .await
         .map(|_| ())
         .map_err(|error| format!("{error:?}"))
@@ -933,6 +952,7 @@ mod tests {
                     &config,
                     now / 1000,
                     &own_hex,
+                    None,
                     async { stopped.await.unwrap() },
                     &siblings,
                     "Kai",
@@ -957,6 +977,82 @@ mod tests {
                         ("second".into(), SenderTier::Principal),
                     ]
                 );
+            });
+    }
+
+    #[test]
+    fn a_group_reply_no_relay_kept_is_sent_again_to_that_member_only() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, kept, lost] = [(); 3].map(|()| Keys::generate());
+                let keeps = kept.public_key();
+                // The relay drops everything for `lost`, and the persona's own copy.
+                let (relay, sent) = recording_relay(move |_, wrap| {
+                    wrap.tags.public_keys().any(|reader| *reader == keeps)
+                })
+                .await;
+                let dir = tempfile::tempdir().unwrap();
+                let hex = |keys: &Keys| keys.public_key().to_hex();
+                let roster = [hex(&own), hex(&kept), hex(&lost)];
+                std::fs::write(
+                    dir.path().join("phantomchat-groups.json"),
+                    serde_json::json!({ "group:room": { "roster": roster } }).to_string(),
+                )
+                .unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let mut pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                pool.hurry_retries(dir.path());
+                let outbound = Mutex::new(pool);
+                let inbound = Rumor {
+                    kind: 14,
+                    created_at: 1,
+                    tags: vec![vec!["group".into(), "room".into()]],
+                    content: "hello".into(),
+                    pubkey: hex(&kept),
+                    id: "message".into(),
+                };
+                publish_reply(
+                    dir.path(),
+                    &V2Context::new(own.clone()),
+                    &outbound,
+                    &Mutex::new(RecentOutbound::new()),
+                    &inbound,
+                    "reply".into(),
+                    AbortSignal::new(),
+                )
+                .await
+                .unwrap();
+                let mut pool = outbound.into_inner();
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+
+                let sent = sent.lock().unwrap();
+                let to = |reader: &Keys| {
+                    let mut wraps = Vec::new();
+                    for wrap in sent.iter() {
+                        if wrap
+                            .tags
+                            .public_keys()
+                            .any(|key| *key == reader.public_key())
+                        {
+                            wraps.push(crypto::unwrap_nip17(wrap, reader).unwrap().id);
+                        }
+                    }
+                    wraps
+                };
+                assert_eq!(
+                    [to(&kept).len(), to(&own).len(), to(&lost).len()],
+                    [1, 1, 4]
+                );
+                assert!(to(&lost).iter().all(|id| *id == to(&kept)[0]));
             });
     }
 
