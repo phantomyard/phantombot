@@ -33,7 +33,7 @@ pub(crate) mod embed;
 pub mod embed_job;
 pub mod heartbeat;
 pub mod index;
-mod index_cli;
+pub(crate) mod index_cli;
 pub mod index_refresh;
 pub mod index_write;
 pub mod journal;
