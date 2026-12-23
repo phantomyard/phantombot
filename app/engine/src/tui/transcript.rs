@@ -59,10 +59,8 @@ fn time_of(at: f64) -> String {
     if at == 0.0 || !at.is_finite() {
         return String::new();
     }
-    match localtime::local_hour_minute(at as i64) {
-        Some((h, m)) => format!("{h:02}:{m:02}"),
-        None => String::new(),
-    }
+    let (h, m) = localtime::local_hour_minute(at as i64);
+    format!("{h:02}:{m:02}")
 }
 
 /// A tool title cut to what the row can actually DRAW (`fitToolTitle`).
@@ -414,7 +412,7 @@ mod tests {
         let mut ms =
             crate::js::parse_iso("2026-12-22T00:00:00.000Z").expect("fixed instant") as i64;
         for _ in 0..(60 * 48) {
-            if localtime::local_hour_minute(ms) == Some((h, m)) {
+            if localtime::local_hour_minute(ms) == (h, m) {
                 return ms as f64;
             }
             ms += 60_000;

@@ -293,10 +293,7 @@ fn run_one_command(input: &mut RunTickInput<'_>, task: &Task, now: Ms) {
             &output_excerpt,
             false,
         );
-        s.record_run(task.id, now, |expr, from| {
-            let tz = crate::schedule::operator_time_zone_name()?;
-            crate::schedule::next_fire(expr, from, &tz)
-        });
+        s.record_run(task.id, now, crate::schedule::next_operator_fire);
         s.release_claim(task.id);
     }
 

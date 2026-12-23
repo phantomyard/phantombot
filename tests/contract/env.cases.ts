@@ -177,7 +177,7 @@ export const envSuite: Suite = {
       // notice before declining, so TypeScript creates the identity and vault
       // and prints the notice exactly once.
       name: "a fresh home: TypeScript creates the identity and prints the notice once",
-      fallback: true,
+      fallback: false,
       steps: [
         { args: () => ["env", "list"] },
         { args: () => ["env", "set", "FIRST", "1"] },

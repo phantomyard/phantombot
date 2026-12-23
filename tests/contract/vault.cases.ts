@@ -352,7 +352,7 @@ export const vaultSuite: Suite = {
     // ── handed to TypeScript on purpose ──────────────────────────────────
     {
       name: "a legacy plaintext ~/.env is imported by TypeScript first",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         seedPersona(c, "phantom");
         c.write(c.home, ".env", "LEGACY_KEY=legacy-value\n");
@@ -361,7 +361,7 @@ export const vaultSuite: Suite = {
     },
     {
       name: "a retired mirror in the launch vault is evicted by TypeScript",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         seedPersona(c, "phantom", { PHANTOMBOT_PRIMARY_MODEL: "old", KEEP: "k" });
         writeConfig(c, '[harnesses.pi.routing]\nprimary_model = "new"\n');
@@ -370,7 +370,7 @@ export const vaultSuite: Suite = {
     },
     {
       name: "an undecryptable row is TypeScript's to report",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         seedPersona(c, "phantom", { GOOD: "fine" });
         seedPoisonedRow(c, "phantom", "BROKEN");
@@ -379,7 +379,7 @@ export const vaultSuite: Suite = {
     },
     {
       name: "a config.toml that will not parse is TypeScript's to report",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         seedPersona(c, "phantom", { GOOD: "fine" });
         writeConfig(c, "default_persona = \n");

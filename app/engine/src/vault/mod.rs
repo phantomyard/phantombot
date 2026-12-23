@@ -2,10 +2,9 @@
 //! (S3), with the command tree, help, usage errors and parser in Rust since
 //! R7 (`crate::cli`).
 //!
-//! What still goes back to TypeScript: `exec` off Unix (the Windows Job
-//! Object tree kill), every vault Rust may not open as-is (see [`resolve`]),
-//! and a row that will not decrypt. `vaultMigrate` (the legacy plaintext
-//! import) stays TypeScript.
+//! What still goes back to TypeScript: every vault Rust may not open as-is
+//! (see [`resolve`]) and a row that will not decrypt. `vaultMigrate` (the
+//! legacy plaintext import) stays TypeScript.
 
 mod exec;
 pub(crate) mod identity;
@@ -421,9 +420,6 @@ pub(crate) fn exec_in_env(
     persona: Option<&str>,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Option<i32> {
-    if cfg!(windows) {
-        return None;
-    }
     exec::run(
         &resolve::host()?,
         command,
@@ -484,17 +480,8 @@ const VAULT: CommandDef = CommandDef {
 };
 
 /// `vault <sub> ...` (without the leading `vault`). `None` when TypeScript
-/// must answer: `exec` off Unix, or a vault Rust may not open as-is.
+/// must answer: a vault Rust may not open as-is.
 pub fn run(args: &[String]) -> Option<i32> {
-    if cfg!(windows)
-        && args
-            .iter()
-            .find(|a| !a.starts_with('-'))
-            .map(|a| a == "exec")
-            .unwrap_or(false)
-    {
-        return None;
-    }
     let code = cli::run_command(
         &VAULT,
         args,

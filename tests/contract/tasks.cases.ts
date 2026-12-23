@@ -227,9 +227,8 @@ function dbSnapshot(c: Ctx): string[] {
 const AMS = { TZ: "Europe/Amsterdam" };
 /** Plain output everywhere: consola colors on Windows by default. */
 const PLAIN = { ...AMS, NO_COLOR: "1" };
-const MAC = process.platform === "darwin";
-/** On macOS every local time is TypeScript's (app/engine/src/localtime.rs). */
-const macHandsOver = (cs: Suite["cases"]): Suite["cases"] => (MAC ? cs.map((c) => (c.unixOnly ? { ...c, fallback: true } : c)) : cs);
+// Local times are the engine's everywhere now (app/engine/src/localtime.rs
+// reads the bundled zone database, so no platform hands over for zones).
 const step = (args: string[], env: Record<string, string> = AMS, color?: boolean) => ({
   args: () => ["task", ...args],
   env,
@@ -243,7 +242,7 @@ export const tasksSuite: Suite = {
   // The recording machine's hostname must not leak into the expected file:
   // CI runners have other names. "some-other-host" stays literal on purpose.
   normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").replace(/\bGMT\+0\b/g, "GMT").replace(/(\d{4}) at (\d{1,2}:\d{2})/g, "$1, $2").split(`(host ${hostname()},`).join("(host <HOST>,"),
-  cases: macHandsOver([
+  cases: [
     {
       name: "an empty queue, and ids that are not there",
       setup: prime,
@@ -315,21 +314,21 @@ export const tasksSuite: Suite = {
     {
       // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0` (normText folds both).
       name: "a zone at a zero offset (London in winter)",
-      fallback: true,
+      fallback: false,
       unixOnly: true,
       setup: seedQueue,
       steps: [step(["list"], { TZ: "Europe/London" }), step(["log", "2"], { TZ: "Europe/Lisbon" })],
     },
     {
       name: "a zone with an abbreviated name (CST)",
-      fallback: true,
+      fallback: false,
       unixOnly: true,
       setup: seedQueue,
       steps: [step(["list"], { TZ: "America/Tegucigalpa" }), step(["show", "2"], { TZ: "America/New_York" })],
     },
     {
       name: "a time not in the engine's ISO form",
-      fallback: true,
+      fallback: false,
       unixOnly: true,
       setup: (c) => {
         prime(c);
@@ -339,7 +338,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "two tasks due at the same instant",
-      fallback: true,
+      fallback: false,
       unixOnly: true,
       setup: (c) => {
         prime(c);
@@ -352,7 +351,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "a secrets cell that is not JSON, a fractional claim time",
-      fallback: true,
+      fallback: false,
       unixOnly: true,
       setup: (c) => {
         prime(c);
@@ -365,7 +364,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "an unstamped database is stamped by TypeScript; no database is created",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         prime(c);
         const db = new Database(memoryDb(c));
@@ -376,7 +375,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "no memory.sqlite yet",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         prime(c);
         for (const s of ["", "-wal", "-shm"]) rmSync(memoryDb(c) + s, { force: true });
@@ -386,13 +385,13 @@ export const tasksSuite: Suite = {
     },
     {
       name: "a persona that does not exist",
-      fallback: true,
+      fallback: false,
       setup: prime,
       steps: [step(["list", "--persona", "ghost"], {})],
     },
     {
       name: "cancel on a database TypeScript would stamp",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         prime(c);
         insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
@@ -404,7 +403,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "cancel on a database not in WAL mode",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         prime(c);
         insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
@@ -416,7 +415,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "cancel with no database yet",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         prime(c);
         for (const s of ["", "-wal", "-shm"]) rmSync(memoryDb(c) + s, { force: true });
@@ -426,7 +425,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "cancel with an id TypeScript has to coerce",
-      fallback: true,
+      fallback: false,
       setup: (c) => {
         prime(c);
         insert(c, [{ description: "later", next_run_at: T("2026-12-20T16:05:00.000Z"), one_off: 1 }]);
@@ -464,7 +463,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "add: a persona with no dir is refused before the store is touched",
-      fallback: true,
+      fallback: false,
       setup: seedQueue,
       steps: [
         step(["add", "p", "d", "--in", "10m", "--trusted", "--persona", "nobody"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
@@ -472,7 +471,7 @@ export const tasksSuite: Suite = {
     },
     {
       name: "add: a refusal on a database Rust will not open still refuses (and creates it)",
-      fallback: true,
+      fallback: false,
       setup: (c) => seedPersonaDir(c, "phantom"),
       steps: [
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
@@ -517,9 +516,9 @@ export const tasksSuite: Suite = {
     },
     {
       name: "number-coerced ids hand over to TypeScript",
-      fallback: true,
+      fallback: false,
       setup: prime,
       steps: [step(["show", "0x10"]), step(["show", "1.5"]), step(["show", "1e3"])],
     },
-  ]),
+  ],
 };

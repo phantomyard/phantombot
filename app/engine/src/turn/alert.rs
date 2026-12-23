@@ -163,51 +163,11 @@ fn retry_at_clock() -> &'static regex::Regex {
     })
 }
 
-/// Local wall-clock (year, month 1-12, day, hour, minute) of an instant.
-#[cfg(unix)]
-#[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
-fn local_parts(ms: i64) -> Option<(i64, i64, i64, i64, i64)> {
-    let t: libc::time_t = ms.div_euclid(1000).try_into().ok()?;
-    // SAFETY: localtime_r writes only into the tm we own.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return None;
-    }
-    Some((
-        i64::from(tm.tm_year) + 1900,
-        i64::from(tm.tm_mon) + 1,
-        i64::from(tm.tm_mday),
-        i64::from(tm.tm_hour),
-        i64::from(tm.tm_min),
-    ))
-}
-
-/// Epoch ms of a local wall-clock time (the inverse of `local_parts`).
-#[cfg(unix)]
-#[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
-fn local_wall_ms(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> Option<i64> {
-    // SAFETY: mktime reads and writes only the tm we own.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = i32::try_from(year - 1900).ok()?;
-    tm.tm_mon = i32::try_from(month - 1).ok()?;
-    tm.tm_mday = i32::try_from(day).ok()?;
-    tm.tm_hour = i32::try_from(hour).ok()?;
-    tm.tm_min = i32::try_from(minute).ok()?;
-    tm.tm_sec = 0;
-    tm.tm_isdst = -1;
-    let t = unsafe { libc::mktime(&mut tm) };
-    if t == -1 {
-        return None;
-    }
-    Some(t as i64 * 1000)
-}
-
 /// `parseRetryDeadlineMs`: a wall-clock deadline in "try again at 8:58 PM"
 /// phrasing, returned as milliseconds from `now` (positive).
 ///
 /// As in TypeScript, a bare clock is read in LOCAL time and rolls to tomorrow
-/// when it has already passed. Unix only: on Windows every wall-clock hint is
-/// `None` (the same trade-off as `localtime.rs`), leaving the jittered ladder.
+/// when it has already passed.
 pub fn parse_retry_deadline_ms(text: &str, now: i64) -> Option<u64> {
     if let Some(caps) = retry_at_iso().captures(text) {
         let raw = caps.get(1)?.as_str().replacen(' ', "T", 1);
@@ -235,21 +195,14 @@ pub fn parse_retry_deadline_ms(text: &str, now: i64) -> Option<u64> {
     if hour > 23 {
         return None;
     }
-    #[cfg(unix)]
-    {
-        let (year, month, day, _, _) = local_parts(now)?;
-        let target = local_wall_ms(year, month, day, hour, minute)?;
-        let mut delta = target - now;
-        // Already past today → the provider means tomorrow.
-        if delta <= 0 {
-            delta += 24 * 60 * 60 * 1000;
-        }
-        Some(delta as u64)
+    let zone = crate::tz::process_zone();
+    let midnight = (now + zone.offset_at(now)).div_euclid(86_400_000) * 86_400_000;
+    let mut delta = zone.to_utc(midnight + (hour * 60 + minute) * 60_000) - now;
+    // Already past today → the provider means tomorrow.
+    if delta <= 0 {
+        delta += 24 * 60 * 60 * 1000;
     }
-    #[cfg(not(unix))]
-    {
-        None
-    }
+    Some(delta as u64)
 }
 
 /** Consecutive failures on one harness before a DEGRADED alert fires. */
@@ -675,7 +628,7 @@ mod tests {
     #[test]
     fn bare_clock_reads_local_time_and_rolls_to_tomorrow() {
         // 16:58 local on 2026-09-19.
-        let now = local_wall_ms(2026, 9, 19, 16, 58).unwrap();
+        let now = crate::schedule::parse_at("2026-09-19 16:58").unwrap();
         assert_eq!(
             parse_retry_deadline_ms("or try again at 8:58 PM.", now),
             Some(4 * 3_600_000)

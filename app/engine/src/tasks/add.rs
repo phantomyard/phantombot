@@ -162,24 +162,20 @@ struct Plan {
     max_runs: Option<i64>,
 }
 
-/// A refusal's stderr line, or the TypeScript engine's to answer.
-enum Stop {
-    Refuse(String),
-    HandOver,
-}
+/// The last instant with a four-digit year, the form every stored time has.
+const LAST_MS: i64 = 253_402_300_799_999;
 
-/// `parseDuration` & co: `None` = TypeScript's, `Err` = the user's mistake.
-fn settle<T>(r: Option<Result<T, String>>, prefix: &str) -> Result<T, Stop> {
-    match r {
-        None => Err(Stop::HandOver),
-        Some(Err(e)) => Err(Stop::Refuse(format!("{prefix}{e}"))),
-        Some(Ok(v)) => Ok(v),
+fn storable(ms: i64, raw: &str) -> Result<i64, String> {
+    if ms > LAST_MS {
+        return Err(format!("too far in the future: {raw}"));
     }
+    Ok(ms)
 }
 
 /// The schedule half of `runTaskAdd`, with `TaskStore.add`'s own cron maths.
-fn plan(input: &AddInput, now: i64) -> Result<Plan, Stop> {
-    let refuse = |m: &str| Err(Stop::Refuse(m.to_string()));
+/// The error is a refusal's stderr line.
+fn plan(input: &AddInput, now: i64) -> Result<Plan, String> {
+    let refuse = |m: &str| Err(m.to_string());
     let rel_in = truthy(&input.rel_in);
     let abs_at = truthy(&input.abs_at);
     let every = truthy(&input.every);
@@ -197,10 +193,9 @@ fn plan(input: &AddInput, now: i64) -> Result<Plan, Stop> {
     };
     if p.one_off {
         if let Some(raw) = rel_in {
-            let d = settle(schedule::parse_duration(raw), "")?;
-            p.next_run_at = now.checked_add(d.ms).ok_or(Stop::HandOver)?;
+            p.next_run_at = storable(now + schedule::parse_duration(raw)?.ms, raw)?;
         } else if let Some(raw) = abs_at {
-            p.next_run_at = settle(schedule::parse_at(raw), "")?;
+            p.next_run_at = storable(schedule::parse_at(raw)?, raw)?;
             if p.next_run_at <= now {
                 return refuse(&format!("--at time is in the past: {raw}"));
             }
@@ -211,27 +206,26 @@ fn plan(input: &AddInput, now: i64) -> Result<Plan, Stop> {
         return Ok(p);
     }
     if let Some(raw) = every {
-        p.schedule = settle(schedule::parse_every(raw), "")?;
+        p.schedule = schedule::parse_every(raw)?;
         if let Some(raw) = truthy(&input.until) {
-            p.expires_at = Some(settle(schedule::parse_at(raw), "--until ")?);
+            let at = schedule::parse_at(raw).map_err(|e| format!("--until {e}"))?;
+            p.expires_at = Some(storable(at, raw)?);
         }
         // `if (input.count)`: 0 and NaN read as "no count".
         if let Some(n) = input.count.filter(|n| *n != 0.0 && !n.is_nan()) {
             if n < 1.0 {
                 return refuse("--count must be >= 1");
             }
-            if n.fract() != 0.0 || n > 9e15 {
-                return Err(Stop::HandOver);
-            }
-            p.max_runs = Some(n as i64);
+            // A fraction stops at the same run as the next whole number.
+            p.max_runs = Some(n.ceil().min(9e15) as i64);
         }
         if let Some(raw) = truthy(&input.rel_for) {
-            let d = settle(schedule::parse_for(raw), "--for ")?;
-            p.expires_at = Some(now.checked_add(d.ms).ok_or(Stop::HandOver)?);
+            let d = schedule::parse_duration(raw).map_err(|e| format!("--for {e}"))?;
+            p.expires_at = Some(storable(now + d.ms, raw)?);
         }
         if let Some(end) = p.expires_at.filter(|_| !input.force_long_running) {
             if end > now + schedule::MAX_RECURRING_DURATION_MS {
-                let ends = format_local(end).ok_or(Stop::HandOver)?;
+                let ends = format_local(end);
                 return refuse(&format!(
                     "recurring duration exceeds 90 days (ends {ends}). Use --force-long-running to override."
                 ));
@@ -241,29 +235,30 @@ fn plan(input: &AddInput, now: i64) -> Result<Plan, Stop> {
         p.schedule = cron.unwrap_or_default().to_string();
     }
     // TaskStore.add: validateCron, nextFire, classifyCadence.
-    let tz = schedule::operator_time_zone_name().ok_or(Stop::HandOver)?;
-    p.next_run_at = schedule::next_fire(&p.schedule, now, &tz).ok_or(Stop::HandOver)?;
-    let cadence = schedule::classify_cadence(&p.schedule, now, &tz).ok_or(Stop::HandOver)?;
+    let tz = schedule::operator_time_zone_name();
+    let failed = |e: String| format!("task add failed: bad cron: {e}");
+    p.next_run_at = schedule::next_fire(&p.schedule, now, &tz).map_err(failed)?;
+    let cadence = schedule::classify_cadence(&p.schedule, now, &tz).map_err(failed)?;
     p.next_review_at = now + schedule::default_review_interval_ms(cadence);
     Ok(p)
 }
 
 /// `describeExpiry`.
-fn describe_expiry(p: &Plan, is_command: bool) -> Option<String> {
+fn describe_expiry(p: &Plan, is_command: bool) -> String {
     let mut parts = Vec::new();
     if let Some(at) = p.expires_at {
-        parts.push(format!("until {}", format_local(at)?));
+        parts.push(format!("until {}", format_local(at)));
     }
     if let Some(n) = p.max_runs {
         parts.push(format!("{n} runs"));
     }
-    Some(if !parts.is_empty() {
+    if !parts.is_empty() {
         parts.join(" or ")
     } else if is_command {
         "none (runs forever — command tasks do not self-review)".into()
     } else {
         "none (runs forever — agent self-polices)".into()
-    })
+    }
 }
 
 /// `runTaskAdd`. `env` is the CALLER's env — for a tool call the turn's, never
@@ -354,13 +349,12 @@ fn add_to(
     }
     let p = match plan(input, now) {
         Ok(p) => p,
-        Err(Stop::Refuse(m)) => return refuse(&m),
-        Err(Stop::HandOver) => return None,
+        Err(m) => return refuse(&m),
     };
     // The echo, settled before anything is cancelled or written.
     let is_command = command.is_some();
-    let fires_local = format_local(p.next_run_at)?;
-    let expiry = describe_expiry(&p, is_command)?;
+    let fires_local = format_local(p.next_run_at);
+    let expiry = describe_expiry(&p, is_command);
 
     let mut existing: Vec<Task> = Vec::new();
     if let Some(target) = &deliver_to {

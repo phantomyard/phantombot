@@ -54,9 +54,7 @@ pub fn run(rest: &[String]) -> Option<i32> {
 
     let st = store::open_write(&cfg.memory_db)?;
     let now = now_ms()?;
-    // formatLocal runs on the fires-at instant; a zone/year it cannot print is
-    // TypeScript's answer, so take it before anything is written.
-    let local = format_local(now + 60_000)?;
+    let local = format_local(now + 60_000);
     let (id, fires_at) = match st.selftest(&persona, now) {
         Ok(v) => v,
         Err(e) => {

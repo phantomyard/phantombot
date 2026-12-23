@@ -1,111 +1,126 @@
-//! `formatLocal` (src/lib/scheduleParser.ts): a time as the engine prints it
-//! for people, `Sun, Dec 20, 2026, 05:05 PM GMT+1`.
+//! Local times as the engine prints them for people: `formatLocal`
+//! (src/lib/scheduleParser.ts), `Sun, Dec 20, 2026, 05:05 PM GMT+1`, and the
+//! short clock.
 //!
-//! TypeScript asks ICU (`toLocaleString(undefined, ...)`), and Bun's ICU is
-//! always en-US whatever `LANG` says. The hard part is the zone name: en-US
-//! ICU names the American zones (`CST`, `EDT`, ...), Bermuda and Honolulu by
-//! abbreviation, the UTC aliases `UTC`, and every other zone by its offset
-//! (`GMT`, `GMT+1`, `GMT+5:30`). So Rust formats only where the answer is
-//! certain, and answers `None` (the command goes to TypeScript) otherwise:
-//!
-//! - the zone is named by `TZ` or by the `/etc/localtime` link, and is a UTC
-//!   alias or a zone under Europe/, Asia/, Africa/, Australia/ or Indian/
-//!   (every zone there is offset-named, checked against Bun's ICU for all of
-//!   them); `TZDIR`, a POSIX rule in `TZ`, anything else: `None`;
-//! - the offset is not zero in an offset-named zone: Bun's ICU prints that
-//!   `GMT` in some versions and `GMT+0` in others (London in winter: 1.4
-//!   `GMT`, 1.5 `GMT+0`), so Rust cannot know which one TypeScript prints;
-//! - the local year is 2000-2100 and the offset is whole minutes (older
-//!   dates carry local-mean-time offsets ICU prints with seconds);
-//! - Unix only: the offset comes from the C library, which reads the same
-//!   zoneinfo. On Windows every formatted time goes to TypeScript.
+//! TypeScript asks ICU, which in Bun is always en-US. That names the North
+//! American zones (and Bermuda, Honolulu) by abbreviation and every other zone
+//! by its offset. One difference is deliberate: Bun joins date and time with
+//! " at " on macOS and ", " elsewhere, and this prints ", " everywhere.
 
-#[cfg(unix)]
-use std::sync::OnceLock;
+use crate::tz::{process_zone, process_zone_name, Local};
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// The UTC aliases ICU names `UTC` (checked one by one).
-const UTC_NAMES: [&str; 7] = [
-    "UTC",
-    "Etc/UTC",
-    "Etc/UCT",
-    "Etc/GMT",
-    "GMT",
-    "Universal",
-    "Zulu",
+/// (standard, daylight, zones): every zone Bun prints by name, asked of Bun
+/// for all of them.
+const NAMED: [(&str, &str, &str); 9] = [
+    ("HAST", "HADT", "America/Adak America/Atka US/Aleutian"),
+    (
+        "AKST",
+        "AKDT",
+        "America/Anchorage America/Juneau America/Metlakatla America/Nome \
+        America/Sitka America/Yakutat US/Alaska",
+    ),
+    (
+        "AST",
+        "ADT",
+        "America/Anguilla America/Antigua America/Aruba America/Barbados \
+        America/Blanc-Sablon America/Curacao America/Dominica America/Grenada \
+        America/Guadeloupe America/Kralendijk America/Lower_Princes \
+        America/Marigot America/Martinique America/Montserrat \
+        America/Port_of_Spain America/Puerto_Rico America/Santo_Domingo \
+        America/St_Barthelemy America/St_Kitts America/St_Lucia \
+        America/St_Thomas America/St_Vincent America/Tortola America/Virgin \
+        America/Glace_Bay America/Goose_Bay America/Halifax America/Moncton \
+        America/Thule Atlantic/Bermuda Canada/Atlantic",
+    ),
+    (
+        "EST",
+        "EDT",
+        "America/Atikokan America/Cancun America/Cayman America/Coral_Harbour \
+        America/Jamaica America/Panama EST Jamaica America/Detroit \
+        America/Grand_Turk America/Indiana/Indianapolis America/Indiana/Marengo \
+        America/Indiana/Petersburg America/Indiana/Vevay \
+        America/Indiana/Vincennes America/Indiana/Winamac America/Iqaluit \
+        America/Kentucky/Louisville America/Kentucky/Monticello America/Montreal \
+        America/Nassau America/New_York America/Nipigon America/Pangnirtung \
+        America/Port-au-Prince America/Thunder_Bay America/Toronto EST5EDT \
+        US/East-Indiana US/Eastern US/Michigan Canada/Eastern \
+        America/Indianapolis America/Louisville America/Fort_Wayne",
+    ),
+    (
+        "CST",
+        "CDT",
+        "America/Bahia_Banderas America/Belize America/Chihuahua \
+        America/Costa_Rica America/El_Salvador America/Guatemala America/Managua \
+        America/Merida America/Mexico_City America/Monterrey America/Regina \
+        America/Swift_Current America/Tegucigalpa America/Chicago \
+        America/Indiana/Knox America/Indiana/Tell_City America/Matamoros \
+        America/Menominee America/North_Dakota/Beulah \
+        America/North_Dakota/Center America/North_Dakota/New_Salem \
+        America/Ojinaga America/Rainy_River America/Rankin_Inlet \
+        America/Resolute America/Winnipeg CST6CDT US/Central US/Indiana-Starke \
+        Canada/Central Canada/Saskatchewan Mexico/General America/Knox_IN",
+    ),
+    (
+        "MST",
+        "MDT",
+        "America/Boise America/Cambridge_Bay America/Ciudad_Juarez America/Denver \
+        America/Edmonton America/Inuvik America/Shiprock America/Yellowknife \
+        MST7MDT America/Creston America/Dawson_Creek America/Fort_Nelson \
+        America/Phoenix MST US/Arizona US/Mountain Canada/Mountain Navajo",
+    ),
+    (
+        "PST",
+        "PDT",
+        "America/Ensenada America/Los_Angeles America/Santa_Isabel \
+        America/Tijuana America/Vancouver PST8PDT US/Pacific Canada/Pacific \
+        Mexico/BajaNorte",
+    ),
+    (
+        "HST",
+        "HST",
+        "HST Pacific/Honolulu Pacific/Johnston US/Hawaii",
+    ),
+    (
+        "UTC",
+        "UTC",
+        "UTC Etc/UCT Etc/UTC Etc/Universal Etc/Zulu UCT Universal Zulu",
+    ),
 ];
 
-/// Areas where every zone is offset-named in en-US.
-const OFFSET_AREAS: [&str; 5] = ["Europe/", "Asia/", "Africa/", "Australia/", "Indian/"];
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Naming {
-    Utc,
-    Offset,
-}
-
-/// How a zone name is printed, or `None` when Rust does not know.
-pub fn naming(zone: &str) -> Option<Naming> {
-    if UTC_NAMES.contains(&zone) {
-        return Some(Naming::Utc);
+/// The zone as printed next to a time in it.
+fn zone_label(zone: &str, dst: bool, offset_ms: i64) -> String {
+    let named = NAMED
+        .iter()
+        .find(|(_, _, zones)| zones.split(' ').any(|z| z.eq_ignore_ascii_case(zone)));
+    match named {
+        Some((std, day, _)) => if dst { day } else { std }.to_string(),
+        None => gmt_offset(offset_ms / 1000),
     }
-    let rest = OFFSET_AREAS.iter().find_map(|a| zone.strip_prefix(a))?;
-    let plain = !rest.is_empty()
-        && rest.split('/').all(|p| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-+".contains(&b))
-        });
-    plain.then_some(Naming::Offset)
 }
 
-/// Local wall-clock fields of an instant.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Local {
-    pub year: i64,
-    /// 1-12.
-    pub month: u32,
-    pub day: u32,
-    /// 0 = Sunday.
-    pub weekday: u32,
-    pub hour: u32,
-    pub minute: u32,
-    /// Seconds east of UTC.
-    pub offset_s: i64,
-}
-
-/// The pure part: fields and naming to the en-US string.
-pub fn render(l: &Local, naming: Naming) -> Option<String> {
-    if !(2000..=2100).contains(&l.year) || l.offset_s % 60 != 0 {
-        return None;
-    }
-    let zone = match naming {
-        Naming::Utc if l.offset_s == 0 => "UTC".to_string(),
-        Naming::Utc => return None,
-        // ICU prints zero as `GMT` or `GMT+0` depending on the Bun build.
-        Naming::Offset if l.offset_s == 0 => return None,
-        Naming::Offset => gmt_offset(l.offset_s),
-    };
-    let h12 = match l.hour % 12 {
-        0 => 12,
-        h => h,
-    };
-    let ampm = if l.hour < 12 { "AM" } else { "PM" };
-    Some(format!(
-        "{}, {} {}, {}, {:02}:{:02} {} {}",
-        WEEKDAYS.get(l.weekday as usize)?,
-        MONTHS.get((l.month as usize).checked_sub(1)?)?,
+/// `toLocaleString(undefined, …)` with `formatLocal`'s options.
+fn render(l: &Local, zone: &str) -> String {
+    format!(
+        "{}, {} {}, {}, {} {zone}",
+        WEEKDAYS[l.weekday as usize % 7],
+        MONTHS[(l.month as usize + 11) % 12],
         l.day,
         l.year,
-        h12,
-        l.minute,
-        ampm,
-        zone
-    ))
+        clock(l.hour, l.minute),
+    )
+}
+
+/// `formatLocal(new Date(ms))`, in this process's zone.
+pub fn format_local(ms: i64) -> String {
+    let zone = process_zone();
+    let l = zone.local_of(ms);
+    let label = zone_label(&process_zone_name(), zone.is_dst_at(ms), l.offset_ms);
+    render(&l, &label)
 }
 
 /// `toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })` as Bun's
@@ -120,33 +135,17 @@ pub fn clock(hour: u32, minute: u32) -> String {
     format!("{h12:02}:{minute:02} {ampm}")
 }
 
-/// The local wall-clock hour and minute of a Unix millisecond instant.
-#[cfg(unix)]
-fn local_hm(ms: i64) -> Option<(u32, u32)> {
-    local(ms).map(|l| (l.hour, l.minute))
-}
-
-#[cfg(windows)]
-fn local_hm(ms: i64) -> Option<(u32, u32)> {
-    win::local_hm(ms)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn local_hm(_ms: i64) -> Option<(u32, u32)> {
-    None
-}
-
-/// `shortTime`'s local clock reading (`clock`, in this machine's zone), or
-/// `None` when the platform cannot resolve the instant.
-pub fn clock_local(ms: i64) -> Option<String> {
-    local_hm(ms).map(|(h, m)| clock(h, m))
+/// `shortTime`'s local clock reading ([`clock`], in this process's zone).
+pub fn clock_local(ms: i64) -> String {
+    let (h, m) = local_hour_minute(ms);
+    clock(h, m)
 }
 
 /// The local 24-hour wall-clock reading `(hour, minute)` of a Unix
-/// millisecond instant (`Date#getHours`/`getMinutes`), or `None` when the
-/// platform cannot resolve the instant.
-pub fn local_hour_minute(ms: i64) -> Option<(u32, u32)> {
-    local_hm(ms)
+/// millisecond instant (`Date#getHours`/`getMinutes`).
+pub fn local_hour_minute(ms: i64) -> (u32, u32) {
+    let l = process_zone().local_of(ms);
+    (l.hour, l.minute)
 }
 
 /// ICU's short localized GMT format: `GMT`, `GMT+1`, `GMT-3`, `GMT+5:30`.
@@ -162,159 +161,10 @@ fn gmt_offset(offset_s: i64) -> String {
     }
 }
 
-/// The zone TypeScript's ICU would use, by name.
-#[cfg(unix)]
-fn zone_name() -> Option<String> {
-    if std::env::var_os("TZDIR").is_some() {
-        return None;
-    }
-    match std::env::var("TZ") {
-        Ok(tz) => {
-            // The C library must read the same file: a plain name that exists.
-            let dir = std::path::Path::new("/usr/share/zoneinfo");
-            (naming(&tz).is_some() && dir.join(&tz).is_file()).then_some(tz)
-        }
-        Err(std::env::VarError::NotPresent) => {
-            let link = std::fs::read_link("/etc/localtime").ok()?;
-            let link = link.to_str()?;
-            let (_, name) = link.rsplit_once("zoneinfo/")?;
-            Some(name.to_string())
-        }
-        Err(_) => None,
-    }
-}
-
-#[cfg(unix)]
-fn zone() -> Option<Naming> {
-    static Z: OnceLock<Option<Naming>> = OnceLock::new();
-    *Z.get_or_init(|| {
-        let n = naming(&zone_name()?)?;
-        // SAFETY: tzset only (re)reads TZ into libc's globals.
-        unsafe { tzset() };
-        Some(n)
-    })
-}
-
-#[cfg(unix)]
-extern "C" {
-    fn tzset();
-}
-
-// time_t and tm_gmtoff are i64 here but not on every Unix.
-#[cfg(unix)]
-#[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
-fn local(ms: i64) -> Option<Local> {
-    let t: libc::time_t = ms.div_euclid(1000).try_into().ok()?;
-    // SAFETY: localtime_r writes only into the tm we own.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return None;
-    }
-    Some(Local {
-        year: i64::from(tm.tm_year) + 1900,
-        month: u32::try_from(tm.tm_mon + 1).ok()?,
-        day: u32::try_from(tm.tm_mday).ok()?,
-        weekday: u32::try_from(tm.tm_wday).ok()?,
-        hour: u32::try_from(tm.tm_hour).ok()?,
-        minute: u32::try_from(tm.tm_min).ok()?,
-        offset_s: tm.tm_gmtoff as i64,
-    })
-}
-
-/// `formatLocal(new Date(ms))`, or `None` when TypeScript should print it.
-///
-/// Linux only: Bun on macOS formats with Apple's ICU (`Dec 20, 2026 at 05:05 PM`,
-/// not `, `), and on Windows Bun does not take its zone from `TZ`; both hand
-/// every local time to TypeScript.
-#[cfg(target_os = "linux")]
-pub fn format_local(ms: i64) -> Option<String> {
-    let n = zone()?;
-    render(&local(ms)?, n)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn format_local(_ms: i64) -> Option<String> {
-    None
-}
-
-#[cfg(windows)]
-mod win {
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct FileTime {
-        low: u32,
-        high: u32,
-    }
-
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
-        fn SystemTimeToTzSpecificLocalTime(
-            tz: *const core::ffi::c_void,
-            utc: *const SystemTime,
-            local: *mut SystemTime,
-        ) -> i32;
-    }
-
-    const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
-
-    /// Local hour and minute of a Unix millisecond instant (this zone's rules).
-    pub(super) fn local_hm(ms: i64) -> Option<(u32, u32)> {
-        let ticks = i128::from(ms) * 10_000 + i128::from(FILETIME_UNIX_EPOCH);
-        let ticks = u64::try_from(ticks).ok()?;
-        let utc = FileTime {
-            low: ticks as u32,
-            high: (ticks >> 32) as u32,
-        };
-        let (mut st, mut local) = (SystemTime::default(), SystemTime::default());
-        // SAFETY: out-pointers to locals; a NULL zone means the active one.
-        unsafe {
-            if FileTimeToSystemTime(&utc, &mut st) == 0
-                || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &st, &mut local) == 0
-            {
-                return None;
-            }
-        }
-        Some((u32::from(local.hour), u32::from(local.minute)))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn l(
-        year: i64,
-        month: u32,
-        day: u32,
-        weekday: u32,
-        hour: u32,
-        minute: u32,
-        offset_s: i64,
-    ) -> Local {
-        Local {
-            year,
-            month,
-            day,
-            weekday,
-            hour,
-            minute,
-            offset_s,
-        }
-    }
+    use crate::tz::Zone;
 
     #[test]
     fn clock_matches_icu_time_of_day() {
@@ -328,86 +178,79 @@ mod tests {
 
     #[test]
     fn renders_as_bun_does() {
-        // Recorded from Bun (TZ=...): see the module docs.
+        // Recorded from Bun (TZ=...).
         let cases = [
             (
-                l(2026, 12, 20, 0, 17, 5, 3600),
-                Naming::Offset,
+                "Europe/Amsterdam",
+                "2026-12-20T16:05:00Z",
                 "Sun, Dec 20, 2026, 05:05 PM GMT+1",
             ),
             (
-                l(2026, 7, 1, 3, 2, 5, 7200),
-                Naming::Offset,
+                "Europe/Amsterdam",
+                "2026-07-01T00:05:00Z",
                 "Wed, Jul 1, 2026, 02:05 AM GMT+2",
             ),
             (
-                l(2026, 1, 15, 4, 0, 0, 0),
-                Naming::Utc,
+                "Europe/London",
+                "2026-12-20T16:05:00Z",
+                "Sun, Dec 20, 2026, 04:05 PM GMT",
+            ),
+            (
+                "Etc/UTC",
+                "2026-01-15T00:00:00Z",
                 "Thu, Jan 15, 2026, 12:00 AM UTC",
             ),
             (
-                l(2026, 7, 15, 3, 12, 30, 0),
-                Naming::Utc,
-                "Wed, Jul 15, 2026, 12:30 PM UTC",
-            ),
-            (
-                l(2026, 1, 15, 4, 5, 30, 19800),
-                Naming::Offset,
+                "Asia/Kolkata",
+                "2026-01-15T00:00:00Z",
                 "Thu, Jan 15, 2026, 05:30 AM GMT+5:30",
             ),
             (
-                l(2026, 1, 15, 4, 5, 45, 20700),
-                Naming::Offset,
+                "Asia/Kathmandu",
+                "2026-01-15T00:00:00Z",
                 "Thu, Jan 15, 2026, 05:45 AM GMT+5:45",
             ),
             (
-                l(2026, 7, 15, 3, 23, 0, 37800),
-                Naming::Offset,
-                "Wed, Jul 15, 2026, 11:00 PM GMT+10:30",
-            ),
-            (
-                l(2026, 3, 1, 0, 9, 0, -3600),
-                Naming::Offset,
+                "Atlantic/Azores",
+                "2026-03-01T10:00:00Z",
                 "Sun, Mar 1, 2026, 09:00 AM GMT-1",
             ),
+            (
+                "America/Tegucigalpa",
+                "2026-07-15T12:30:00Z",
+                "Wed, Jul 15, 2026, 06:30 AM CST",
+            ),
+            (
+                "America/New_York",
+                "2026-07-15T12:30:00Z",
+                "Wed, Jul 15, 2026, 08:30 AM EDT",
+            ),
+            (
+                "US/Pacific",
+                "2026-12-20T16:05:00Z",
+                "Sun, Dec 20, 2026, 08:05 AM PST",
+            ),
+            (
+                "Pacific/Honolulu",
+                "2026-12-20T16:05:00Z",
+                "Sun, Dec 20, 2026, 06:05 AM HST",
+            ),
         ];
-        for (local, n, want) in cases {
-            assert_eq!(render(&local, n).as_deref(), Some(want));
+        for (name, iso, want) in cases {
+            let zone = Zone::load(name).unwrap();
+            let ms = crate::js::parse_iso(iso).unwrap() as i64;
+            let l = zone.local_of(ms);
+            let label = zone_label(name, zone.is_dst_at(ms), l.offset_ms);
+            assert_eq!(render(&l, &label), want, "{name}");
         }
     }
 
     #[test]
-    fn a_zero_offset_outside_utc_is_typescripts() {
-        // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0`.
-        assert_eq!(render(&l(2026, 12, 20, 0, 16, 0, 0), Naming::Offset), None);
-    }
-
-    #[test]
-    fn uncertain_times_and_zones_are_typescripts() {
-        assert_eq!(
-            render(&l(1890, 7, 15, 2, 12, 47, 1050), Naming::Offset),
-            None
-        );
-        assert_eq!(render(&l(2101, 1, 1, 6, 0, 0, 0), Naming::Utc), None);
-        assert_eq!(render(&l(2026, 1, 1, 4, 0, 0, 3600), Naming::Utc), None);
-        for z in [
-            "America/Tegucigalpa",
-            "America/New_York",
-            "Atlantic/Bermuda",
-            "Pacific/Honolulu",
-            "US/Eastern",
-            "CET",
-            "EST5EDT",
-            "Etc/GMT-14",
-            "Europe/",
-            "Europe/../x",
-            "CET-1CEST",
-            "",
-        ] {
-            assert_eq!(naming(z), None, "{z}");
+    fn every_named_zone_exists() {
+        for (_, _, zones) in NAMED {
+            for z in zones.split(' ') {
+                assert!(Zone::load(z).is_some(), "{z}");
+            }
         }
-        assert_eq!(naming("Europe/Amsterdam"), Some(Naming::Offset));
-        assert_eq!(naming("Asia/Kolkata"), Some(Naming::Offset));
-        assert_eq!(naming("Etc/UTC"), Some(Naming::Utc));
     }
 }
