@@ -649,28 +649,7 @@ pub fn render_registry(registry: &McpRegistry) -> String {
         out.push_str("    ");
         out.push_str(&quote(id));
         out.push_str(": {\n");
-        let mut lines: Vec<String> = Vec::new();
-        match entry.transport {
-            McpTransport::Stdio => {
-                lines.push("\"transport\": \"stdio\"".to_string());
-                if let Some(c) = &entry.command {
-                    lines.push(format!("\"command\": {}", quote(c)));
-                }
-                if let Some(args) = &entry.args {
-                    lines.push(format!("\"args\": {}", render_array(args, 6)));
-                }
-            }
-            McpTransport::Http => {
-                lines.push("\"transport\": \"http\"".to_string());
-                if let Some(u) = &entry.url {
-                    lines.push(format!("\"url\": {}", quote(u)));
-                }
-            }
-        }
-        lines.push(format!("\"auth\": {}", render_auth(&entry.auth, 6)));
-        if let Some(note) = &entry.note {
-            lines.push(format!("\"note\": {}", quote(note)));
-        }
+        let lines = entry_lines(entry, 6);
         let total = lines.len();
         for (j, line) in lines.into_iter().enumerate() {
             out.push_str("      ");
@@ -688,6 +667,54 @@ pub fn render_registry(registry: &McpRegistry) -> String {
     }
     out.push_str("  }\n}\n");
     out
+}
+
+/// `JSON.stringify({ [id]: entry }, null, 2) + "\n"` — the `mcp add --dry-run`
+/// document: one server entry at the top level in TS field order.
+pub fn render_entry_document(id: &str, entry: &McpServerEntry) -> String {
+    let lines = entry_lines(entry, 4);
+    let total = lines.len();
+    let mut out = String::from("{\n  ");
+    out.push_str(&quote(id));
+    out.push_str(": {\n");
+    for (j, line) in lines.into_iter().enumerate() {
+        out.push_str("    ");
+        out.push_str(&line);
+        if j + 1 < total {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("  }\n}\n");
+    out
+}
+
+/// One entry's own member lines (`transport`, `command`/`args` | `url`,
+/// `auth`, `note`) where `col` is the column the entry's keys sit in.
+fn entry_lines(entry: &McpServerEntry, col: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    match entry.transport {
+        McpTransport::Stdio => {
+            lines.push("\"transport\": \"stdio\"".to_string());
+            if let Some(c) = &entry.command {
+                lines.push(format!("\"command\": {}", quote(c)));
+            }
+            if let Some(args) = &entry.args {
+                lines.push(format!("\"args\": {}", render_array(args, col)));
+            }
+        }
+        McpTransport::Http => {
+            lines.push("\"transport\": \"http\"".to_string());
+            if let Some(u) = &entry.url {
+                lines.push(format!("\"url\": {}", quote(u)));
+            }
+        }
+    }
+    lines.push(format!("\"auth\": {}", render_auth(&entry.auth, col)));
+    if let Some(note) = &entry.note {
+        lines.push(format!("\"note\": {}", quote(note)));
+    }
+    lines
 }
 
 fn quote(s: &str) -> String {

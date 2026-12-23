@@ -336,8 +336,8 @@ pub struct RunNightlyInput<'a> {
     pub prompt_cache: Option<PromptCacheSettings>,
     /// Process ONE specific date (YYYY-MM-DD), ledger state ignored.
     pub today: Option<&'a str>,
-    /// Cap dates processed this run. None = no cap.
-    pub max_dates: Option<usize>,
+    /// Cap dates processed this run (the TS `cap`). None = no cap.
+    pub max_dates: Option<f64>,
     /// Run even if another sweep holds the in-flight marker.
     pub force: bool,
     pub skip_compaction: bool,
@@ -355,6 +355,16 @@ pub struct RunNightlyInput<'a> {
     pub registry_dir: Option<&'a Path>,
     /// Digest dir override (tests / isolation).
     pub digest_dir: Option<&'a Path>,
+}
+
+/// `deferred` as a JS number in the sweep-complete log line: an integral count
+/// serialises as `3`, not `3.0`.
+fn deferred_json(deferred: f64) -> Value {
+    if deferred.fract() == 0.0 {
+        Value::from(deferred as i64)
+    } else {
+        Value::from(deferred)
+    }
 }
 
 /// `phantombot nightly` — returns the process exit code (0 ok, 1 partial, 2
@@ -474,7 +484,7 @@ pub fn run_nightly(input: RunNightlyInput) -> i32 {
     };
 
     let mut queue: Vec<PendingDate> = Vec::new();
-    let mut deferred: usize = 0;
+    let mut deferred: f64 = 0.0;
 
     // Stage four HEAD: journal render (#633) — before the queue build.
     hold_sweep(&today_stamp, 0, 0);
@@ -535,11 +545,18 @@ pub fn run_nightly(input: RunNightlyInput) -> i32 {
         return code;
     }
 
+    // TS: `deferred = cap !== undefined && cap > 0 ? Math.max(0, queue.length - cap) : 0;
+    //      if (deferred > 0) queue = queue.slice(0, cap);`
+    // The cap stays fractional all the way through: `0 < cap < 1` still counts as a
+    // cap, so `slice(0, 0.5)` truncates to zero dates and the deferred count prints
+    // as a fraction.
     let cap = max_dates;
     if let Some(cap) = cap {
-        if cap > 0 && queue.len() > cap {
-            deferred = queue.len() - cap;
-            queue.truncate(cap);
+        if cap > 0.0 {
+            deferred = ((queue.len() as f64) - cap).max(0.0);
+            if deferred > 0.0 {
+                queue.truncate(cap as usize);
+            }
         }
     }
 
@@ -558,7 +575,7 @@ pub fn run_nightly(input: RunNightlyInput) -> i32 {
             queue.len(),
             list
         );
-        if deferred > 0 {
+        if deferred > 0.0 {
             let _ = write!(out, " (+{} deferred to the next run)", deferred);
         }
         let _ = writeln!(out);
@@ -830,7 +847,7 @@ pub fn run_nightly(input: RunNightlyInput) -> i32 {
         if failed { "FINISHED WITH ERRORS" } else { "ok" },
         queue.len()
     );
-    if deferred > 0 {
+    if deferred > 0.0 {
         let _ = write!(out, ", {} deferred", deferred);
     }
     let _ = writeln!(out);
@@ -839,7 +856,7 @@ pub fn run_nightly(input: RunNightlyInput) -> i32 {
         &[
             ("persona", Value::from(persona)),
             ("dates", Value::from(queue.len())),
-            ("deferred", Value::from(deferred)),
+            ("deferred", deferred_json(deferred)),
             ("errors", Value::from(errors.len())),
         ],
     );
@@ -993,7 +1010,7 @@ mod tests {
 
     struct Opts<'a> {
         today: Option<&'a str>,
-        max_dates: Option<usize>,
+        max_dates: Option<f64>,
         force: bool,
         skip_compaction: bool,
         skip_commitment_review: bool,
@@ -1376,7 +1393,7 @@ mod tests {
         let code = run_with(
             &fx,
             Opts {
-                max_dates: Some(2),
+                max_dates: Some(2.0),
                 ..Default::default()
             },
             &h,
@@ -1395,6 +1412,64 @@ mod tests {
         dates.dedup();
         assert_eq!(dates, vec!["2026-05-01", "2026-05-02"]);
         assert!(out.text().contains("+3 deferred"));
+    }
+
+    #[test]
+    fn a_fractional_cap_still_caps_and_slices_to_zero_dates() {
+        let fx = fixture();
+        for d in 1..=5 {
+            daily(&fx, &format!("2026-05-0{d}"));
+        }
+        let h = StubHarness::default();
+        let mut out = CaptureStream::new();
+        let mut err = CaptureStream::new();
+        let code = run_with(
+            &fx,
+            Opts {
+                max_dates: Some(0.5),
+                ..Default::default()
+            },
+            &h,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0);
+        assert!(h.calls.lock().unwrap().is_empty());
+        assert!(out.text().contains("nothing pending"));
+        assert!(out.text().contains(", 4.5 deferred"));
+    }
+
+    #[test]
+    fn a_negative_cap_leaves_the_sweep_uncapped() {
+        let fx = fixture();
+        for d in 1..=3 {
+            daily(&fx, &format!("2026-05-0{d}"));
+        }
+        let h = StubHarness::default();
+        let mut out = CaptureStream::new();
+        let mut err = CaptureStream::new();
+        let code = run_with(
+            &fx,
+            Opts {
+                max_dates: Some(-1.0),
+                ..Default::default()
+            },
+            &h,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0);
+        let mut dates: Vec<_> = h
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.req.date.clone())
+            .collect();
+        dates.sort();
+        dates.dedup();
+        assert_eq!(dates, vec!["2026-05-01", "2026-05-02", "2026-05-03"]);
+        assert!(!out.text().contains("deferred"));
     }
 
     #[test]

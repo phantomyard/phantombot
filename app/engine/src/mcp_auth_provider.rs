@@ -31,8 +31,8 @@
 //! it from `client_information()` is what makes the SDK skip registration
 //! entirely.
 //!
-//! Unrouted until R9 (`mcp add` / `mcp login` still hand over to the
-//! TypeScript engine today).
+//! Unrouted until R9 (`mcp login` still hands over to the TypeScript engine
+//! today; `mcp add --client-file` writes the static client through this).
 
 use serde_json::{json, Value};
 
