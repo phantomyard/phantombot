@@ -5,10 +5,10 @@
  * from the TypeScript engine.
  *
  * Only the citty tree (help output, the `--help`/`-h` resolution and the
- * usage path's colour probe) is part of this suite: the actions themselves —
- * swapping a release, installing the macOS signing identity, filling
- * identity files — stay on the TypeScript engine until their backends are
- * ported, so a bare invocation hands over and is not a case here.
+ * usage path's colour probe) is part of this suite: the actions themselves
+ * (swapping a release, installing the macOS signing identity, filling
+ * identity files) have their own unit suites and are exercised live, not
+ * replayed here.
  *
  * `update` takes `--check`, `--force` and `--restart` (all default false);
  * `backfill-identity` takes `--persona` and `--dry-run` (default false).
