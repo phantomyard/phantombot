@@ -13,6 +13,7 @@ pub mod ask;
 pub mod brain_flow;
 pub mod brain_test;
 pub mod canvas;
+pub mod channels_flow;
 pub mod chat;
 pub mod choose;
 pub mod chrome;
