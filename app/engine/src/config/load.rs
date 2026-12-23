@@ -869,7 +869,7 @@ fn clamp_poll_timeout(s: Option<i64>) -> i64 {
     if !s.is_finite() {
         return 30;
     }
-    s.max(1.0).min(50.0).floor() as i64
+    s.clamp(1.0, 50.0).floor() as i64
 }
 
 fn allowed_ids_from_env(name: &str) -> Option<Vec<i64>> {
@@ -1135,7 +1135,7 @@ fn build_durable_facts_config(toml_df: &Value, harness_hard_timeout_ms: u64) -> 
             as_number(Some(at(o, "half_life_days"))).unwrap_or(base.half_life_days);
         let max_age_days = as_number(Some(at(o, "max_age_days"))).unwrap_or(base.max_age_days);
         let tier = FactSourceTier {
-            weight: weight.max(0.0).min(1.0),
+            weight: weight.clamp(0.0, 1.0),
             half_life_days: half_life_days.max(1.0),
             max_age_days: max_age_days.max(1.0),
         };
@@ -1150,11 +1150,11 @@ fn build_durable_facts_config(toml_df: &Value, harness_hard_timeout_ms: u64) -> 
     DurableFacts {
         enabled,
         tiers,
-        inject_floor: inject_floor.max(0.0).min(1.0),
+        inject_floor: inject_floor.clamp(0.0, 1.0),
         debug,
-        max_injected: max_injected.max(0).min(100) as usize,
-        min_confidence: min_confidence.max(0.0).min(1.0),
-        max_extract_per_turn: max_extract_per_turn.max(1).min(100) as usize,
+        max_injected: max_injected.clamp(0, 100) as usize,
+        min_confidence: min_confidence.clamp(0.0, 1.0),
+        max_extract_per_turn: max_extract_per_turn.clamp(1, 100) as usize,
         lease_ms: (1000u64)
             .max(harness_hard_timeout_ms + LEASE_COMMIT_MARGIN_MS)
             .max(lease_ms.max(0) as u64),
