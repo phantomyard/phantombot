@@ -246,6 +246,29 @@ impl DaemonTurnRunner {
         &self.config
     }
 
+    /// Redact every withdrawn id for this persona's sender, then drain any
+    /// owed cleanup. Opens its own handle: deletes are rare and never ride the
+    /// turn path. Failures are logged and never thrown.
+    pub(super) fn purge_deleted_messages(&self, sender: &str, message_ids: &[String]) {
+        let memory = match store::open(&self.config.memory_db_path) {
+            Ok(memory) => memory,
+            Err(error) => {
+                eprintln!(
+                    "phantomchat[{}]: delete purge failed to open memory: {error:?}",
+                    self.persona
+                );
+                return;
+            }
+        };
+        crate::channels::message_delete::purge_deleted_messages(
+            &memory.db,
+            &self.persona,
+            sender,
+            message_ids,
+            &crate::channels::message_delete::DrainSeams::default(),
+        );
+    }
+
     pub(super) fn started_at(&self) -> f64 {
         self.started_at
     }

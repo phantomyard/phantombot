@@ -344,6 +344,13 @@ fn listener_tasks<'a>(
                         }
                     },
                     on_first_principal,
+                    {
+                        let purge_runner = runner.clone();
+                        move |sender: String, ids: Vec<String>| {
+                            purge_runner.purge_deleted_messages(&sender, &ids);
+                            std::future::ready(Ok::<(), String>(()))
+                        }
+                    },
                     async |step| {
                         if let TransportStep::Read {
                             relay,

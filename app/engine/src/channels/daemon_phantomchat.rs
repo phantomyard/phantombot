@@ -24,7 +24,8 @@ use super::{
     group_catchup::{self, GroupChatState},
     phantomchat::{
         crypto::{self, Rumor, V2Context},
-        group_control::load_membership,
+        envelope::{parse_envelope, Envelope},
+        group_control::{in_any_roster, load_membership},
         ingress::Inbound,
         reactions::{parse_reaction_event, ReactionTracker},
         relay_pool::{OutboundRelayPool, Resend},
@@ -125,6 +126,89 @@ fn roster_member(persona_dir: &Path, group: &str, author: &str) -> Result<bool, 
     }))
 }
 
+/// Per-process delete-for-everyone tombstones (TS `deletedKeys`), bounded to
+/// 10 000 entries with the oldest evicted first. Written synchronously when a
+/// delete is routed so a quiet message that arrives afterwards stays out of
+/// the catch-up buffer; the ledger tombstones cover the rest.
+struct DeletedKeys {
+    order: std::collections::VecDeque<(String, String)>,
+    set: HashSet<(String, String)>,
+}
+
+impl DeletedKeys {
+    const MAX: usize = 10_000;
+
+    fn new() -> Self {
+        Self {
+            order: std::collections::VecDeque::new(),
+            set: HashSet::new(),
+        }
+    }
+
+    fn note(&mut self, sender: &str, ids: &[String]) {
+        let who = sender.to_ascii_lowercase();
+        for id in ids {
+            let key = (who.clone(), id.clone());
+            if self.set.remove(&key) {
+                self.order.retain(|entry| entry != &key);
+            }
+            self.order.push_back(key.clone());
+            self.set.insert(key);
+        }
+        while self.order.len() > Self::MAX {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+    }
+
+    fn has(&self, sender: &str, ids: &[String]) -> bool {
+        let who = sender.to_ascii_lowercase();
+        ids.iter()
+            .any(|id| self.set.contains(&(who.clone(), id.clone())))
+    }
+}
+
+/// Remove every catch-up line a delete-for-everyone names (TS
+/// `dropDeletedFromBuffers`). Returns how many lines were dropped.
+fn drop_deleted_from_buffers(
+    states: &mut HashMap<String, GroupChatState>,
+    sender: &str,
+    message_ids: &[String],
+) -> usize {
+    let who = sender.to_ascii_lowercase();
+    let mut dropped = 0;
+    for state in states.values_mut() {
+        let before = state.buffer.len();
+        state.buffer.retain(|entry| {
+            !(entry
+                .sender
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&who))
+                && entry.ids.iter().any(|id| message_ids.contains(id)))
+        });
+        dropped += before - state.buffer.len();
+    }
+    dropped
+}
+
+/// The ids one message is recorded under in the ledger: the app message id
+/// when the envelope carries one, then the rumor id (TS `ledgerIds`).
+fn ledger_ids(rumor_id: &str, envelope: &Envelope) -> Vec<String> {
+    let mut ids = Vec::new();
+    let app_id = match envelope {
+        Envelope::Text { id, .. } | Envelope::Media { id, .. } => id.as_deref(),
+        _ => None,
+    };
+    if let Some(id) = app_id {
+        ids.push(id.to_owned());
+    }
+    if !rumor_id.is_empty() && !ids.iter().any(|id| id == rumor_id) {
+        ids.push(rumor_id.to_owned());
+    }
+    ids
+}
+
 /// Reactions are trusted-only (the turn writes memory) and, unlike a live
 /// direct message, never claim first-use trust for a stranger.
 fn admit_reaction(
@@ -189,7 +273,12 @@ impl AdmittedMessage {
 /// Reactions run off that queue and off the receive path, gated on trusted
 /// senders, so a reaction turn never interrupts live turns.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn listen<Turn: Future<Output = Result<(), String>>, Reaction, TrustPublish>(
+pub(super) async fn listen<
+    Turn: Future<Output = Result<(), String>>,
+    Reaction,
+    TrustPublish,
+    Deletion,
+>(
     daemon: &DaemonLifecycle,
     persona_dir: &Path,
     v2: &V2Context,
@@ -203,11 +292,13 @@ pub(super) async fn listen<Turn: Future<Output = Result<(), String>>, Reaction, 
     run: impl Fn(AdmittedMessage, AbortSignal) -> Turn,
     run_reaction: impl Fn(ChannelReaction) -> Reaction,
     on_first_principal: impl Fn(String) -> TrustPublish,
+    on_deletion: impl Fn(String, Vec<String>) -> Deletion,
     report: impl AsyncFnMut(TransportStep),
 ) -> Result<(), Error>
 where
     Reaction: Future<Output = Result<(), String>>,
     TrustPublish: Future<Output = Result<(), String>>,
+    Deletion: Future<Output = Result<(), String>>,
 {
     let (sender, mut incoming) = mpsc::unbounded_channel();
     let (reaction_sender, mut reactions) = mpsc::unbounded_channel();
@@ -237,6 +328,7 @@ where
                 let _ = trust_sender.send(hex);
                 Ok(())
             },
+            async |sender, ids| on_deletion(sender, ids).await.map_err(|_| Error::Io),
             report,
         )
         .await
@@ -296,12 +388,15 @@ pub(super) async fn receive(
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
+    mut on_deletion: impl AsyncFnMut(String, Vec<String>) -> Result<(), Error>,
     report: impl AsyncFnMut(TransportStep),
 ) -> Result<(), Error> {
     // Transport callbacks run serially but share first-use admission state.
     let admission = std::sync::Mutex::new(SenderAdmission::new(config));
     // Per-conversation catch-up buffers, in-memory for this listener's lifetime.
     let catchup = std::sync::Mutex::new(HashMap::<String, GroupChatState>::new());
+    // Delete-for-everyone tombstones, in-process for this listener's lifetime.
+    let deleted = std::sync::Mutex::new(DeletedKeys::new());
     let mut tracker = ReactionTracker::new();
     RelayTransport::run_configured_channel(
         persona_dir,
@@ -359,7 +454,39 @@ pub(super) async fn receive(
                 let _ = v2.warm(&author);
                 on_first_principal(author.to_hex()).await?;
             }
+            let envelope = parse_envelope(&rumor.content);
+            if let Envelope::Delete { message_ids } = &envelope {
+                // DELETE FOR EVERYONE. Runs off the turn queue, accepted from
+                // backlog too (the sender may have deleted while we were
+                // offline), and never produces a turn or a reply. Any sender
+                // the gate admits may delete; a current team-roster member is
+                // admitted even behind a locked allowlist.
+                let roster = in_any_roster(persona_dir, &rumor.pubkey).map_err(|_| Error::Io)?;
+                if tier != SenderTier::Drop || roster {
+                    deleted
+                        .lock()
+                        .map_err(|_| Error::Io)?
+                        .note(&rumor.pubkey, message_ids);
+                    {
+                        let mut states = catchup.lock().map_err(|_| Error::Io)?;
+                        drop_deleted_from_buffers(&mut states, &rumor.pubkey, message_ids);
+                    }
+                    on_deletion(rumor.pubkey.clone(), message_ids.clone()).await?;
+                }
+                return Ok(());
+            }
+            if envelope == Envelope::Ignored {
+                return Ok(());
+            }
             if tier == SenderTier::Drop || (live && group.is_some() && group_delivery.is_none()) {
+                return Ok(());
+            }
+            let ids = ledger_ids(&rumor.id, &envelope);
+            if deleted
+                .lock()
+                .map_err(|_| Error::Io)?
+                .has(&rumor.pubkey, &ids)
+            {
                 return Ok(());
             }
             let context = match group {
@@ -378,6 +505,7 @@ pub(super) async fn receive(
                         allowed,
                         &rumor.pubkey,
                         &rumor.content,
+                        &ids,
                         group_delivery.as_ref(),
                     )
                 }
@@ -409,6 +537,7 @@ fn observe_group(
     allowed: bool,
     sender: &str,
     content: &str,
+    ids: &[String],
     delivery: Option<&LiveGroupDelivery>,
 ) -> Option<String> {
     let text = group_catchup::buffer_text(content);
@@ -418,7 +547,7 @@ fn observe_group(
         match delivery {
             Some(LiveGroupDelivery::Quiet { .. }) => {
                 let state = states.entry(conversation.to_owned()).or_default();
-                state.record_quiet(label, text, Some(&sender_key), &[]);
+                state.record_quiet(label, text, Some(&sender_key), ids);
                 None
             }
             Some(LiveGroupDelivery::Wake { .. }) => {
@@ -442,7 +571,7 @@ fn observe_group(
             states.insert(conversation.to_owned(), GroupChatState::default());
         }
         if let Some(state) = states.get_mut(conversation) {
-            state.record_quiet(label, text, Some(&sender_key), &[]);
+            state.record_quiet(label, text, Some(&sender_key), ids);
         }
         None
     }
@@ -967,6 +1096,7 @@ mod tests {
                     },
                     async |_| Ok(()),
                     async |_| Ok(()),
+                    async |_, _| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -1317,6 +1447,7 @@ mod tests {
                 true,
                 "aabbccddeeff",
                 "hello Kai",
+                &[],
                 Some(&quiet),
             ),
             None
@@ -1330,6 +1461,7 @@ mod tests {
                 true,
                 "aabbccddeeff",
                 r#"{"type":"voice"}"#,
+                &[],
                 Some(&quiet),
             ),
             None
@@ -1345,6 +1477,7 @@ mod tests {
             true,
             "112233445566",
             "@Kai hi",
+            &[],
             Some(&wake),
         );
         assert_eq!(
@@ -1360,6 +1493,7 @@ mod tests {
                 true,
                 "112233445566",
                 "@Kai again",
+                &[],
                 Some(&wake),
             ),
             None
@@ -1379,6 +1513,7 @@ mod tests {
             false,
             "aabbccddeeff",
             "stranger",
+            &[],
             None,
         );
         assert!(!states.contains_key(conversation));
@@ -1391,6 +1526,7 @@ mod tests {
             true,
             "aabbccddeeff",
             "from history",
+            &[],
             None,
         );
         assert_eq!(states[conversation].buffer.len(), 1);
@@ -1403,6 +1539,7 @@ mod tests {
             false,
             "001122334455",
             "our earlier reply",
+            &[],
             None,
         );
         assert!(states[conversation]
@@ -1421,9 +1558,122 @@ mod tests {
                 true,
                 "aabbccddeeff",
                 "@Kai",
+                &[],
                 Some(&wake),
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_delete_takes_matching_catchup_lines_out_and_blocks_later_ids() {
+        let mut states = HashMap::new();
+        let conversation = "phantomchat:group:room";
+        let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
+        let ids = vec!["app-1".to_string(), "rumor-1".to_string()];
+        observe_group(
+            &mut states,
+            conversation,
+            true,
+            false,
+            true,
+            "aabbccdd",
+            "hello Kai",
+            &ids,
+            Some(&quiet),
+        );
+        assert_eq!(
+            drop_deleted_from_buffers(&mut states, "AABBCCDD", &["app-1".to_string()]),
+            1
+        );
+        assert!(states[conversation].buffer.is_empty());
+
+        let mut deleted = DeletedKeys::new();
+        deleted.note("AABB", &["app-2".to_string()]);
+        assert!(deleted.has("aabb", &["other".to_string(), "app-2".to_string()]));
+        assert!(!deleted.has("ccdd", &["app-2".to_string()]));
+    }
+
+    #[test]
+    fn delete_for_everyone_purges_without_dispatching_a_turn() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, sender) = (Keys::generate(), Keys::generate());
+                let sender_hex = sender.public_key().to_hex();
+                let now = crate::js::now_ms() as u64;
+                let delete = v2_dm(
+                    &sender,
+                    &own,
+                    &json!({"type": "delete-notification", "eventIds": ["app-1", "app-2"]})
+                        .to_string(),
+                );
+                let plain = v2_dm(&sender, &own, "hello");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    socket.next().await.unwrap().unwrap();
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", delete]),
+                        json!(["EVENT", "inbox", plain]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                });
+
+                let dir = tempfile::tempdir().unwrap();
+                let config = json!({
+                    "nsec": own.secret_key().to_secret_hex(),
+                    "relays": [relay],
+                    "allowed_npubs": [sender_hex],
+                });
+                std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let mut seen = Vec::new();
+                let mut deletions = Vec::new();
+                let v2 = V2Context::new(own.clone());
+                let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let run = receive(
+                    dir.path(),
+                    &v2,
+                    &config,
+                    now / 1000,
+                    &own_hex,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &[],
+                    async |message| {
+                        seen.push(message.rumor.content);
+                        let _ = stop.take().unwrap().send(());
+                        Ok(())
+                    },
+                    async |_| Ok(()),
+                    async |_| Ok(()),
+                    async |who, ids| {
+                        deletions.push((who, ids));
+                        Ok(())
+                    },
+                    async |_| {},
+                );
+                let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+                assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
+                assert_eq!(seen, ["hello"]);
+                assert_eq!(
+                    deletions,
+                    [(sender_hex, vec!["app-1".to_string(), "app-2".to_string()])]
+                );
+            });
     }
 }
