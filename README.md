@@ -10,7 +10,7 @@
 Phantombot gives an AI harness a durable identity, long-term memory, encrypted
 credentials, scheduled work, and many ways to reach you. Talk to the same
 persona from PhantomChat, Telegram, a terminal, or your editor, and it
-remembers. It ships with a native harness and can also drive your existing Pi,
+remembers. It ships with a native harness and drives your Pi,
 Claude Code, or Codex install.
 
 ![Phantombot doctor: a runtime health check across core, channels and integrations](www/assets/img/phantombot-doctor.png)
@@ -95,10 +95,8 @@ phantomyard-ai serve          # the service, as phantombot run
 phantomyard-ai task list      # any other command, same as phantombot
 ```
 
-`update`, `install` and `uninstall` stay with `phantombot`. Ported
-commands (`workspace`, `vault`, `memory search`, `task list|show|log`) run in
-Rust, gated by `tests/contract/`; `PHANTOMYARD_NATIVE=0` uses TypeScript. Rust needs
-TypeScript's stamps
+`update`, `install` and `uninstall` stay with `phantombot`. Commands (`workspace`, `vault`, `memory search`, `task list|show|log`) use Rust, gated by `tests/contract/`; `PHANTOMYARD_NATIVE=0` uses TypeScript.
+[Channels](docs/contributing/invariants/channels.md) reconnect independently; orchestration remains unwired. Rust requires stamps
 ([rules 102](docs/contributing/invariants/memory.md#inv-102),
 [103](docs/contributing/invariants/memory.md#inv-103)).
 

@@ -1,0 +1,1078 @@
+//! Owns the relay workers and the ingestion state shared by push and pull.
+use super::{
+    group_control::{classify, load_membership, persist_control},
+    inbox_filter,
+    ingress::{Inbound, Ingress},
+    relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
+    relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
+    relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
+    relay_session::{Error, Incoming},
+};
+use crate::channels::routing::{GroupAddressing, HandoffDecision};
+use nostr::{nips::nip19::FromBech32, Keys, PublicKey, Timestamp};
+use std::{
+    collections::{BTreeMap, HashSet},
+    future::{poll_fn, Future},
+    path::Path,
+    pin::pin,
+    task::Poll,
+    time::Duration,
+};
+
+use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
+
+const INBOX_SUBSCRIPTION: &str = "inbox";
+const LIVE_FALLBACK: Duration = Duration::from_secs(8);
+const LIVE_REPLAY_SECONDS: u64 = 120;
+
+/// Delivery obligation for an admitted live group message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LiveGroupDelivery {
+    Wake,
+    Quiet { pause_notice: Option<String> },
+}
+
+impl LiveGroupDelivery {
+    /// Apply the routing decision at the consumer boundary. Recording must be
+    /// idempotent by rumor ID because ingress may retry after publication fails.
+    pub async fn deliver(
+        self,
+        rumor: &super::crypto::Rumor,
+        wake: impl AsyncFnOnce(&super::crypto::Rumor) -> Result<(), Error>,
+        record_quiet: impl AsyncFnOnce(&super::crypto::Rumor) -> Result<(), Error>,
+        publish_pause: impl AsyncFnOnce(&super::crypto::Rumor, &str) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Wake => wake(rumor).await,
+            Self::Quiet { pause_notice } => {
+                record_quiet(rumor).await?;
+                if let Some(notice) = pause_notice {
+                    publish_pause(rumor, &notice).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl From<HandoffDecision> for LiveGroupDelivery {
+    fn from(decision: HandoffDecision) -> Self {
+        match decision {
+            HandoffDecision { wake: true, .. } => Self::Wake,
+            HandoffDecision { pause_notice, .. } => Self::Quiet { pause_notice },
+        }
+    }
+}
+
+fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
+    rumor.tags.iter().find_map(|tag| match tag.as_slice() {
+        [kind, id, ..] if kind == "group" && !id.is_empty() => Some(id.as_str()),
+        _ => None,
+    })
+}
+
+/// The persona store holds both trust tiers. A relay identity stays ineligible
+/// for membership controls even when it also appears in the principal list.
+fn configured_principal(persona_dir: &Path, sender: &str) -> bool {
+    let Some(config) = super::load_channel_config(persona_dir) else {
+        return false;
+    };
+    let contains = |field: &str| {
+        config[field].as_array().into_iter().flatten().any(|entry| {
+            let Some(key) = entry.as_str().map(str::trim) else {
+                return false;
+            };
+            if key.starts_with("npub1") {
+                PublicKey::from_bech32(key).is_ok_and(|key| key.to_hex() == sender)
+            } else {
+                key.eq_ignore_ascii_case(sender)
+            }
+        })
+    };
+    contains("allowed_npubs") && !contains("relay_npubs")
+}
+
+/// Names used by the addressing gate and whether it should engage.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GroupRoster {
+    pub names: Vec<String>,
+    pub other_bot: bool,
+}
+
+impl GroupRoster {
+    /// Evaluate an admitted live message. A phantom sender has a resolved
+    /// name, or an empty name if its profile has no display name.
+    pub fn address_live_message(
+        &self,
+        state: &mut GroupAddressing,
+        text: &str,
+        self_name: &str,
+        phantom_sender_name: Option<&str>,
+    ) -> HandoffDecision {
+        if let Some(sender_name) = phantom_sender_name {
+            return state.phantom_message(text, sender_name, &self.names, self_name);
+        }
+        let wake = if self.other_bot {
+            state.human_message(text, &self.names, self_name)
+        } else {
+            state.solo_human_message(self_name);
+            true
+        };
+        HandoffDecision {
+            wake,
+            pause_notice: None,
+        }
+    }
+
+    fn from_profiles(
+        self_name: &str,
+        configured_names: &[String],
+        members: &[PublicKey],
+        own_key: PublicKey,
+        siblings: &HashSet<PublicKey>,
+        profiles: &BTreeMap<PublicKey, RelayProfile>,
+    ) -> Self {
+        let others = members.iter().filter(|key| **key != own_key);
+        let remote_bots = others
+            .clone()
+            .filter_map(|key| profiles.get(key))
+            .filter(|profile| profile.bot);
+        let mut seen = HashSet::new();
+        let names: Vec<_> = std::iter::once(self_name)
+            .chain(configured_names.iter().map(String::as_str))
+            .chain(
+                remote_bots
+                    .clone()
+                    .filter_map(|profile| profile.name.as_deref()),
+            )
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .map(str::to_owned)
+            .collect();
+        Self {
+            other_bot: names.len() > 1
+                || remote_bots.count() > 0
+                || others.clone().any(|key| siblings.contains(key)),
+            names,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn live_addressing_keeps_human_thread_across_phantom_handoff() {
+    let solo = GroupRoster {
+        names: vec!["Kai".into()],
+        other_bot: false,
+    };
+    let team = GroupRoster {
+        names: vec!["Kai".into(), "Lena".into()],
+        other_bot: true,
+    };
+    let mut state = GroupAddressing::default();
+    assert!(
+        solo.address_live_message(&mut state, "hello", "Kai", None)
+            .wake
+    );
+    assert!(
+        team.address_live_message(&mut state, "and this?", "Kai", None)
+            .wake
+    );
+    assert!(
+        !team
+            .address_live_message(&mut state, "Lena, hello", "Kai", None)
+            .wake
+    );
+    assert!(
+        team.address_live_message(&mut state, "@Kai take a look", "Kai", Some("Lena"))
+            .wake
+    );
+    assert!(
+        !team
+            .address_live_message(&mut state, "and this?", "Kai", None)
+            .wake
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn roster_ignores_human_names_and_detects_unnamed_bots() {
+    let own = Keys::generate().public_key();
+    let human = Keys::generate().public_key();
+    let bot = Keys::generate().public_key();
+    let profiles = BTreeMap::from([
+        (
+            human,
+            RelayProfile {
+                bot: false,
+                name: Some("Andrew".into()),
+            },
+        ),
+        (
+            bot,
+            RelayProfile {
+                bot: true,
+                name: None,
+            },
+        ),
+    ]);
+    let siblings = HashSet::new();
+    let solo = GroupRoster::from_profiles("Kai", &[], &[own, human], own, &siblings, &profiles);
+    assert_eq!(solo.names, ["Kai"]);
+    assert!(!solo.other_bot);
+    let team = GroupRoster::from_profiles(
+        "Kai",
+        &["kai".into()],
+        &[own, human, bot],
+        own,
+        &siblings,
+        &profiles,
+    );
+    assert_eq!(team.names, ["Kai"]);
+    assert!(team.other_bot);
+}
+
+#[derive(Debug)]
+pub enum TransportWake {
+    Read { notice: ReadNotice, live: bool },
+    Poll { elapsed_ms: u64 },
+}
+
+pub enum TransportStep {
+    Read {
+        relay: String,
+        result: Result<(), Error>,
+    },
+    Maintenance {
+        recovery: Result<Vec<RecoveryReport>, Error>,
+        catchup: Option<Result<PullReport, Error>>,
+    },
+}
+
+pub struct RelayTransport {
+    closed: bool,
+    started: Instant,
+    cadence: Interval,
+    initial_eose: HashSet<String>,
+    read_relay_count: usize,
+    backlog_drained_at: Option<Instant>,
+    ingress: Ingress,
+    reader: RelayReader,
+    catchup: RelayCatchUp,
+    outbound: OutboundRelayPool,
+}
+
+impl RelayTransport {
+    /// Open the receive transport for a configured persona.
+    pub fn start_configured(persona_dir: &Path, now_seconds: u64) -> Result<Option<Self>, Error> {
+        let Some(config) = super::read_channel_config(persona_dir)? else {
+            return Ok(None);
+        };
+        let keys = super::channel_keys(persona_dir, &config).ok_or(Error::InvalidRequest)?;
+        let relays = super::channel_relays(&config);
+        Self::start(keys, relays.clone(), relays, now_seconds).map(Some)
+    }
+
+    pub fn start(
+        keys: Keys,
+        read_relays: Vec<String>,
+        write_relays: Vec<String>,
+        now_seconds: u64,
+    ) -> Result<Self, Error> {
+        let catchup = RelayCatchUp::new(read_relays.clone(), keys.clone())?;
+        let outbound =
+            OutboundRelayPool::new(write_relays, keys.clone(), ReadbackTiming::default())?;
+        let reader = RelayReader::start(
+            read_relays,
+            keys.clone(),
+            vec![Subscription {
+                id: INBOX_SUBSCRIPTION.into(),
+                filters: vec![inbox_filter(
+                    keys.public_key(),
+                    now_seconds.saturating_sub(LIVE_REPLAY_SECONDS),
+                )],
+            }],
+            32,
+            ReaderTiming::default(),
+        )?;
+        let started = Instant::now();
+        let mut cadence = interval_at(started + POLL_INTERVAL, POLL_INTERVAL);
+        cadence.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let read_relay_count = reader.relay_count();
+        Ok(Self {
+            closed: false,
+            started,
+            cadence,
+            initial_eose: HashSet::new(),
+            read_relay_count,
+            backlog_drained_at: None,
+            ingress: Ingress::new(keys),
+            reader,
+            catchup,
+            outbound,
+        })
+    }
+
+    /// Prioritize maintenance when due even if inbound traffic keeps the queue full.
+    /// The caller handles the poll with its current live state and shared sink.
+    pub async fn next(&mut self) -> Result<TransportWake, Error> {
+        if self.closed {
+            return Err(Error::Closed);
+        }
+        let notice = {
+            let mut read = pin!(self.reader.next(POLL_INTERVAL.saturating_mul(2)));
+            poll_fn(|cx| {
+                if self.cadence.poll_tick(cx).is_ready() {
+                    return Poll::Ready(Ok(None));
+                }
+                read.as_mut().poll(cx).map(|result| result.map(Some))
+            })
+            .await?
+        };
+        let Some(notice) = notice else {
+            return Ok(TransportWake::Poll {
+                elapsed_ms: self.started.elapsed().as_millis() as u64,
+            });
+        };
+        if self.backlog_drained_at.is_none()
+            && matches!(&notice.result, Ok(Incoming::Eose(id)) if id == INBOX_SUBSCRIPTION)
+        {
+            self.initial_eose.insert(notice.relay.clone());
+            if self.initial_eose.len() == self.read_relay_count {
+                self.backlog_drained_at = Some(notice.received_at);
+            }
+        }
+        let live = self.live_at(notice.received_at);
+        Ok(TransportWake::Read { notice, live })
+    }
+
+    /// Dispatch one wake through the shared ingress or run both maintenance jobs.
+    /// Read and maintenance failures are returned separately from transport closure.
+    pub async fn service_next(
+        &mut self,
+        mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+    ) -> Result<TransportStep, Error> {
+        match self.next().await? {
+            TransportWake::Read { notice, live } => {
+                let result = match notice.result {
+                    Ok(incoming) => self.ingest(incoming, live, &mut sink).await,
+                    Err(error) => Err(error),
+                };
+                Ok(TransportStep::Read {
+                    relay: notice.relay,
+                    result,
+                })
+            }
+            TransportWake::Poll { elapsed_ms } => {
+                let recovery = self.poll_recovery(elapsed_ms);
+                let catchup = self
+                    .poll_catchup(Timestamp::now().as_secs(), &mut sink)
+                    .await;
+                Ok(TransportStep::Maintenance { recovery, catchup })
+            }
+        }
+    }
+
+    /// Drive the channel until its owner signals shutdown or the reader stops.
+    /// Shutdown cancels pending delivery, catch-up, or reporting before joining relay workers.
+    pub async fn run(
+        mut self,
+        shutdown: impl Future<Output = ()>,
+        mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+        mut report: impl AsyncFnMut(TransportStep),
+    ) -> Result<(), Error> {
+        let mut shutdown = pin!(shutdown);
+        let result = loop {
+            let step = {
+                let mut service = pin!(async {
+                    let step = self.service_next(&mut sink).await?;
+                    report(step).await;
+                    Ok::<(), Error>(())
+                });
+                poll_fn(|cx| {
+                    if shutdown.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(None);
+                    }
+                    service.as_mut().poll(cx).map(Some)
+                })
+                .await
+            };
+            match step {
+                None => break Ok(()),
+                Some(Ok(())) => {}
+                Some(Err(error)) => break Err(error),
+            }
+        };
+        self.close().await;
+        result
+    }
+
+    /// Evaluate live group addressing after the caller has admitted the sender.
+    /// A persisted leave fences the roster before any relay lookup.
+    #[allow(clippy::too_many_arguments)]
+    async fn address_admitted_group(
+        catchup: &RelayCatchUp,
+        persona_dir: &Path,
+        group_id: &str,
+        own_key: PublicKey,
+        self_name: &str,
+        configured_names: &[String],
+        siblings: &HashSet<PublicKey>,
+        rumor: &super::crypto::Rumor,
+        live: bool,
+        state: &mut GroupAddressing,
+    ) -> Result<Option<HandoffDecision>, Error> {
+        let sender = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
+        let observed_members = rumor
+            .tags
+            .iter()
+            .filter_map(|tag| match tag.as_slice() {
+                [kind, key, ..] if kind == "p" => PublicKey::from_hex(key).ok(),
+                _ => None,
+            })
+            .chain(std::iter::once(sender))
+            .collect::<Vec<_>>();
+        let load_members = || {
+            let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
+            Ok(match membership {
+                Some(state) if state.left => None,
+                Some(state) if live && (state.roster.is_some() || state.seen.is_some()) => Some(
+                    state
+                        .live_members()
+                        .iter()
+                        .filter_map(|key| PublicKey::from_hex(key).ok())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => Some(observed_members.clone()),
+            })
+        };
+        let Some(members) = load_members()? else {
+            return Ok(None);
+        };
+        let profiles = catchup
+            .profiles(
+                members
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(sender))
+                    .filter(|key| *key != own_key),
+            )
+            .await;
+        // A concurrent membership update can invalidate the profile lookup.
+        if load_members()?.as_ref() != Some(&members) {
+            return Ok(None);
+        }
+        let roster = GroupRoster::from_profiles(
+            self_name,
+            configured_names,
+            &members,
+            own_key,
+            siblings,
+            &profiles,
+        );
+        let profile = profiles.get(&sender);
+        let phantom_name = (siblings.contains(&sender) || profile.is_some_and(|p| p.bot))
+            .then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
+        if !live {
+            if phantom_name.is_none() {
+                state.replay_human_message(
+                    &rumor.content,
+                    &roster.names,
+                    self_name,
+                    roster.other_bot,
+                );
+            }
+            return Ok(None);
+        }
+        Ok(Some(roster.address_live_message(
+            state,
+            &rumor.content,
+            self_name,
+            phantom_name,
+        )))
+    }
+
+    /// Start and drive the receiver when PhantomChat is configured.
+    /// Admit group messages for routing state, including history replay. The sink
+    /// handles wake, quiet context, and pause notices using that decision.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_configured_channel(
+        persona_dir: &Path,
+        now_seconds: u64,
+        shutdown: impl Future<Output = ()>,
+        siblings: &HashSet<PublicKey>,
+        self_name: &str,
+        configured_names: &[String],
+        mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
+        mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
+        report: impl AsyncFnMut(TransportStep),
+    ) -> Result<(), Error> {
+        let Some(transport) = Self::start_configured(persona_dir, now_seconds)? else {
+            return Ok(());
+        };
+        let own_public_key = transport.ingress.recipient_key();
+        let canonical_own_key = own_public_key.to_hex();
+        let profiles = transport.catchup.clone();
+        let mut group_states = BTreeMap::<String, GroupAddressing>::new();
+        let mut live_groups = HashSet::new();
+        transport
+            .run_channel(
+                shutdown,
+                persona_dir,
+                async |sender| {
+                    let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
+                    Ok(!siblings.contains(&key)
+                        && profiles.profile_bot_flag(key).await != Some(true))
+                },
+                async |inbound| {
+                    if let Inbound::Message { rumor, live } = &inbound {
+                        let live = *live;
+                        if let Some(group_id) = group_id(rumor) {
+                            if !live
+                                && (rumor.pubkey == canonical_own_key
+                                    || live_groups.contains(group_id))
+                            {
+                                return sink(inbound, None).await;
+                            }
+                            if !admit_group(group_id, rumor).await? {
+                                return if live {
+                                    Ok(())
+                                } else {
+                                    sink(inbound, None).await
+                                };
+                            }
+                            let group_id = group_id.to_owned();
+                            // Ingress can replay after a sink failure. Only consume
+                            // the addressing decision once delivery succeeds.
+                            let mut state =
+                                group_states.get(&group_id).cloned().unwrap_or_default();
+                            let decision = Self::address_admitted_group(
+                                &profiles,
+                                persona_dir,
+                                &group_id,
+                                own_public_key,
+                                self_name,
+                                configured_names,
+                                siblings,
+                                rumor,
+                                live,
+                                &mut state,
+                            )
+                            .await?;
+                            if !live || decision.is_some() {
+                                sink(inbound, decision.map(Into::into)).await?;
+                                if live {
+                                    live_groups.insert(group_id.clone());
+                                }
+                                group_states.insert(group_id, state);
+                            }
+                            return Ok(());
+                        }
+                    }
+                    sink(inbound, None).await
+                },
+                report,
+            )
+            .await
+    }
+
+    /// Route push and catch-up through the same control handler before turn delivery.
+    /// The owner resolves whether the configured principal is human.
+    pub async fn run_channel(
+        self,
+        shutdown: impl Future<Output = ()>,
+        persona_dir: &Path,
+        mut is_human: impl AsyncFnMut(&str) -> Result<bool, Error>,
+        mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+        report: impl AsyncFnMut(TransportStep),
+    ) -> Result<(), Error> {
+        let own_key = self.ingress.recipient_key().to_hex();
+        self.run(
+            shutdown,
+            async |inbound| {
+                if let Inbound::Message { rumor, live } = &inbound {
+                    if let Some(control) = classify(rumor, *live, rumor.pubkey == own_key) {
+                        if control.membership.is_some()
+                            && configured_principal(persona_dir, &rumor.pubkey)
+                            && is_human(&rumor.pubkey).await?
+                            // The relay lookup can outlast an edit to the trust list.
+                            && configured_principal(persona_dir, &rumor.pubkey)
+                        {
+                            persist_control(persona_dir, control, Some(&rumor.pubkey), &own_key)
+                                .map_err(|_| Error::Io)?;
+                        }
+                        return Ok(());
+                    }
+                    if *live {
+                        if let Some(group_id) = group_id(rumor) {
+                            if load_membership(persona_dir, group_id)
+                                .map_err(|_| Error::Io)?
+                                .is_some_and(|membership| membership.left)
+                            {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                sink(inbound).await
+            },
+            report,
+        )
+        .await
+    }
+
+    fn live_at(&self, at: Instant) -> bool {
+        self.backlog_drained_at.is_some_and(|drained| at >= drained)
+            || at.saturating_duration_since(self.started) >= LIVE_FALLBACK
+    }
+
+    /// The caller forwards the live snapshot carried by the read wake.
+    pub async fn ingest(
+        &mut self,
+        incoming: Incoming,
+        live: bool,
+        sink: impl AsyncFnOnce(Inbound) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if let Incoming::Event { event, .. } = incoming {
+            self.ingress.ingest(*event, live, sink).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn poll_catchup(
+        &mut self,
+        now_seconds: u64,
+        mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
+    ) -> Option<Result<PullReport, Error>> {
+        let live = self.live_at(Instant::now());
+        let ingress = &mut self.ingress;
+        self.catchup
+            .poll(now_seconds, live, async |event| {
+                ingress.ingest(event, true, &mut sink).await
+            })
+            .await
+    }
+
+    /// Call on the inbound poll cadence with monotonic elapsed milliseconds.
+    pub fn poll_recovery(&mut self, at_ms: u64) -> Result<Vec<RecoveryReport>, Error> {
+        let reports = self.outbound.take_recovery_completed()?;
+        self.outbound.offer_recovery_probe(at_ms)?;
+        Ok(reports)
+    }
+
+    pub fn outbound(&mut self) -> &mut OutboundRelayPool {
+        &mut self.outbound
+    }
+
+    pub async fn close(&mut self) {
+        self.closed = true;
+        self.catchup.close();
+        self.reader.close().await;
+        self.outbound.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_start_distinguishes_absent_and_invalid_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(RelayTransport::start_configured(dir.path(), 0)
+            .unwrap()
+            .is_none());
+
+        let path = dir.path().join("phantomchat.json");
+        for content in ["{", "[]", "{}"] {
+            std::fs::write(&path, content).unwrap();
+            assert!(matches!(
+                RelayTransport::start_configured(dir.path(), 0),
+                Err(Error::InvalidRequest)
+            ));
+        }
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            RelayTransport::start_configured(dir.path(), 0),
+            Err(Error::Io)
+        ));
+    }
+
+    #[test]
+    fn live_delivery_carries_one_pause_notice_per_handoff_budget() {
+        use crate::channels::routing::PHANTOM_HANDOFF_BUDGET;
+
+        let roster = GroupRoster {
+            names: vec!["Kai".into(), "Lena".into()],
+            other_bot: true,
+        };
+        let mut state = GroupAddressing::default();
+        for _ in 0..2 {
+            for _ in 0..PHANTOM_HANDOFF_BUDGET {
+                let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+                assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+            }
+            let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+            assert!(matches!(
+                LiveGroupDelivery::from(decision),
+                LiveGroupDelivery::Quiet { pause_notice: Some(notice) }
+                    if notice.contains(&PHANTOM_HANDOFF_BUDGET.to_string())
+            ));
+            let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+            assert_eq!(
+                LiveGroupDelivery::from(decision),
+                LiveGroupDelivery::Quiet { pause_notice: None }
+            );
+            let decision = roster.address_live_message(&mut state, "@Kai continue", "Kai", None);
+            assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+        }
+    }
+
+    #[test]
+    fn pause_publication_waits_for_quiet_context_and_propagates_errors() {
+        let rumor = super::super::crypto::Rumor {
+            kind: 9,
+            created_at: 1,
+            tags: vec![],
+            content: "handoff".into(),
+            pubkey: "sender".into(),
+            id: "message".into(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for record_succeeds in [false, true] {
+            let recorded = std::cell::Cell::new(false);
+            let published = std::cell::Cell::new(false);
+            let result = runtime.block_on(
+                LiveGroupDelivery::Quiet {
+                    pause_notice: Some("handoff paused".into()),
+                }
+                .deliver(
+                    &rumor,
+                    async |_| panic!("quiet delivery woke the bot"),
+                    async |message| {
+                        assert_eq!(message.id, rumor.id);
+                        recorded.set(record_succeeds);
+                        if record_succeeds {
+                            Ok(())
+                        } else {
+                            Err(Error::Io)
+                        }
+                    },
+                    async |message, notice| {
+                        assert!(recorded.get());
+                        assert_eq!(message.id, rumor.id);
+                        assert_eq!(notice, "handoff paused");
+                        published.set(true);
+                        Err(Error::Io)
+                    },
+                ),
+            );
+            assert!(matches!(result, Err(Error::Io)));
+            assert_eq!(published.get(), record_succeeds);
+        }
+    }
+
+    #[test]
+    fn run_stops_and_disconnects_an_idle_reader() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let transport =
+                    RelayTransport::start(Keys::generate(), vec![relay.clone()], vec![relay], 0)
+                        .unwrap();
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let peer = tokio::spawn(async move {
+                    use futures_util::StreamExt;
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(socket.next().await.unwrap().unwrap().is_text());
+                    stop.send(()).unwrap();
+                    while let Some(Ok(message)) = socket.next().await {
+                        if message.is_close() {
+                            break;
+                        }
+                    }
+                });
+                let run = transport.run(
+                    async { shutdown.await.unwrap() },
+                    async |_| panic!("idle relay delivered an event"),
+                    async |_| {},
+                );
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    run.await.unwrap();
+                    peer.await.unwrap();
+                })
+                .await
+                .unwrap();
+            });
+    }
+
+    #[test]
+    fn channel_delivers_only_admitted_group_messages_before_deletion() {
+        assert_membership_control_stops_delivery(false);
+    }
+
+    #[test]
+    fn channel_stops_delivery_after_own_removal() {
+        assert_membership_control_stops_delivery(true);
+    }
+
+    fn assert_membership_control_stops_delivery(remove_member: bool) {
+        use super::super::crypto::wrap_nip17;
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::{json, Value};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let recipient = Keys::generate();
+                let own_key = recipient.public_key().to_hex();
+                let principal = Keys::generate();
+                let principal_key = principal.public_key().to_hex();
+                let (rejected, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "rejected before deletion",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_015,
+                )
+                .unwrap();
+                let (quiet, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "@Lena message",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_014,
+                )
+                .unwrap();
+                let (before, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "@Kai message before deletion",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_016,
+                )
+                .unwrap();
+                let (followup, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "one more detail",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_019,
+                )
+                .unwrap();
+                let (events, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    if remove_member {
+                        json!({"type": "group_remove_member", "groupId": "room", "targetPubkey": own_key})
+                    } else {
+                        json!({"type": "group_delete", "groupId": "room"})
+                    }
+                    .to_string(),
+                    vec![vec!["group".into(), "room".into()], vec!["control".into()]],
+                    20_017,
+                )
+                .unwrap();
+                let (later, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "message after deletion",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_018,
+                )
+                .unwrap();
+                let profile_author = principal_key.clone();
+                let peer = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(socket.next().await.unwrap().unwrap().is_text());
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", rejected[0]]),
+                        json!(["EVENT", "inbox", quiet[0]]),
+                        json!(["EVENT", "inbox", before[0]]),
+                        json!(["EVENT", "inbox", followup[0]]),
+                        json!(["EVENT", "inbox", before[0]]),
+                        json!(["EVENT", "inbox", events[0]]),
+                        json!(["EVENT", "inbox", later[0]]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    for _ in 0..5 {
+                        let (profile_socket, _) = listener.accept().await.unwrap();
+                        let mut profile_socket = tokio_tungstenite::accept_async(profile_socket)
+                            .await
+                            .unwrap();
+                        let request: Value = serde_json::from_str(
+                            profile_socket
+                                .next()
+                                .await
+                                .unwrap()
+                                .unwrap()
+                                .to_text()
+                                .unwrap(),
+                        )
+                        .unwrap();
+                        assert_eq!(request[2]["authors"], json!([profile_author]));
+                        assert_eq!(request[2]["kinds"], json!([0]));
+                        profile_socket
+                            .send(json!(["EOSE", request[1]]).to_string().into())
+                            .await
+                            .unwrap();
+                    }
+                    while let Some(Ok(message)) = socket.next().await {
+                        if message.is_close() {
+                            break;
+                        }
+                    }
+                });
+                let dir = tempfile::tempdir().unwrap();
+                let config_path = dir.path().join("phantomchat.json");
+                assert!(!configured_principal(dir.path(), &principal_key));
+                let npub =
+                    nostr::nips::nip19::ToBech32::to_bech32(&principal.public_key()).unwrap();
+                std::fs::write(
+                    &config_path,
+                    json!({
+                        "allowed_npubs": ["bad key", npub],
+                        "relay_npubs": [principal_key.to_uppercase()]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                assert!(!configured_principal(dir.path(), &principal_key));
+                std::fs::write(
+                    config_path,
+                    json!({
+                        "allowed_npubs": [npub],
+                        "relays": [relay],
+                        "nsec": recipient.secret_key().to_secret_hex()
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                let path = dir.path().join("phantomchat-groups.json");
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let siblings = HashSet::new();
+                let mut reads = 0;
+                let mut delivered = 0;
+                let mut failed_wake = false;
+                let mut admission_checks = 0;
+                let configured_names = ["Lena".into()];
+                let run = RelayTransport::run_configured_channel(
+                    dir.path(),
+                    0,
+                    async { shutdown.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &configured_names,
+                    async |group, rumor| {
+                        assert_eq!(group, "room");
+                        admission_checks += 1;
+                        match rumor.content.as_str() {
+                            "rejected before deletion" => Ok(false),
+                            "@Lena message"
+                            | "one more detail"
+                            | "@Kai message before deletion" => Ok(true),
+                            other => panic!("unexpected admission check for {other}"),
+                        }
+                    },
+                    async |inbound, decision| {
+                        let Inbound::Message { rumor, live: true } = inbound else {
+                            panic!("expected a live group message");
+                        };
+                        let expected = match rumor.content.as_str() {
+                            "@Lena message" | "one more detail" => {
+                                LiveGroupDelivery::Quiet { pause_notice: None }
+                            }
+                            "@Kai message before deletion" => LiveGroupDelivery::Wake,
+                            other => panic!("unexpected delivery for {other}"),
+                        };
+                        let decision = decision.expect("delivery obligation");
+                        assert_eq!(decision, expected);
+                        decision
+                            .deliver(
+                                &rumor,
+                                async |_| {
+                                    if !failed_wake {
+                                        failed_wake = true;
+                                        return Err(Error::Io);
+                                    }
+                                    Ok(())
+                                },
+                                async |message| {
+                                    assert_ne!(message.content, "@Kai message before deletion");
+                                    Ok(())
+                                },
+                                async |_, _| panic!("unexpected pause notice"),
+                            )
+                            .await?;
+                        delivered += 1;
+                        Ok(())
+                    },
+                    async |step| {
+                        if let TransportStep::Read { result, .. } = step {
+                            reads += 1;
+                            if reads == 4 {
+                                assert!(matches!(result, Err(Error::Io)));
+                            } else {
+                                result.unwrap();
+                            }
+                            if reads == 8 {
+                                assert!(path.exists());
+                                stop.take().unwrap().send(()).unwrap();
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                    },
+                );
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    run.await.unwrap();
+                    peer.await.unwrap();
+                })
+                .await
+                .unwrap();
+                assert_eq!(admission_checks, 5);
+                assert_eq!(delivered, 3);
+                let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(state["group:room"]["left"], true);
+                if remove_member {
+                    assert_eq!(state["group:room"]["removedAt"][own_key], 20_017);
+                } else {
+                    assert_eq!(state["group:room"]["deletedAt"], 20_017);
+                }
+            });
+    }
+
+    #[test]
+    fn fallback_uses_receipt_time_even_when_processing_is_delayed() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let mut transport =
+                    RelayTransport::start(Keys::generate(), vec![relay.clone()], vec![relay], 0)
+                        .unwrap();
+                let fallback_at = transport.started + LIVE_FALLBACK;
+                assert!(transport.live_at(fallback_at));
+                assert!(!transport.live_at(fallback_at - Duration::from_millis(1)));
+                transport.close().await;
+            });
+    }
+}

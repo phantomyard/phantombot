@@ -110,6 +110,10 @@ class FakePool implements RelayPool {
   published: NTNostrEvent[] = [];
   private onevent?: (event: NTNostrEvent) => void;
 
+  get hasLiveSubscription(): boolean {
+    return this.onevent !== undefined;
+  }
+
   subscribeMany(
     _relays: string[],
     _filter: NostrFilter,
@@ -2596,7 +2600,10 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "morning team", "PR");
       await groupSleep(80);
       srv.feedGroup(t.kaiSk, t.others(t.kaiSk), "@lena confirmed, nothing owed", "PR");
-      await groupSleep(180);
+      await waitUntil(async () => {
+        const turns = await memory.recentTurns("lena", "phantomchat:group:PR", 10);
+        return turns.at(-1)?.text === "[Completed without a reply.]";
+      }, "the silent handoff to finish");
       expect(harness.invocations).toBe(1);
       expect(fallback.invocations).toBe(0);
       expect(harness.lastRequest!.systemPrompt).toContain("exactly SILENT");
@@ -2878,7 +2885,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     const srv = makeGroupServer({ botSk: t.lenaSk, persona: "lena", allowedHex: [t.andrewHex], profiles: t.profiles, harness });
     try {
       srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, m1 begin", "PR");
-      await groupSleep(80);
+      await waitUntil(() => harness.requests.length >= 1, "the first group turn to start");
       srv.feedGroup(t.kaiSk, t.others(t.kaiSk), "@lena m2 request", "PR");
       // Unaddressed human follow-up queues without interrupting; handle still
       // routes it to Lena because phantom wakes never change lastAddressed.
@@ -2886,7 +2893,7 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       srv.feedGroup(t.omarSk, t.others(t.omarSk), "@lena m4 request", "PR");
       await groupSleep(100);
       harness.release();
-      await groupSleep(200);
+      await waitUntil(() => harness.requests.length >= 4, "all queued group turns to start");
       expect(harness.requests).toHaveLength(4);
       expect(harness.requests[1]!.userMessage).toContain("m2 request");
       expect(harness.requests[2]!.userMessage).toContain("m3 human barrier");
@@ -3426,8 +3433,11 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
     }));
     await groupSleep(80);
     srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, status?", "PR");
-    await groupSleep(150);
-    await srv.stop();
+    try {
+      await waitUntil(() => harness.invocations === 1, "the addressed group turn");
+    } finally {
+      await srv.stop();
+    }
     expect(groupBlock(harness.lastRequest!)).toContain("(name not known yet)");
     expect(harness.lastRequest!.systemPrompt).not.toContain("Forged");
   });
@@ -4079,12 +4089,16 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
         controlWrap(t.andrewSk, t.lenaHex, "PR", { type: "group_create", groupName: "Older" }, 400_000),
       ],
     });
-    await groupSleep(150);
-    expect(harness.invocations).toBe(0);
-    srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, status?", "PR");
-    await groupSleep(150);
-    await srv.stop();
-    expect(groupBlock(harness.lastRequest!)).toContain('"Newer"');
+    try {
+      await waitUntil(() => srv.pool.hasLiveSubscription, "the live subscription", 5_000);
+      expect(harness.invocations).toBe(0);
+      // Live delivery is queued behind the startup history pull.
+      srv.feedGroup(t.andrewSk, t.others(t.andrewSk), "lena, status?", "PR");
+      await waitUntil(() => harness.invocations === 1, "the status turn", 5_000);
+      expect(groupBlock(harness.lastRequest!)).toContain('"Newer"');
+    } finally {
+      await srv.stop();
+    }
   });
 
   // Only a trusted turn may carry the block. A bridge the principal listed as a
@@ -4536,19 +4550,22 @@ describe("phantomchat group addressing gate (multi-bot)", () => {
       siblingBotHex: [c.kaiHex],
       harness,
     });
-    srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "lena, research X", "HQ");
-    await groupSleep(150);
-    expect(harness.invocations).toBe(1);
+    try {
+      srv.feedGroup(c.andrewSk, [c.lenaHex, c.kaiHex], "lena, research X", "HQ");
+      await waitUntil(() => harness.invocations === 1, "the initial group turn to start");
 
-    // Kai chimes in naming Lena. handle() drops bot messages (option a) —
-    // the enqueue interrupt must not fire for them either.
-    srv.feedGroup(c.kaiSk, [c.lenaHex, c.andrewHex], "good point, lena!", "HQ");
-    await groupSleep(150);
-    expect(harness.aborted).toBe(0);
+      // Kai chimes in naming Lena. handle() drops bot messages (option a) —
+      // the enqueue interrupt must not fire for them either.
+      srv.feedGroup(c.kaiSk, [c.lenaHex, c.andrewHex], "good point, lena!", "HQ");
+      await groupSleep(150);
+      expect(harness.aborted).toBe(0);
 
-    harness.releaseAll();
-    await groupSleep(250);
-    await srv.stop();
+      harness.releaseAll();
+      await groupSleep(250);
+    } finally {
+      harness.releaseAll();
+      await srv.stop();
+    }
     expect(harness.invocations).toBe(1);
   });
 

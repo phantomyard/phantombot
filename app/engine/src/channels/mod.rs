@@ -1,5 +1,5 @@
-//! Channel-neutral helpers shared by the chat surfaces and the ACP server.
-//! Ported from `src/channels/core/` (R5/R6).
+//! Native channel implementations and shared channel helpers.
+//! These are built alongside the live TypeScript engine until R9.
 
 pub mod activity;
 pub mod backlog;
@@ -12,11 +12,13 @@ pub mod media_caption_coalescer;
 pub mod message_delete;
 pub mod ogg_opus;
 pub mod openui;
+pub mod phantomchat;
 pub mod phantomchat_profile;
 pub mod prompts;
 pub mod reactions;
 pub mod relay_envelope;
 pub mod relays_source;
+pub mod routing;
 pub mod status_probes;
 pub mod stream_segmenter;
 pub mod telegram_format;

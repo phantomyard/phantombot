@@ -4,6 +4,76 @@ Part of the phantombot contributor guide: the channel-agnostic core, the Telegra
 
 ## Channel layer (core + adapters)
 
+The `rust` integration branch builds R5 under
+`app/engine/src/channels/phantomchat/`. The protocol module uses `nostr` for
+NIP-44/Schnorr and RustCrypto for the existing `pc-v2` and Blossom AES-GCM wire
+formats. It performs no identity or config writes and is not routed by the
+live command dispatcher before R9. Unit fixtures in
+`app/engine/tests/fixtures/phantomchat-ts.json` were recorded from the current
+TypeScript implementation using synthetic test keys; these are public test
+material, never real identities. `cargo run -p phantomyard-engine --example
+phantomchat_interop` emits native messages for same-host TypeScript receiver
+checks. Native `channels/routing.rs` mirrors name and explicit-mention
+matching, human-thread addressing, sanitized catch-up envelopes, and the per-group
+10,000-handoff runaway guard. Handoffs to any teammate consume the same counter;
+only a human message resets it, and an addressed over-budget handoff sends one
+pause notice. The limit is injectable for tests and shared with prompt fragments.
+These helpers neither authenticate a sender nor dispatch a turn: live wiring must
+apply membership, bot-identity, own-echo and perimeter gates before admission.
+The routing fixtures record TypeScript answers, including Unicode/ASCII boundary
+cases and attacker-controlled envelope fields. Native `relay_session.rs` uses
+`tokio-tungstenite` with rustls/WebPKI roots and `nostr` NIP-42 signing. A session
+has one owner, bounded connection/operation deadlines, frame/subscription/queue
+limits, verified filter-matched inbound events, and explicit reconnect replay.
+Authentication acknowledgement replays subscriptions and permits one rejected
+publish retry; unanswered/rejected authentication is an error, never a detached
+rejection. `OK:true` is not proof of storage. Native `relay_pool.rs` provides a bounded
+outbound primitive: up to 32 targets and 32 owned publish jobs, parallel ACKs,
+first-accept return, then background relay-specific exact-id readback after all
+ACKs settle. It uses separate outbound sessions, leaving inbound warm sessions
+alone. Storage results feed per-relay health and known recovery ids; two verified
+copies satisfy the quorum, and ephemeral events skip storage checks. Callers must
+drain completed reports or `flush()` regularly; a full queue refuses more work.
+Close/drop cancels owned jobs and never scores cancellation as a relay drop.
+Native `relay_reader.rs` owns one persistent read worker per normalized relay,
+independent of write quarantine. Workers replay unchanged filters after reconnect,
+use capped jittered exponential backoff (a handshake alone never resets it), and
+send verified events and EOSE in order through a bounded queue. Backpressure
+waits for capacity instead of dropping messages. A refused subscription gets a
+bounded authentication/replay grace even when other subscriptions remain active;
+idle timeouts preserve the socket, unanswered AUTH reconnects. Failures are
+explicit notices, never synthetic EOSE. Downstream must ingest/deduplicate replayed
+events and mark catch-up success only after processing the corresponding EOSE.
+Close/drop aborts connect, retry sleeps and blocked sends; replacement callers
+must close the old reader. Native `relay_catchup.rs` supplies bounded one-shot
+pulls over every normalized read relay, gated on live state and a monotonic
+15-second cadence. Filters retain kinds 1059/7/5, our recipient tag and a rolling
+90-second overlap window. A 32-slot queue and 4,096 unique-event cap bound each
+pull; overload is a failure, never a successful truncated history. Its hard
+four-second deadline includes ingestion, and its sink must be the same
+id/rumor-deduplicating path used by live pushes. Per-poll id deduplication does
+not replace that shared sink. Partial relay failures remain explicit; the last
+successful poll advances only after all EOSE responses and awaited ingestion
+acknowledgements. Cancelling a poll drops its owned sockets and retains retry
+cadence. This coordinator opens separate pull sockets and does not start a timer
+or wire the channel server. The outbound pool's `offer_recovery_probe` accepts
+cadence opportunities from the inbound poll: a single owned job reads one
+previously confirmed exact event from one dropping-quarantined relay. Connect,
+AUTH and readback share a hard deadline; a miss adds no strikes, and only a
+verified match can release quarantine. Probe completion/error reports are bounded
+and must be drained separately from publish reports. Close/drop cancels probes;
+an aborted or panicked job clears its single-flight latch. The caller still must
+dispatch maintenance on fixed-rate poll wakes and drain both queues.
+Native `transport.rs` opens the live inbox and shares ingestion between push
+and catch-up. The startup gate opens after each distinct read relay sends inbox
+EOSE or after eight seconds. Push notices retain their receipt time so queued
+history stays history across the fallback. The full transport still needs
+outbound connection reuse, fresh-wrap retries and P2P receipt integration before
+orchestration can use it. Full channel orchestration and
+five-platform acceptance remain R5
+delivery gates; protocol unit tests alone do not satisfy them. Status and
+ownership live in [tracker #861](https://github.com/phantomyard/phantombot/issues/861).
+
 As of #168 the channel layer is split into a **channel-agnostic core** and **thin per-channel adapters**, so a second transport (Matrix, Slack, …) is a small adapter rather than a fork of the engine.
 
 - **`src/channels/core/`** is channel-blind. `engine.ts` holds the streaming turn engine + server loop (moved verbatim out of the old `telegram.ts`); `routing.ts` is the pure group-reply decision; `prompts.ts` holds the channel-layer prompt suffixes (`VOICE_REPLY_INSTRUCTION`, the capture nudge, the voice-unavailable message); `types.ts` defines the contract: `Channel` / `ChannelTransport` / `ChannelMessage`, a `ChannelCapabilities` object (`voice` / `typing` / `attachments` / `encryption`), and `encrypt`/`decrypt` hook signatures.
@@ -50,7 +120,7 @@ Brevity for voice replies, formatting for Slack, etc. should be appended to the 
 <a id="inv-57"></a>
 ### 57. Relay write quarantine is minute-scale and actively recoverable; publish confirmation is a quorum.
 
-`RelayHealthTracker` excludes repeatedly dropping or slow relays from WRITES for a jittered 3-minute base, doubling to a 15-minute cap, but never narrows READS and never lets the publish set fall below `MIN_PUBLISH_RELAYS`. The inbound catch-up cadence offers at most one warm-spare `{ids:[knownEvent]}` probe per jittered minute; publish traffic never schedules probes, and a successful read probe releases only a dropping quarantine. A SLOW quarantine serves its span because reading an old event does not measure current publish-accept latency. `verifyStored` still records every target relay independently, but delivery logging is aggregate: at least two verified copies logs `delivered via N relays`; fewer than two keeps a truthful loud warning. The pass remains detached from sending. Tests: `tests/channels-phantomchat-relayHealth.test.ts`, `tests/channels-phantomchat-relayAuth.test.ts`.
+`RelayHealthTracker` excludes repeatedly dropping or slow relays from WRITES for a jittered 3-minute base, doubling to a 15-minute cap, but never narrows READS and never lets the publish set fall below `MIN_PUBLISH_RELAYS`. The inbound catch-up cadence offers at most one warm-spare `{ids:[knownEvent]}` probe per jittered minute; publish traffic never schedules probes, and a successful read probe releases only a dropping quarantine. A SLOW quarantine serves its span because reading an old event does not measure current publish-accept latency. `verifyStored` still records every target relay independently, but delivery logging is aggregate: at least two verified copies logs `delivered via N relays`; fewer than two keeps a truthful loud warning. The pass remains detached from sending. Tests: `tests/channels-phantomchat-relayHealth.test.ts`, `tests/channels-phantomchat-relayAuth.test.ts`. Native R5 `channels/phantomchat/relay_health.rs` mirrors the health policy against recorded TypeScript traces, exposes the unchanged read target set separately from publish targets, and keeps recovery probes on a single in-flight cadence with confirmed event ids. The policy owns no timers or sockets; the relay transport must supply fresh jitter, finish probes on every terminal path, retain warm read subscriptions and feed per-relay read-back results. Native socket transport and its delivery acceptance remain required before R5 is complete.
 
 <a id="inv-82"></a>
 ### 82. OpenCode consumes Phantombot as a MODEL via an `aisdk:` provider module, never as an ACP agent (issue #699).
