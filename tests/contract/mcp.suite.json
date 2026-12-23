@@ -1,0 +1,295 @@
+{
+  "area": "mcp",
+  "logPrefix": "mcp:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "mcp command help prints the tree and every subcommand's usage",
+      "steps": [
+        {
+          "args": [
+            "mcp",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "add",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "list",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "describe",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "status",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "search",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "call",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "login",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "remove",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "proxy",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "help",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in an mcp subcommand's argv",
+      "steps": [
+        {
+          "args": [
+            "mcp",
+            "add",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "call",
+            "extra",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "mcp usage errors reject unknown commands and missing positionals",
+      "steps": [
+        {
+          "args": [
+            "mcp",
+            "bogus"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "add"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "describe"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "call",
+            "github"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "login"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp",
+            "remove"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "mcp"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "mcp usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "mcp",
+            "add",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "mcp",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "mcp",
+            "call",
+            "--help"
+          ],
+          "env": {
+            "CI": "1",
+            "GITHUB_ACTIONS": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}

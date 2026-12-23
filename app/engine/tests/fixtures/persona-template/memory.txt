@@ -1,0 +1,5 @@
+# robbie — persistent memory
+
+Notes here are always in robbie's working memory across every turn. Keep this file under a few KB; everything written here is on every turn.
+
+_Add facts robbie should always remember about the user, environment, and standing preferences._

@@ -144,7 +144,7 @@ fn locale_primary(c: char) -> u32 {
     }
 }
 
-fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let left: Vec<char> = a.chars().collect();
     let right: Vec<char> = b.chars().collect();
     for (x, y) in left.iter().zip(right.iter()) {

@@ -250,6 +250,8 @@ pub struct IndexWriter {
 /// `MemoryIndex.open`: creates the file and its directory, WAL, busy
 /// timeout, then the schema, the three self-heals and the file stamp.
 pub fn open(path: &Path) -> Result<IndexWriter> {
+    crate::test_guard::assert_test_writable(&path.to_string_lossy(), "memory index")
+        .map_err(MemError)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| MemError(format!("index dir: {e}")))?;
     }

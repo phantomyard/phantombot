@@ -1,0 +1,173 @@
+{
+  "area": "device",
+  "logPrefix": "device:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "device help prints the tree and each subcommand's usage",
+      "steps": [
+        {
+          "args": [
+            "device",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "device",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "device",
+            "list",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "device",
+            "call",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in a device command's argv",
+      "steps": [
+        {
+          "args": [
+            "device",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash",
+            "--args",
+            "{}",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "a missing required positional or flag is a usage error",
+      "steps": [
+        {
+          "args": [
+            "device",
+            "call"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "device",
+            "call",
+            "pc"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "a bare device or an unknown subcommand prints the tree and an error",
+      "steps": [
+        {
+          "args": [
+            "device"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "device",
+            "bogus"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "device usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "device",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "device",
+            "call",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}

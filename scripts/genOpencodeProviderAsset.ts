@@ -16,6 +16,11 @@
  * closes the "edited the source, forgot to regenerate" hole the .vsix shipped
  * a stale release through — the CI check is byte-exact.
  *
+ * It also emits the Rust engine's compile-time mirror of the same bytes
+ * (app/engine/src/acp_opencode_asset.rs + acp_opencode_provider.mjs) in the
+ * same run, so editing provider/index.mjs can never leave the Rust side stale;
+ * tests/lib-opencodeProviderAsset.test.ts pins both sides against the source.
+ *
  * Run: bun run gen:opencode-provider
  */
 
@@ -27,6 +32,25 @@ import { fileURLToPath } from "node:url";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const sourcePath = join(root, "src/connectors/acp/opencode/provider/index.mjs");
 const outPath = join(root, "src/lib/opencodeProviderAsset.generated.ts");
+
+// The Rust engine keeps its own compile-time mirror of the same asset
+// (app/engine/src/acp_opencode_asset.rs + acp_opencode_provider.mjs). Emit both
+// from the SAME bytes in the SAME run so editing provider/index.mjs can never
+// leave the Rust side silently stale.
+const RUST_ASSET_FILE = join(
+  root,
+  "app",
+  "engine",
+  "src",
+  "acp_opencode_asset.rs",
+);
+const RUST_SOURCE_FILE = join(
+  root,
+  "app",
+  "engine",
+  "src",
+  "acp_opencode_provider.mjs",
+);
 
 const bytes = readFileSync(sourcePath);
 const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -53,6 +77,36 @@ export const OPENCODE_PROVIDER_SOURCE_BASE64 =
 `;
 
 writeFileSync(outPath, contents, "utf8");
+
+const rustBody = [
+  "//! GENERATED — mirrors `src/lib/opencodeProviderAsset.generated.ts`; embeds the",
+  "//! OpenCode provider module so the Rust engine can stage it when registering",
+  "//! itself with OpenCode (R6 `acp_install_opencode`).",
+  "//!",
+  "//! The TS asset stores the source base64-encoded (a compiled phantombot binary",
+  "//! stamps it to disk). The provider is UTF-8 JavaScript text, so the Rust side",
+  "//! embeds it verbatim in `acp_opencode_provider.mjs` and pins the exact bytes",
+  "//! with `OPENCODE_PROVIDER_SHA256` — regenerated alongside the TS asset by",
+  "//! `scripts/genOpencodeProviderAsset.ts`.",
+  "",
+  "/// `OPENCODE_PROVIDER_FILENAME` — written as this name on disk (OpenCode",
+  "/// imports the module by path).",
+  'pub const OPENCODE_PROVIDER_FILENAME: &str = "index.mjs";',
+  "",
+  "/// `OPENCODE_PROVIDER_SHA256` — sha256 of the provider source, hex.",
+  "pub const OPENCODE_PROVIDER_SHA256: &str =",
+  `    "${sha256}";`,
+  "",
+  "/// The provider module source, verbatim (`OPENCODE_PROVIDER_SOURCE_BASE64`",
+  "/// decoded — identical bytes).",
+  'pub const OPENCODE_PROVIDER_SOURCE: &str = include_str!("acp_opencode_provider.mjs");',
+  "",
+].join("\n");
+
+writeFileSync(RUST_ASSET_FILE, rustBody, "utf8");
+writeFileSync(RUST_SOURCE_FILE, bytes);
+
 process.stdout.write(
   `wrote ${outPath}\n  source: ${sourcePath}\n  bytes:  ${bytes.length}\n  sha256: ${sha256}\n`,
 );
+process.stdout.write(`wrote ${RUST_ASSET_FILE} + ${RUST_SOURCE_FILE}\n`);

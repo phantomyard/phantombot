@@ -1,0 +1,93 @@
+{
+  "area": "p2p",
+  "logPrefix": "p2p:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "p2p help prints the tree and the status subcommand's usage",
+      "steps": [
+        {
+          "args": [
+            "p2p",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "p2p",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "p2p",
+            "status",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "a bare p2p prints the tree and the no-command error",
+      "steps": [
+        {
+          "args": [
+            "p2p"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "p2p",
+            "bogus"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "p2p usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "p2p",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "p2p",
+            "status",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}

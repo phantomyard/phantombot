@@ -55,8 +55,10 @@ impl HttpFetch for ReqwestFetch {
             .build()
             .map_err(|e| e.to_string())?;
         rt.block_on(async {
+            // GitHub rejects UA-less requests with 403; set one explicitly.
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(600))
+                .user_agent(format!("phantombot/{}", crate::version::VERSION))
                 .build()
                 .map_err(|e| e.to_string())?;
             let res = client.get(url).send().await.map_err(|e| e.to_string())?;

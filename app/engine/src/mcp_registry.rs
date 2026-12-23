@@ -69,6 +69,18 @@ impl EnvVars {
     }
 }
 
+impl FromIterator<(String, String)> for EnvVars {
+    /// Same rule as `insert`: a repeated key keeps its first position and its
+    /// last value.
+    fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
+        let mut out = EnvVars::new();
+        for (key, value) in iter {
+            out.insert(key, value);
+        }
+        out
+    }
+}
+
 /// How the server is authenticated (`McpAuth`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpAuth {
@@ -618,6 +630,7 @@ impl McpRegistry {
 /// demand. Hand-rendered so the key order matches `JSON.stringify(…, null, 2)`.
 pub fn save_registry(persona_dir: &Path, registry: &McpRegistry) -> Result<(), String> {
     let path = registry_path(persona_dir);
+    crate::test_guard::assert_test_writable(&path.to_string_lossy(), "mcp registry")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }

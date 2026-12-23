@@ -91,6 +91,8 @@ pub fn read_config_toml(path: &Path) -> io::Result<Table> {
 
 /// `writeConfigToml`: mkdir parents, write `<toml>\n`.
 pub fn write_config_toml(path: &Path, data: &Table) -> io::Result<()> {
+    crate::test_guard::assert_test_writable(&path.to_string_lossy(), "config.toml")
+        .map_err(io::Error::other)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

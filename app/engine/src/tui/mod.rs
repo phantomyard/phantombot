@@ -9,10 +9,13 @@
 //! engine, no GUI crates, no terminal library — the engine stays lean and the
 //! frames stay reproducible.
 
+pub mod brain_flow;
+pub mod brain_test;
 pub mod canvas;
 pub mod chrome;
 pub mod configure;
 pub mod dashboard;
+pub mod decision_model_flow;
 pub mod doctor;
 pub mod editor_buffer;
 pub mod frame;
@@ -23,11 +26,16 @@ pub mod log_buffer;
 pub mod log_viewport;
 pub mod markdown;
 pub mod mcp;
+pub mod mcp_flow;
 pub mod new_persona;
+pub mod prompt_box;
 pub mod prompts;
 pub mod scroll;
+pub mod slash;
+pub mod status;
 pub mod stdin;
 pub mod system;
 pub mod terminal;
 pub mod text_input;
 pub mod theme;
+pub mod transcript_store;

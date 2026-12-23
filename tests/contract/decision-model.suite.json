@@ -1,0 +1,94 @@
+{
+  "area": "decision-model",
+  "logPrefix": "decision-model:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "decision-model and jev help print the same single-argument usage",
+      "steps": [
+        {
+          "args": [
+            "decision-model",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "jev",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "decision-model",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in the argv",
+      "steps": [
+        {
+          "args": [
+            "decision-model",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "jev",
+            "extra",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "decision-model usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "decision-model",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "jev",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}

@@ -235,8 +235,8 @@ Run `tests/security-{broker,sandbox,session}.test.ts` and the compiled smoke on 
 three supported OSes. These test real host-file denial, symlink/junction escape,
 subprocess inheritance, network and the secret env, non-inet socket refusal
 (Linux), Bun execution, timeout, authenticated IPC, deterministic grant bounds
-and review publication semantics. The dedicated security-sandbox CI workflow
-runs the platform matrix.
+and review publication semantics. The `security-sandbox` job in the single CI
+workflow (`ci.yml`) runs that platform matrix on every merged `rust` tip.
 
 ## Policy example
 

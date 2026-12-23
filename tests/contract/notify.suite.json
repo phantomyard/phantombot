@@ -1,0 +1,75 @@
+{
+  "area": "notify",
+  "logPrefix": "notify:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "notify help prints its usage and flags",
+      "steps": [
+        {
+          "args": [
+            "notify",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "notify",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in a notify argv",
+      "steps": [
+        {
+          "args": [
+            "notify",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "notify",
+            "--message",
+            "hi",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "notify usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "notify",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}
