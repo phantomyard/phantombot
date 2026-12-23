@@ -75,6 +75,7 @@ pub(super) fn handle(
         Some(flush) => Some(&mut **flush),
         None => None,
     };
+    let mut update = crate::update::flow_host::SystemUpdateFlowDeps::new();
     let outcome = {
         let mut ctx = SlashCommandContext {
             chat_id: request.chat_id.to_string(),
@@ -95,7 +96,7 @@ pub(super) fn handle(
             pending_lifecycle_path: None,
             phantomchat_npub: request.phantomchat_npub,
             embedded: request.embedded,
-            update_deps: None,
+            update_deps: Some(&mut update),
             status_probes: None,
             pi_models_runner: None,
             model_catalog: None,
@@ -131,6 +132,7 @@ pub(super) fn run_after(
             return;
         }
     };
+    let mut update = crate::update::flow_host::SystemUpdateFlowDeps::new();
     let mut ctx = SlashCommandContext {
         chat_id: request.chat_id.to_string(),
         persona: runner.persona().to_string(),
@@ -150,7 +152,7 @@ pub(super) fn run_after(
         pending_lifecycle_path: None,
         phantomchat_npub: request.phantomchat_npub,
         embedded: request.embedded,
-        update_deps: None,
+        update_deps: Some(&mut update),
         status_probes: None,
         pi_models_runner: None,
         model_catalog: None,
