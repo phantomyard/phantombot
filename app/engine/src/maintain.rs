@@ -168,15 +168,22 @@ fn backfill_identity_run(p: &Parsed) -> i32 {
     for r in &results {
         println!("  {}", describe(r));
     }
-    let verb = if dry_run { "would be " } else { "" };
     println!(
-        "{}backfill: {} persona(s) {}updated, {} already complete",
-        if dry_run { "[dry-run] " } else { "" },
-        changed,
-        verb,
-        results.len() - changed
+        "{}",
+        summary_line(dry_run, changed, results.len() - changed)
     );
     0
+}
+
+/// The `backfill:` summary line, byte-for-byte with `runBackfillIdentity`.
+/// Note the TS template leaves a double space in the non-dry-run case
+/// (`${dryRun ? "would be" : ""} updated`), which this preserves.
+fn summary_line(dry_run: bool, changed: usize, unchanged: usize) -> String {
+    format!(
+        "{}backfill: {changed} persona(s) {} updated, {unchanged} already complete",
+        if dry_run { "[dry-run] " } else { "" },
+        if dry_run { "would be" } else { "" },
+    )
 }
 
 /// `update | fix-signing | backfill-identity` (the command name, then its
@@ -265,6 +272,22 @@ mod tests {
             wrote_identity_stub: false,
         };
         assert_eq!(describe(&done), "done: already complete");
+    }
+
+    #[test]
+    fn backfill_summary_line_matches_the_typescript_bytes() {
+        assert_eq!(
+            summary_line(false, 2, 1),
+            "backfill: 2 persona(s)  updated, 1 already complete"
+        );
+        assert_eq!(
+            summary_line(true, 2, 1),
+            "[dry-run] backfill: 2 persona(s) would be updated, 1 already complete"
+        );
+        assert_eq!(
+            summary_line(false, 0, 3),
+            "backfill: 0 persona(s)  updated, 3 already complete"
+        );
     }
 
     #[test]
