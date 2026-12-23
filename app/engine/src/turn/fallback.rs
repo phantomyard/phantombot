@@ -40,6 +40,8 @@ pub struct HarnessFailureRecord {
 pub struct RunWithFallbackOptions<'a> {
     pub cooldown: Option<&'a CooldownStore>,
     pub on_tool_call: Option<&'a dyn Fn(&ToolCallDetail)>,
+    /// Live, nonterminal output. The orchestrator owns final reply selection.
+    pub on_stream_chunk: Option<&'a dyn Fn(&HarnessChunk)>,
     pub alerter: Option<&'a HarnessAlerter>,
     pub on_harness_failure: Option<&'a dyn Fn(HarnessFailureRecord)>,
     pub chain_deadline_ms: Option<i64>,
@@ -440,6 +442,16 @@ pub fn run_with_fallback(
                 }
 
                 partial.record(&chunk);
+                if !matches!(emitted, HarnessChunk::Done { .. })
+                    && !req
+                        .signal
+                        .as_ref()
+                        .is_some_and(|signal| signal.is_aborted())
+                {
+                    if let Some(on_stream_chunk) = options.on_stream_chunk {
+                        on_stream_chunk(&emitted);
+                    }
+                }
                 out.push(emitted.clone());
                 if let HarnessChunk::Done { final_text, .. } = &emitted {
                     succeeded = true;
@@ -611,6 +623,45 @@ mod tests {
             }
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn streams_partial_text_before_invoking_the_next_harness() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let observed = Arc::new(AtomicBool::new(false));
+        let next_observed = observed.clone();
+        let chain: Vec<Arc<dyn Harness>> = vec![
+            MockHarness::new("first", |_| {
+                vec![
+                    HarnessChunk::Text("partial".into()),
+                    empty_error("retry", true),
+                ]
+            }),
+            MockHarness::new("second", move |_| {
+                assert!(next_observed.load(Ordering::Relaxed));
+                vec![HarnessChunk::Done {
+                    final_text: "answer".into(),
+                    final_segment: None,
+                    meta: serde_json::Map::new(),
+                }]
+            }),
+        ];
+        let on_chunk = |chunk: &HarnessChunk| {
+            assert_eq!(chunk, &HarnessChunk::Text("partial".into()));
+            observed.store(true, Ordering::Relaxed);
+        };
+        let output = run_with_fallback(
+            &chain,
+            &req(),
+            &RunWithFallbackOptions {
+                cooldown: Some(&store()),
+                alerter: Some(&quiet_alerter()),
+                on_stream_chunk: Some(&on_chunk),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(output.last(), Some(HarnessChunk::Done { .. })));
     }
 
     #[test]

@@ -28,7 +28,7 @@ const LIVE_REPLAY_SECONDS: u64 = 120;
 /// Delivery obligation for an admitted live group message.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LiveGroupDelivery {
-    Wake,
+    Wake { woken_by_phantom: bool },
     Quiet { pause_notice: Option<String> },
 }
 
@@ -43,7 +43,7 @@ impl LiveGroupDelivery {
         publish_pause: impl AsyncFnOnce(&super::crypto::Rumor, &str) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match self {
-            Self::Wake => wake(rumor).await,
+            Self::Wake { .. } => wake(rumor).await,
             Self::Quiet { pause_notice } => {
                 record_quiet(rumor).await?;
                 if let Some(notice) = pause_notice {
@@ -58,17 +58,34 @@ impl LiveGroupDelivery {
 impl From<HandoffDecision> for LiveGroupDelivery {
     fn from(decision: HandoffDecision) -> Self {
         match decision {
-            HandoffDecision { wake: true, .. } => Self::Wake,
+            HandoffDecision {
+                wake: true,
+                woken_by_phantom,
+                ..
+            } => Self::Wake { woken_by_phantom },
             HandoffDecision { pause_notice, .. } => Self::Quiet { pause_notice },
         }
     }
 }
 
-fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
+pub(in crate::channels) fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
     rumor.tags.iter().find_map(|tag| match tag.as_slice() {
         [kind, id, ..] if kind == "group" && !id.is_empty() => Some(id.as_str()),
         _ => None,
     })
+}
+
+/// Decode the legacy typed text envelope or a plain NIP-17 message.
+pub(in crate::channels) fn message_text(content: &str) -> Option<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    let envelope = serde_json::from_str::<serde_json::Value>(content).ok();
+    match envelope.as_ref().and_then(|value| value["type"].as_str()) {
+        Some("text") => envelope
+            .and_then(|value| value["content"].as_str().map(str::to_owned))
+            .map(Cow::Owned),
+        Some(_) => None,
+        None => Some(Cow::Borrowed(content)),
+    }
 }
 
 /// The persona store holds both trust tiers. A relay identity stays ineligible
@@ -121,6 +138,7 @@ impl GroupRoster {
         HandoffDecision {
             wake,
             pause_notice: None,
+            woken_by_phantom: false,
         }
     }
 
@@ -472,20 +490,16 @@ impl RelayTransport {
         let profile = profiles.get(&sender);
         let phantom_name = (siblings.contains(&sender) || profile.is_some_and(|p| p.bot))
             .then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
+        let text = message_text(&rumor.content).unwrap_or_default();
         if !live {
             if phantom_name.is_none() {
-                state.replay_human_message(
-                    &rumor.content,
-                    &roster.names,
-                    self_name,
-                    roster.other_bot,
-                );
+                state.replay_human_message(&text, &roster.names, self_name, roster.other_bot);
             }
             return Ok(None);
         }
         Ok(Some(roster.address_live_message(
             state,
-            &rumor.content,
+            &text,
             self_name,
             phantom_name,
         )))
@@ -711,7 +725,12 @@ mod tests {
         for _ in 0..2 {
             for _ in 0..PHANTOM_HANDOFF_BUDGET {
                 let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
-                assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+                assert_eq!(
+                    LiveGroupDelivery::from(decision),
+                    LiveGroupDelivery::Wake {
+                        woken_by_phantom: true
+                    }
+                );
             }
             let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
             assert!(matches!(
@@ -725,7 +744,12 @@ mod tests {
                 LiveGroupDelivery::Quiet { pause_notice: None }
             );
             let decision = roster.address_live_message(&mut state, "@Kai continue", "Kai", None);
-            assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+            assert_eq!(
+                LiveGroupDelivery::from(decision),
+                LiveGroupDelivery::Wake {
+                    woken_by_phantom: false
+                }
+            );
         }
     }
 
@@ -998,7 +1022,9 @@ mod tests {
                             "@Lena message" | "one more detail" => {
                                 LiveGroupDelivery::Quiet { pause_notice: None }
                             }
-                            "@Kai message before deletion" => LiveGroupDelivery::Wake,
+                            "@Kai message before deletion" => LiveGroupDelivery::Wake {
+                                woken_by_phantom: false,
+                            },
                             other => panic!("unexpected delivery for {other}"),
                         };
                         let decision = decision.expect("delivery obligation");

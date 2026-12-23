@@ -9,6 +9,8 @@ pub mod local_tools;
 pub mod media;
 pub mod one_shot;
 pub mod persona_store;
+#[allow(dead_code)] // called by the R5 daemon phantomchat turn loop
+pub mod reactions;
 pub mod relay_catchup;
 pub mod relay_health;
 pub mod relay_pool;
@@ -76,6 +78,49 @@ pub(crate) fn channel_relays(channel: &Value) -> Vec<String> {
         relays = DEFAULT_PHANTOMCHAT_RELAYS.map(str::to_owned).to_vec();
     }
     relays
+}
+
+/// Sibling bots named in `group_bots`: their names join the group address
+/// roster and their keys are never answered in a group.
+pub(crate) struct GroupRoster {
+    pub names: Vec<String>,
+    pub siblings: std::collections::HashSet<PublicKey>,
+}
+
+/// Parse `group_bots` the way the legacy store does: skip malformed entries and
+/// later duplicates of a key already listed.
+#[allow(dead_code)] // called by the R5 daemon phantomchat turn loop
+pub(crate) fn group_roster(channel: &Value) -> GroupRoster {
+    let mut roster = GroupRoster {
+        names: Vec::new(),
+        siblings: std::collections::HashSet::new(),
+    };
+    let entries = channel
+        .get("group_bots")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for entry in entries {
+        let (Some(name), Some(npub)) = (
+            entry.get("name").and_then(Value::as_str),
+            entry.get("npub").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if name.is_empty() || npub.is_empty() {
+            continue;
+        }
+        let Some(hex) = crate::persona::decode_npub_to_hex(npub) else {
+            continue;
+        };
+        let Ok(key) = PublicKey::from_hex(&hex) else {
+            continue;
+        };
+        if roster.siblings.insert(key) {
+            roster.names.push(name.to_owned());
+        }
+    }
+    roster
 }
 
 fn inbox_filter(recipient: PublicKey, since_seconds: u64) -> Filter {

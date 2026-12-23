@@ -185,10 +185,18 @@ impl RelaySession {
     /// OK:true is only an acknowledgement. Storage verification remains a
     /// separate relay-specific query; ephemeral events must not be read back.
     pub async fn publish(&mut self, event: &Event) -> Result<()> {
+        self.publish_when(event, || true).await
+    }
+
+    pub(super) async fn publish_when(
+        &mut self,
+        event: &Event,
+        allowed: impl Fn() -> bool,
+    ) -> Result<()> {
         event.verify().map_err(|_| Error::InvalidRequest)?;
         let deadline = Instant::now() + OPERATION_TIMEOUT;
         let id = event.id.to_hex();
-        self.send(json!(["EVENT", event]), deadline).await?;
+        self.send_publication(event, deadline, &allowed).await?;
         let mut retried = false;
         let mut waiting_auth = false;
         loop {
@@ -202,14 +210,14 @@ impl RelaySession {
                     }
                     retried = true;
                     if self.authenticated {
-                        self.send(json!(["EVENT", event]), deadline).await?;
+                        self.send_publication(event, deadline, &allowed).await?;
                     } else {
                         waiting_auth = true;
                     }
                 }
                 Frame::Authenticated if waiting_auth => {
                     waiting_auth = false;
-                    self.send(json!(["EVENT", event]), deadline).await?;
+                    self.send_publication(event, deadline, &allowed).await?;
                 }
                 Frame::Incoming(incoming) => {
                     if self.buffered.len() >= MAX_BUFFERED {
@@ -220,6 +228,18 @@ impl RelaySession {
                 _ => {}
             }
         }
+    }
+
+    async fn send_publication(
+        &mut self,
+        event: &Event,
+        deadline: Instant,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<()> {
+        if !allowed() {
+            return Err(Error::Closed);
+        }
+        self.send(json!(["EVENT", event]), deadline).await
     }
 
     pub async fn next(&mut self, timeout: Duration) -> Result<Incoming> {

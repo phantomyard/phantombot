@@ -48,6 +48,13 @@ following replies, and expires automatically after 10 minutes of chat
 idle time. Use `default` or `disable` only when the user asks to go
 back to normal mirroring."####;
 
+/// `PHANTOM_TEAM_HANDOFF` inline suffix (`src/channels/phantomchat/server.ts`):
+/// only a phantom-woken team turn is told to answer SILENT when there is
+/// nothing substantive to add. Pinned to the TS bytes by hash below.
+pub const PHANTOM_TEAM_HANDOFF_INSTRUCTION: &str = r####"# Phantom team handoff
+
+If this message contains no new request, evidence requiring action, or unresolved decision, reply with exactly SILENT as your final text, including after tool calls. Do not acknowledge acknowledgments, announce standing down, or narrate a decision to stay silent. Empty or whitespace replies are failures and will be retried. Never narrate the SILENT token. Reply only when you have substantive work or information to contribute; use @mentions only for actionable handoffs."####;
+
 /// `PHANTOMCHAT_INSTRUCTION` (`src/channels/core/prompts.ts`).
 pub const PHANTOMCHAT_INSTRUCTION: &str = r####"# PhantomChat
 
@@ -466,6 +473,11 @@ mod tests {
             sha256_hex(CHAT_REPLY_INSTRUCTION),
             "ba1bf2aa1ab4af81828f46d8260cb20ba286a1da050d7b1007feebdfd833fa60",
             "CHAT_REPLY_INSTRUCTION"
+        );
+        assert_eq!(
+            sha256_hex(PHANTOM_TEAM_HANDOFF_INSTRUCTION),
+            "1335edfa3b862fb35dcc70679448834f60db5f43ae8c079c76c1b28e17242ffe",
+            "PHANTOM_TEAM_HANDOFF_INSTRUCTION"
         );
         assert_eq!(
             sha256_hex(PHANTOMCHAT_INSTRUCTION),

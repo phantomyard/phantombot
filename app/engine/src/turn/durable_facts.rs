@@ -427,7 +427,7 @@ pub struct FactExtractionDrainTarget {
 /// failure (or blew up) KEEPS its row. Never throws.
 pub fn drain_fact_extraction_requests(
     memory: &dyn TurnStore,
-    resolve_persona: &mut dyn FnMut(&str) -> Option<FactExtractionDrainTarget>,
+    resolve_persona: &mut dyn FnMut(&str) -> Result<Option<FactExtractionDrainTarget>, String>,
     signal: Option<&AbortSignal>,
 ) -> (usize, usize) {
     let mut drained = 0usize;
@@ -446,17 +446,34 @@ pub fn drain_fact_extraction_requests(
         if signal.is_some_and(|s| s.is_aborted()) {
             break;
         }
-        let Some(target) = resolve_persona(&req.persona) else {
-            // Persona unknown to this host: drop the row.
-            match memory.clear_fact_extraction_request(
-                &req.persona,
-                &req.conversation,
-                req.generation,
-            ) {
-                Ok(true) => drained += 1,
-                _ => retried += 1,
+        let target = match resolve_persona(&req.persona) {
+            Ok(Some(target)) => target,
+            Ok(None) => {
+                // Persona unknown to this host: drop the row.
+                match memory.clear_fact_extraction_request(
+                    &req.persona,
+                    &req.conversation,
+                    req.generation,
+                ) {
+                    Ok(true) => drained += 1,
+                    _ => retried += 1,
+                }
+                continue;
             }
-            continue;
+            Err(error) => {
+                // A transient persona-config load failure keeps the row queued
+                // for the next sweep instead of dropping it as unservable.
+                retried += 1;
+                log::warn(
+                    "durable-facts: drain pass failed; request stays queued",
+                    &[
+                        ("persona", json!(req.persona)),
+                        ("conversation", json!(req.conversation)),
+                        ("error", json!(error)),
+                    ],
+                );
+                continue;
+            }
         };
         let result = extract_durable_facts_on_eviction(&ExtractDurableFactsInput {
             persona: &req.persona,
@@ -1418,24 +1435,30 @@ mod tests {
         }
         s.request_fact_extraction("p", "c").unwrap();
         let mut resolve_fail = |_p: &str| {
-            Some(FactExtractionDrainTarget {
+            Ok(Some(FactExtractionDrainTarget {
                 settings: settings(),
                 complete: Box::new(|_s: &str, _u: &str, _sig: Option<&AbortSignal>| {
                     Err("boom".into())
                 }),
-            })
+            }))
         };
         let (drained, retried) = drain_fact_extraction_requests(&s, &mut resolve_fail, None);
         assert_eq!((drained, retried), (0, 1));
         assert_eq!(s.list_fact_extraction_requests().unwrap().len(), 1);
 
+        // A transient persona-config load failure keeps the row queued.
+        let mut resolve_err = |_p: &str| Err("config load failed".to_string());
+        let (drained, retried) = drain_fact_extraction_requests(&s, &mut resolve_err, None);
+        assert_eq!((drained, retried), (0, 1));
+        assert_eq!(s.list_fact_extraction_requests().unwrap().len(), 1);
+
         let mut resolve_ok = |_p: &str| {
-            Some(FactExtractionDrainTarget {
+            Ok(Some(FactExtractionDrainTarget {
                 settings: settings(),
                 complete: Box::new(|_s: &str, _u: &str, _sig: Option<&AbortSignal>| {
                     Ok("[]".to_string())
                 }),
-            })
+            }))
         };
         let (drained, retried) = drain_fact_extraction_requests(&s, &mut resolve_ok, None);
         assert_eq!((drained, retried), (1, 0));
@@ -1443,7 +1466,7 @@ mod tests {
 
         // Unknown persona row is dropped.
         s.request_fact_extraction("ghost", "c").unwrap();
-        let mut resolve_none = |_p: &str| None;
+        let mut resolve_none = |_p: &str| Ok(None);
         let (drained, retried) = drain_fact_extraction_requests(&s, &mut resolve_none, None);
         assert_eq!((drained, retried), (1, 0));
         assert!(s.list_fact_extraction_requests().unwrap().is_empty());
