@@ -590,6 +590,9 @@ mod tests {
     }
 
     impl ChannelsDeps for TestDeps {
+        fn take_error(&mut self) -> Option<String> {
+            None
+        }
         fn existing(&self) -> Option<&ChannelsExisting> {
             self.existing.as_ref()
         }

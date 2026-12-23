@@ -257,6 +257,9 @@ struct FlowDeps<'a> {
 }
 
 impl PhantomchatDeps for FlowDeps<'_> {
+    fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
     fn identity(&mut self) -> PhantomchatExisting {
         PhantomchatExisting {
             npub: self.identity.npub.clone(),
@@ -323,7 +326,7 @@ pub fn run_phantomchat(input: RunPhantomchatInput<'_>) -> i32 {
             },
             &mut deps,
         );
-        if let Some(e) = deps.error {
+        if let Some(e) = deps.take_error() {
             return Err(e);
         }
         maybe_prompt_restart(service, prompter);
