@@ -14,6 +14,10 @@ use nostr::{nips::nip19::ToBech32, PublicKey};
 use serde_json::Value;
 use tokio::sync::{mpsc, Mutex};
 
+use crate::audio::{AudioHttp, ReqwestAudioHttp};
+use crate::config::Config;
+use crate::js;
+use crate::log;
 use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 
 use super::{
@@ -24,9 +28,10 @@ use super::{
     group_catchup::{self, GroupChatState},
     phantomchat::{
         crypto::{self, Rumor, V2Context},
-        envelope::{parse_envelope, Envelope},
+        envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind},
         group_control::{in_any_roster, load_membership},
         ingress::Inbound,
+        media_fetch::{fetch_and_decrypt_blossom, ReqwestMediaFetcher},
         reactions::{parse_reaction_event, ReactionTracker},
         relay_pool::{OutboundRelayPool, Resend},
         relay_session::Error,
@@ -36,6 +41,7 @@ use super::{
     },
     reactions::{ChannelReaction, RecentOutbound},
     turn_reply::{ChannelReply, ReplyChannel},
+    voice_turn,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -598,6 +604,246 @@ fn persist_first_principal(persona_dir: &Path, author: PublicKey) -> io::Result<
     Ok(())
 }
 
+/// Cap on an inbound Blossom attachment fetched to disk (`MAX_ATTACHMENT_BYTES`).
+const MAX_ATTACHMENT_BYTES: f64 = 25.0 * 1024.0 * 1024.0;
+
+/// What one admitted message turns into before its turn runs.
+enum PreparedText {
+    /// The words the harness reasons over (message text, a voice transcript,
+    /// or a caption plus the saved attachment's path).
+    Prompt(String),
+    /// A voice note that could not be transcribed: answer with this notice
+    /// instead of running a turn.
+    Notice(String),
+}
+
+fn media_kind_label(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Voice => "voice",
+        MediaKind::Image => "image",
+        MediaKind::Video => "video",
+        MediaKind::File => "file",
+    }
+}
+
+/// Map a mime type to a file extension for the inbox filename, per
+/// `extForMime`: the known table, else the mime subtype, else the kind.
+fn ext_for_mime(mime: &str, kind: &str) -> String {
+    let m = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let known = match m.as_str() {
+        "image/jpeg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "audio/ogg" => Some("ogg"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/wav" => Some("wav"),
+        "application/pdf" => Some("pdf"),
+        _ => None,
+    };
+    if let Some(ext) = known {
+        return ext.to_owned();
+    }
+    let sub = m.split_once('/').map(|(_, sub)| sub).unwrap_or("");
+    let valid_sub = !sub.is_empty()
+        && sub.len() <= 8
+        && sub
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if valid_sub {
+        return sub.to_owned();
+    }
+    match kind {
+        "image" => "jpg",
+        "video" => "mp4",
+        _ => "bin",
+    }
+    .to_owned()
+}
+
+/// The per-chat inbox directory for one PhantomChat conversation, named
+/// `phantomchat-<group-id>` or `phantomchat-<senderHex>` like the TS `convId`.
+fn phantomchat_inbox_dir(message: &AdmittedMessage) -> std::path::PathBuf {
+    let conversation = match group_id(&message.rumor) {
+        Some(group) => format!("phantomchat-group-{group}"),
+        None => format!("phantomchat-{}", message.rumor.pubkey),
+    };
+    super::telegram_parse::inbox_dir(&conversation)
+}
+
+/// The production download: Blossom fetch + AES-256-GCM decrypt.
+fn download_media(media: &MediaDescriptor) -> Result<Vec<u8>, String> {
+    let mut fetcher = ReqwestMediaFetcher;
+    fetch_and_decrypt_blossom(
+        &media.url,
+        &media.key_hex,
+        &media.iv_hex,
+        Some(&media.sha256),
+        &media.servers,
+        None,
+        &mut fetcher,
+    )
+}
+
+/// Turn an admitted message into the text its turn answers, or the notice to
+/// answer with instead. `Ok(None)` for content neither path applies to.
+async fn prepared_text(
+    config: &Config,
+    persona: &str,
+    message: &AdmittedMessage,
+) -> Result<Option<PreparedText>, String> {
+    match parse_envelope(&message.rumor.content) {
+        Envelope::Media { media, caption, .. } => {
+            prepare_media(config, persona, message, &media, &caption)
+                .await
+                .map(Some)
+        }
+        _ => Ok(message_text(&message.rumor.content)
+            .map(|text| PreparedText::Prompt(text.into_owned()))),
+    }
+}
+
+async fn prepare_media(
+    config: &Config,
+    persona: &str,
+    message: &AdmittedMessage,
+    media: &MediaDescriptor,
+    caption: &str,
+) -> Result<PreparedText, String> {
+    prepare_media_with(
+        config,
+        persona,
+        message,
+        media,
+        caption,
+        download_media,
+        Arc::new(ReqwestAudioHttp),
+    )
+    .await
+}
+
+/// `prepare_media` with the download and audio seams open for tests.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_media_with(
+    config: &Config,
+    persona: &str,
+    message: &AdmittedMessage,
+    media: &MediaDescriptor,
+    caption: &str,
+    download: fn(&MediaDescriptor) -> Result<Vec<u8>, String>,
+    audio: Arc<dyn AudioHttp + Send + Sync>,
+) -> Result<PreparedText, String> {
+    if media.kind == MediaKind::Voice {
+        let (config, persona, media) = (config.clone(), persona.to_owned(), media.clone());
+        let transcript = tokio::task::spawn_blocking(move || {
+            voice_turn::transcribe_voice_note(
+                "phantomchat",
+                &config,
+                &persona,
+                move || {
+                    let bytes = download(&media)?;
+                    Ok((bytes, media.mime_type.clone()))
+                },
+                audio,
+                &|config, name| crate::audio::persona_secret(config, name),
+            )
+        })
+        .await
+        .map_err(|error| format!("voice worker exited: {error}"))?;
+        return Ok(match transcript {
+            Ok(text) => PreparedText::Prompt(text),
+            Err(notice) => PreparedText::Notice(notice),
+        });
+    }
+    prepare_attachment(persona, message, media, caption, download).await
+}
+
+/// Fetch and decrypt a non-voice attachment into the conversation's inbox and
+/// name its path, or explain why the model only gets the caption.
+async fn prepare_attachment(
+    persona: &str,
+    message: &AdmittedMessage,
+    media: &MediaDescriptor,
+    caption: &str,
+    download: fn(&MediaDescriptor) -> Result<Vec<u8>, String>,
+) -> Result<PreparedText, String> {
+    let label = media_kind_label(media.kind);
+    let trimmed = js::trim(caption);
+    let caption_prefix = if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{caption}\n\n")
+    };
+    if let Some(size) = media.size.filter(|size| *size > MAX_ATTACHMENT_BYTES) {
+        log::warn(
+            "phantomchat: attachment over cap — not downloading",
+            &[
+                ("persona", serde_json::json!(persona)),
+                ("kind", serde_json::json!(label)),
+                ("size", serde_json::json!(size)),
+            ],
+        );
+        let mb = (size / 1024.0 / 1024.0).round();
+        return Ok(PreparedText::Prompt(format!(
+            "{caption_prefix}[sent a {label} (~{mb} MB) — too large to fetch]"
+        )));
+    }
+    let dir = phantomchat_inbox_dir(message);
+    let media = media.clone();
+    let saved = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let data = download(&media)?;
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let name = format!(
+            "{}.{}",
+            media.sha256.chars().take(16).collect::<String>(),
+            ext_for_mime(&media.mime_type, media_kind_label(media.kind))
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, data).map_err(|error| error.to_string())?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| format!("attachment worker exited: {error}"))?;
+    match saved {
+        Ok(path) => {
+            log::info(
+                "phantomchat: attachment saved",
+                &[
+                    ("persona", serde_json::json!(persona)),
+                    ("kind", serde_json::json!(label)),
+                    ("path", serde_json::json!(path)),
+                ],
+            );
+            Ok(PreparedText::Prompt(format!(
+                "{caption_prefix}[attached: {path}]"
+            )))
+        }
+        Err(error) => {
+            log::error(
+                "phantomchat: attachment download failed",
+                &[
+                    ("persona", serde_json::json!(persona)),
+                    ("kind", serde_json::json!(label)),
+                    ("error", serde_json::json!(error)),
+                ],
+            );
+            Ok(PreparedText::Prompt(if trimmed.is_empty() {
+                format!("[sent a {label}, but it couldn’t be downloaded]")
+            } else {
+                caption.to_owned()
+            }))
+        }
+    }
+}
+
 /// Run an addressed live message with the same guarded delivery for normal
 /// output and recovery. Replay and quiet messages belong to the context path.
 #[allow(clippy::too_many_arguments)]
@@ -614,8 +860,23 @@ pub(super) async fn run_live_message(
     let Some(audience) = message.reply_audience() else {
         return Ok(());
     };
-    let Some(text) = message_text(&message.rumor.content) else {
-        return Ok(());
+    let text = match prepared_text(runner.config(), runner.persona(), message).await? {
+        Some(PreparedText::Prompt(text)) => text,
+        // A voice note STT could not reach: answer with the notice instead of
+        // running a turn, out the same door a reply would take.
+        Some(PreparedText::Notice(notice)) => {
+            return publish_reply(
+                persona_dir,
+                v2,
+                outbound,
+                recent,
+                &message.rumor,
+                notice,
+                turn,
+            )
+            .await;
+        }
+        None => return Ok(()),
     };
     // Catch-up context goes at the very top of the turn input so the harness
     // reads the room before the message it is answering.
@@ -1675,5 +1936,206 @@ mod tests {
                     [(sender_hex, vec!["app-1".to_string(), "app-2".to_string()])]
                 );
             });
+    }
+
+    fn admitted(sender_hex: &str, content: &str) -> AdmittedMessage {
+        AdmittedMessage {
+            rumor: crypto::Rumor {
+                kind: 14,
+                created_at: 0,
+                tags: Vec::new(),
+                content: content.to_owned(),
+                pubkey: sender_hex.to_owned(),
+                id: "0".repeat(64),
+            },
+            live: true,
+            group_delivery: None,
+            tier: SenderTier::Principal,
+            context: None,
+        }
+    }
+
+    fn media_descriptor(kind: MediaKind, mime: &str, size: Option<f64>) -> MediaDescriptor {
+        MediaDescriptor {
+            kind,
+            url: "https://blossom.example/abc".into(),
+            sha256: "0123456789abcdef".repeat(4),
+            key_hex: "b".repeat(64),
+            iv_hex: "c".repeat(24),
+            mime_type: mime.into(),
+            duration_s: None,
+            size,
+            servers: Vec::new(),
+        }
+    }
+
+    fn no_stt_config() -> Config {
+        let mut config = crate::notify::tests::bare_config();
+        config.voice = serde_json::json!({ "provider": "none" });
+        config
+    }
+
+    fn fetch_ok(_: &MediaDescriptor) -> Result<Vec<u8>, String> {
+        Ok(b"IMG".to_vec())
+    }
+
+    fn fetch_refuses(_: &MediaDescriptor) -> Result<Vec<u8>, String> {
+        Err("connection refused".to_string())
+    }
+
+    fn run_media(
+        config: &Config,
+        message: &AdmittedMessage,
+        media: &MediaDescriptor,
+        caption: &str,
+        download: fn(&MediaDescriptor) -> Result<Vec<u8>, String>,
+    ) -> PreparedText {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(prepare_media_with(
+                config,
+                "kai",
+                message,
+                media,
+                caption,
+                download,
+                Arc::new(ReqwestAudioHttp),
+            ))
+            .unwrap()
+    }
+
+    fn prompt(text: PreparedText) -> String {
+        match text {
+            PreparedText::Prompt(text) => text,
+            PreparedText::Notice(notice) => panic!("expected prompt, got notice: {notice}"),
+        }
+    }
+
+    #[test]
+    fn ext_for_mime_follows_the_ts_table_then_subtype_then_kind() {
+        assert_eq!(ext_for_mime("image/jpeg", "image"), "jpg");
+        assert_eq!(ext_for_mime("IMAGE/PNG; charset=x", "image"), "png");
+        assert_eq!(ext_for_mime("audio/ogg", "file"), "ogg");
+        assert_eq!(ext_for_mime("application/pdf", "file"), "pdf");
+        assert_eq!(ext_for_mime("image/xweird", "image"), "xweird");
+        assert_eq!(ext_for_mime("image/x-weird", "image"), "jpg");
+        assert_eq!(ext_for_mime("application/octet-stream", "video"), "mp4");
+        assert_eq!(ext_for_mime("", "image"), "jpg");
+        assert_eq!(ext_for_mime("", "file"), "bin");
+        assert_eq!(ext_for_mime("image/verylongsubtype", "image"), "jpg");
+    }
+
+    #[test]
+    fn a_voice_note_without_stt_answers_with_the_unavailable_notice() {
+        let media = media_descriptor(MediaKind::Voice, "audio/ogg", None);
+        let config = no_stt_config();
+        let prepared = run_media(&config, &admitted(&"d".repeat(64), ""), &media, "", |_| {
+            panic!("download must not run when STT is unavailable")
+        });
+        match prepared {
+            PreparedText::Notice(notice) => {
+                assert!(notice.contains("run `phantombot voice`"), "{notice}")
+            }
+            PreparedText::Prompt(text) => panic!("unexpected prompt: {text}"),
+        }
+    }
+
+    #[test]
+    fn prepared_text_reads_a_voice_note_envelope_and_sends_the_notice() {
+        let config = no_stt_config();
+        let content = serde_json::json!({
+            "type": "voice",
+            "content": serde_json::json!({
+                "url": "https://blossom.example/abc",
+                "sha256": "a".repeat(64),
+                "key": "b".repeat(64),
+                "iv": "c".repeat(24),
+                "mediaType": "voice",
+                "mimeType": "audio/ogg",
+            }).to_string(),
+        })
+        .to_string();
+        let message = admitted(&"d".repeat(64), &content);
+        let prepared = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(prepared_text(&config, "kai", &message))
+            .unwrap()
+            .unwrap();
+        match prepared {
+            PreparedText::Notice(notice) => assert!(notice.contains("`phantombot voice`")),
+            PreparedText::Prompt(text) => panic!("unexpected prompt: {text}"),
+        }
+    }
+
+    #[test]
+    fn an_attachment_is_saved_in_the_conversation_inbox_and_named_to_the_turn() {
+        let sender = "d".repeat(64);
+        let message = admitted(&sender, "x");
+        let media = media_descriptor(MediaKind::Image, "image/png", Some(4.0));
+        let text = prompt(run_media(
+            &no_stt_config(),
+            &message,
+            &media,
+            "look at this",
+            fetch_ok,
+        ));
+        let dir = super::super::telegram_parse::inbox_dir(&format!("phantomchat-{sender}"));
+        let path = dir.join("0123456789abcdef.png");
+        assert_eq!(std::fs::read(&path).unwrap(), b"IMG");
+        assert_eq!(
+            text,
+            format!("look at this\n\n[attached: {}]", path.display())
+        );
+    }
+
+    #[test]
+    fn an_oversize_attachment_is_not_fetched_and_says_why() {
+        let media = media_descriptor(MediaKind::Image, "image/png", Some(26.0 * 1024.0 * 1024.0));
+        let text = prompt(run_media(
+            &no_stt_config(),
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "",
+            |_| panic!("oversize attachment must not be fetched"),
+        ));
+        assert_eq!(text, "[sent a image (~26 MB) — too large to fetch]");
+    }
+
+    #[test]
+    fn a_failed_download_falls_back_to_the_caption_or_a_short_line() {
+        let media = media_descriptor(MediaKind::File, "application/pdf", None);
+        let config = no_stt_config();
+        let captioned = prompt(run_media(
+            &config,
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "please read",
+            fetch_refuses,
+        ));
+        assert_eq!(captioned, "please read");
+        let bare = prompt(run_media(
+            &config,
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "   ",
+            fetch_refuses,
+        ));
+        assert_eq!(bare, "[sent a file, but it couldn’t be downloaded]");
+    }
+
+    #[test]
+    fn a_captioned_attachment_keeps_the_caption_before_the_path_line() {
+        let media = media_descriptor(MediaKind::Video, "video/mp4", None);
+        let text = prompt(run_media(
+            &no_stt_config(),
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "  watch  ",
+            fetch_ok,
+        ));
+        assert!(text.starts_with("  watch  \n\n[attached: "), "{text}");
+        assert!(text.ends_with(".mp4]"), "{text}");
     }
 }

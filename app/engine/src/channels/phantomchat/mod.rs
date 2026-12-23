@@ -8,6 +8,7 @@ pub mod group_requests;
 pub mod ingress;
 pub mod local_tools;
 pub mod media;
+pub mod media_fetch;
 pub mod one_shot;
 pub mod persona_store;
 #[allow(dead_code)] // called by the R5 daemon phantomchat turn loop
