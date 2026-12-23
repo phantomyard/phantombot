@@ -21,7 +21,9 @@ use super::{
     daemon_telegram,
     daemon_turn::DaemonTurnRunner,
     phantomchat::{
-        channel_keys, channel_relays, group_roster,
+        channel_keys, channel_relays,
+        crypto::V2Context,
+        group_roster,
         relay_pool::{OutboundRelayPool, ReadbackTiming},
         transport::TransportStep,
     },
@@ -243,6 +245,7 @@ fn listener_tasks<'a>(
         let now_seconds = unix_seconds();
         let self_name = persona.clone();
         let own_hex = keys.public_key().to_hex();
+        let v2 = V2Context::new(keys.clone());
         // A first-use trust commit republishes the profile so the PWA learns
         // the principal that just locked the persona.
         let trust_relays = channel_relays(&channel);
@@ -267,6 +270,7 @@ fn listener_tasks<'a>(
                 daemon_phantomchat::listen(
                     daemon,
                     &dir,
+                    &v2,
                     &channel,
                     now_seconds,
                     &own_hex,
@@ -276,24 +280,24 @@ fn listener_tasks<'a>(
                     |message| {
                         let runner = runner.clone();
                         let dir = &dir;
-                        let keys = &keys;
+                        let v2 = &v2;
                         let outbound = &outbound;
                         let recent = &recent;
                         async move {
                             daemon_phantomchat::run_live_message(
-                                daemon, runner, dir, keys, outbound, recent, &message,
+                                daemon, runner, dir, v2, outbound, recent, &message,
                             )
                             .await
                         }
                     },
                     |reaction| {
                         let runner = runner.clone();
-                        let keys = &keys;
+                        let v2 = &v2;
                         let outbound = &outbound;
                         let recent = &recent;
                         async move {
                             daemon_phantomchat::run_reaction(
-                                daemon, runner, keys, outbound, recent, reaction,
+                                daemon, runner, v2, outbound, recent, reaction,
                             )
                             .await
                         }

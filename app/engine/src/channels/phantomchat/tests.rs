@@ -39,7 +39,7 @@ fn reads_typescript_v2_and_preserves_canonical_rumor() {
     let f = fixture();
     let recipient = keys(&f, "recipientSk");
     let sender = keys(&f, "senderSk");
-    let mut context = V2Context::new(recipient);
+    let context = V2Context::new(recipient);
     let wrapped = event(&f["v2"]["event"]);
     assert!(matches!(
         context.unwrap(&wrapped),
@@ -61,7 +61,7 @@ fn native_v2_has_the_same_cross_repo_key_and_rumor_id() {
     let f = fixture();
     let sender = keys(&f, "senderSk");
     let recipient = keys(&f, "recipientSk");
-    let mut context = V2Context::new(sender);
+    let context = V2Context::new(sender);
     let (wrapped, rumor) = context
         .wrap(
             &recipient.public_key(),
@@ -156,12 +156,12 @@ fn media_reads_node_and_webcrypto_layout_with_encrypted_content_address() {
 #[test]
 fn identity_scoped_cache_and_empty_payloads() {
     let f = fixture();
-    let mut sender = V2Context::new(keys(&f, "senderSk"));
+    let sender = V2Context::new(keys(&f, "senderSk"));
     let recipient = keys(&f, "recipientSk");
     let (wrapped, rumor) = sender
         .wrap(&recipient.public_key(), "", None, 1000)
         .unwrap();
-    let mut receiver = V2Context::new(recipient);
+    let receiver = V2Context::new(recipient);
     receiver.warm(&keys(&f, "senderSk").public_key()).unwrap();
     assert_eq!(receiver.unwrap(&wrapped).unwrap().id, rumor.id);
     assert!(matches!(

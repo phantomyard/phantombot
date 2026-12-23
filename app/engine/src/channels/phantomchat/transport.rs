@@ -1,5 +1,6 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
+    crypto::V2Context,
     group_control::{classify, load_membership, persist_control},
     inbox_filter,
     ingress::{Inbound, Ingress},
@@ -280,14 +281,20 @@ pub struct RelayTransport {
 }
 
 impl RelayTransport {
-    /// Open the receive transport for a configured persona.
-    pub fn start_configured(persona_dir: &Path, now_seconds: u64) -> Result<Option<Self>, Error> {
+    /// Open the receive transport for a configured persona. `v2` is shared with
+    /// its sender: whoever the persona writes to can be read from then on.
+    pub fn start_configured(
+        persona_dir: &Path,
+        v2: V2Context,
+        now_seconds: u64,
+    ) -> Result<Option<Self>, Error> {
         let Some(config) = super::read_channel_config(persona_dir)? else {
             return Ok(None);
         };
         let keys = super::channel_keys(persona_dir, &config).ok_or(Error::InvalidRequest)?;
         let relays = super::channel_relays(&config);
         let mut transport = Self::start(keys, relays.clone(), relays, now_seconds)?;
+        transport.ingress.share_keys(v2);
         // A v2 wrap is signed by a throwaway key, so only peers whose key is
         // already derived can be read (`warmSymmetricKeyCache`).
         for npub in config["allowed_npubs"].as_array().into_iter().flatten() {
@@ -520,6 +527,7 @@ impl RelayTransport {
     #[allow(clippy::too_many_arguments)]
     pub async fn run_configured_channel(
         persona_dir: &Path,
+        v2: V2Context,
         now_seconds: u64,
         shutdown: impl Future<Output = ()>,
         siblings: &HashSet<PublicKey>,
@@ -529,7 +537,7 @@ impl RelayTransport {
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
-        let Some(transport) = Self::start_configured(persona_dir, now_seconds)? else {
+        let Some(transport) = Self::start_configured(persona_dir, v2, now_seconds)? else {
             return Ok(());
         };
         let own_public_key = transport.ingress.recipient_key();
@@ -699,10 +707,14 @@ mod tests {
     use super::*;
     use nostr::nips::nip19::ToBech32;
 
+    fn v2() -> V2Context {
+        V2Context::new(Keys::generate())
+    }
+
     #[test]
     fn configured_start_distinguishes_absent_and_invalid_configuration() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(RelayTransport::start_configured(dir.path(), 0)
+        assert!(RelayTransport::start_configured(dir.path(), v2(), 0)
             .unwrap()
             .is_none());
 
@@ -710,7 +722,7 @@ mod tests {
         for content in ["{", "[]", "{}"] {
             std::fs::write(&path, content).unwrap();
             assert!(matches!(
-                RelayTransport::start_configured(dir.path(), 0),
+                RelayTransport::start_configured(dir.path(), v2(), 0),
                 Err(Error::InvalidRequest)
             ));
         }
@@ -718,15 +730,13 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(matches!(
-            RelayTransport::start_configured(dir.path(), 0),
+            RelayTransport::start_configured(dir.path(), v2(), 0),
             Err(Error::Io)
         ));
     }
 
     #[test]
     fn a_configured_principal_can_send_v2_direct_messages() {
-        use super::super::crypto::V2Context;
-
         let dir = tempfile::tempdir().unwrap();
         let (own, principal) = (Keys::generate(), Keys::generate());
         let config = serde_json::json!({
@@ -747,7 +757,8 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let mut transport = RelayTransport::start_configured(dir.path(), 0)
+                let v2 = V2Context::new(own);
+                let mut transport = RelayTransport::start_configured(dir.path(), v2, 0)
                     .unwrap()
                     .unwrap();
                 let mut seen = Vec::new();
@@ -1050,6 +1061,7 @@ mod tests {
                 let configured_names = ["Lena".into()];
                 let run = RelayTransport::run_configured_channel(
                     dir.path(),
+                    V2Context::new(recipient.clone()),
                     0,
                     async { shutdown.await.unwrap() },
                     &siblings,

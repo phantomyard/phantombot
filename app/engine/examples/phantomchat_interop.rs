@@ -24,7 +24,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "test-group",
         now,
     )?;
-    let mut context = V2Context::new(sender);
+    let context = V2Context::new(sender);
     let (v2, v2_rumor) = context.wrap(
         &recipient.public_key(),
         content,

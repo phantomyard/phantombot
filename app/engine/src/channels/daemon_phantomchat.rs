@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use nostr::{nips::nip19::ToBech32, Keys, PublicKey};
+use nostr::{nips::nip19::ToBech32, PublicKey};
 
 use serde_json::Value;
 use tokio::sync::{mpsc, Mutex};
@@ -189,6 +189,7 @@ impl AdmittedMessage {
 pub(super) async fn listen<Turn: Future<Output = Result<(), String>>, Reaction, TrustPublish>(
     daemon: &DaemonLifecycle,
     persona_dir: &Path,
+    v2: &V2Context,
     config: &Value,
     now_seconds: u64,
     own_hex: &str,
@@ -210,6 +211,7 @@ where
     let receive_messages = async move {
         receive(
             persona_dir,
+            v2,
             config,
             now_seconds,
             own_hex,
@@ -276,6 +278,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn receive(
     persona_dir: &Path,
+    v2: &V2Context,
     config: &Value,
     now_seconds: u64,
     own_hex: &str,
@@ -295,6 +298,7 @@ pub(super) async fn receive(
     let mut tracker = ReactionTracker::new();
     RelayTransport::run_configured_channel(
         persona_dir,
+        v2.clone(),
         now_seconds,
         shutdown,
         siblings,
@@ -343,6 +347,8 @@ pub(super) async fn receive(
                 live && group.is_none(),
             );
             if tier == SenderTier::FirstPrincipal {
+                // Readable over v2 even when this turn sends nothing back.
+                let _ = v2.warm(&author);
                 on_first_principal(author.to_hex()).await?;
             }
             if tier == SenderTier::Drop || (live && group.is_some() && group_delivery.is_none()) {
@@ -462,7 +468,7 @@ pub(super) async fn run_live_message(
     daemon: &DaemonLifecycle,
     runner: Arc<DaemonTurnRunner>,
     persona_dir: &Path,
-    keys: &Keys,
+    v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
     recent: &Mutex<RecentOutbound>,
     message: &AdmittedMessage,
@@ -502,7 +508,7 @@ pub(super) async fn run_live_message(
         |text, effective| {
             publish_reply(
                 persona_dir,
-                keys,
+                v2,
                 outbound,
                 recent,
                 &message.rumor,
@@ -519,7 +525,7 @@ pub(super) async fn run_live_message(
 pub(super) async fn run_reaction(
     daemon: &DaemonLifecycle,
     runner: Arc<DaemonTurnRunner>,
-    keys: &Keys,
+    v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
     recent: &Mutex<RecentOutbound>,
     reaction: ChannelReaction,
@@ -538,7 +544,7 @@ pub(super) async fn run_reaction(
         },
         |text, effective| {
             let peer = peer.clone();
-            async move { publish_dm(keys, outbound, recent, &peer, &text, effective).await }
+            async move { publish_dm(v2, outbound, recent, &peer, &text, effective).await }
         },
     )
     .await
@@ -584,7 +590,7 @@ fn live_prompt_suffix(woken_by_phantom: bool) -> String {
 
 async fn publish_reply(
     persona_dir: &Path,
-    keys: &Keys,
+    v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
     recent: &Mutex<RecentOutbound>,
     inbound: &Rumor,
@@ -605,7 +611,7 @@ async fn publish_reply(
         let mut recipients = Vec::new();
         for member in membership.live_members() {
             let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
-            if member != keys.public_key() && !recipients.contains(&member) {
+            if member != v2.keys().public_key() && !recipients.contains(&member) {
                 recipients.push(member);
             }
         }
@@ -617,12 +623,12 @@ async fn publish_reply(
             "id": format!("grp-{now}-{:06x}", rand::random::<u32>() & 0x00ff_ffff),
             "timestamp": now,
         });
-        crypto::wrap_group(keys, &recipients, payload.to_string(), group, now)
+        crypto::wrap_group(v2.keys(), &recipients, payload.to_string(), group, now)
             .map_err(|error| format!("{error:?}"))?
             .wraps
     } else {
         let sender = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
-        return publish_dm(keys, outbound, recent, &sender.to_hex(), &text, effective).await;
+        return publish_dm(v2, outbound, recent, &sender.to_hex(), &text, effective).await;
     };
     let mut outbound = outbound.lock().await;
     for event in events {
@@ -641,7 +647,7 @@ async fn publish_reply(
 /// Send one direct reply, remembering the rumor id it goes out under so an
 /// inbound kind-7 reaction can be correlated back to the text it targets.
 async fn publish_dm(
-    keys: &Keys,
+    v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
     recent: &Mutex<RecentOutbound>,
     peer_hex: &str,
@@ -653,7 +659,7 @@ async fn publish_dm(
     }
     let peer = PublicKey::from_hex(peer_hex).map_err(|error| format!("{error:?}"))?;
     let now = crate::js::now_ms() as u64;
-    let (event, rumor) = V2Context::new(keys.clone())
+    let (event, rumor) = v2
         .wrap(&peer, text, None, now)
         .map_err(|error| format!("{error:?}"))?;
     recent.lock().await.record(&peer.to_hex(), &rumor.id, text);
@@ -740,6 +746,7 @@ async fn deliver<Publish: Future<Output = Result<(), String>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nostr::Keys;
     use std::{cell::RefCell, future::ready};
 
     #[test]
@@ -869,6 +876,114 @@ mod tests {
         );
         assert_eq!(access.admit(&second, false, true), SenderTier::Principal);
         assert_eq!(access.admit(&first, false, true), SenderTier::Drop);
+    }
+
+    fn v2_dm(from: &Keys, to: &Keys, text: &str) -> nostr::Event {
+        let now = crate::js::now_ms() as u64;
+        let sender = V2Context::new(from.clone());
+        sender.wrap(&to.public_key(), text, None, now).unwrap().0
+    }
+
+    #[test]
+    fn whoever_claims_first_use_trust_can_send_v2_direct_messages() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, sender) = (Keys::generate(), Keys::generate());
+                let now = crate::js::now_ms() as u64;
+                let (first, _) =
+                    crypto::wrap_nip17(&sender, &own.public_key(), "first", vec![], now).unwrap();
+                let second = v2_dm(&sender, &own, "second");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    socket.next().await.unwrap().unwrap();
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", first[0]]),
+                        json!(["EVENT", "inbox", second]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                });
+
+                let dir = tempfile::tempdir().unwrap();
+                let config = json!({
+                    "nsec": own.secret_key().to_secret_hex(),
+                    "relays": [relay],
+                    "tofu": true,
+                });
+                std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let mut seen = Vec::new();
+                let v2 = V2Context::new(own.clone());
+                let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let run = receive(
+                    dir.path(),
+                    &v2,
+                    &config,
+                    now / 1000,
+                    &own_hex,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &[],
+                    async |message| {
+                        seen.push((message.rumor.content, message.tier));
+                        if seen.len() == 2 {
+                            let _ = stop.take().unwrap().send(());
+                        }
+                        Ok(())
+                    },
+                    async |_| Ok(()),
+                    async |_| Ok(()),
+                    async |_| {},
+                );
+                let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+                assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
+                assert_eq!(
+                    seen,
+                    [
+                        ("first".into(), SenderTier::FirstPrincipal),
+                        ("second".into(), SenderTier::Principal),
+                    ]
+                );
+            });
+    }
+
+    #[test]
+    fn whoever_the_persona_writes_to_can_answer_over_v2() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, peer) = (Keys::generate(), Keys::generate());
+                let v2 = V2Context::new(own.clone());
+                let reader = v2.clone();
+                let answer = v2_dm(&peer, &own, "answer");
+                assert!(reader.unwrap(&answer).is_err());
+
+                let relays = vec!["ws://127.0.0.1:1".to_owned()];
+                let timing = super::super::phantomchat::relay_pool::ReadbackTiming::default();
+                let outbound =
+                    Mutex::new(OutboundRelayPool::new(relays, own.clone(), timing).unwrap());
+                let recent = Mutex::new(RecentOutbound::new());
+                let peer = peer.public_key().to_hex();
+                publish_dm(&v2, &outbound, &recent, &peer, "hi", AbortSignal::new())
+                    .await
+                    .unwrap();
+                assert_eq!(reader.unwrap(&answer).unwrap().content, "answer");
+            });
     }
 
     #[test]
