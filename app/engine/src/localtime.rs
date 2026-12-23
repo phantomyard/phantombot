@@ -142,6 +142,13 @@ pub fn clock_local(ms: i64) -> Option<String> {
     local_hm(ms).map(|(h, m)| clock(h, m))
 }
 
+/// The local 24-hour wall-clock reading `(hour, minute)` of a Unix
+/// millisecond instant (`Date#getHours`/`getMinutes`), or `None` when the
+/// platform cannot resolve the instant.
+pub fn local_hour_minute(ms: i64) -> Option<(u32, u32)> {
+    local_hm(ms)
+}
+
 /// ICU's short localized GMT format: `GMT`, `GMT+1`, `GMT-3`, `GMT+5:30`.
 fn gmt_offset(offset_s: i64) -> String {
     if offset_s == 0 {

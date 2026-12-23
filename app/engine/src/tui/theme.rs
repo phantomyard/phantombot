@@ -13,6 +13,8 @@ pub const GLYPH_SELECTED: &str = "▸";
 pub const GLYPH_BULLET: &str = "·";
 
 /// Footer badges: one glyph per ACTION, not per key.
+pub const BADGE_SEND: &str = "➤";
+pub const BADGE_SAVE: &str = "✓";
 pub const BADGE_BACK: &str = "←";
 pub const BADGE_OPEN: &str = "⏎";
 pub const BADGE_CHAT: &str = "✉";
@@ -26,6 +28,18 @@ pub const BADGE_UNSET: &str = "✗";
 pub const BADGE_MOVE: &str = "⇅";
 pub const BADGE_EDIT: &str = "✎";
 pub const BADGE_TEST: &str = "◉";
+pub const BADGE_CONTINUE: &str = "→";
+pub const BADGE_QUIT: &str = "✖";
+
+/// `14s`, `2m 05s` — a tool call's duration (`humanDuration` in theme.ts).
+pub fn human_duration(ms: f64) -> String {
+    let s = (ms / 1000.0).round() as i64;
+    if s < 60 {
+        return format!("{s}s");
+    }
+    let m = s / 60;
+    format!("{m}m {:02}s", s % 60)
+}
 
 /// `42 MB`, `1.2 GB`, or `—` when the number is unknown (`humanBytes`).
 pub fn human_bytes(n: Option<u64>) -> String {
@@ -49,6 +63,15 @@ pub fn human_bytes(n: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn human_duration_matches_ts() {
+        assert_eq!(human_duration(14_000.0), "14s");
+        assert_eq!(human_duration(1_400.0), "1s");
+        assert_eq!(human_duration(2_500.0), "3s");
+        assert_eq!(human_duration(125_000.0), "2m 05s");
+        assert_eq!(human_duration(60_000.0), "1m 00s");
+    }
 
     #[test]
     fn human_bytes_matches_ts() {
