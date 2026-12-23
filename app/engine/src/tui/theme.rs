@@ -30,6 +30,8 @@ pub const BADGE_EDIT: &str = "✎";
 pub const BADGE_TEST: &str = "◉";
 pub const BADGE_CONTINUE: &str = "→";
 pub const BADGE_QUIT: &str = "✖";
+pub const BADGE_BACKGROUND: &str = "⇥";
+pub const BADGE_CANCEL: &str = "✗";
 
 /// `14s`, `2m 05s` — a tool call's duration (`humanDuration` in theme.ts).
 pub fn human_duration(ms: f64) -> String {
@@ -39,6 +41,23 @@ pub fn human_duration(ms: f64) -> String {
     }
     let m = s / 60;
     format!("{m}m {:02}s", s % 60)
+}
+
+/// `1,234`, or `—` when the number is unknown (`humanCount`).
+pub fn human_count(n: Option<u64>) -> String {
+    let Some(value) = n else {
+        return "—".to_string();
+    };
+    let digits = value.to_string();
+    let len = digits.chars().count();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `42 MB`, `1.2 GB`, or `—` when the number is unknown (`humanBytes`).
@@ -71,6 +90,15 @@ mod tests {
         assert_eq!(human_duration(2_500.0), "3s");
         assert_eq!(human_duration(125_000.0), "2m 05s");
         assert_eq!(human_duration(60_000.0), "1m 00s");
+    }
+
+    #[test]
+    fn human_count_matches_ts() {
+        assert_eq!(human_count(Some(1_234)), "1,234");
+        assert_eq!(human_count(Some(5_678)), "5,678");
+        assert_eq!(human_count(Some(999)), "999");
+        assert_eq!(human_count(Some(1_000_000)), "1,000,000");
+        assert_eq!(human_count(None), "—");
     }
 
     #[test]
