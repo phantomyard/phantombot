@@ -128,7 +128,7 @@ fn toml_string(t: &toml::Table, key: &str) -> Option<String> {
 static FAILURE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Records why the command cannot go on.
-pub(super) fn fail(why: String) {
+pub(crate) fn fail(why: String) {
     *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
 }
 

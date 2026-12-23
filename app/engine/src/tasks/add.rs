@@ -275,9 +275,6 @@ pub(crate) fn create(input: &AddInput, env: Env) -> Option<i32> {
     resolve::check_name(&persona)?;
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
-        if dir.exists() {
-            return None; // existsSync true for a file: TS decides
-        }
         err(&if requested.is_some() {
             format!("no persona '{persona}' at {}\n", dir.display())
         } else {
