@@ -17,6 +17,7 @@ pub mod prompts;
 pub mod reactions;
 pub mod relay_envelope;
 pub mod relays_source;
+pub mod status_probes;
 pub mod stream_segmenter;
 pub mod telegram_format;
 pub mod telegram_parse;
