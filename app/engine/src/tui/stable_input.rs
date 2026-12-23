@@ -20,7 +20,13 @@
 //! buffering: a key that arrives while inactive is dropped, as Ink's inactive
 //! subscription never sees it.
 
+use super::keypress::EventType;
+
 /// Ink's `Key` shape, as a screen's `useStableInput` handler receives it.
+///
+/// The last five fields are the kitty keyboard protocol extras Ink 6 adds
+/// (`key.super`, `key.hyper`, `key.capsLock`, `key.numLock`, `key.eventType`):
+/// false/`None` for every legacy sequence.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InkKey {
     pub up_arrow: bool,
@@ -41,6 +47,11 @@ pub struct InkKey {
     pub backspace: bool,
     pub delete: bool,
     pub meta: bool,
+    pub super_: bool,
+    pub hyper: bool,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    pub event_type: Option<EventType>,
 }
 
 /// `useInput(stable, options)`'s options. Absent options mean active — Ink's
@@ -318,6 +329,11 @@ mod tests {
             backspace: true,
             delete: true,
             meta: true,
+            super_: true,
+            hyper: true,
+            caps_lock: true,
+            num_lock: true,
+            event_type: Some(EventType::Repeat),
         };
         assert_eq!(input.dispatch("x", &key), Delivery::Delivered);
         assert_eq!(*seen.borrow(), Some(key));

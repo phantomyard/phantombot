@@ -37,6 +37,7 @@ pub mod entry;
 pub mod frame;
 pub mod gate;
 pub mod image_drop;
+pub mod keypress;
 pub mod keys;
 pub mod layout;
 pub mod log_buffer;
