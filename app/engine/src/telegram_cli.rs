@@ -88,6 +88,9 @@ struct FlowDeps<'a> {
 }
 
 impl ChannelsDeps for FlowDeps<'_> {
+    fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
     fn existing(&self) -> Option<&ChannelsExisting> {
         self.existing.as_ref()
     }
@@ -162,7 +165,7 @@ pub fn run_telegram(input: RunTelegramInput<'_>) -> i32 {
             },
             &mut deps,
         );
-        if let Some(e) = deps.error {
+        if let Some(e) = deps.take_error() {
             return Err(e);
         }
         maybe_prompt_restart(service, prompter);

@@ -105,6 +105,8 @@ pub enum TokenCheck {
 }
 
 pub trait ChannelsDeps {
+    /// The error a save (or the identity read) parked: the flow itself cannot fail.
+    fn take_error(&mut self) -> Option<String>;
     /// The Telegram block already live for this persona, if any.
     fn existing(&self) -> Option<&ChannelsExisting>;
     /// `getMe` — proves the token before it is written.
@@ -123,6 +125,8 @@ pub struct PhantomchatExisting {
 }
 
 pub trait PhantomchatDeps {
+    /// The error a save (or the identity read) parked: the flow itself cannot fail.
+    fn take_error(&mut self) -> Option<String>;
     /// Reads the persona's identity, MINTING one only if it has none. Adoption
     /// order matters and belongs to the CLI helper, not here: identity.json
     /// also derives the vault key, so generating a second nsec would orphan
@@ -511,6 +515,9 @@ mod tests {
     }
 
     impl ChannelsDeps for TestDeps {
+        fn take_error(&mut self) -> Option<String> {
+            None
+        }
         fn existing(&self) -> Option<&ChannelsExisting> {
             self.existing.as_ref()
         }
@@ -732,6 +739,9 @@ mod tests {
     }
 
     impl PhantomchatDeps for TestPhantomchatDeps {
+        fn take_error(&mut self) -> Option<String> {
+            None
+        }
         fn identity(&mut self) -> PhantomchatExisting {
             self.existing.clone()
         }

@@ -14,7 +14,8 @@
 //! threads.
 
 use super::app_settings::{
-    channels_notice, channels_prompt, channels_saved, PhantomchatChannelInfo, TelegramChannelInfo,
+    channels_failed, channels_notice, channels_prompt, channels_saved, PhantomchatChannelInfo,
+    TelegramChannelInfo,
 };
 use super::channels_flow::{
     configure_phantomchat, configure_telegram, ChannelsDeps, ChannelsQuestions, ChoiceOption,
@@ -116,11 +117,17 @@ pub fn change_channels(
     };
 
     // The user PICKED the channel, so there is no offer/skip gate here.
-    let notice = if which == "phantomchat" {
-        configure_phantomchat(persona, q, phantomchat)
+    let (notice, error) = if which == "phantomchat" {
+        let notice = configure_phantomchat(persona, q, phantomchat);
+        (notice, phantomchat.take_error())
     } else {
-        configure_telegram(persona, q, telegram)
+        let notice = configure_telegram(persona, q, telegram);
+        (notice, telegram.take_error())
     };
+    // `App.tsx`'s catch: a failed write is not a save, so no restart offer.
+    if let Some(e) = error {
+        return channels_failed(&e);
+    }
     let notices = vec![notice];
     let mut landed = channels_notice(&notices);
 
@@ -191,6 +198,9 @@ mod tests {
     }
 
     impl PhantomchatDeps for TestPhantomchat {
+        fn take_error(&mut self) -> Option<String> {
+            None
+        }
         fn identity(&mut self) -> PhantomchatExisting {
             PhantomchatExisting {
                 npub: NPUB.to_string(),
@@ -209,6 +219,9 @@ mod tests {
     }
 
     impl ChannelsDeps for TestTelegram {
+        fn take_error(&mut self) -> Option<String> {
+            None
+        }
         fn existing(&self) -> Option<&ChannelsExisting> {
             self.existing.as_ref()
         }
@@ -385,6 +398,9 @@ mod tests {
     fn a_rejected_telegram_token_never_offers_a_restart() {
         struct Rejecting(TestTelegram);
         impl ChannelsDeps for Rejecting {
+            fn take_error(&mut self) -> Option<String> {
+                None
+            }
             fn existing(&self) -> Option<&ChannelsExisting> {
                 self.0.existing()
             }
@@ -433,5 +449,35 @@ mod tests {
         );
         assert_eq!(svc.calls, vec!["rerender"]);
         assert!(q.seen_confirms.is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_lands_the_failure_and_never_offers_a_restart() {
+        // As the CLI deps do it: save() cannot fail, the error is parked.
+        struct Failing(Option<String>);
+        impl PhantomchatDeps for Failing {
+            fn take_error(&mut self) -> Option<String> {
+                self.0.take()
+            }
+            fn identity(&mut self) -> PhantomchatExisting {
+                PhantomchatExisting {
+                    npub: NPUB.to_string(),
+                    allowed_npubs: vec![],
+                }
+            }
+            fn save(&mut self, _allowed_npubs: &[String]) -> String {
+                self.0 = Some("disk full".to_string());
+                String::new()
+            }
+        }
+        let mut q = TestQuestions::new(vec![Some("phantomchat")], vec![Some(NPUB)], vec![true]);
+        let mut ph = Failing(None);
+        let mut tg = telegram();
+        let mut svc = active_service();
+        let notice = change_channels("lena", None, None, &mut q, &mut ph, &mut tg, &mut svc);
+        assert_eq!(
+            (notice.as_str(), svc.calls.as_slice()),
+            ("channels failed: disk full", &[][..])
+        );
     }
 }
