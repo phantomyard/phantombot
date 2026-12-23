@@ -2,11 +2,12 @@
 //! browser,embedding,heartbeat,voice}.ts, R7): the one-shot and configuration
 //! command trees.
 //!
-//! `ask`'s action is ported too ([`crate::ask`]) — the one-shot turn
-//! through the persona's harness chain. The remaining actions (the Chrome
-//! browser worker, the embedding and voice setups, the mechanical heartbeat)
-//! stay on the TypeScript engine until their backends are ported, so their
-//! run handlers hand over. Behind `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
+//! `ask` ([`crate::ask`], the one-shot turn through the persona's harness
+//! chain) and `heartbeat` ([`crate::heartbeat_cli`], the mechanical 30-minute
+//! pass) run natively. The remaining actions (the Chrome browser worker, the
+//! embedding and voice setups) stay on the TypeScript engine until their
+//! backends are ported, so their run handlers hand over. Behind
+//! `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::version;
@@ -228,12 +229,19 @@ const EMBEDDING: CommandDef = CommandDef {
     run: Some(hand_over),
 };
 
+/// `phantombot heartbeat`: the mechanical 30-minute pass, native on rust
+/// ([`crate::heartbeat_cli`]).
+fn heartbeat_run(a: &Parsed) -> i32 {
+    let persona = a.truthy_text("persona");
+    crate::heartbeat_cli::run_heartbeat_cli(persona.as_deref())
+}
+
 const HEARTBEAT: CommandDef = CommandDef {
     name: "heartbeat",
     description: "Mechanical 30-minute upkeep: promote captures, refresh the index, embed notes. No model call.",
     args: HEARTBEAT_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(heartbeat_run),
 };
 
 const VOICE: CommandDef = CommandDef {
