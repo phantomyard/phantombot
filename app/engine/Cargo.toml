@@ -51,6 +51,9 @@ zeroize = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
+# The native harness's `read` tool shrinks images to what providers accept.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

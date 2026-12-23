@@ -1,0 +1,13 @@
+//! The `native` harness's own engine: the brain that ships in this binary and
+//! needs only a provider key. It replaces the embedded pi.
+//!
+//! The tools here answer a model in pi's exact wording, so a prompt written
+//! for the pi-based engine keeps working.
+
+pub mod edit;
+pub mod files;
+pub mod image;
+mod output;
+pub mod paths;
+pub mod shell;
+pub mod truncate;

@@ -114,6 +114,7 @@ pub mod migrate;
 pub mod misc;
 pub mod model_command;
 pub mod narration_stream_gate;
+pub mod native;
 pub mod nightly_cli;
 pub mod notify;
 pub mod p2p;
