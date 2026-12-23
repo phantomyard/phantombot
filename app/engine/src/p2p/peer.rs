@@ -411,7 +411,13 @@ mod tests {
                     Report::State(PeerState::Connecting) => {}
                     report => return report,
                 },
-                Some(Report::Signal(signal)) = others.recv() => own.signal(signal),
+                // Matched in the body: a refutable pattern here would drop a
+                // state report and stop listening to `others` for this round.
+                Some(report) = others.recv() => {
+                    if let Report::Signal(signal) = report {
+                        own.signal(signal);
+                    }
+                }
             }
         }
     }
