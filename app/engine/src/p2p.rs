@@ -5,6 +5,12 @@
 //! `config.toml` through the R1 loader and prints the resolved P2P transport
 //! settings (`config.p2p ?? DEFAULT_P2P`), exactly like the TypeScript
 //! command. Behind `PHANTOMYARD_CONTRACT_ROUTE=p2p` until R9.
+//!
+//! [`node`] is the transport itself, one per PhantomChat persona.
+
+pub mod node;
+mod peer;
+mod signaling;
 
 use serde_json::Value;
 
