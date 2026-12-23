@@ -318,7 +318,7 @@ fn listener_tasks<'a>(
                     &roster.siblings,
                     &self_name,
                     &roster.names,
-                    |message| {
+                    |message, signal| {
                         let runner = runner.clone();
                         let dir = &dir;
                         let v2 = &v2;
@@ -326,7 +326,7 @@ fn listener_tasks<'a>(
                         let recent = &recent;
                         async move {
                             daemon_phantomchat::run_live_message(
-                                daemon, runner, dir, v2, outbound, recent, &message,
+                                daemon, runner, dir, v2, outbound, recent, &message, signal,
                             )
                             .await
                         }

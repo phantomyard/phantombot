@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, Mutex};
 use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 
 use super::{
+    daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
     daemon_queue::drain_conversations,
     daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
@@ -199,7 +200,7 @@ pub(super) async fn listen<Turn: Future<Output = Result<(), String>>, Reaction, 
     siblings: &HashSet<PublicKey>,
     name: &str,
     configured_names: &[String],
-    run: impl Fn(AdmittedMessage) -> Turn,
+    run: impl Fn(AdmittedMessage, AbortSignal) -> Turn,
     run_reaction: impl Fn(ChannelReaction) -> Reaction,
     on_first_principal: impl Fn(String) -> TrustPublish,
     report: impl AsyncFnMut(TransportStep),
@@ -245,6 +246,7 @@ where
             &mut incoming,
             daemon.wait_for_shutdown(),
             AdmittedMessage::conversation,
+            Arc::new(ActiveTurns::new()),
             run,
         )
         .await;
@@ -478,6 +480,7 @@ pub(super) async fn run_live_message(
     outbound: &Mutex<OutboundRelayPool>,
     recent: &Mutex<RecentOutbound>,
     message: &AdmittedMessage,
+    turn: AbortSignal,
 ) -> Result<(), String> {
     let Some(audience) = message.reply_audience() else {
         return Ok(());
@@ -498,6 +501,7 @@ pub(super) async fn run_live_message(
     dispatch(
         daemon,
         runner,
+        turn,
         DaemonTurn {
             channel: ReplyChannel::PhantomChat { woken_by_phantom },
             conversation: &conversation,
@@ -697,6 +701,7 @@ async fn publish_dm(
 pub(super) async fn dispatch<Publish: Future<Output = Result<(), String>>>(
     daemon: &DaemonLifecycle,
     runner: Arc<DaemonTurnRunner>,
+    turn: AbortSignal,
     request: DaemonTurn<'_>,
     publish: impl FnOnce(String, AbortSignal) -> Publish,
 ) -> Result<(), String> {
@@ -711,26 +716,22 @@ pub(super) async fn dispatch<Publish: Future<Output = Result<(), String>>>(
         prompt_suffix,
         ..
     } = request;
-    let worker = daemon
-        .workers
-        .lock()
-        .await
-        .spawn(AbortSignal::new(), move |effective| {
-            runner.run(
-                DaemonTurn {
-                    channel,
-                    conversation: &conversation,
-                    text: &text,
-                    detail,
-                    audience,
-                    trusted,
-                    tool_narration,
-                    prompt_suffix,
-                },
-                &effective,
-                &|_| {},
-            )
-        });
+    let worker = daemon.workers.lock().await.spawn(turn, move |effective| {
+        runner.run(
+            DaemonTurn {
+                channel,
+                conversation: &conversation,
+                text: &text,
+                detail,
+                audience,
+                trusted,
+                tool_narration,
+                prompt_suffix,
+            },
+            &effective,
+            &|_| {},
+        )
+    });
     let Some((effective, result)) = worker else {
         return Ok(());
     };
