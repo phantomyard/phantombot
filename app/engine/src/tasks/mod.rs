@@ -23,6 +23,7 @@ mod add;
 pub(crate) mod dispatch;
 pub(crate) mod format;
 pub(crate) mod run_tick;
+mod selftest;
 mod store;
 pub(crate) mod tick;
 pub(crate) mod tick_entry;
@@ -261,8 +262,14 @@ fn add_handler(_p: &Parsed) -> i32 {
     }
 }
 
-fn hand_over(_p: &Parsed) -> i32 {
-    HAND_OVER
+fn selftest_handler(_p: &Parsed) -> i32 {
+    if !crate::contract_route("tasks") {
+        return HAND_OVER;
+    }
+    match selftest::run(&raw_rest()) {
+        Some(code) => code,
+        None => HAND_OVER,
+    }
 }
 
 const ADD_ARGS: &[ArgDef] = &[
@@ -486,7 +493,7 @@ const SELFTEST: CommandDef = CommandDef {
     description: "Create a 60s self-test task that fires and verifies the scheduler is working.",
     args: SELFTEST_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(selftest_handler),
 };
 
 const TASK: CommandDef = CommandDef {

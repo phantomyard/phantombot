@@ -5,6 +5,7 @@
 //! string, a JSON cell `JSON.parse` and serde_json might read differently)
 //! answers `None` and the command goes to TypeScript.
 
+use crate::tasks::dispatch::{SELFTEST_CREATED_BY, SELFTEST_PROMPT};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::Value;
 use std::path::Path;
@@ -620,6 +621,40 @@ impl Store {
             .ok()?;
         Some(())
     }
+
+    /// `TaskStore.selftest(persona, now)`: create the scheduler selftest row —
+    /// a one-off task 60s out that calls `phantombot notify` — returning its
+    /// id and the instant it fires. Named columns and bound parameters, so a
+    /// new task column cannot silently shift a value.
+    pub fn selftest(&self, persona: &str, now: Ms) -> Result<(i64, Ms), rusqlite::Error> {
+        let fires_at = now + 60_000;
+        let next_review_at = now + 7 * 24 * 60 * 60 * 1000;
+        self.db.execute(
+            "INSERT INTO tasks (
+               persona, description, schedule, prompt,
+               created_at, next_run_at, next_review_at, active,
+               one_off, expires_at, max_runs, silent, created_by, command, command_secrets
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            rusqlite::params![
+                persona,
+                "selftest",
+                "",
+                SELFTEST_PROMPT,
+                crate::js::iso(now as f64),
+                crate::js::iso(fires_at as f64),
+                crate::js::iso(next_review_at as f64),
+                1i64,
+                1i64,
+                None::<String>,
+                None::<i64>,
+                0i64,
+                SELFTEST_CREATED_BY,
+                None::<String>,
+                "[]",
+            ],
+        )?;
+        Ok((self.db.last_insert_rowid(), fires_at))
+    }
 }
 
 /// `claimIsStale`: a foreign-host claim is stale only past its TTL; a local
@@ -1030,5 +1065,26 @@ mod tests {
         s.record_review(stop, true, T0).unwrap();
         let t = s.get(stop).unwrap().unwrap();
         assert_eq!((t.active, t.review_count), (false, 1));
+    }
+
+    #[test]
+    fn selftest_writes_the_runtimes_own_one_off_row() {
+        let s = db();
+        let (id, fires_at) = s.selftest("robbie", T0).unwrap();
+        assert_eq!(fires_at, T0 + 60_000);
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(t.persona, "robbie");
+        assert_eq!(t.description, "selftest");
+        assert_eq!(t.schedule, "");
+        assert_eq!(t.prompt, SELFTEST_PROMPT);
+        assert_eq!(t.created_by, SELFTEST_CREATED_BY);
+        assert_eq!((t.active, t.one_off), (true, true));
+        assert_eq!(t.created_at, T0);
+        assert_eq!(t.next_run_at, fires_at);
+        assert_eq!(t.next_review_at, T0 + 7 * 24 * 60 * 60 * 1000);
+        assert_eq!((t.expires_at, t.max_runs), (None, None));
+        assert_eq!(t.command, None);
+        assert!(t.command_env_names.is_empty());
+        assert_eq!(t.run_count, 0);
     }
 }
