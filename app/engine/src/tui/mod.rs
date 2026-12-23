@@ -11,6 +11,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod app_channels;
 pub mod app_settings;
 pub mod ask;
 pub mod brain_flow;
