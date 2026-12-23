@@ -47,9 +47,12 @@ pub mod audio;
 pub mod autostart_reconcile;
 pub mod binary_identity;
 pub mod browser_broker;
+pub mod browser_chrome;
+pub mod browser_cli;
 pub mod browser_daemon;
 pub mod browser_discovery;
 pub mod browser_session;
+pub mod browser_worker;
 pub mod call_name;
 pub mod channels;
 pub mod cli;
@@ -170,6 +173,12 @@ pub fn run_native(args: &[String]) -> Option<i32> {
     match command.as_str() {
         sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
         "__sandbox_run" => Some(sandbox::runner::sandbox_run_main(rest)),
+        // Spawned by the native browser itself, with an environment stripped of
+        // the route gate: always answered here.
+        browser_daemon::BROWSER_SUBCOMMAND => Some(browser_worker::browser_main(rest)),
+        browser_discovery::BROWSER_PROBE_SUBCOMMAND => {
+            Some(browser_worker::browser_probe_main(rest))
+        }
         "workspace" => workspace::run(rest),
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),

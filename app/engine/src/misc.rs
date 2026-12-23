@@ -5,18 +5,13 @@
 //! `ask` ([`crate::ask`], the one-shot turn through the persona's harness
 //! chain), `heartbeat` ([`crate::heartbeat_cli`], the mechanical 30-minute
 //! pass), `embedding` ([`crate::embedding_cli`]) and `voice`
-//! ([`crate::voice_cli`], the two setup wizards) run natively. `browser` stays
-//! on the TypeScript engine until the Chrome worker is ported, so its run
-//! handler hands over. Behind
+//! ([`crate::voice_cli`], the two setup wizards) and `browser`
+//! ([`crate::browser_cli`], Chrome for the persona) all run natively. Behind
 //! `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::version;
 use std::io::Write;
-
-/// A run the native side declines (the browser and configuration backends
-/// are not ported yet): the TypeScript engine answers that one.
-const HAND_OVER: i32 = i32::MIN;
 
 const ASK_ARGS: &[ArgDef] = &[
     ArgDef {
@@ -61,7 +56,7 @@ const ASK_ARGS: &[ArgDef] = &[
     },
 ];
 
-const BROWSER_ARGS: &[ArgDef] = &[
+pub(crate) const BROWSER_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "action",
         kind: ArgKind::Positional,
@@ -155,10 +150,6 @@ const VOICE_ARGS: &[ArgDef] = &[ArgDef {
     alias: None,
 }];
 
-fn hand_over(_a: &Parsed) -> i32 {
-    HAND_OVER
-}
-
 const ASK: CommandDef = CommandDef {
     name: "ask",
     description: "Run one prompt through the persona and harness chain and print the reply.",
@@ -218,7 +209,7 @@ const BROWSER: CommandDef = CommandDef {
         "Browse rendered pages with Chrome: text, screenshots, clicks and typing via Bun.WebView.",
     args: BROWSER_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(crate::browser_cli::run),
 };
 
 const EMBEDDING: CommandDef = CommandDef {
@@ -292,8 +283,7 @@ fn voice_run(a: &Parsed) -> i32 {
 }
 
 /// `ask | browser | embedding | heartbeat | voice` (the command name, then
-/// its arguments). `None` when the action itself must be answered by
-/// TypeScript.
+/// its arguments).
 pub fn run(command: &str, args: &[String]) -> Option<i32> {
     let cmd: &'static CommandDef = match command {
         "ask" => &ASK,
@@ -303,19 +293,14 @@ pub fn run(command: &str, args: &[String]) -> Option<i32> {
         "voice" => &VOICE,
         _ => return None,
     };
-    let code = cli::run_command(
+    Some(cli::run_command(
         cmd,
         args,
         Some(Parent {
             name: "phantombot",
             version: Some(version::VERSION),
         }),
-    );
-    if code == HAND_OVER {
-        None
-    } else {
-        Some(code)
-    }
+    ))
 }
 
 #[cfg(test)]

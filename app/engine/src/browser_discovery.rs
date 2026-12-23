@@ -20,11 +20,8 @@
 //! Chromium cache, Snap detection), the persona preference/detected cache
 //! files, `resolveBrowserExecutable`, `chooseBrowser`, `browserStatus`, the
 //! child environment whitelist and the parent side of the probe
-//! (`probeBrowser`). The probe's CHILD (`__browser_probe` →
-//! `runBrowserProbe`) drives the Bun.WebView runtime and stays in the
-//! TypeScript entrypoint until the browser worker is ported; every other
-//! function in the module lives here. `__browser_probe` is still handed over
-//! by the root (R7) exactly like the rest of the unrouted surface.
+//! (`probeBrowser`). The probe's child (`__browser_probe`) is
+//! [`crate::browser_chrome::run_browser_probe`].
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -1084,11 +1081,8 @@ fn probe_failure_reason(out: &str, timeouts: bool, code: Option<i32>) -> String 
 /// same argv, same OS-only environment, and a throwaway profile INSIDE the real
 /// browser root (Snap confinement fails on the location, not the binary).
 ///
-/// The child is this binary's own `__browser_probe` entrypoint. While the
-/// browser worker (`Bun.WebView`) is still TypeScript, that entrypoint is
-/// handed over to the TypeScript engine (R7's root hand-over); the parent side
-/// here matches `probeBrowser` byte for byte in timeout, environment, argv and
-/// cleanup.
+/// The child is this binary's own `__browser_probe` entrypoint; the parent side
+/// matches `probeBrowser` in timeout, environment, argv and cleanup.
 pub fn probe_browser(executable: &str, root: &str) -> Result<ProbeResult, String> {
     create_dir_0700(root)?;
     let dir = join_path(js_platform(), &[root, &format!("probe-{}", unique_token())]);

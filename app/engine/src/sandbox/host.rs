@@ -2,10 +2,10 @@
 //! session.ts, R4): the persona's own `phantombot`, its vault and the runtime
 //! capabilities the sandboxed child may reach through its endpoint.
 //!
-//! What is NOT here yet: the MCP hub and the browser broker those two
-//! session operations need (the defaults report them unavailable, exactly as
-//! a session with no hub does). The broker's own live HTTPS fetch runs,
-//! because TypeScript's session injects no `fetch` either.
+//! What is NOT here yet: the MCP hub that session operation needs (the default
+//! reports it unavailable, exactly as a session with no hub does). The broker's
+//! own live HTTPS fetch runs, because TypeScript's session injects no `fetch`
+//! either.
 //!
 //! The vault is opened READ-ONLY in spirit: only an existing `vault.sqlite`
 //! with an existing `identity.json` is opened; this host never provisions a
@@ -14,13 +14,19 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 use super::broker::FetchFn;
 use super::runner::self_command;
 use super::session::{SessionHost, ENV_SECURITY_SESSION};
 use super::SandboxSecrets;
+use crate::browser_broker::TurnBrowser;
+use crate::browser_daemon::BUSY_MESSAGE;
+use crate::browser_worker::{live_turn_browser, LiveBrokerHost};
+use crate::turn::harness::AbortSignal;
 use crate::vault::{identity, store::Vault};
 
 /// `AbortSignal.timeout(60_000)` on the host-side self command.
@@ -49,12 +55,14 @@ fn read_all_values(vault: &Vault) -> SandboxSecrets {
 
 /// The persona's own runtime on the host. `run_self` shells back into this
 /// binary (fixed argv, no shell); `secret` and `sandbox_secrets` read the
-/// persona's vault; the MCP hub and browser broker stay unavailable until
-/// their areas are ported.
+/// persona's vault; the session's browser is a host-side
+/// [`TurnBrowser`]; the MCP hub stays unavailable until its area is ported.
 pub struct PersonaHost {
     persona_dir: PathBuf,
     /// `None` = not tried yet; `Some(None)` = no usable vault; `Some(Some(v))`.
     vault: Mutex<Option<Option<Vault>>>,
+    /// The open session's browser.
+    browser: Mutex<Option<TurnBrowser<LiveBrokerHost>>>,
 }
 
 impl PersonaHost {
@@ -62,6 +70,7 @@ impl PersonaHost {
         PersonaHost {
             persona_dir: persona_dir.into(),
             vault: Mutex::new(None),
+            browser: Mutex::new(None),
         }
     }
 
@@ -95,6 +104,30 @@ impl SessionHost for PersonaHost {
         self.with_vault(read_all_values).unwrap_or_default()
     }
 
+    fn session_opened(&self, workspace: &Path, conversation: Option<&str>, signal: &AbortSignal) {
+        if let Ok(mut browser) = self.browser.lock() {
+            *browser = Some(live_turn_browser(
+                &self.persona_dir,
+                workspace,
+                signal.clone(),
+                conversation.map(str::to_string),
+            ));
+        }
+    }
+
+    fn browser_execute(&self, request: &Value) -> Result<Value, String> {
+        // One operation at a time, never queued: same answer as the worker's.
+        let mut browser = match self.browser.try_lock() {
+            Ok(browser) => browser,
+            Err(TryLockError::WouldBlock) => return Err(BUSY_MESSAGE.into()),
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        browser
+            .as_mut()
+            .ok_or("browser unavailable")?
+            .execute(request.clone())
+    }
+
     fn secret(&self, name: &str) -> Option<String> {
         self.with_vault(|v| v.get(name).ok().flatten()?.ok())
             .flatten()
@@ -105,6 +138,13 @@ impl SessionHost for PersonaHost {
     }
 
     fn close(&self) {
+        let browser = match self.browser.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(e) => e.into_inner().take(),
+        };
+        if let Some(mut browser) = browser {
+            let _ = browser.close();
+        }
         if let Ok(mut guard) = self.vault.lock() {
             *guard = Some(None);
         }
@@ -336,5 +376,29 @@ mod tests {
         assert!(!dir.path().join("identity.json").exists());
         // A host also works behind a trait object (Send + Sync).
         let _boxed: Arc<dyn SessionHost> = Arc::new(PersonaHost::new(dir.path()));
+    }
+
+    #[test]
+    fn the_session_browser_opens_with_the_session_and_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = PersonaHost::new(dir.path());
+        let stop = serde_json::json!({ "action": "stop" });
+        assert_eq!(
+            host.browser_execute(&stop).unwrap_err(),
+            "browser unavailable"
+        );
+        host.session_opened(dir.path(), Some("chat:1"), &AbortSignal::new());
+        // Nothing was opened, so stopping launches nothing.
+        assert_eq!(
+            host.browser_execute(&stop).unwrap()["result"]["running"],
+            false
+        );
+        let file = serde_json::json!({ "action": "open", "url": "file:///etc/passwd" });
+        assert!(host.browser_execute(&file).unwrap_err().contains("http://"));
+        host.close();
+        assert_eq!(
+            host.browser_execute(&stop).unwrap_err(),
+            "browser unavailable"
+        );
     }
 }
