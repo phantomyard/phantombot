@@ -194,6 +194,7 @@ fn dispatch(args: &[String]) -> Option<i32> {
     let (command, rest) = args.split_first()?;
     match command.as_str() {
         sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
+        native::cli::NATIVE_SUBCOMMAND => Some(native::cli::native_main(rest)),
         "__sandbox_run" => Some(sandbox::runner::sandbox_run_main(rest)),
         // Spawned by the native browser itself, with an environment stripped of
         // the route gate: always answered here.

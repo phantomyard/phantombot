@@ -95,6 +95,8 @@ impl HttpClientExt for Client {
         }
     }
 
+    // `async fn` would tie the future to `self`; the trait's outlives it.
+    #[allow(clippy::manual_async_fn)]
     /// Only uploads and transcription use it, never a completion.
     fn send_multipart(
         &self,

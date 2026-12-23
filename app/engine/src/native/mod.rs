@@ -5,6 +5,8 @@
 //! for the pi-based engine keeps working.
 
 pub mod agent;
+pub mod cli;
+pub mod context;
 pub mod edit;
 pub mod files;
 pub mod http;

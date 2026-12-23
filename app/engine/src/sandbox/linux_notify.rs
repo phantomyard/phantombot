@@ -161,7 +161,7 @@ pub fn supervise_proc(listener: RawFd, stopped: &dyn Fn() -> bool) {
     let mut iterations: u64 = 0;
     while !stopped() {
         iterations += 1;
-        if iterations % 16 == 0 {
+        if iterations.is_multiple_of(16) {
             std::thread::yield_now();
         }
         // SAFETY: pfd is one valid pollfd entry.

@@ -410,12 +410,12 @@ impl Agent<'_> {
 
 enum Stop {
     Aborted,
-    Provider(ProviderError),
+    Provider(Box<ProviderError>),
 }
 
 impl From<ProviderError> for Stop {
     fn from(e: ProviderError) -> Self {
-        Stop::Provider(e)
+        Stop::Provider(Box::new(e))
     }
 }
 
@@ -625,7 +625,7 @@ fn clip(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::native::http::Client;
     use crate::native::provider::{connect, Route, Wire};
@@ -635,13 +635,13 @@ mod tests {
     use std::sync::Mutex;
 
     #[derive(Debug, Clone)]
-    struct Seen {
-        head: String,
-        body: Value,
+    pub struct Seen {
+        pub head: String,
+        pub body: Value,
     }
 
     /// A provider that gives `replies` in order, then stops answering.
-    fn provider(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    pub fn provider(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -689,7 +689,7 @@ mod tests {
         (200, body.collect())
     }
 
-    fn chat(delta: Value, finish: &str) -> (u16, String) {
+    pub fn chat(delta: Value, finish: &str) -> (u16, String) {
         let (status, mut body) = sse(&[
             json!({"id":"r","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":delta,"finish_reason":null}]}),
             json!({"id":"r","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":finish}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}),

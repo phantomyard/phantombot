@@ -295,7 +295,7 @@ impl Shared<'_> {
             },
             Surface::Full => self
                 .built_in(call, on_update)
-                .unwrap_or_else(|missing| CallOutput::error(missing)),
+                .unwrap_or_else(CallOutput::error),
         }
     }
 
