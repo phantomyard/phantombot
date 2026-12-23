@@ -1,5 +1,10 @@
 //! Screen — the file editor (`src/tui/screens/FileEditor.tsx`), R8.
 //!
+//! For the caller: a file that does not exist yet is a NEW file and must open as
+//! [`FileEditorState::loaded`] with empty text, never as
+//! [`FileEditorState::load_failed`] (the TypeScript screen treats ENOENT that
+//! way); `load_failed` is for a file that exists and cannot be read.
+//!
 //! The file editor is an APP SCREEN, not a borrowed vim: a viewport-rendered
 //! textarea, a save, a discard. All editing behaviour lives in the pure
 //! reducer (`editor_buffer.rs`); this module is the shell: the key map, the
@@ -485,7 +490,7 @@ pub fn render_file_editor(
     }
 
     if let Some(err) = &state.save_error {
-        let offset = if state.menu_open { MENU.len() } else { 0 };
+        let offset = if state.menu_open { MENU.len() + 1 } else { 0 };
         let err_y = body.top + text_height + offset;
         if err_y < body.bottom {
             canvas.put(body.left, err_y, &format!("save failed: {err}"));
@@ -748,6 +753,28 @@ mod tests {
             &canvas,
             &[
                 (2, " xZ"),
+                (36, " save failed: EACCES: permission denied"),
+                (38, " ✓ ctrl+s Save ← esc Menu"),
+            ],
+        );
+    }
+
+    #[test]
+    fn failed_save_error_sits_below_the_open_menu() {
+        let mut state = FileEditorState::loaded("x\n");
+        state.apply_key(FileEditorKey::Char("Z".to_string()), 35);
+        state.apply_key(FileEditorKey::CtrlS, 35);
+        state.save_failed("EACCES: permission denied");
+        state.apply_key(FileEditorKey::Escape, 35);
+        assert!(state.menu_open);
+        let canvas = render(&state, "RO.md");
+        assert_rows(
+            &canvas,
+            &[
+                (2, " Zx"),
+                (33, " ▸   ✓ Save & exit"),
+                (34, "     ✗ Discard changes"),
+                (35, "     ← Cancel"),
                 (36, " save failed: EACCES: permission denied"),
                 (38, " ✓ ctrl+s Save ← esc Menu"),
             ],
