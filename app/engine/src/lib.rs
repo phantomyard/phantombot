@@ -61,6 +61,7 @@ pub mod config;
 pub mod decision_model;
 pub mod decision_model_cli;
 pub mod device;
+pub mod embedding_cli;
 pub mod embedding_models;
 pub mod engine_embeddings;
 pub mod engine_errors;

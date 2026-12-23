@@ -3,10 +3,11 @@
 //! command trees.
 //!
 //! `ask` ([`crate::ask`], the one-shot turn through the persona's harness
-//! chain) and `heartbeat` ([`crate::heartbeat_cli`], the mechanical 30-minute
-//! pass) run natively. The remaining actions (the Chrome browser worker, the
-//! embedding and voice setups) stay on the TypeScript engine until their
-//! backends are ported, so their run handlers hand over. Behind
+//! chain), `heartbeat` ([`crate::heartbeat_cli`], the mechanical 30-minute
+//! pass) and `embedding` ([`crate::embedding_cli`], the embeddings wizard) run
+//! natively. The remaining actions (the Chrome browser worker and the voice
+//! setup) stay on the TypeScript engine until their backends are ported, so
+//! their run handlers hand over. Behind
 //! `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
@@ -226,8 +227,26 @@ const EMBEDDING: CommandDef = CommandDef {
         "Configure semantic-memory embeddings: Gemini, an OpenAI-compatible endpoint, or none.",
     args: &[],
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(embedding_run),
 };
+
+/// `phantombot embedding`: the native wizard ([`crate::embedding_cli`]) over
+/// stdin/stdout, the persona's vault and the live one-token embed.
+fn embedding_run(_a: &Parsed) -> i32 {
+    let stdin = std::io::stdin();
+    let mut prompter = crate::cli_prompt::LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut err = std::io::stderr();
+    let mut deps = crate::embedding_cli::LiveEmbeddingDeps;
+    let code = crate::embedding_cli::run_embedding(crate::embedding_cli::RunEmbeddingInput {
+        persona: None,
+        config: None,
+        prompter: &mut prompter,
+        err: &mut err,
+        deps: &mut deps,
+    });
+    let _ = err.flush();
+    code
+}
 
 /// `phantombot heartbeat`: the mechanical 30-minute pass, native on rust
 /// ([`crate::heartbeat_cli`]).
