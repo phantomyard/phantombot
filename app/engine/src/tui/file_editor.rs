@@ -528,7 +528,10 @@ pub fn cursor_cell(state: &FileEditorState, cols: usize, rows: usize) -> Option<
             for (j, line) in wrapped.iter().enumerate() {
                 let len = line.chars().count();
                 if rel < offset + len || j == wrapped.len() - 1 {
-                    let within = rel.saturating_sub(offset).min(len.saturating_sub(1));
+                    // Past the text on the last wrapped line the cursor is a
+                    // blank cell after the last character (TS:
+                    // `r.text.slice(rel, rel + 1) || " "`), not the character.
+                    let within = rel.saturating_sub(offset).min(len);
                     return Some((body.2 + within, y + j));
                 }
                 offset += len;
@@ -687,6 +690,27 @@ mod tests {
                 error: None,
             })
         );
+    }
+
+    #[test]
+    fn cursor_at_end_of_line_sits_past_the_last_character() {
+        let mut state = FileEditorState::loaded("ab\ncd");
+        assert_eq!(
+            state.apply_key(FileEditorKey::End, 35),
+            FileEditorAction::Handled
+        );
+        assert_eq!(state.buffer().unwrap().col, 2);
+        assert_eq!(cursor_cell(&state, COLS, ROWS), Some((3, 2)));
+        // Typing to EOL keeps the cursor one cell past the new text.
+        assert_eq!(
+            state.apply_key(FileEditorKey::Char("c".to_string()), 35),
+            FileEditorAction::Handled
+        );
+        assert_eq!(cursor_cell(&state, COLS, ROWS), Some((4, 2)));
+        // Down then End: past the text on the last row too.
+        state.apply_key(FileEditorKey::DownArrow, 35);
+        state.apply_key(FileEditorKey::End, 35);
+        assert_eq!(cursor_cell(&state, COLS, ROWS), Some((3, 3)));
     }
 
     #[test]
