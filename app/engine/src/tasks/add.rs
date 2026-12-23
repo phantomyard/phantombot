@@ -21,7 +21,7 @@ use crate::memory::config;
 use crate::memory::journal_ingest::write_journal_entry;
 use crate::schedule;
 use crate::tasks::store::{self, NewTask, Store, Task};
-use crate::vault::{err, out, parse, resolve};
+use crate::vault::{err, out, parse_repeatable, resolve};
 
 const COMMAND_TASK_ENV_VAR: &str = "PHANTOMBOT_COMMAND_TASK";
 const GROUP_CONVERSATION_PREFIX: &str = "phantomchat:group:";
@@ -480,7 +480,13 @@ fn add_to(
 /// `task add <prompt> <description> [schedule] [flags]` from the CLI; `None`
 /// for a shape the native parser does not take.
 pub fn run(rest: &[String]) -> Option<i32> {
-    let a = parse(
+    create(&cli_input(rest)?, &|name| {
+        std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+    })
+}
+
+fn cli_input(rest: &[String]) -> Option<AddInput> {
+    let a = parse_repeatable(
         rest,
         3,
         &[
@@ -489,6 +495,8 @@ pub fn run(rest: &[String]) -> Option<i32> {
         ],
         &["count"],
         &["silent", "trusted", "replace", "force-long-running"],
+        // `normalizeCliSecretArg`: one `--secret` per env var.
+        &["secret"],
     )?;
     // prompt + description are the two positionals; citty prints usage for
     // fewer and ignores extras, both of which stay TypeScript's.
@@ -496,7 +504,7 @@ pub fn run(rest: &[String]) -> Option<i32> {
         return None;
     };
     let text = |name: &str| a.value(name).map(str::to_string);
-    let input = AddInput {
+    Some(AddInput {
         prompt: prompt.to_string(),
         description: description.to_string(),
         schedule: text("schedule"),
@@ -508,15 +516,12 @@ pub fn run(rest: &[String]) -> Option<i32> {
         rel_for: text("for"),
         silent: a.has("silent"),
         command: text("command"),
-        command_secrets: text("secret").into_iter().collect(),
+        command_secrets: a.values("secret").into_iter().map(str::to_string).collect(),
         force_long_running: a.has("force-long-running"),
         trusted: a.has("trusted"),
         group: text("group"),
         replace: a.has("replace"),
         persona: text("persona"),
-    };
-    create(&input, &|name| {
-        std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
     })
 }
 

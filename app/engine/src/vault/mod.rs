@@ -47,6 +47,19 @@ pub(crate) fn parse<'a>(
     numeric: &[&str],
     boolean: &[&str],
 ) -> Option<Args<'a>> {
+    parse_repeatable(args, max, valued, numeric, boolean, &[])
+}
+
+/// [`parse`], where the `repeatable` flags (also named in `valued`) may be
+/// given more than once; read them with [`Args::values`].
+pub(crate) fn parse_repeatable<'a>(
+    args: &'a [String],
+    max: usize,
+    valued: &[&str],
+    numeric: &[&str],
+    boolean: &[&str],
+    repeatable: &[&str],
+) -> Option<Args<'a>> {
     let mut out = Args {
         positionals: vec![],
         flags: vec![],
@@ -59,7 +72,7 @@ pub(crate) fn parse<'a>(
                 Some((n, v)) => (n, Some(v)),
                 None => (flag, None),
             };
-            if out.flags.iter().any(|(n, _)| *n == name) {
+            if !repeatable.contains(&name) && out.flags.iter().any(|(n, _)| *n == name) {
                 return None;
             }
             if valued.contains(&name) || numeric.contains(&name) {
@@ -102,6 +115,15 @@ impl<'a> Args<'a> {
             .iter()
             .find(|(n, _)| *n == name)
             .and_then(|(_, v)| *v)
+    }
+
+    /// Every value given for a repeatable flag, in order.
+    pub(crate) fn values(&self, name: &str) -> Vec<&'a str> {
+        self.flags
+            .iter()
+            .filter(|(n, _)| *n == name)
+            .filter_map(|(_, v)| *v)
+            .collect()
     }
 
     /// Used by the R1g backup and R2 task-add gates, which parse their own

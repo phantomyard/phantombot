@@ -42,7 +42,7 @@ fn resolve_persona_dir(p: &Parsed) -> Result<(String, PathBuf), String> {
 
 /// `mcp help`: the full guide for agents.
 fn help_run(_a: &Parsed) -> i32 {
-    print!("{MCP_HELP}");
+    out(MCP_HELP);
     0
 }
 
@@ -801,7 +801,7 @@ fn add_run(p: &Parsed) -> i32 {
     };
 
     if p.truthy("dry-run") {
-        print!("{}", mcp_registry::render_entry_document(&id, &entry));
+        out(&mcp_registry::render_entry_document(&id, &entry));
         if let (Some(client), Some(token_ref)) = (&pre_client, &token_ref) {
             let secret = client
                 .client_secret
@@ -1778,6 +1778,25 @@ mod tests {
             next_steps_lines("pub", &none, false),
             vec!["  next: verify with  phantombot mcp status pub"]
         );
+    }
+
+    /// A direct write would land on the `mcp proxy` stdio JSON-RPC channel.
+    #[test]
+    fn help_and_the_dry_run_document_go_through_the_captured_output() {
+        let call = |line: &str| {
+            let argv: Vec<String> = line.split(' ').map(String::from).collect();
+            crate::vault::capture_output(|| run(&argv))
+        };
+        let (code, text, errors) = call("help");
+        assert_eq!(
+            (code, text.as_str(), errors.as_str()),
+            (Some(0), MCP_HELP, "")
+        );
+        let (code, text, errors) = call("add dryone --command npx --dry-run");
+        assert_eq!((code, errors.as_str()), (Some(0), ""));
+        let document =
+            "{\n  \"dryone\": {\n    \"transport\": \"stdio\",\n    \"command\": \"npx\",";
+        assert!(text.starts_with(document), "{text}");
     }
 
     #[test]

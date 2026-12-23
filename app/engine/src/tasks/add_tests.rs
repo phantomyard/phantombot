@@ -164,6 +164,27 @@ fn every_refusal_prints_its_line_and_writes_nothing() {
 // The host process is not a turn; an untrusted turn's tool call must still be
 // refused on the env the TURN carries.
 #[test]
+fn the_cli_takes_one_secret_flag_per_env_var() {
+    let parsed = |line: &str| {
+        let argv: Vec<String> = line.split(' ').map(String::from).collect();
+        cli_input(&argv)
+    };
+    let secrets = |line: &str| parsed(line).map(|i| i.command_secrets);
+    let names = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let base = "check poll --every 1h --command /bin/poll";
+    assert_eq!(secrets(base), names(&[]));
+    assert_eq!(secrets(&format!("{base} --secret A")), names(&["A"]));
+    assert_eq!(
+        secrets(&format!("{base} --secret A --secret=B --secret C_KEY")),
+        names(&["A", "B", "C_KEY"])
+    );
+    // Only --secret repeats, and it still needs a value.
+    assert!(parsed(&format!("{base} --every 2h")).is_none());
+    assert!(parsed(&format!("{base} --secret A --secret")).is_none());
+    assert!(parsed(&format!("{base} --secret --secret A")).is_none());
+}
+
+#[test]
 fn trusted_and_group_are_refused_on_the_callers_env() {
     let f = Fixture::new("tier");
     let trusted = AddInput {
