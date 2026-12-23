@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod group_control;
 pub mod ingress;
 pub mod media;
+pub mod one_shot;
 pub mod relay_catchup;
 pub mod relay_health;
 pub mod relay_pool;
