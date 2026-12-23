@@ -144,15 +144,18 @@ pub fn lifecycle_busy_reply(command: &str, holder: &LifecycleHolder) -> String {
     lifecycle_busy_reply_at(command, holder, crate::js::now_ms() as u64)
 }
 
+/// The lock is process-global, so tests that touch it (this module and the
+/// slash dispatcher's lifecycle cases) run one at a time — hold this guard
+/// and call [`reset_lifecycle_lock`] first.
+#[cfg(test)]
+pub(crate) static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The lock is process-global, so the cases run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    fn reset() -> std::sync::MutexGuard<'static, ()> {
-        let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    pub(super) fn reset() -> std::sync::MutexGuard<'static, ()> {
+        let g = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         reset_lifecycle_lock();
         g
     }
