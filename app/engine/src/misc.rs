@@ -4,10 +4,10 @@
 //!
 //! `ask` ([`crate::ask`], the one-shot turn through the persona's harness
 //! chain), `heartbeat` ([`crate::heartbeat_cli`], the mechanical 30-minute
-//! pass) and `embedding` ([`crate::embedding_cli`], the embeddings wizard) run
-//! natively. The remaining actions (the Chrome browser worker and the voice
-//! setup) stay on the TypeScript engine until their backends are ported, so
-//! their run handlers hand over. Behind
+//! pass), `embedding` ([`crate::embedding_cli`]) and `voice`
+//! ([`crate::voice_cli`], the two setup wizards) run natively. `browser` stays
+//! on the TypeScript engine until the Chrome worker is ported, so its run
+//! handler hands over. Behind
 //! `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
@@ -243,6 +243,7 @@ fn embedding_run(_a: &Parsed) -> i32 {
         prompter: &mut prompter,
         err: &mut err,
         deps: &mut deps,
+        service: &mut *crate::services::platform::default_service_control(),
     });
     let _ = err.flush();
     code
@@ -269,8 +270,26 @@ const VOICE: CommandDef = CommandDef {
         "Configure speech-to-text and text-to-speech providers. Validates the key before saving.",
     args: VOICE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(voice_run),
 };
+
+/// `phantombot voice`: the native wizard ([`crate::voice_cli`]) over
+/// stdin/stdout, the persona's vault and the live provider probes.
+fn voice_run(a: &Parsed) -> i32 {
+    let persona = a.truthy_text("persona");
+    let stdin = std::io::stdin();
+    let mut prompter = crate::cli_prompt::LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut err = std::io::stderr();
+    crate::voice_cli::run_voice(crate::voice_cli::RunVoiceInput {
+        persona: persona.as_deref(),
+        config: None,
+        prompter: &mut prompter,
+        err: &mut err,
+        http: &mut crate::voice::LiveVoiceHttp,
+        write_secret: &mut crate::voice_cli::live_write_secret,
+        service: &mut *crate::services::platform::default_service_control(),
+    })
+}
 
 /// `ask | browser | embedding | heartbeat | voice` (the command name, then
 /// its arguments). `None` when the action itself must be answered by

@@ -15,9 +15,7 @@
 //! Recorded divergences:
 //! - the questions are plain lines, not screens/clack boxes
 //!   ([`crate::cli_prompt`]); the TS non-TTY clack branch asks the same
-//!   questions, so both TS branches collapse onto the one flow here;
-//! - `maybePromptRestart` is not ported yet (as in `decision_model_cli`): after
-//!   a save the CLI prints the saved message and does not offer a restart.
+//!   questions, so both TS branches collapse onto the one flow here.
 
 use std::io::Write;
 use std::path::Path;
@@ -25,12 +23,15 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::cli_prompt::{ChoosePrompt, PromptOption, Prompter, ValuePrompt};
+use crate::cli_restart::maybe_prompt_restart;
 use crate::config::openai_compatible_credentials::{
-    find_openai_compatible_credential, EmbeddingsEndpointConfig, VoiceEndpointConfig,
+    find_openai_compatible_credential, EmbeddingsEndpointConfig, StoredOpenAICompatibleCredential,
+    VoiceEndpointConfig,
 };
 use crate::config::persona_config::{persona_config_path, set_in, update_config_toml};
 use crate::config::Config;
 use crate::decision_model_cli::{set_persona_secret, SetSecretResult};
+use crate::services::lifecycle::ServiceControl;
 use crate::tui::memory_flow::{
     configure_memory, ChooseInput, EmbedResult, EmbeddingConfigUpdate, EmbeddingsConfig,
     EmbeddingsProvider, GeminiSettings, MemoryFlowDeps, MemoryFlowResult, MemoryQuestions,
@@ -339,6 +340,7 @@ pub struct RunEmbeddingInput<'a> {
     pub prompter: &'a mut dyn Prompter,
     pub err: &'a mut dyn Write,
     pub deps: &'a mut dyn EmbeddingCliDeps,
+    pub service: &'a mut dyn ServiceControl,
 }
 
 /// `runEmbedding` (src/cli/embedding.ts). Exit codes: 0 for a saved,
@@ -352,6 +354,7 @@ pub fn run_embedding(input: RunEmbeddingInput<'_>) -> i32 {
         prompter,
         err,
         deps,
+        service,
     } = input;
     let loaded: Option<Config> = match injected {
         Some(_) => None,
@@ -395,7 +398,10 @@ pub fn run_embedding(input: RunEmbeddingInput<'_>) -> i32 {
         }
         Some(MemoryFlowResult::Update { update, summary }) => {
             match apply_embedding_config(config, &persona, &update, deps) {
-                Ok(()) => format!("memory saved: {summary}"),
+                Ok(()) => {
+                    maybe_prompt_restart(service, prompter);
+                    format!("memory saved: {summary}")
+                }
                 Err(e) => {
                     prompter.outro(&e);
                     let _ = writeln!(err, "{e}");
@@ -449,7 +455,7 @@ pub fn unset_persona_secret(config: &Config, name: &str, persona: &str) -> SetSe
 }
 
 /// `getPersonaSecretStrict`: the persona's own vault value only.
-fn persona_vault_secret(dir: &Path, name: &str) -> Option<String> {
+pub(crate) fn persona_vault_secret(dir: &Path, name: &str) -> Option<String> {
     if !crate::vault::store::vault_path(dir).is_file() {
         return None;
     }
@@ -460,13 +466,22 @@ fn persona_vault_secret(dir: &Path, name: &str) -> Option<String> {
     }
 }
 
-/// `findOpenAICompatibleCredential(config, persona, baseUrl)` over the loaded
-/// config and the persona's own vault.
+/// `findOpenAICompatibleCredential(config, persona, baseUrl)?.value`.
 pub fn find_stored_openai_credential(
     config: &Config,
     persona: &str,
     base_url: &str,
 ) -> Option<String> {
+    find_stored_openai_compatible(config, persona, base_url).map(|c| c.value)
+}
+
+/// `findOpenAICompatibleCredential(config, persona, baseUrl)` over the loaded
+/// config and the persona's own vault.
+pub(crate) fn find_stored_openai_compatible(
+    config: &Config,
+    persona: &str,
+    base_url: &str,
+) -> Option<StoredOpenAICompatibleCredential> {
     let voice_o = config.voice.get("openaiCompatible");
     let voice = voice_o.and_then(|o| {
         Some(VoiceEndpointConfig {
@@ -486,7 +501,6 @@ pub fn find_stored_openai_credential(
     find_openai_compatible_credential(voice.as_ref(), embeddings.as_ref(), base_url, |name| {
         persona_vault_secret(&dir, name)
     })
-    .map(|c| c.value)
 }
 
 /// Production seams: the real vault, the live one-token embed, default
@@ -553,7 +567,7 @@ impl EmbeddingCliDeps for LiveEmbeddingDeps {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cli_prompt::ConfirmPrompt;
     use serde_json::json;
@@ -644,7 +658,7 @@ mod tests {
         }
     }
 
-    fn cfg(dir: &Path, embeddings: Value) -> Config {
+    pub(crate) fn cfg(dir: &Path, embeddings: Value) -> Config {
         let mut c = {
             use crate::config::{ClaudeHarness, Harnesses, PiHarness};
             Config {
@@ -709,6 +723,7 @@ mod tests {
             prompter: p,
             err: &mut err,
             deps: d,
+            service: &mut crate::cli_restart::testing::FakeService::default(),
         });
         (code, String::from_utf8(err).unwrap())
     }
