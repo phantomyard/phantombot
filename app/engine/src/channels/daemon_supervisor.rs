@@ -269,10 +269,16 @@ fn listener_tasks<'a>(
         let profile_persona = persona.clone();
         tasks.push(
             async move {
-                if let Err(error) =
-                    publish_profile(&profile_relays, profile_keys, &profile_content).await
-                {
-                    eprintln!("phantomchat[{profile_persona}]: profile publish failed: {error}");
+                match publish_profile(&profile_relays, profile_keys, &profile_content).await {
+                    Ok(()) => println!(
+                        "{}",
+                        super::phantomchat_profile::published_line(&profile_persona)
+                    ),
+                    Err(error) => {
+                        eprintln!(
+                            "phantomchat[{profile_persona}]: profile publish failed: {error}"
+                        );
+                    }
                 }
                 Ok(())
             }
@@ -358,7 +364,11 @@ fn listener_tasks<'a>(
                 let principals = [principal_hex];
                 let content =
                     channel_profile_content(&persona, &bot_hex, &update_channel, &principals);
-                publish_profile(&relays, keys, &content).await
+                let result = publish_profile(&relays, keys, &content).await;
+                if result.is_ok() {
+                    println!("{}", super::phantomchat_profile::published_line(&persona));
+                }
+                result
             }
         };
         // Voice-model control from the app (`voiceModels`): authenticated,
