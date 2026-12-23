@@ -392,10 +392,10 @@ pub trait ActionDeps {
         update: &EmbeddingConfigUpdate,
     ) -> Result<(), String>;
 
-    /// `runMemoryIndex({ persona, reembed: true, onProgress, out, err })`.
+    /// `runMemoryIndex({ persona, reembed: true, onProgress, out, err })` —
+    /// it loads `loadConfig()` itself, after the write.
     fn run_reembed(
         &mut self,
-        config: &Config,
         persona: &str,
         on_progress: Option<&mut dyn FnMut(&EmbedProgress)>,
         out: &mut dyn Write,
@@ -491,7 +491,6 @@ pub fn apply_embedding(
         };
     }
     let code = deps.run_reembed(
-        input.config,
         input.persona,
         input.on_progress,
         input.out,
@@ -811,13 +810,21 @@ impl ActionDeps for LiveActionDeps {
 
     fn run_reembed(
         &mut self,
-        config: &Config,
         persona: &str,
         on_progress: Option<&mut dyn FnMut(&EmbedProgress)>,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> i32 {
-        live_run_reembed(config, persona, on_progress, out, err)
+        // `runMemoryIndex` resolves `loadConfig()` itself, AFTER the settings
+        // write: the config the screen opened with still holds the provider,
+        // model and dims being left behind.
+        match crate::config::load(None) {
+            Ok(config) => live_run_reembed(&config, persona, on_progress, out, err),
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                1
+            }
+        }
     }
 
     fn apply_voice_config(
@@ -1526,7 +1533,6 @@ mod tests {
         }
         fn run_reembed(
             &mut self,
-            _c: &Config,
             persona: &str,
             _p: Option<&mut dyn FnMut(&EmbedProgress)>,
             _o: &mut dyn Write,
