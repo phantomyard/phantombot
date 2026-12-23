@@ -343,7 +343,7 @@ pub fn run_heartbeat_cli_with(input: RunHeartbeatCliInput<'_>) -> i32 {
                 HealPlatform::current(),
                 &current_binary_path(),
                 &personas,
-                Some(&config.default_persona),
+                Some(&persona),
                 MaintenanceHealSource::Heartbeat,
             );
         }
