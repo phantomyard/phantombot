@@ -771,10 +771,31 @@ fn format_persona_roster(ctx: &SlashCommandContext<'_>) -> String {
     )
 }
 
-/// `/status`: harness, uptime, context usage, subsystem probes, active state.
-fn handle_status(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult, String> {
-    let now = js::now_ms();
-    let uptime_s = ((now - ctx.started_at) / 1000.0).floor() as i64;
+/// Everything `/status` reports that stays fixed while a turn is running: the
+/// chain, models, probes, roster and the history measure. A channel that runs
+/// `/status` out of band (the ACP reader, mid-turn) answers from a baseline the
+/// serving thread published before it started the turn, so the wording has one
+/// home.
+#[derive(Clone, Debug, Default)]
+pub struct StatusBaseline {
+    pub persona: String,
+    pub started_at: f64,
+    pub primary: String,
+    pub chain: String,
+    pub models_line: String,
+    pub approx_tokens: u64,
+    pub window_tokens: u64,
+    pub pct: u64,
+    pub npub_line: String,
+    pub channel_line: String,
+    pub persona_line: String,
+    pub probe_lines: String,
+}
+
+/// Gather the static half of `/status` from a live context.
+pub fn compute_status_baseline(
+    ctx: &mut SlashCommandContext<'_>,
+) -> Result<StatusBaseline, String> {
     let primary = ctx
         .harnesses
         .first()
@@ -797,11 +818,6 @@ fn handle_status(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult
         .round()
         .clamp(0.0, 100.0) as u64;
 
-    let active = match ctx.active_turn.as_deref() {
-        Some(turn) => format!("yes ({}s)", to_fixed_1((now - turn.start_time) / 1000.0)),
-        None => "no".to_string(),
-    };
-
     let model_parts: Vec<String> = ctx
         .harnesses
         .iter()
@@ -820,16 +836,6 @@ fn handle_status(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult
         String::new()
     } else {
         format!("models:  {}\n", model_parts.join(" | "))
-    };
-
-    let running_line = match ctx.active_turn.as_deref() {
-        Some(turn) => match turn.last_progress_note.as_deref() {
-            Some(note) if !note.is_empty() => {
-                format!("\nrunning: {}", truncate_line(note, 120))
-            }
-            _ => String::new(),
-        },
-        None => String::new(),
     };
 
     let npub_line = match ctx.phantomchat_npub {
@@ -866,16 +872,79 @@ fn handle_status(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult
     let channel_line = format!("channel: {update_channel}\n");
     let persona_line = format_persona_roster(ctx);
 
-    let reply = format!(
-        "phantom: {} (pid {}, v{})\n{npub_line}{channel_line}{persona_line}harness: {primary}\nchain:   {chain}\n{models_line}uptime:  {}\ncontext: ~{pct}% (≈{} / {} tokens, last {DEFAULT_HISTORY_LIMIT} turns)\n{probe_lines}active:  {active}{running_line}",
-        ctx.persona,
+    Ok(StatusBaseline {
+        persona: ctx.persona.clone(),
+        started_at: ctx.started_at,
+        primary,
+        chain,
+        models_line,
+        approx_tokens,
+        window_tokens,
+        pct,
+        npub_line,
+        channel_line,
+        persona_line,
+        probe_lines,
+    })
+}
+
+/// Render `/status` from a baseline plus the live active-turn state.
+/// `active` is `(start_time_ms, last_progress_note)` when a turn is running.
+pub fn format_status(
+    baseline: &StatusBaseline,
+    active: Option<(f64, Option<&str>)>,
+    now: f64,
+) -> String {
+    let StatusBaseline {
+        persona,
+        started_at,
+        primary,
+        chain,
+        models_line,
+        approx_tokens,
+        window_tokens,
+        pct,
+        npub_line,
+        channel_line,
+        persona_line,
+        probe_lines,
+    } = baseline;
+    let uptime_s = ((now - started_at) / 1000.0).floor() as i64;
+
+    let active_line = match active {
+        Some((start_time, _)) => format!("yes ({}s)", to_fixed_1((now - start_time) / 1000.0)),
+        None => "no".to_string(),
+    };
+    let running_line = match active {
+        Some((_, Some(note))) if !note.is_empty() => {
+            format!("\nrunning: {}", truncate_line(note, 120))
+        }
+        _ => String::new(),
+    };
+
+    format!(
+        "phantom: {} (pid {}, v{})\n{npub_line}{channel_line}{persona_line}harness: {primary}\nchain:   {chain}\n{models_line}uptime:  {}\ncontext: ~{pct}% (≈{} / {} tokens, last {DEFAULT_HISTORY_LIMIT} turns)\n{probe_lines}active:  {active_line}{running_line}",
+        persona,
         std::process::id(),
         VERSION,
         format_elapsed_seconds(uptime_s),
-        locale_number(approx_tokens),
-        locale_number(window_tokens),
-    );
-    Ok(SlashCommandResult::reply(reply))
+        locale_number(*approx_tokens),
+        locale_number(*window_tokens),
+    )
+}
+
+/// `/status`: harness, uptime, context usage, subsystem probes, active state.
+fn handle_status(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult, String> {
+    let baseline = compute_status_baseline(ctx)?;
+    let active = ctx
+        .active_turn
+        .as_deref()
+        .map(|t| (t.start_time, t.last_progress_note.as_deref()));
+    Ok(SlashCommandResult::reply(format_status(
+        &baseline,
+        active,
+        js::now_ms(),
+    )))
 }
 
 /// `/harness [id]`: list the chain with availability, or switch primary.

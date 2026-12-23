@@ -37,6 +37,7 @@ pub mod acp_jsonc_bom;
 pub mod acp_opencode_asset;
 pub mod acp_prompt_blocks;
 pub mod acp_protocol;
+pub mod acp_server;
 pub mod acp_session;
 pub mod acp_turn_bridge;
 pub mod acp_vscode_argv;
