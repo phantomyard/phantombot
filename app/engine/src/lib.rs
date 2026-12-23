@@ -81,6 +81,7 @@ pub mod group;
 pub mod harness_cli;
 pub mod heartbeat_cli;
 pub mod importer;
+pub mod init_cli;
 pub mod install;
 pub mod js;
 pub mod js_date;
