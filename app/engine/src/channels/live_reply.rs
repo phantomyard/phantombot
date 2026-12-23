@@ -14,11 +14,13 @@
 //! 4. `ReplyModality::settle`, then [`LiveReply::deliver`].
 
 use std::cell::RefCell;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::Value;
 
+use super::activity::{should_flush_activity, ActivityFeed};
 use super::indicator::{emit_opening_indicator, IndicatorKeepalive, StatusSender, Timer, Timers};
 use super::openui::strip_open_ui_cards;
 use super::stream_segmenter::{has_text_substance, split_into_segments, StreamSegmenter};
@@ -29,12 +31,17 @@ use super::streaming::{
 use crate::audio::SynthesizedAudio;
 use crate::js;
 use crate::log;
+use crate::memory::store::random_uuid;
 use crate::reply_mode::{requested_mode, ReplyMode};
 use crate::turn::harness::HarnessChunk;
 use crate::turn::orchestrator::is_silence_token;
+use crate::turn::tool_note::ToolCallDetail;
 
 /// `typingThrottleMs`: at most one indicator tick per this long.
 pub const TYPING_THROTTLE_MS: u64 = 2_000;
+
+/// A burst of quick tool calls lands in the activity bubble as one update.
+const ACTIVITY_SPACING_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatStatus {
@@ -73,13 +80,11 @@ pub trait LiveChannel: Send + Sync {
     fn handoff_names(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Takes the text before a tool call for an activity bubble. `false` means
-    /// this turn has none, and the text becomes narration. Constant for a turn;
-    /// a channel that returns `true` also holds the final text.
-    fn activity_on(&self) -> bool {
-        false
-    }
-    fn note_activity(&self, _text: &str) {}
+    /// `sendActivity`: publishes the activity bubble's state, an
+    /// [`ActivityPayload`](super::activity::ActivityPayload) as JSON. Only
+    /// called with [`LiveReplyOptions::activity`]. Best effort, from a thread
+    /// of its own.
+    fn send_activity(&self, _payload: &str) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -96,6 +101,11 @@ pub struct LiveReplyOptions {
     /// harness goes quiet outside a tool call, which tells the reader it may be
     /// stuck (Telegram).
     pub steady_indicator: bool,
+    /// The activity gate (`has_activity_cap`), for a text reply no phantom
+    /// woke: tool steps and the text before them go to the activity bubble
+    /// instead of narration, and the answer lands whole at the end. Needs
+    /// `steady_indicator`, whose tick also keeps the bubble alive.
+    pub activity: bool,
     /// What an empty reply says when nothing else was shown: `(no reply)` in a
     /// Telegram DM. In a group silence is normal.
     pub empty_reply: Option<&'static str>,
@@ -126,6 +136,45 @@ enum Bubble {
     Final,
 }
 
+/// The turn's activity bubble: its state, and the queue to the thread that
+/// publishes it.
+struct Activity {
+    feed: ActivityFeed,
+    last_sent: Option<u64>,
+    queue: Sender<String>,
+}
+
+impl Activity {
+    fn new(channel: Arc<dyn LiveChannel>, now: u64) -> Self {
+        let (queue, payloads) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for payload in payloads {
+                channel.send_activity(&payload);
+            }
+        });
+        Self {
+            feed: ActivityFeed::new(random_uuid(), now),
+            last_sent: None,
+            queue,
+        }
+    }
+
+    /// `flushActivity`: at most one event per [`ACTIVITY_SPACING_MS`], except
+    /// the closing one.
+    fn flush(&mut self, done: bool, now: u64) {
+        let since = self.last_sent.map_or(u64::MAX, |at| now.saturating_sub(at));
+        let (empty, dirty) = (self.feed.is_empty(now), self.feed.is_dirty(now));
+        let due = done || since >= ACTIVITY_SPACING_MS;
+        if !due || !should_flush_activity(done, empty, dirty, since) {
+            return;
+        }
+        self.last_sent = Some(now);
+        if let Ok(payload) = serde_json::to_string(&self.feed.snapshot(done, now)) {
+            let _ = self.queue.send(payload);
+        }
+    }
+}
+
 /// Bubbles published so far. Its lock is held across a send, so bubbles land in
 /// the order they were decided even though narration also comes from a timer.
 #[derive(Default)]
@@ -143,6 +192,9 @@ struct Outbox {
     narration: NarrationController,
     status: StatusSender,
     sent: Mutex<Sent>,
+    timers: Arc<dyn Timers>,
+    /// `None` without the activity bubble, and once the turn has ended.
+    activity: Mutex<Option<Activity>>,
 }
 
 impl Outbox {
@@ -185,6 +237,19 @@ impl Outbox {
         if let Some(text) = self.narration.take_due(false) {
             self.send(&mut sent, &text, Bubble::Narration);
         }
+    }
+
+    fn activity(&self, act: impl FnOnce(&mut Activity, u64)) {
+        let mut activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(activity) = &mut *activity {
+            act(activity, self.timers.now_ms());
+        }
+    }
+
+    /// Collapses the activity bubble to its summary.
+    fn close_activity(&self) {
+        self.activity(|a, now| a.flush(true, now));
+        *self.activity.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn warn(&self, what: &str, error: String) {
@@ -264,12 +329,17 @@ impl LiveReply {
                 channel.send_status(if on { working } else { ChatStatus::Stopped })
             })
         };
+        let activity = options
+            .activity
+            .then(|| Activity::new(channel.clone(), timers.now_ms()));
         let out = Arc::new(Outbox {
             narration: NarrationController::new(&options.streaming, options.narration),
             channel,
             options,
             status,
             sent: Mutex::default(),
+            timers: timers.clone(),
+            activity: Mutex::new(activity),
         });
         let opening = {
             let out = out.clone();
@@ -281,6 +351,7 @@ impl LiveReply {
             IndicatorKeepalive::new(timers, Duration::from_millis(period), move || {
                 out.status.refresh();
                 out.flush_narration();
+                out.activity(|a, now| a.flush(false, now));
             })
         };
         keepalive.start();
@@ -297,6 +368,8 @@ impl LiveReply {
         match chunk {
             HarnessChunk::Text(text) => {
                 self.harness_spoke();
+                // The model is replying, so any tool it called has finished.
+                self.out.activity(|a, now| a.feed.tool_done(now));
                 stream.streamed.push_str(text);
                 let options = &self.out.options;
                 if !options.voice && !options.woken_by_phantom && !self.holding(&mut stream) {
@@ -310,12 +383,15 @@ impl LiveReply {
             HarnessChunk::Progress { tool, .. } => {
                 // A progress line without a tool is only a sign of life. Read as
                 // a boundary it would split the answer (#688).
-                if tool.is_some() {
-                    self.tool_call(&mut stream);
+                if let Some(tool) = tool {
+                    self.tool_call(&mut stream, tool);
                 }
                 self.keepalive.start();
             }
-            HarnessChunk::Replay(_) => self.out.status.refresh(),
+            HarnessChunk::Replay(_) => {
+                self.out.activity(|a, now| a.feed.tool_done(now));
+                self.out.status.refresh();
+            }
             HarnessChunk::Done { meta, .. } => {
                 stream.requested_mode = requested_mode(meta.get("replyMode"));
                 self.pause_keepalive();
@@ -340,9 +416,9 @@ impl LiveReply {
     /// would repeat or lose text. The one safe late change is turning the hold
     /// on while nothing has been sent (#830).
     fn holding(&self, stream: &mut Stream) -> bool {
-        let channel = &self.out.channel;
-        let hold = *stream.hold.get_or_insert_with(|| channel.hold_final());
-        if !hold && stream.candidate_sent == 0 && channel.hold_final() {
+        let hold_final = || self.out.options.activity || self.out.channel.hold_final();
+        let hold = *stream.hold.get_or_insert_with(hold_final);
+        if !hold && stream.candidate_sent == 0 && hold_final() {
             stream.hold = Some(true);
             // It may hold an unsent partial line, which is fed again later.
             stream.segmenter = StreamSegmenter::new(self.out.options.streaming.segmenter_options());
@@ -360,11 +436,11 @@ impl LiveReply {
     }
 
     /// A tool is about to run, so the unsent text before it was narration.
-    fn tool_call(&self, stream: &mut Stream) {
+    fn tool_call(&self, stream: &mut Stream, tool: &ToolCallDetail) {
         let channel = &self.out.channel;
         let options = &self.out.options;
         let streams = !options.voice && !options.woken_by_phantom;
-        if streams && !channel.activity_on() && self.holding(stream) {
+        if streams && !options.activity && self.holding(stream) {
             // The held text is complete now: a handoff goes out whole, anything
             // else as it would have streamed.
             if channel.is_whole_handoff(stream.candidate()) {
@@ -384,12 +460,16 @@ impl LiveReply {
         let narrates = !options.voice || options.woken_by_phantom;
         let silence = options.woken_by_phantom && is_silence_token(unsent);
         if narrates && !silence && !js::trim(unsent).is_empty() {
-            if channel.activity_on() {
-                channel.note_activity(unsent);
+            if options.activity {
+                self.out.activity(|a, _| a.feed.note(unsent));
             } else {
                 self.out.narration.append(unsent);
             }
         }
+        self.out.activity(|a, now| {
+            a.feed.tool(tool, now);
+            a.flush(false, now);
+        });
         let here = stream.streamed.len();
         if stream.tool_boundaries.last() != Some(&here) {
             stream.tool_boundaries.push(here);
@@ -401,10 +481,12 @@ impl LiveReply {
         self.out.flush_narration();
     }
 
-    /// The harness is done. Stops the indicator and drops unsent narration.
+    /// The harness is done. Collapses the activity bubble, stops the indicator
+    /// and drops unsent narration.
     pub fn end_turn(&self) {
         self.keepalive.stop();
         self.opening.borrow_mut().take();
+        self.out.close_activity();
         self.out.status.close();
         self.out.sent().ended = true;
     }
@@ -512,18 +594,16 @@ mod tests {
     use super::super::indicator::tests::FakeTimers;
     use super::*;
     use crate::turn::harness::HarnessError;
-    use crate::turn::tool_note::ToolCallDetail;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::mpsc::{channel, Receiver};
 
     #[derive(Default)]
     struct Fake {
         texts: Mutex<Vec<String>>,
         voices: Mutex<Vec<Vec<u8>>>,
-        notes: Mutex<Vec<String>>,
+        activity: Mutex<Option<Sender<Value>>>,
         status: Mutex<Option<Sender<ChatStatus>>>,
         cards: bool,
-        activity: bool,
         hold: AtomicBool,
         fail_text: AtomicBool,
         fail_voice: bool,
@@ -556,7 +636,7 @@ mod tests {
             self.cards
         }
         fn hold_final(&self) -> bool {
-            self.activity || self.hold.load(Ordering::SeqCst)
+            self.hold.load(Ordering::SeqCst)
         }
         fn is_whole_handoff(&self, text: &str) -> bool {
             self.hold.load(Ordering::SeqCst) && text.contains("@kai")
@@ -564,11 +644,10 @@ mod tests {
         fn handoff_names(&self) -> Vec<String> {
             vec!["kai".into()]
         }
-        fn activity_on(&self) -> bool {
-            self.activity
-        }
-        fn note_activity(&self, text: &str) {
-            self.notes.lock().unwrap().push(text.into());
+        fn send_activity(&self, payload: &str) {
+            if let Some(tx) = &*self.activity.lock().unwrap() {
+                let _ = tx.send(serde_json::from_str(payload).unwrap());
+            }
         }
     }
 
@@ -591,6 +670,7 @@ mod tests {
             voice: false,
             woken_by_phantom: false,
             steady_indicator: false,
+            activity: false,
             empty_reply: Some("(no reply)"),
         }
     }
@@ -826,20 +906,102 @@ mod tests {
         assert_eq!(fake.sent(), ["Fixed. "]);
     }
 
-    #[test]
-    fn the_activity_bubble_takes_the_narration() {
-        let fake = Fake {
+    fn with_activity() -> (Arc<Fake>, LiveReply, FakeTimers, Receiver<Value>) {
+        let (tx, rx) = channel();
+        let fake = Fake::default();
+        *fake.activity.lock().unwrap() = Some(tx);
+        let bubble = LiveReplyOptions {
             activity: true,
-            ..Fake::default()
+            steady_indicator: true,
+            ..options()
         };
-        let (fake, live, _) = start(fake, options());
+        let (fake, live, timers) = start(fake, bubble);
+        (fake, live, timers, rx)
+    }
+
+    fn tool(live: &LiveReply, description: &str) {
+        live.on_chunk(&HarnessChunk::Progress {
+            note: "bash".into(),
+            tool: Some(ToolCallDetail {
+                description: Some(description.into()),
+                ..ToolCallDetail::default()
+            }),
+        });
+    }
+
+    fn state(seen: &Receiver<Value>) -> (Vec<String>, u64, bool) {
+        let state = seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        let lines = state["lines"].as_array().unwrap().iter();
+        (
+            lines.map(|l| l["t"].as_str().unwrap().into()).collect(),
+            state["steps"].as_u64().unwrap(),
+            state["done"].as_bool().unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_activity_bubble_shows_the_steps_and_ends_with_the_turn() {
+        let (fake, live, timers, seen) = with_activity();
         text(&live, "Decided: use A. ");
-        progress(&live, true);
-        assert_eq!(*fake.notes.lock().unwrap(), ["Decided: use A. "]);
+        tool(&live, "run the tests");
+        assert_eq!(state(&seen), (vec!["use A.".into()], 1, false));
+        // Still running after three seconds, so the tick shows it.
+        timers.advance(2_999);
+        timers.fire();
+        timers.advance(1);
+        timers.fire();
+        let lines = vec!["use A.".to_string(), "run the tests".into()];
+        assert_eq!(state(&seen), (lines.clone(), 1, false));
+        // Unchanged, it is only sent again to keep it alive.
+        timers.advance(14_999);
+        timers.fire();
+        timers.advance(1);
+        timers.fire();
+        assert_eq!(state(&seen), (lines.clone(), 1, false));
+        // Too quick to earn a line, but it counts.
+        tool(&live, "read a file");
         text(&live, "Done. ");
+        timers.advance(5_000);
         assert!(fake.sent().is_empty());
-        finish(&live, "Decided: use A. Done. ");
+        live.end_turn();
+        assert_eq!(state(&seen), (lines, 2, true));
+        assert!(seen.try_recv().is_err());
+        live.deliver(FinalReply::Completed("Decided: use A. Done. "), None);
         assert_eq!(fake.sent(), ["Done. "]);
+    }
+
+    #[test]
+    fn reasoning_after_a_tool_ends_its_step() {
+        let (_, live, timers, seen) = with_activity();
+        tool(&live, "read a file");
+        live.on_chunk(&HarnessChunk::Replay("thinking".into()));
+        timers.advance(5_000);
+        timers.fire();
+        text(&live, "Note. ");
+        tool(&live, "run the tests");
+        assert_eq!(state(&seen), (vec!["Note.".into()], 2, false));
+    }
+
+    #[test]
+    fn steps_in_a_burst_share_one_activity_event() {
+        let (_, live, timers, seen) = with_activity();
+        for step in ["One.", "Two.", "Three."] {
+            text(&live, step);
+            tool(&live, "read a file");
+        }
+        assert_eq!(state(&seen), (vec!["One.".into()], 1, false));
+        timers.advance(1_000);
+        timers.fire();
+        let lines = vec!["One.".into(), "Two.".into(), "Three.".into()];
+        assert_eq!(state(&seen), (lines, 3, false));
+    }
+
+    #[test]
+    fn a_turn_without_steps_has_no_activity_bubble() {
+        let (_, live, _, seen) = with_activity();
+        finish(&live, "Hi");
+        drop(live);
+        assert!(seen.recv_timeout(Duration::from_millis(50)).is_err());
     }
 
     fn voice() -> LiveReplyOptions {

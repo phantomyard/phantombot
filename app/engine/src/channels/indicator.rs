@@ -17,6 +17,10 @@ pub const OPENING_INDICATOR_REEMIT_MS: u64 = 600;
 pub trait Timers: Send + Sync {
     fn after(&self, delay: Duration, run: Box<dyn FnOnce() + Send>) -> Timer;
     fn every(&self, period: Duration, run: Box<dyn Fn() + Send>) -> Timer;
+    /// `Date.now()`.
+    fn now_ms(&self) -> u64 {
+        crate::js::now_ms() as u64
+    }
 }
 
 /// A scheduled callback. Dropping it cancels the callback; one already running
@@ -180,7 +184,7 @@ impl StatusSender {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
 
     type Callback = Box<dyn Fn() + Send>;
 
@@ -188,6 +192,7 @@ pub(crate) mod tests {
     #[derive(Default, Clone)]
     pub(crate) struct FakeTimers {
         next: Arc<AtomicUsize>,
+        clock: Arc<AtomicU64>,
         pub live: Arc<Mutex<Vec<(usize, Duration, Callback)>>>,
     }
 
@@ -211,6 +216,10 @@ pub(crate) mod tests {
             live.iter().map(|(_, d, _)| d.as_millis() as u64).collect()
         }
 
+        pub fn advance(&self, ms: u64) {
+            self.clock.fetch_add(ms, Ordering::SeqCst);
+        }
+
         pub fn fire(&self) {
             for (_, _, run) in self.live.lock().unwrap().iter() {
                 run();
@@ -230,6 +239,9 @@ pub(crate) mod tests {
         }
         fn every(&self, period: Duration, run: Box<dyn Fn() + Send>) -> Timer {
             self.add(period, run)
+        }
+        fn now_ms(&self) -> u64 {
+            self.clock.load(Ordering::SeqCst)
         }
     }
 
