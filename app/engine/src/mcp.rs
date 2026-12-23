@@ -626,12 +626,15 @@ mod tests {
 
     #[test]
     fn help_list_and_remove_are_native_and_the_rest_hand_over() {
-        assert_eq!(HELP.run, Some(help_run as fn(&Parsed) -> i32));
-        assert_eq!(LIST.run, Some(list_run as fn(&Parsed) -> i32));
-        assert_eq!(REMOVE.run, Some(remove_run as fn(&Parsed) -> i32));
+        let is_fn = |slot: Option<fn(&Parsed) -> i32>, want: fn(&Parsed) -> i32| {
+            slot.is_some_and(|f| std::ptr::fn_addr_eq(f, want))
+        };
+        assert!(is_fn(HELP.run, help_run));
+        assert!(is_fn(LIST.run, list_run));
+        assert!(is_fn(REMOVE.run, remove_run));
         // The hub-backed subcommands and add still hand over to TypeScript.
         for c in [DESCRIBE, STATUS, SEARCH, CALL, LOGIN, PROXY, ADD] {
-            assert_eq!(c.run, Some(hand_over as fn(&Parsed) -> i32));
+            assert!(is_fn(c.run, hand_over));
         }
     }
 
