@@ -166,7 +166,7 @@ fn prefix_of(msg: &str) -> Option<String> {
 /// `Number.parseInt(raw, 10)` for the shapes that matter here: leading
 /// whitespace, an optional sign, then digits (the rest of the trailing text is
 /// ignored, as `parseInt` does).
-fn parse_int_radix10(raw: &str) -> Option<f64> {
+pub(crate) fn parse_int_radix10(raw: &str) -> Option<f64> {
     let s = raw.trim_start_matches(|c: char| c.is_whitespace());
     let mut chars = s.chars().peekable();
     let mut negative = false;
