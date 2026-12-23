@@ -18,8 +18,9 @@
 //! Divergences from TypeScript, noted for parity review:
 //! - The SDK validates `req.params` before the handler runs. The native
 //!   [`ProxyServer::call_tool`] repeats that validation (`name` a string,
-//!   `arguments` absent/null or an object) and reports a JSON-RPC invalid
-//!   params error instead of a panic.
+//!   `arguments` an object when present — `null` is rejected as the SDK's
+//!   `CallToolRequestParamsSchema` does) and reports an error instead of a
+//!   panic. The stdio host maps a schema failure to `-32603` like the SDK.
 //! - `{ ...result, content: result.content.map(c => ({ ...c })) }` is a deep
 //!   clone over `serde_json::Value`. A result without a `content` array is
 //!   passed through as-is rather than throwing (`result.content.map` would
@@ -106,8 +107,11 @@ impl<C: ProxyCatalog> ProxyServer<C> {
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| "invalid params: 'name' must be a string".to_string())?;
+        // `CallToolRequestParamsSchema`: `arguments` is
+        // `z.record(z.string(), z.unknown()).optional()` — `null` is rejected
+        // by the schema, only an absent `arguments` is empty.
         let args = match params.get("arguments") {
-            None | Some(Value::Null) => Map::new(),
+            None => Map::new(),
             Some(Value::Object(map)) => map.clone(),
             Some(_) => return Err("invalid params: 'arguments' must be an object".to_string()),
         };
@@ -211,9 +215,12 @@ pub fn run_proxy_stdio<C: ProxyCatalog + 'static, H: ProxyHost>(
 ) -> Result<(), String> {
     let handlers: SharedHandlers = Rc::new(RefCell::new(Box::new(ProxyServer::new(catalog))));
     host.connect(Rc::clone(&handlers))?;
-    host.wait_closed()?;
-    let mut guard = handlers.borrow_mut();
-    guard.close()
+    let served = host.wait_closed();
+    // `transport.onclose` still fires when the stream errors (EPIPE on a
+    // closed stdout, ...): close the handlers before propagating the error.
+    let closed = handlers.borrow_mut().close();
+    served?;
+    closed
 }
 
 #[cfg(test)]
@@ -389,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_null_arguments_default_to_an_empty_object() {
+    fn missing_arguments_default_to_an_empty_object_and_null_is_rejected() {
         let mut server = ProxyServer::new(FakeCatalog::new());
         let outcome = server
             .call_tool(&json!({ "name": "echo__echo" }))
@@ -397,11 +404,12 @@ mod tests {
         assert_eq!(outcome.result["content"][0]["text"], "called echo__echo");
         assert!(server.catalog().calls[0].1.is_empty());
 
-        let outcome = server
+        // `arguments` is `z.record(z.string(), z.unknown()).optional()`:
+        // `null` fails the schema rather than meaning absent.
+        assert!(server
             .call_tool(&json!({ "name": "echo__echo", "arguments": null }))
-            .expect("call");
-        assert_eq!(outcome.result["content"][0]["text"], "called echo__echo");
-        assert!(server.catalog().calls[1].1.is_empty());
+            .is_err());
+        assert_eq!(server.catalog().calls.len(), 1);
     }
 
     #[test]
@@ -447,6 +455,7 @@ mod tests {
     struct FakeHost {
         served: Rc<RefCell<Vec<String>>>,
         connect_error: Option<String>,
+        wait_error: Option<String>,
         closed_handlers_at_disconnect: Rc<RefCell<bool>>,
     }
 
@@ -472,7 +481,10 @@ mod tests {
 
         fn wait_closed(&mut self) -> Result<(), String> {
             *self.closed_handlers_at_disconnect.borrow_mut() = true;
-            Ok(())
+            match &self.wait_error {
+                Some(err) => Err(err.clone()),
+                None => Ok(()),
+            }
         }
     }
 
@@ -485,6 +497,7 @@ mod tests {
         let mut host = FakeHost {
             served: Rc::clone(&served),
             connect_error: None,
+            wait_error: None,
             closed_handlers_at_disconnect: Rc::clone(&at_disconnect),
         };
         run_proxy_stdio(catalog, &mut host).expect("serves");
@@ -506,10 +519,28 @@ mod tests {
         let mut host = FakeHost {
             served: Rc::new(RefCell::new(Vec::new())),
             connect_error: Some("transport connect failed".to_string()),
+            wait_error: None,
             closed_handlers_at_disconnect: Rc::new(RefCell::new(false)),
         };
         let err = run_proxy_stdio(catalog, &mut host).unwrap_err();
         assert_eq!(err, "transport connect failed");
         assert_eq!(*closed.borrow(), 0, "no close when connect fails");
+    }
+
+    #[test]
+    fn a_wait_closed_error_still_closes_the_catalog() {
+        // EPIPE on a closed stdout: `transport.onclose` still fires in the
+        // SDK, so the hub/catalog is closed before the error propagates.
+        let catalog = FakeCatalog::new();
+        let closed = Rc::clone(&catalog.closed);
+        let mut host = FakeHost {
+            served: Rc::new(RefCell::new(Vec::new())),
+            connect_error: None,
+            wait_error: Some("stdio write failed: broken pipe".to_string()),
+            closed_handlers_at_disconnect: Rc::new(RefCell::new(false)),
+        };
+        let err = run_proxy_stdio(catalog, &mut host).unwrap_err();
+        assert_eq!(err, "stdio write failed: broken pipe");
+        assert_eq!(*closed.borrow(), 1, "catalog closed on the error path");
     }
 }

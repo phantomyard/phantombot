@@ -233,3 +233,4 @@ mod tests {
 }
 pub mod mcp_catalog;
 pub mod mcp_proxy;
+pub mod mcp_proxy_stdio;
