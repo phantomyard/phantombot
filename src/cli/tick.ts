@@ -771,6 +771,7 @@ export async function runTaskWake(
     // Set when the threat judge held this wake: no harness ran, nothing was
     // done, and the screener has already notified the owner in code.
     let held = false;
+    let silentReply = false;
     // Security perimeter: a task wake is UNTRUSTED (no principal typed it this
     // minute), so it is judged like every other untrusted turn. The single
     // exemption is a task the runtime authored itself.
@@ -902,6 +903,9 @@ export async function runTaskWake(
         // that lets tier-2 retrieval avoid replaying my own unreviewed
         // speculation back to me as though someone had said it.
         origin: "task",
+        // A loop with nothing to report ends on SILENT (invariant 90): runTurn
+        // empties the reply and the group delivery below posts nothing.
+        explicitSilence: task.deliverTo !== undefined && !isReview,
         // A group-bound wake reports into its group, but it runs in the task's
         // own conversation (`tick:<id>`) for cancellation and history
         // isolation — so the destination group and the OpenUI card contract
@@ -949,6 +953,7 @@ export async function runTaskWake(
         if (chunk.type === "done") {
           finalText = chunk.finalText;
           if (chunk.meta?.screenedHold === true) held = true;
+          if (chunk.meta?.silentReply === true) silentReply = true;
         }
       }
       // #626 — hand eviction-cliff extraction to the daemon drain. This
@@ -1008,7 +1013,9 @@ export async function runTaskWake(
       ? `ERROR: ${runError}${finalText ? `\n${finalText}` : ""}`.slice(0, 500)
       : held
         ? `HELD by threat judge — nothing ran. ${finalText}`.slice(0, 500)
-        : finalText.slice(0, 500);
+        : silentReply
+          ? "SILENT: nothing posted to the group."
+          : finalText.slice(0, 500);
     const status: TaskRunStatus = runError ? "error" : held ? "held" : "ok";
 
     // Quiet-by-default: neither tick nor the wake child auto-posts the
