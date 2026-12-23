@@ -38,6 +38,7 @@ impl Fixture {
             add_to(
                 &st,
                 &self.db,
+                &self.root.join("index.sqlite"),
                 &self.root.join("omar"),
                 "omar",
                 input,

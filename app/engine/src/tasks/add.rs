@@ -131,7 +131,7 @@ fn truthy(v: &Option<String>) -> Option<&str> {
 
 /// `RunTaskAddInput`, minus the injected sinks and stores.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct AddInput {
+pub struct AddInput {
     pub prompt: String,
     pub description: String,
     pub schedule: Option<String>,
@@ -297,13 +297,24 @@ pub(crate) fn create(input: &AddInput, env: Env) -> Option<i32> {
     }
     let st = store::open_write(&cfg.memory_db)?;
     let now = crate::js::now_ms() as i64;
-    add_to(&st, &cfg.memory_db, &dir, &persona, input, env, now)
+    add_to(
+        &st,
+        &cfg.memory_db,
+        &crate::memory::index_path(&persona),
+        &dir,
+        &persona,
+        input,
+        env,
+        now,
+    )
 }
 
 /// `runTaskAdd` once the persona and its store are known.
+#[allow(clippy::too_many_arguments)]
 fn add_to(
     st: &Store,
     memory_db: &Path,
+    index_path: &Path,
     persona_dir: &Path,
     persona: &str,
     input: &AddInput,
@@ -428,7 +439,7 @@ fn add_to(
             conversation: None,
             created_at: Some(UNIX_EPOCH + Duration::from_millis(now.max(0) as u64)),
         },
-        None,
+        Some(index_path),
         false,
     );
     if !logged {

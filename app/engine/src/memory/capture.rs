@@ -28,7 +28,7 @@ use crate::vault::{err, out, plain_value};
 
 /// `RunCaptureInput`: the typed request, whichever front door it came from.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Capture {
+pub struct Capture {
     pub text: String,
     pub tags: Vec<String>,
     pub persona: Option<String>,

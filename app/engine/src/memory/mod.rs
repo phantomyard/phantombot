@@ -936,7 +936,7 @@ fn search_command(rest: &[String]) -> Option<i32> {
 
 /// `RunSearchInput` for [`run_search`].
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SearchInput {
+pub struct SearchInput {
     pub query: String,
     pub scope: Option<String>,
     pub limit: usize,

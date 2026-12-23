@@ -5,25 +5,22 @@
 //! Every `pbot_*` handler in [`crate::pbot_tools`] validates its arguments and
 //! hands a typed request to [`PbotActionRunner`]. This module is the runner a
 //! live host gives them (the `phantombot mcp proxy` stdio server and the
-//! native harness): it never touches a store and never shells out — it builds
-//! the CLI command line for the request, calls the very same native action
-//! entry point the CLI command calls, and collects that action's stdout /
-//! stderr back into an [`Outcome`] through [`crate::vault::capture_output`].
-//! One action layer, so the tool route and the CLI route cannot drift.
+//! native harness): it never touches a store itself and never shells out — it
+//! calls the very same native action entry point the CLI command calls and
+//! collects that action's stdout / stderr back into an [`Outcome`] through
+//! [`crate::vault::capture_output`]. One action layer, so the tool route and
+//! the CLI route cannot drift.
 //!
-//! What is native today: memory (`search`, `get`, `list`, `capture`,
-//! `drawers`), vault (`list`, `get`, `set`, `unset`, `exec`), task (`add`,
-//! `list`, `show`, `cancel`, `log`) and mcp (`search`, `describe`, `call`,
-//! `list`, `add`, `remove`). The remaining four areas land with their own
-//! items — notify (item 10), browser (item 11), group + device (item 13) —
-//! and answer [`not_native`] until then. A request the native action itself
-//! declines (a shape it would hand over to TypeScript today: a sandboxed
-//! session, a persona dir that is missing, a value the CLI parser must read
-//! itself) answers the same way, keeping whatever the action printed.
+//! Two shapes of call. Requests that carry free text (memory `search` and
+//! `capture`, task `add`, notify) go in typed. The rest go in as the CLI's
+//! argv, mirroring `src/pbot/tools.ts`: the same flags and the same defaults
+//! (`list` defaults its path to `.`, an absent `limit` stays absent, …).
 //!
-//! The argv builders mirror `src/pbot/tools.ts`: the same flags, the same
-//! document order, the same defaults (`list` defaults its path to `.`, a
-//! `limit` of absent stays absent, …).
+//! Native: memory, vault, task, mcp and notify, every action. Browser (item
+//! 11) and group + device (item 13) answer [`not_native`] until they land. A
+//! request the action itself declines — a sandboxed session, a date or a zone
+//! Rust cannot print exactly ([`crate::localtime`], [`crate::schedule`]) —
+//! answers the same way, keeping whatever the action printed.
 
 use crate::memory::capture::Capture;
 use crate::memory::SearchInput;
@@ -86,6 +83,9 @@ pub trait ActionBackend {
     /// `trusted` / `group` refusals read the turn's tier from it, and the
     /// host process's own env does not carry that tier.
     fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32>;
+
+    /// `runNotify` for `persona`.
+    fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32>;
 }
 
 /// The live backend: the ported action entry points, in process.
@@ -128,6 +128,23 @@ impl ActionBackend for NativeBackend {
 
     fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32> {
         crate::tasks::add::create(input, &|name| env.get(name).cloned())
+    }
+
+    fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32> {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = crate::notify::run_notify(
+            crate::notify::RunNotifyInput {
+                message: args.message.clone(),
+                voice: args.voice.clone(),
+                persona: persona.map(str::to_string),
+                ..Default::default()
+            },
+            &mut out,
+            &mut err,
+        );
+        vault::out(&String::from_utf8_lossy(&out));
+        vault::err(&String::from_utf8_lossy(&err));
+        Some(code)
     }
 }
 
@@ -407,8 +424,8 @@ impl<B: ActionBackend> PbotActionRunner for NativeRunner<B> {
         self.exec(Area::Mcp, argv)
     }
 
-    fn notify(&mut self, _args: NotifyArgs, _ctx: &PbotContext) -> Outcome {
-        not_native(Area::Notify)
+    fn notify(&mut self, args: NotifyArgs, ctx: &PbotContext) -> Outcome {
+        self.captured(Area::Notify, |b| b.notify(&args, ctx.persona.as_deref()))
     }
 
     fn browser(&mut self, _args: BrowserArgs, _ctx: &PbotContext) -> Outcome {
@@ -472,7 +489,8 @@ mod tests {
     enum Request {
         Search(SearchInput),
         Capture(Capture),
-        Add(AddInput, BTreeMap<String, String>),
+        Add(Box<AddInput>, BTreeMap<String, String>),
+        Notify(NotifyArgs, Option<String>),
     }
 
     /// Records every call's argv and answers with a canned exit code
@@ -524,7 +542,10 @@ mod tests {
             self.typed(Request::Capture(input.clone()))
         }
         fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32> {
-            self.typed(Request::Add(input.clone(), env.clone()))
+            self.typed(Request::Add(Box::new(input.clone()), env.clone()))
+        }
+        fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32> {
+            self.typed(Request::Notify(args.clone(), persona.map(str::to_string)))
         }
     }
 
@@ -704,7 +725,7 @@ mod tests {
         assert_eq!(
             got,
             Request::Add(
-                AddInput {
+                Box::new(AddInput {
                     prompt: "--check the deploy".into(),
                     description: "42".into(),
                     every: Some("10m".into()),
@@ -715,7 +736,7 @@ mod tests {
                     replace: true,
                     persona: Some("robbie".into()),
                     ..AddInput::default()
-                },
+                }),
                 ctx().env
             )
         );
@@ -736,6 +757,23 @@ mod tests {
                 vec!["task", action, "2846"]
             );
         }
+    }
+
+    #[test]
+    fn notify_carries_message_voice_and_persona() {
+        assert_eq!(
+            one_typed(
+                "pbot_notify",
+                json!({"action":"send","message":"-hi","voice":"hello"})
+            ),
+            Request::Notify(
+                NotifyArgs {
+                    message: Some("-hi".into()),
+                    voice: Some("hello".into()),
+                },
+                Some("robbie".into())
+            )
+        );
     }
 
     #[test]
@@ -832,11 +870,6 @@ mod tests {
     fn a_stub_area_answers_not_native_without_calling_the_backend() {
         for (tool, args, command) in [
             (
-                "pbot_notify",
-                json!({"action":"send","message":"hi"}),
-                "notify",
-            ),
-            (
                 "pbot_browser",
                 json!({"action":"read","session":"s"}),
                 "browser",
@@ -898,6 +931,9 @@ mod tests {
             fn task_add(&mut self, _: &AddInput, _: &BTreeMap<String, String>) -> Option<i32> {
                 None
             }
+            fn notify(&mut self, _: &NotifyArgs, _: Option<&str>) -> Option<i32> {
+                None
+            }
             fn run(&mut self, _area: Area, _argv: &[String]) -> Option<i32> {
                 vault::out("line one\n");
                 vault::err("warn\n");
@@ -919,6 +955,9 @@ mod tests {
                 None
             }
             fn task_add(&mut self, _: &AddInput, _: &BTreeMap<String, String>) -> Option<i32> {
+                None
+            }
+            fn notify(&mut self, _: &NotifyArgs, _: Option<&str>) -> Option<i32> {
                 None
             }
             fn run(&mut self, _area: Area, _argv: &[String]) -> Option<i32> {
