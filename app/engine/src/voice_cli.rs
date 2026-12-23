@@ -90,7 +90,7 @@ pub fn voice_config_from(voice: &Value) -> VoiceConfig {
 }
 
 /// A JS number the way the TS config writer prints it: `1`, not `1.0`.
-fn num(n: f64) -> toml::Value {
+pub(crate) fn num(n: f64) -> toml::Value {
     if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
         toml::Value::Integer(n as i64)
     } else {
