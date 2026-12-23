@@ -97,10 +97,10 @@ pub fn is_acp_command(text: &str) -> bool {
     acp_command_name(text).is_some()
 }
 
-/// The shared slash-command dispatcher (`handleSlashCommand` in
-/// `src/channels/commands.ts`, R5). `C` is its `SlashCommandContext`,
-/// `Outcome` its `SlashCommandResult` — both unported, so the caller supplies
-/// them.
+/// The shared slash-command dispatcher (`handle_slash_command` in
+/// `crate::channels::commands`). `C` is its `SlashCommandContext`, `Outcome`
+/// its `SlashCommandResult`; the trait keeps the connector testable without a
+/// live context.
 pub trait AcpSlashDispatcher<C> {
     type Outcome;
     fn dispatch(&self, text: &str, context: &C) -> Self::Outcome;

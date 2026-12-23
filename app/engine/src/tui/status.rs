@@ -5,11 +5,11 @@
 //! chat to type `/status` into. So the doctor screen carries both: the checks it
 //! always ran, and the live subsystem probes `/status` prints.
 //!
-//! The probes themselves are NOT reimplemented: `gatherStatusProbes` is the same
-//! function the slash command calls, so the two can never disagree about whether
-//! Telegram answers. That module (`src/channels/statusProbes.ts`) is a later R8
-//! slice; [`StatusProbeSource`] supplies its lines until it lands. Likewise the
-//! config is passed in (`loadConfig` is the R1 loader port).
+//! The probes themselves are NOT reimplemented: `gatherStatusProbes`
+//! (`crate::channels::status_probes`) is the same function the slash command
+//! calls, so the two can never disagree about whether Telegram answers;
+//! [`StatusProbeSource`] supplies its lines. Likewise the config is passed in
+//! (`loadConfig` is the R1 loader port).
 
 use crate::config::Config;
 use crate::turn::chain::build_harness_chain;
@@ -28,18 +28,13 @@ pub const DEFAULT_UPDATE_CHANNEL: &str = "stable";
 /// `StatusProbeLines` (`src/channels/statusProbes.ts`): each line is omitted
 /// when its subsystem is not configured — same rule as `/status`, so an absent
 /// line means "not set up", never "broken".
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct StatusProbeLines {
-    pub telegram: Option<String>,
-    pub acp: Option<String>,
-    pub memory: Option<String>,
-    pub voice: Option<String>,
-    pub dreaming: Option<String>,
-    pub jev: Option<String>,
-}
+///
+/// Defined in the probe module that produces it; re-exported here so the TUI
+/// screens keep reading it from one place.
+pub use crate::channels::status_probes::StatusProbeLines;
 
-/// `gatherStatusProbes(config, persona, deps)` — `src/channels/statusProbes.ts`
-/// is a later slice; the caller supplies the live probe lines.
+/// `gatherStatusProbes(config, persona, deps)` — the live probe lines from
+/// [`crate::channels::status_probes`].
 pub trait StatusProbeSource {
     fn gather(&mut self, config: &Config, persona: &str) -> StatusProbeLines;
 }

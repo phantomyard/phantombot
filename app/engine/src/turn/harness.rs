@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// `HistoryTurn.role`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,18 +38,49 @@ pub enum ToolsMode {
 }
 
 /// The `AbortSignal` a channel's /stop fires. Cloned into the harness runner.
+///
+/// Carries the abort REASON alongside the flag: TS calls
+/// `controller.abort("stop")` / `abort("reset")`, and the reset reason is
+/// load-bearing — `turn::interrupted::persist_interrupted_turn` skips when the
+/// folded reason is `"reset"` so a synthetic interrupted pair is not written
+/// above the watermark `/reset` just set. A parameterless `abort()` folds to
+/// `"aborted"`, the DOM default.
 #[derive(Debug, Clone, Default)]
-pub struct AbortSignal(Arc<AtomicBool>);
+pub struct AbortSignal {
+    aborted: Arc<AtomicBool>,
+    reason: Arc<Mutex<Option<String>>>,
+}
 
 impl AbortSignal {
     pub fn new() -> Self {
         Self::default()
     }
+    /// `controller.abort()` with no argument — the DOM default reason.
     pub fn abort(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.abort_with_reason("aborted");
+    }
+    /// `controller.abort(reason)` — e.g. `"stop"` or `"reset"`.
+    pub fn abort_with_reason(&self, reason: &str) {
+        *self.reason.lock().unwrap() = Some(reason.to_string());
+        self.aborted.store(true, Ordering::SeqCst);
     }
     pub fn is_aborted(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.aborted.load(Ordering::SeqCst)
+    }
+    /// `abortReasonString(signal.reason)` folded to a plain string: `None`
+    /// until aborted, then the given reason (or `"aborted"` for a
+    /// parameterless abort).
+    pub fn abort_reason(&self) -> Option<String> {
+        if !self.is_aborted() {
+            return None;
+        }
+        Some(
+            self.reason
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "aborted".to_string()),
+        )
     }
 }
 
@@ -201,4 +232,25 @@ pub trait Harness: Send + Sync {
     /// Is the binary present and minimally callable?
     fn available(&self) -> bool;
     fn invoke(&self, req: HarnessRequest) -> ChunkStream;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abort_signal_carries_the_reason_and_folds_the_parameterless_default() {
+        let sig = AbortSignal::new();
+        assert_eq!(sig.abort_reason(), None);
+        sig.abort_with_reason("reset");
+        assert!(sig.is_aborted());
+        assert_eq!(sig.abort_reason().as_deref(), Some("reset"));
+        // the clone handed to the runner shares the reason
+        let clone = sig.clone();
+        assert_eq!(clone.abort_reason().as_deref(), Some("reset"));
+
+        let plain = AbortSignal::new();
+        plain.abort();
+        assert_eq!(plain.abort_reason().as_deref(), Some("aborted"));
+    }
 }

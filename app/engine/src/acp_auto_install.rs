@@ -22,12 +22,11 @@
 //! gating all run without a real editor, a real `code` CLI or the dev box's
 //! real `~/.vscode/argv.json`.
 //!
-//! SELF-CONTAINED ON `rust`: the installer modules this file wires together
-//! (`acp_install` #974, `acp_install_vscode` #975, `acp_install_opencode`
-//! #977, `acp_vscode_argv` #972) are still open PRs, so the outcome types the
-//! two mapping functions consume are mirrored here with the same shapes. The
-//! follow-up that wires the concrete editor specs replaces these mirrors with
-//! re-exports of the merged modules and fills `known_editors()`.
+//! The installer modules this file wires together (`acp_install` #974,
+//! `acp_install_vscode` #975, `acp_install_opencode` #977,
+//! `acp_vscode_argv` #972) are merged; the outcome types the two mapping
+//! functions consume are still mirrored here with the same shapes and bridged
+//! at the seam, and `known_editors()` now constructs the four real specs.
 
 use std::fs;
 use std::path::Path;
@@ -741,6 +740,212 @@ pub fn editor_connector_broken(r: &EditorConnectorResult) -> bool {
     )
 }
 
+// ─── KNOWN_EDITORS (filled: the installer modules are merged) ──────────────
+
+/// Separator-agnostic `dirname` for the editors' `detectionDir`: the settings
+/// file's parent, which is what `dirname(settingsPath)` gives TypeScript for
+/// every path a settings editor resolves.
+fn path_dirname(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let trimmed = if trimmed.is_empty() && path.starts_with('/') {
+        "/"
+    } else if trimmed.is_empty() {
+        path
+    } else {
+        trimmed
+    };
+    match trimmed.rfind(['/', '\\']) {
+        None => ".".to_string(),
+        Some(0) => "/".to_string(),
+        Some(pos) => trimmed[..pos].to_string(),
+    }
+}
+
+/// Bridge the real installer result types (the modules this file wires
+/// together) onto the mirrors the reconcile loop consumes.
+fn vscode_result_from_installer(
+    r: &crate::acp_install_vscode::VscodeInstallResult,
+) -> VscodeInstallResult {
+    VscodeInstallResult {
+        code: r.code,
+        action: match r.action {
+            crate::acp_install_vscode::VscodeInstallAction::NotDetected => {
+                VscodeInstallAction::NotDetected
+            }
+            crate::acp_install_vscode::VscodeInstallAction::Current => VscodeInstallAction::Current,
+            crate::acp_install_vscode::VscodeInstallAction::Installed => {
+                VscodeInstallAction::Installed
+            }
+            crate::acp_install_vscode::VscodeInstallAction::Updated => VscodeInstallAction::Updated,
+            crate::acp_install_vscode::VscodeInstallAction::Reinstalled => {
+                VscodeInstallAction::Reinstalled
+            }
+            crate::acp_install_vscode::VscodeInstallAction::Error => VscodeInstallAction::Error,
+        },
+        code_command: r.code_command.clone(),
+        message: r.message.clone(),
+    }
+}
+
+fn proposed_api_from_argv(r: &crate::acp_vscode_argv::ProposedApiResult) -> ProposedApiResult {
+    ProposedApiResult {
+        status: match r.status {
+            crate::acp_vscode_argv::ProposedApiStatus::Current => ProposedApiStatus::Current,
+            crate::acp_vscode_argv::ProposedApiStatus::Enabled => ProposedApiStatus::Enabled,
+            crate::acp_vscode_argv::ProposedApiStatus::Stale => ProposedApiStatus::Stale,
+            crate::acp_vscode_argv::ProposedApiStatus::Error => ProposedApiStatus::Error,
+        },
+        argv_path: r.argv_path.clone(),
+        error: r.error.clone(),
+    }
+}
+
+fn opencode_result_from_installer(
+    r: &crate::acp_install_opencode::InstallOpencodeResult,
+) -> InstallOpencodeResult {
+    InstallOpencodeResult {
+        code: r.code,
+        action: match r.action {
+            crate::acp_install_opencode::OpencodeInstallAction::NotDetected => {
+                OpencodeInstallAction::NotDetected
+            }
+            crate::acp_install_opencode::OpencodeInstallAction::Current => {
+                OpencodeInstallAction::Current
+            }
+            crate::acp_install_opencode::OpencodeInstallAction::Registered => {
+                OpencodeInstallAction::Registered
+            }
+            crate::acp_install_opencode::OpencodeInstallAction::Updated => {
+                OpencodeInstallAction::Updated
+            }
+            crate::acp_install_opencode::OpencodeInstallAction::Error => {
+                OpencodeInstallAction::Error
+            }
+        },
+        config_path: r.config_path.clone(),
+        message: r.message.clone(),
+    }
+}
+
+/// Bridges this module's [`WriteSink`] onto the installer modules' own
+/// `WriteSink` trait (same one-method shape).
+struct InstallerSink<'a>(&'a mut dyn WriteSink);
+
+impl crate::acp_install::WriteSink for InstallerSink<'_> {
+    fn write(&mut self, text: &str) {
+        self.0.write(text);
+    }
+}
+
+fn zed_editor_spec() -> EditorSpec<'static> {
+    settings_editor_spec(
+        "zed",
+        SettingsEditorHooks {
+            settings_path: Box::new(|| Ok(crate::acp_install::default_zed_settings_path())),
+            detection_dir: Box::new(path_dirname),
+            current_command: Box::new(|p| Ok(read_agent_server_command(p))),
+            install: Box::new(|binary_path, out, err| {
+                let mut out_sink = InstallerSink(out);
+                let mut err_sink = InstallerSink(err);
+                crate::acp_install::install_zed(crate::acp_install::InstallZedOptions {
+                    settings_path: None,
+                    binary_path: binary_path.to_string(),
+                    out: Some(&mut out_sink),
+                    err: Some(&mut err_sink),
+                })
+                .map(|r| r.code)
+            }),
+        },
+    )
+}
+
+fn jetbrains_editor_spec() -> EditorSpec<'static> {
+    settings_editor_spec(
+        "jetbrains",
+        SettingsEditorHooks {
+            settings_path: Box::new(|| Ok(crate::acp_install::default_jetbrains_config_path())),
+            detection_dir: Box::new(path_dirname),
+            current_command: Box::new(|p| Ok(read_agent_server_command(p))),
+            install: Box::new(|binary_path, out, err| {
+                let mut out_sink = InstallerSink(out);
+                let mut err_sink = InstallerSink(err);
+                crate::acp_install::install_jetbrains(crate::acp_install::InstallJetbrainsOptions {
+                    config_path: None,
+                    binary_path: binary_path.to_string(),
+                    out: Some(&mut out_sink),
+                    err: Some(&mut err_sink),
+                })
+                .map(|r| r.code)
+            }),
+        },
+    )
+}
+
+fn vscode_spec() -> EditorSpec<'static> {
+    vscode_editor_spec(VscodeReconcileHooks {
+        install: Box::new(|| {
+            vscode_result_from_installer(&crate::acp_install_vscode::install_vscode(
+                crate::acp_install_vscode::InstallVscodeOptions::default(),
+            ))
+        }),
+        check: Box::new(|| {
+            vscode_result_from_installer(&crate::acp_install_vscode::check_vscode(
+                crate::acp_install_vscode::InstallVscodeOptions::default(),
+            ))
+        }),
+        ensure_argv: Box::new(|code_command| {
+            proposed_api_from_argv(&crate::acp_vscode_argv::ensure_proposed_api(
+                &crate::acp_vscode_argv::ProposedApiOptions {
+                    code_command,
+                    ..Default::default()
+                },
+            ))
+        }),
+        check_argv: Box::new(|code_command| {
+            proposed_api_from_argv(&crate::acp_vscode_argv::check_proposed_api(
+                &crate::acp_vscode_argv::ProposedApiOptions {
+                    code_command,
+                    ..Default::default()
+                },
+            ))
+        }),
+    })
+}
+
+fn opencode_spec() -> EditorSpec<'static> {
+    opencode_editor_spec(Box::new(|binary_path, repair| {
+        let personas = crate::acp_install_opencode::persona_model_names(
+            &crate::config::load::resolve_personas_dir_sync(),
+        );
+        let r = crate::acp_install_opencode::install_opencode(
+            crate::acp_install_opencode::InstallOpencodeOptions {
+                binary_path,
+                personas: Some(&personas),
+                repair: Some(repair),
+                ..Default::default()
+            },
+        );
+        opencode_result_from_installer(&r)
+    }))
+}
+
+/// `KNOWN_EDITORS` (`autoInstall.ts`): every editor phantombot knows how to
+/// register itself into, wired to the real installer modules — Zed,
+/// JetBrains (settings-model editors), VS Code and OpenCode (self-driven).
+///
+/// This is the `known_editors()` follow-up the module header promised: the
+/// merged installer modules (`acp_install` #974, `acp_install_vscode` #975,
+/// `acp_install_opencode` #977, `acp_vscode_argv` #972) are called through
+/// the adapter functions above.
+pub fn known_editors() -> Vec<EditorSpec<'static>> {
+    vec![
+        zed_editor_spec(),
+        jetbrains_editor_spec(),
+        vscode_spec(),
+        opencode_spec(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -819,6 +1024,42 @@ mod tests {
         fs::create_dir_all(&zed_dir).unwrap();
         let settings = zed_dir.join("settings.json");
         (dir, settings.to_string_lossy().into_owned())
+    }
+
+    // ── known_editors ──────────────────────────────────────────────────────
+
+    #[test]
+    fn known_editors_are_wired_to_the_real_installer_modules() {
+        let editors = known_editors();
+        let ids: Vec<&str> = editors.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["zed", "jetbrains", "vscode", "opencode"]);
+        // Settings-model editors carry all four hooks; self-driven editors
+        // reconcile.
+        for e in &editors[..2] {
+            assert!(e.settings_path.is_some());
+            assert!(e.detection_dir.is_some());
+            assert!(e.current_command.is_some());
+            assert!(e.install.is_some());
+            assert!(e.reconcile.is_none());
+        }
+        for e in &editors[2..] {
+            assert!(e.reconcile.is_some());
+            assert!(e.settings_path.is_none());
+        }
+    }
+
+    #[test]
+    fn editor_detection_dirs_match_the_typescript_dirname() {
+        assert_eq!(
+            path_dirname("/home/u/.config/zed/settings.json"),
+            "/home/u/.config/zed"
+        );
+        assert_eq!(path_dirname("settings.json"), ".");
+        assert_eq!(path_dirname("/settings.json"), "/");
+        assert_eq!(
+            path_dirname("C:\\Users\\u\\.jetbrains\\acp.json"),
+            "C:\\Users\\u\\.jetbrains"
+        );
     }
 
     // ── reconcile loop, settings-model editor ─────────────────────────────
