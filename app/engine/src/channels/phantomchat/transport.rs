@@ -10,7 +10,7 @@ use super::{
     relay_session::{Error, Incoming},
 };
 use crate::channels::routing::{GroupAddressing, HandoffDecision};
-use nostr::{nips::nip19::FromBech32, Keys, PublicKey, Timestamp};
+use nostr::{nips::nip19::FromBech32, Event, Keys, PublicKey, Timestamp};
 use std::{
     collections::{BTreeMap, HashSet},
     future::{poll_fn, Future},
@@ -20,6 +20,7 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::mpsc;
 use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 
 const INBOX_SUBSCRIPTION: &str = "inbox";
@@ -278,7 +279,11 @@ pub struct RelayTransport {
     reader: RelayReader,
     catchup: RelayCatchUp,
     outbound: OutboundRelayPool,
+    direct: Option<DirectWraps>,
 }
+
+/// Gift wraps that arrived over P2P (`inboundSink`), with their arrival time.
+pub type DirectWraps = mpsc::Receiver<(Event, Instant)>;
 
 impl RelayTransport {
     /// Open the receive transport for a configured persona. `v2` is shared with
@@ -343,6 +348,7 @@ impl RelayTransport {
             reader,
             catchup,
             outbound,
+            direct: None,
         })
     }
 
@@ -358,7 +364,22 @@ impl RelayTransport {
                 if self.cadence.poll_tick(cx).is_ready() {
                     return Poll::Ready(Ok(None));
                 }
-                read.as_mut().poll(cx).map(|result| result.map(Some))
+                if let Poll::Ready(result) = read.as_mut().poll(cx) {
+                    return Poll::Ready(result.map(Some));
+                }
+                match self.direct.as_mut().map(|direct| direct.poll_recv(cx)) {
+                    Some(Poll::Ready(Some((event, received_at)))) => {
+                        Poll::Ready(Ok(Some(ReadNotice {
+                            relay: "p2p".into(),
+                            received_at,
+                            result: Ok(Incoming::Event {
+                                subscription: INBOX_SUBSCRIPTION.into(),
+                                event: Box::new(event),
+                            }),
+                        })))
+                    }
+                    _ => Poll::Pending,
+                }
             })
             .await?
         };
@@ -529,6 +550,7 @@ impl RelayTransport {
         persona_dir: &Path,
         v2: V2Context,
         now_seconds: u64,
+        direct: Option<DirectWraps>,
         shutdown: impl Future<Output = ()>,
         siblings: &HashSet<PublicKey>,
         self_name: &str,
@@ -537,9 +559,10 @@ impl RelayTransport {
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
-        let Some(transport) = Self::start_configured(persona_dir, v2, now_seconds)? else {
+        let Some(mut transport) = Self::start_configured(persona_dir, v2, now_seconds)? else {
             return Ok(());
         };
+        transport.direct = direct;
         let own_public_key = transport.ingress.recipient_key();
         let canonical_own_key = own_public_key.to_hex();
         let profiles = transport.catchup.clone();
@@ -773,6 +796,60 @@ mod tests {
                     .unwrap();
                 transport.close().await;
                 assert_eq!(seen, ["hello"]);
+            });
+    }
+
+    #[test]
+    fn a_direct_wrap_is_one_message_live_by_its_arrival() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let own = Keys::generate();
+                let relays = vec!["ws://127.0.0.1:1".to_owned()];
+                let mut transport =
+                    RelayTransport::start(own.clone(), relays.clone(), relays, 0).unwrap();
+                let (direct, arriving) = mpsc::channel(4);
+                transport.direct = Some(arriving);
+                let drained = transport.started + Duration::from_secs(1);
+                transport.backlog_drained_at = Some(drained);
+
+                let peer = Keys::generate();
+                transport.ingress.warm_peer(&peer.public_key()).unwrap();
+                let wrap = |text| {
+                    V2Context::new(peer.clone())
+                        .wrap(&own.public_key(), text, None, crate::js::now_ms() as u64)
+                        .unwrap()
+                        .0
+                };
+                let (early, late) = (wrap("early"), wrap("late"));
+                for (event, at) in [(&early, transport.started), (&late, drained), (&late, drained)] {
+                    direct.try_send((event.clone(), at)).unwrap();
+                }
+                drop(direct);
+
+                let mut seen = Vec::new();
+                let mut wraps = 0;
+                while wraps < 3 {
+                    let step = transport
+                        .service_next(async |inbound| {
+                            if let Inbound::Message { rumor, live } = inbound {
+                                seen.push((rumor.content, live));
+                            }
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                    wraps += usize::from(
+                        matches!(step, TransportStep::Read { relay, result: Ok(()) } if relay == "p2p"),
+                    );
+                }
+                assert_eq!(seen, [("early".into(), false), ("late".into(), true)]);
+                // A stopped node leaves the relays reading.
+                let next = tokio::time::timeout(Duration::from_millis(50), transport.next());
+                assert!(!matches!(next.await, Ok(Err(_))));
+                transport.close().await;
             });
     }
 
@@ -1063,6 +1140,7 @@ mod tests {
                     dir.path(),
                     V2Context::new(recipient.clone()),
                     0,
+                    None,
                     async { shutdown.await.unwrap() },
                     &siblings,
                     "Kai",

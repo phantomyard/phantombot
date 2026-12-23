@@ -1,12 +1,16 @@
 //! Bounded outbound fan-out. A send returns on the first ACK while the owned
 //! task finishes redundancy and relay-specific storage verification. Read-side
-//! warm sessions, catch-up, P2P receipts and fresh-wrap retries live above this
-//! primitive. Dropping/closing the pool cancels every owned network operation.
+//! warm sessions, catch-up and fresh-wrap retries live above this primitive.
+//! With a P2P link, each gift wrap also goes straight to its reader's app, and a
+//! receipt from there counts like an ACK. Dropping/closing the pool cancels every owned network operation.
 use super::relay_health::{RelayHealthTracker, RelayRecovery, RelayReport, PUBLISH_CONFIRM_QUORUM};
 use super::relay_session::{Error, Incoming, RelaySession};
+use crate::p2p::node::P2pLink;
 use crate::turn::harness::AbortSignal;
-use futures_util::future::join_all;
+use futures_util::future::{join_all, select, Either};
 use nostr::{Event, EventId, Filter, Keys, RelayUrl};
+use std::future::Future;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{
@@ -77,6 +81,7 @@ pub struct OutboundRelayPool {
     probes: JoinSet<RecoveryReport>,
     timing: ReadbackTiming,
     closed: bool,
+    direct: Option<P2pLink>,
 }
 impl OutboundRelayPool {
     pub fn new(relays: Vec<String>, keys: Keys, timing: ReadbackTiming) -> Result<Self, Error> {
@@ -102,10 +107,17 @@ impl OutboundRelayPool {
             probes: JoinSet::new(),
             timing,
             closed: false,
+            direct: None,
         })
     }
 
-    /// Empty/all-failed targets return false. Success means ACKNOWLEDGED only;
+    /// `setPublishObserver`.
+    pub fn set_direct(&mut self, link: P2pLink) {
+        self.direct = Some(link);
+    }
+
+    /// False when neither a relay nor the reader's app took it. Success means
+    /// ACKNOWLEDGED only;
     /// flush reports storage separately, with a two-copy confirmation quorum.
     /// Busy callers must drain rather than grow the background queue forever.
     pub async fn publish(&mut self, event: Event) -> Result<bool, Error> {
@@ -135,8 +147,15 @@ impl OutboundRelayPool {
             .expect("pool state")
             .health
             .publish_targets(now());
+        let (link, wrap) = (self.direct.clone(), event.clone());
+        let direct = async move {
+            match link {
+                Some(link) => link.route(&wrap).await,
+                None => false,
+            }
+        };
         if targets.is_empty() {
-            return Ok(false);
+            return Ok(direct.await);
         }
         let (ack_tx, mut ack_rx) = mpsc::channel(targets.len());
         let state = self.state.clone();
@@ -235,12 +254,16 @@ impl OutboundRelayPool {
             }
             report
         });
-        while let Some(accepted) = ack_rx.recv().await {
-            if accepted {
-                return Ok(true);
+        let relays = async move {
+            while let Some(accepted) = ack_rx.recv().await {
+                if accepted {
+                    return true;
+                }
             }
-        }
-        Ok(false)
+            false
+        };
+        // `direct` first: its frame leaves on the first poll, whoever wins.
+        Ok(either(direct, relays).await)
     }
 
     /// Offer from the fixed-rate inbound poll, never from publish. This starts
@@ -346,6 +369,15 @@ impl OutboundRelayPool {
         while self.jobs.join_next().await.is_some() {}
         while self.probes.join_next().await.is_some() {}
         self.state.lock().expect("pool state").recovery.close();
+    }
+}
+
+/// True as soon as one of them is, false once both are not.
+async fn either(a: impl Future<Output = bool>, b: impl Future<Output = bool>) -> bool {
+    match select(pin!(a), pin!(b)).await {
+        Either::Left((true, _)) | Either::Right((true, _)) => true,
+        Either::Left((false, b)) => b.await,
+        Either::Right((false, a)) => a.await,
     }
 }
 

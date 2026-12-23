@@ -17,6 +17,7 @@ use std::{
 use nostr::Keys;
 use serde_json::Value;
 
+use crate::p2p::node::P2pLink;
 use crate::turn::{
     fallback::{run_with_fallback, RunWithFallbackOptions},
     harness::{AbortSignal, Harness, HarnessChunk, HarnessRequest},
@@ -195,6 +196,7 @@ pub(crate) async fn greet_pending_npubs(
     persona_dir: &Path,
     keys: Keys,
     relays: &[String],
+    direct: Option<P2pLink>,
     allowed_npubs: &[String],
     greeted_npubs: &[String],
     greeting: &str,
@@ -224,6 +226,10 @@ pub(crate) async fn greet_pending_npubs(
                 return outcome;
             }
         };
+
+    if let Some(link) = direct {
+        pool.set_direct(link);
+    }
 
     for npub in pending {
         let Some(hex) = crate::persona::decode_npub_to_hex(&npub) else {
@@ -374,6 +380,7 @@ mod tests {
                     dir.path(),
                     keys,
                     &[],
+                    None,
                     &["not-an-npub".to_string(), NPUB_A.to_string()],
                     &[NPUB_A.to_string()],
                     FALLBACK_GREETING,
@@ -399,6 +406,7 @@ mod tests {
                     dir.path(),
                     Keys::generate(),
                     &[],
+                    None,
                     &[NPUB_B.to_string()],
                     &[NPUB_B.to_string()],
                     FALLBACK_GREETING,
@@ -425,6 +433,7 @@ mod tests {
                     dir.path(),
                     Keys::generate(),
                     &[],
+                    None,
                     &[NPUB_A.to_string()],
                     &[],
                     FALLBACK_GREETING,

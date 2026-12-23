@@ -645,3 +645,60 @@ fn a_long_lived_sender_never_fills_the_pool() {
         }
     });
 }
+
+fn wrap() -> Event {
+    EventBuilder::new(Kind::GiftWrap, "sealed")
+        .tag(nostr::Tag::public_key(Keys::generate().public_key()))
+        .sign_with_keys(&Keys::generate())
+        .unwrap()
+}
+
+#[test]
+fn a_p2p_receipt_returns_the_send_while_the_relay_is_pending() {
+    let (release_tx, release_rx) = blocking::channel();
+    let (slow, worker) = relay(move |peer| {
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        stored(peer, true, true);
+    });
+    runtime().block_on(async {
+        let mut pool = OutboundRelayPool::new(vec![slow], keys(), timing()).unwrap();
+        let (link, sent) = P2pLink::answering(true);
+        pool.set_direct(link);
+        let wrap = wrap();
+        let id = wrap.id.to_hex();
+        let result = timeout(Duration::from_secs(2), pool.publish(wrap)).await;
+        assert_eq!(result.unwrap(), Ok(true));
+        assert_eq!(*sent.lock().unwrap(), [id]);
+        // The relay copy still goes out.
+        release_tx.send(()).unwrap();
+        assert_eq!(pool.flush().await.unwrap()[0].accepted.len(), 1);
+    });
+    worker.join().unwrap();
+}
+
+#[test]
+fn without_a_p2p_receipt_the_send_waits_for_a_relay() {
+    let (url, worker) = relay(|peer| stored(peer, true, true));
+    runtime().block_on(async {
+        let mut pool = OutboundRelayPool::new(vec![url], keys(), timing()).unwrap();
+        let (link, sent) = P2pLink::answering(false);
+        pool.set_direct(link);
+        assert_eq!(pool.publish(wrap()).await, Ok(true));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        pool.flush().await.unwrap();
+    });
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_p2p_receipt_counts_when_no_relay_takes_the_wrap() {
+    runtime().block_on(async {
+        for relays in [vec![], vec!["ws://127.0.0.1:1".to_owned()]] {
+            for accepted in [true, false] {
+                let mut pool = OutboundRelayPool::new(relays.clone(), keys(), timing()).unwrap();
+                pool.set_direct(P2pLink::answering(accepted).0);
+                assert_eq!(pool.publish(wrap()).await, Ok(accepted));
+            }
+        }
+    });
+}
