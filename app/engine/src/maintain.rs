@@ -64,10 +64,6 @@ const BACKFILL_IDENTITY_ARGS: &[ArgDef] = &[
     },
 ];
 
-fn hand_over(_a: &Parsed) -> i32 {
-    HAND_OVER
-}
-
 const UPDATE: CommandDef = CommandDef {
     name: "update",
     description:
