@@ -18,6 +18,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -344,8 +346,10 @@ pub trait PhantomchatOneShotSend: Send + Sync {
 }
 
 /// `createTransport`: one bot token -> its transport (`HttpTelegramTransport`
-/// in TS; the production HTTP transport is not ported yet).
-pub type TransportFactory<'a> = dyn Fn(&str) -> Result<Box<dyn TelegramTransport>, String> + 'a;
+/// in TS; the production HTTP transport is not ported yet). `Send + Sync` so
+/// the bounded heads-up fan-out can run it on a worker thread.
+pub type TransportFactory<'a> =
+    dyn Fn(&str) -> Result<Box<dyn TelegramTransport>, String> + Send + Sync + 'a;
 
 /// `sendPhantomchat`: the shared one-shot sender seam.
 pub type PhantomchatSender<'a> = dyn PhantomchatOneShotSend + 'a;
@@ -365,6 +369,23 @@ pub struct SendLifecycleBroadcastInput<'a> {
 pub struct SendCounts {
     pub sent: u64,
     pub failed: u64,
+}
+
+/// `HEADS_UP_TIMEOUT_MS` (src/channels/commands.ts): a slow channel
+/// (PhantomChat one-shot connects pools, answers NIP-42 challenges,
+/// gift-wraps, flushes — seconds per recipient) must not delay the restart
+/// the user asked for. The announce race resolves here and whatever is still
+/// in flight dies with the process.
+pub const HEADS_UP_TIMEOUT_MS: u64 = 4_000;
+
+/// Owned, `Send` inputs for [`send_lifecycle_broadcast_bounded`]: everything
+/// the worker thread needs, outliving the caller's stack borrows.
+pub struct BoundedLifecycleBroadcastInput {
+    pub recipients: Vec<BroadcastRecipient>,
+    pub message: String,
+    pub create_transport: Option<Arc<TransportFactory<'static>>>,
+    pub send_phantomchat: Option<Arc<PhantomchatSender<'static>>>,
+    pub timeout_ms: u64,
 }
 
 /// `s.slice(0, n)`: the first `n` UTF-16 code units.
@@ -463,6 +484,27 @@ pub fn send_lifecycle_broadcast(input: &SendLifecycleBroadcastInput<'_>) -> Send
         }
     }
     SendCounts { sent, failed }
+}
+
+/// `Promise.race([sendLifecycleBroadcast(...), timeout(HEADS_UP_TIMEOUT_MS)])`:
+/// run the fan-out on a worker thread and wait at most `input.timeout_ms`. The
+/// loser of the race is abandoned fire-and-forget — the process is about to
+/// bounce, and a courtesy heads-up must never hold the restart hostage. The
+/// pending-lifecycle marker is written by the caller BEFORE this call.
+pub fn send_lifecycle_broadcast_bounded(input: BoundedLifecycleBroadcastInput) -> SendCounts {
+    let (tx, rx) = std::sync::mpsc::channel::<SendCounts>();
+    let timeout = Duration::from_millis(input.timeout_ms);
+    std::thread::spawn(move || {
+        let counts = send_lifecycle_broadcast(&SendLifecycleBroadcastInput {
+            recipients: &input.recipients,
+            message: &input.message,
+            create_transport: input.create_transport.as_deref(),
+            send_phantomchat: input.send_phantomchat.as_deref(),
+        });
+        let _ = tx.send(counts);
+    });
+    rx.recv_timeout(timeout)
+        .unwrap_or(SendCounts { sent: 0, failed: 0 })
 }
 
 /* -------------------------------------------------------------------------- *
@@ -1655,5 +1697,64 @@ mod tests {
                 assert_eq!(pc_sent(hub)[0].1, hex);
             },
         );
+    }
+
+    #[test]
+    fn the_bounded_fan_out_delivers_and_gives_up_at_the_timeout() {
+        assert_eq!(HEADS_UP_TIMEOUT_MS, 4_000);
+        let hub = Arc::new(FakeHub::default());
+        let create: Arc<TransportFactory<'static>> = {
+            let hub = Arc::clone(&hub);
+            Arc::new(move |token: &str| {
+                Ok(Box::new(FakeTelegram {
+                    token: token.to_string(),
+                    hub: hub.clone(),
+                }) as Box<dyn TelegramTransport>)
+            })
+        };
+        let recipients = vec![BroadcastRecipient::Telegram(TelegramBroadcastRecipient {
+            persona: "lena".into(),
+            token: "tok-lena".into(),
+            chat_ids: vec![1],
+        })];
+        let counts = send_lifecycle_broadcast_bounded(BoundedLifecycleBroadcastInput {
+            recipients,
+            message: "\u{23f3} Heads-up.".into(),
+            create_transport: Some(create),
+            send_phantomchat: None,
+            timeout_ms: HEADS_UP_TIMEOUT_MS,
+        });
+        assert_eq!(counts, SendCounts { sent: 1, failed: 0 });
+        assert_eq!(tg_sent(&hub).len(), 1);
+
+        // A black-holed channel: the caller waits at most the bound and the
+        // send is abandoned fire-and-forget.
+        struct SlowTransport;
+        impl TelegramTransport for SlowTransport {
+            fn send_message(&self, _chat_id: &str, _text: &str) -> Result<(), String> {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                Ok(())
+            }
+        }
+        let slow: Arc<TransportFactory<'static>> =
+            Arc::new(|_token: &str| Ok(Box::new(SlowTransport) as Box<dyn TelegramTransport>));
+        let started = std::time::Instant::now();
+        let counts = send_lifecycle_broadcast_bounded(BoundedLifecycleBroadcastInput {
+            recipients: vec![BroadcastRecipient::Telegram(TelegramBroadcastRecipient {
+                persona: "lena".into(),
+                token: "tok-lena".into(),
+                chat_ids: vec![1],
+            })],
+            message: "x".into(),
+            create_transport: Some(slow),
+            send_phantomchat: None,
+            timeout_ms: 50,
+        });
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "the fan-out must be bounded by timeout_ms, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(counts, SendCounts { sent: 0, failed: 0 });
     }
 }

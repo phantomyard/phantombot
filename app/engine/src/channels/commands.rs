@@ -33,8 +33,9 @@ use crate::format::{format_elapsed_seconds, truncate_line};
 use crate::js;
 use crate::lifecycle_broadcast::{
     impending_restart_message, pending_lifecycle_path, plan_lifecycle_broadcast,
-    send_lifecycle_broadcast, write_pending_lifecycle, LifecycleAccount, PendingLifecycle,
-    PlanLifecycleBroadcastInput, SendLifecycleBroadcastInput, TransportFactory,
+    send_lifecycle_broadcast_bounded, write_pending_lifecycle, BoundedLifecycleBroadcastInput,
+    LifecycleAccount, PendingLifecycle, PlanLifecycleBroadcastInput, TransportFactory,
+    HEADS_UP_TIMEOUT_MS,
 };
 use crate::lifecycle_lock::{
     acquire_lifecycle_lock, lifecycle_busy_reply, LifecycleGuard, LifecycleLockResult,
@@ -198,7 +199,8 @@ pub struct SlashCommandContext<'a> {
     /// number of queued messages dropped.
     pub flush_backlog: Option<&'a mut dyn FnMut() -> u64>,
     /// Transport factory for the lifecycle heads-up (`createTransport`).
-    pub create_telegram_transport: Option<&'a TransportFactory<'a>>,
+    /// Shared + `'static` so the bounded fan-out can run it on a worker thread.
+    pub create_telegram_transport: Option<Arc<TransportFactory<'static>>>,
     /// Override for the "personas we warned" marker path (test seam).
     pub pending_lifecycle_path: Option<&'a Path>,
     /// This persona's PhantomChat `npub…`, shown on `/status`.
@@ -558,11 +560,14 @@ fn announce_impending_restart(ctx: &mut SlashCommandContext<'_>, command: &str) 
         return;
     }
     let message = impending_restart_message(command, &ctx.persona);
-    send_lifecycle_broadcast(&SendLifecycleBroadcastInput {
-        recipients: &recipients,
-        message: &message,
-        create_transport: ctx.create_telegram_transport,
+    // Bound the fan-out at HEADS_UP_TIMEOUT_MS: a slow channel must not delay
+    // the restart the user asked for. The marker above is already written.
+    send_lifecycle_broadcast_bounded(BoundedLifecycleBroadcastInput {
+        recipients,
+        message,
+        create_transport: ctx.create_telegram_transport.clone(),
         send_phantomchat: None,
+        timeout_ms: HEADS_UP_TIMEOUT_MS,
     });
 }
 
@@ -611,7 +616,7 @@ fn handle_stop(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult, 
     let mut elapsed_s = String::from("0.0");
     if let Some(turn) = ctx.active_turn.as_deref_mut() {
         elapsed_s = to_fixed_1((js::now_ms() - turn.start_time) / 1000.0);
-        turn.signal.abort();
+        turn.signal.abort_with_reason("stop");
     }
 
     // Best-effort: a failed history write must not swallow the acknowledgement.
@@ -669,7 +674,9 @@ fn handle_reset(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult,
     let mut stopped_note = String::new();
     if let Some(turn) = ctx.active_turn.as_deref_mut() {
         let elapsed_s = to_fixed_1((js::now_ms() - turn.start_time) / 1000.0);
-        turn.signal.abort();
+        // The reason is load-bearing: interrupted-turn persistence skips
+        // "reset" so nothing lands above the watermark set below.
+        turn.signal.abort_with_reason("reset");
         stopped_note = format!(" (and stopped an in-flight turn that was {elapsed_s}s in)");
     }
 
@@ -994,12 +1001,14 @@ fn empty_harnesses() -> Harnesses {
 }
 
 /// `embeddedPiCommand()` for this binary — the native engine's model listing
-/// goes through the embedded pi argv.
+/// goes through the embedded pi argv. The Rust engine has no source-run mode
+/// (`tasks::tick_entry`), so this is ALWAYS the compiled branch:
+/// `[current_exe, "__pi"]`, never the TS `[bun, src/index.ts, "__pi"]` form.
 fn embedded_pi_argv() -> Vec<String> {
     let exec = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    embedded_pi_command(&exec, false, "src/index.ts")
+    embedded_pi_command(&exec, true, "")
 }
 
 /// `/model list [filter]` — pi lists models; claude/codex get guidance text.
@@ -1280,7 +1289,11 @@ fn handle_update(ctx: &mut SlashCommandContext<'_>) -> Result<SlashCommandResult
         .map(|p| p.to_string_lossy().into_owned());
     let chat_id = js_number(&ctx.chat_id);
     let Some(deps) = ctx.update_deps.as_mut() else {
-        return Err("update: update-flow dependencies were not wired".to_string());
+        // Err means "the caller logs and drops it" — a silent /update. Reply
+        // instead: TS's runUpdateFlow always answers.
+        return Ok(SlashCommandResult::reply(
+            "update unavailable: the update flow isn't wired on this channel",
+        ));
     };
     let config = ctx.config.as_deref().expect("checked above");
     let input = RunUpdateFlowInput {
@@ -1668,6 +1681,7 @@ mod dispatcher_tests {
             assert!(r.after_send.is_none());
         }
         assert!(turn.signal.is_aborted());
+        assert_eq!(turn.signal.abort_reason().as_deref(), Some("stop"));
         // the agent-facing note landed in history (control-plane: not embedded)
         let rows = mem.recent_turns("phantom", "telegram:42", 10).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1769,6 +1783,7 @@ mod dispatcher_tests {
             assert!(r.reply.contains("stopped an in-flight turn that was"));
         }
         assert!(turn.signal.is_aborted());
+        assert_eq!(turn.signal.abort_reason().as_deref(), Some("reset"));
     }
 
     // ------------------------------------------------------------------ /status
@@ -2296,7 +2311,7 @@ mod dispatcher_tests {
             ctx.config = Some(&mut cfg);
             ctx.running_personas = Some(&running);
             ctx.pending_lifecycle_path = Some(&marker);
-            ctx.create_telegram_transport = Some(&factory);
+            ctx.create_telegram_transport = Some(Arc::new(factory));
             ctx.restart = Some(&mut restart);
             let r = run("/restart", &mut ctx).unwrap();
             assert!(
@@ -2570,6 +2585,26 @@ mod dispatcher_tests {
         );
         drop(ctx);
         assert_eq!(runner.seen, vec![vec!["pi".to_string()]]);
+
+        // Native engine: the compiled argv `[current_exe, "__pi"]` — never the
+        // TS source-run form `[bun, src/index.ts, "__pi"]`.
+        let exe = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut h_native: Vec<Arc<dyn Harness>> =
+            vec![stub_model("native", true, "m", Some("openrouter"))];
+        let mut runner_native = FakeRunner { seen: Vec::new() };
+        let mut ctx_native = base_ctx(&m, &mut h_native);
+        ctx_native.config = Some(&mut cfg);
+        ctx_native.pi_models_runner = Some(&mut runner_native);
+        let r = run("/model list", &mut ctx_native).unwrap();
+        assert_eq!(
+            r.reply,
+            "models (1, provider: openrouter):\nopenrouter/deepseek-v3"
+        );
+        drop(ctx_native);
+        assert_eq!(runner_native.seen, vec![vec![exe, "__pi".to_string()]]);
     }
 
     fn mem(dir: &tempfile::TempDir) -> store::SqliteMemoryStore {
