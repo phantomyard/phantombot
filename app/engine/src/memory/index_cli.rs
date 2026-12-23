@@ -1,12 +1,9 @@
 //! `phantombot memory index` (src/cli/memory.ts `runMemoryIndex`), R1 (#861).
 //!
-//! Taken: `memory index [--persona P] [--rebuild] [--no-embed] [--turns]
-//! [--reembed]` with `--persona` and the four boolean flags. Everything else
-//! goes to the TypeScript engine (the arg shapes the shared parser does not
-//! take, a config/host state Rust may not act on, and every index write that
-//! fails to open). Behind `PHANTOMYARD_CONTRACT_ROUTE=memory` until R9, like
-//! the other R1 writes: the TypeScript engine stays the live writer of
-//! `memory-index/<persona>.sqlite`.
+//! Behind `PHANTOMYARD_CONTRACT_ROUTE=memory` until R9, like the other R1
+//! writes: the TypeScript engine stays the live writer of
+//! `memory-index/<persona>.sqlite`. `None` is left for host and config states
+//! the shared resolver does not take; a failure after that is reported here.
 //!
 //! The backends are the merged R1 pieces: [`index_write::IndexWriter`]
 //! (`rebuild` / `refresh_stale`), [`turn_index::flush_due_conversation_turns`],
@@ -26,7 +23,8 @@ use super::turn_index::{
     flush_due_conversation_turns, turn_embed_max_chars, turn_indexing_from_retrieval,
     FlushDueConversationsInput, FlushDueConversationsResult,
 };
-use crate::vault::{err, out, parse, resolve};
+use crate::cli::{show_thrown, Parsed};
+use crate::vault::{err, out, resolve};
 
 /// `config.embeddings.provider`: the spelling the TypeScript messages print.
 pub(crate) fn provider_name(e: &Embeddings) -> &'static str {
@@ -101,60 +99,44 @@ pub(crate) fn embed_line(r: &EmbedJobResult) -> String {
     )
 }
 
-/// `memory index [--persona P] [--rebuild] [--no-embed] [--turns] [--reembed]`
-/// (without the leading `memory`). `None` hands the command to TypeScript.
-pub fn run(rest: &[String]) -> Option<i32> {
-    let a = parse(
-        rest,
-        0,
-        &["persona"],
-        &[],
-        &["rebuild", "no-embed", "turns", "reembed"],
-    )?;
+/// `memory index [--persona P] [--rebuild] [--no-embed] [--turns] [--reembed]`.
+pub(super) fn run(p: &Parsed) -> Option<i32> {
     let host = resolve::host()?;
     let cfg = config::resolve(&host)?;
-    // resolvePersona: --persona, then PHANTOMBOT_PERSONA, then the default.
-    let persona = a
-        .value("persona")
-        .map(str::to_string)
-        .or_else(|| host.env_persona.clone())
-        .unwrap_or_else(|| host.default_persona.clone());
-    if !resolve::plain_name(&persona) {
-        return None;
-    }
-    let dir = host.personas_dir.join(&persona);
-    if !dir.is_dir() {
-        err(&format!(
-            "persona '{persona}' not found at {}\n",
-            dir.display()
-        ));
-        return Some(2);
-    }
-    let rebuild = a.has("rebuild");
-    let no_embed = a.has("no-embed");
-    let flush_turns = a.has("turns");
-    let reembed = a.has("reembed");
+    let (persona, dir) = match super::target(&host, p.truthy_text("persona").as_deref()) {
+        Ok(t) => t,
+        Err(code) => return Some(code),
+    };
+    let rebuild = p.truthy("rebuild");
+    let no_embed = p.truthy("no-embed");
+    let flush_turns = p.truthy("turns");
+    let reembed = p.truthy("reembed");
     if reembed && flush_turns {
         err("--reembed and --turns cannot be used together\n");
         return Some(2);
     }
-    if flush_turns {
-        return flush_turns_command(&persona, &cfg);
-    }
-    index_command(&persona, &dir, &cfg, rebuild, no_embed, reembed)
+    let done = if flush_turns {
+        flush_turns_command(&persona, &cfg)
+    } else {
+        index_command(&persona, &dir, &cfg, rebuild, no_embed, reembed)
+    };
+    Some(done.unwrap_or_else(|e| {
+        show_thrown(&e);
+        1
+    }))
 }
 
 /// `memory index --turns`: force-flush every conversation's unindexed tail
 /// (`flushDueConversationTurns` with `force: true`).
-fn flush_turns_command(persona: &str, cfg: &config::SearchConfig) -> Option<i32> {
+fn flush_turns_command(persona: &str, cfg: &config::SearchConfig) -> Result<i32, String> {
     // TS reads `config.retrieval?.enabled` and `config.retrieval?.turnIndexing
     // ?.enabled` off the full `loadConfig()`.
-    let full = crate::config::load(None).ok()?;
+    let full = crate::config::load(None).map_err(|e| e.to_string())?;
     let Some(settings) = turn_indexing_from_retrieval(full.retrieval.as_ref()) else {
         out("turn indexing is disabled in config; nothing to flush\n");
-        return Some(0);
+        return Ok(0);
     };
-    let store = super::store::open(&cfg.memory_db).ok()?;
+    let store = super::store::open(&cfg.memory_db).map_err(|e| e.to_string())?;
     let embedder = ConfigEmbedder::new(&cfg.embeddings);
     let space = cfg.embeddings.space();
     let index_path = super::index_path(persona);
@@ -170,7 +152,7 @@ fn flush_turns_command(persona: &str, cfg: &config::SearchConfig) -> Option<i32>
         now_ms: crate::js::now_ms() as i64,
     });
     out(&turn_flush_line(persona, &r));
-    Some(0)
+    Ok(0)
 }
 
 fn index_command(
@@ -180,32 +162,32 @@ fn index_command(
     rebuild: bool,
     no_embed: bool,
     reembed: bool,
-) -> Option<i32> {
-    let ix = index_write::open(&super::index_path(persona)).ok()?;
+) -> Result<i32, String> {
+    let ix = index_write::open(&super::index_path(persona)).map_err(|e| e.to_string())?;
     if reembed {
         return reembed_command(persona, dir, cfg, &ix);
     }
     let fts: Refreshed = if rebuild {
-        let r = ix.rebuild(dir).ok()?;
+        let r = ix.rebuild(dir).map_err(|e| e.to_string())?;
         Refreshed {
             indexed: r.indexed,
             removed: 0,
         }
     } else {
-        ix.refresh_stale(dir, false).ok()?
+        ix.refresh_stale(dir, false).map_err(|e| e.to_string())?
     };
     out(&fts_line(persona, rebuild, fts.indexed, fts.removed));
 
     if no_embed {
         out("(skipping embedding pass; --no-embed)\n");
-        return Some(0);
+        return Ok(0);
     }
     let Some(embedder) = ConfigEmbedder::new(&cfg.embeddings) else {
         out(&format!(
             "(embeddings provider is \"{}\"; run `phantombot embedding` to configure it)\n",
             provider_name(&cfg.embeddings)
         ));
-        return Some(0);
+        return Ok(0);
     };
     out("embedding…\n");
     let max_chunk_chars = cfg
@@ -221,7 +203,7 @@ fn index_command(
         space: embedder.space.as_ref(),
         on_progress: None,
     })
-    .ok()?;
+    .map_err(|e| e.to_string())?;
     out(&embed_line(&r));
     if r.failed_chunks > 0 {
         for e in r.errors.iter().take(5) {
@@ -231,7 +213,7 @@ fn index_command(
             err(&format!("  ...and {} more\n", r.errors.len() - 5));
         }
     }
-    Some(0)
+    Ok(0)
 }
 
 /// `memory index --reembed`: probe the provider once, then rebuild only the
@@ -241,24 +223,25 @@ fn reembed_command(
     dir: &Path,
     cfg: &config::SearchConfig,
     ix: &index_write::IndexWriter,
-) -> Option<i32> {
+) -> Result<i32, String> {
     let Some(embedder) = ConfigEmbedder::new(&cfg.embeddings) else {
         err(&format!(
             "(embeddings provider is \"{}\"; configure an embedding provider before --reembed)\n",
             provider_name(&cfg.embeddings)
         ));
-        return Some(1);
+        return Ok(1);
     };
     let space = embedder.space.clone().or_else(|| cfg.embeddings.space());
     let Some(space) = space else {
         err("cannot reembed: the configured provider has no known embedding dimensions; validate the provider first\n");
-        return Some(1);
+        return Ok(1);
     };
     let max_chunk_chars = cfg
         .embeddings
         .document_chunk_chars()
         .unwrap_or(DEFAULT_GEMINI_MAX_CHUNK_CHARS);
-    let preflight = run_embedding_preflight(dir, ix, &embedder, max_chunk_chars).ok()?;
+    let preflight =
+        run_embedding_preflight(dir, ix, &embedder, max_chunk_chars).map_err(|e| e.to_string())?;
     if !preflight.ok {
         let path = match &preflight.path {
             Some(p) if !p.is_empty() => format!(" for {p}"),
@@ -269,9 +252,9 @@ fn reembed_command(
             .clone()
             .unwrap_or_else(|| "unknown embedding failure".to_string());
         err(&format!("reembed preflight failed{path}: {error}\n"));
-        return Some(1);
+        return Ok(1);
     }
-    ix.refresh_stale(dir, false).ok()?;
+    ix.refresh_stale(dir, false).map_err(|e| e.to_string())?;
     out(&format!(
         "rebuilding derived vectors for '{persona}' (source files, raw turns, and FTS are preserved)…\n"
     ));
@@ -284,14 +267,14 @@ fn reembed_command(
         space: Some(&space),
         on_progress: None,
     })
-    .ok()?;
+    .map_err(|e| e.to_string())?;
     let turns = run_turn_embed_job(RunTurnEmbedJobInput {
         index: ix,
         embedder: &embedder,
         space: Some(&space),
         on_progress: None,
     })
-    .ok()?;
+    .map_err(|e| e.to_string())?;
     let failures = notes.failed_chunks + turns.failed;
     if failures == 0 {
         let _ = ix.remove_obsolete_embedding_spaces(&space);
@@ -306,7 +289,7 @@ fn reembed_command(
     for e in turns.errors.iter().take(5usize.saturating_sub(shown)) {
         err(&format!("  turn {}: {}\n", e.path, e.error));
     }
-    Some(if failures > 0 { 1 } else { 0 })
+    Ok(if failures > 0 { 1 } else { 0 })
 }
 
 #[cfg(test)]

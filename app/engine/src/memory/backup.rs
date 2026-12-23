@@ -549,7 +549,8 @@ pub fn restore_memory_db(
 // ---------------------------------------------------------------------------
 
 use super::config::{self, SearchConfig};
-use crate::vault::{out, parse, resolve};
+use crate::cli::{show_thrown, Parsed};
+use crate::vault::{out, resolve};
 
 fn open_config() -> Option<SearchConfig> {
     let host = resolve::host()?;
@@ -592,28 +593,32 @@ fn list_restore_points_output(db_path: &Path) -> i32 {
 }
 
 /// `memory backup [--list] [--keep N]`
-pub fn backup_command(rest: &[String]) -> Option<i32> {
-    let a = parse(rest, 0, &[], &["keep"], &["list"])?;
+pub(super) fn backup_command(p: &Parsed) -> Option<i32> {
     let cfg = open_config()?;
     let db_path = cfg.memory_db;
-    if a.has("list") {
+    if p.truthy("list") {
         return Some(list_restore_points_output(&db_path));
     }
-    let keep = a.value("keep").and_then(|v| {
-        let n: f64 = v.parse().ok()?;
+    let keep = p.text("keep").and_then(|v| {
+        let n = crate::mcp::js_number(&v);
         (n.is_finite() && n > 0.0).then(|| n.floor() as usize)
     });
-    // TS `backupMemoryDb` throws here (unwritable backup dir, lock open
-    // failure): hand the command to TypeScript so the operator sees the same
-    // failure instead of a success line that took nothing.
-    let r = backup_memory_db(BackupInput {
+    // `backupMemoryDb` throws on an unwritable backup dir or a lock that will
+    // not open: report it instead of a success line that took nothing.
+    let taken = backup_memory_db(BackupInput {
         db_path: &db_path,
         keep,
         now_ms: js::now_ms() as i64,
         coalesce_ms: None,
         lock_wait_ms: None,
-    })
-    .ok()?;
+    });
+    let r = match taken {
+        Ok(r) => r,
+        Err(e) => {
+            show_thrown(&e.to_string());
+            return Some(1);
+        }
+    };
     match r.status {
         BackupStatus::Taken => {
             let pruned = if r.pruned.is_empty() {
@@ -654,27 +659,26 @@ pub fn backup_command(rest: &[String]) -> Option<i32> {
 }
 
 /// `memory restore --from <point> --yes | --list`
-pub fn restore_command(rest: &[String]) -> Option<i32> {
-    let a = parse(rest, 0, &["from"], &[], &["list", "yes"])?;
-    let from = a.value("from");
-    if a.has("list") || from.is_none() {
-        if !a.has("list") {
-            out("--from <restore point> is required. Available points:\n");
+pub(super) fn restore_command(p: &Parsed) -> Option<i32> {
+    let db_path = open_config()?.memory_db;
+    let list = p.truthy("list");
+    let from = match p.truthy_text("from") {
+        Some(from) if !list => from,
+        _ => {
+            if !list {
+                out("--from <restore point> is required. Available points:\n");
+            }
+            return Some(list_restore_points_output(&db_path));
         }
-        let cfg = open_config()?;
-        return Some(list_restore_points_output(&cfg.memory_db));
-    }
-    let from = from.unwrap();
-    let cfg = open_config()?;
-    let db_path = cfg.memory_db;
-    if !a.has("yes") {
+    };
+    if !p.truthy("yes") {
         out(&format!(
             "This replaces {} with {from}.\nStop phantombot first ('phantombot stop'), then re-run with --yes.\nThe current database is moved aside, not deleted.\n",
             db_path.display()
         ));
         return Some(1);
     }
-    match restore_memory_db(&db_path, Path::new(from), js::now_ms() as i64) {
+    match restore_memory_db(&db_path, Path::new(&from), js::now_ms() as i64) {
         Ok(r) => {
             out(&format!(
                 "restored {} from {} ({} KB)\n",

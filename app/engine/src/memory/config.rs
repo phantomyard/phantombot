@@ -8,9 +8,8 @@
 //! value TypeScript would coerce in a way that is not obviously the same here
 //! (an env number that is not plain digits, an env boolean that is not one of
 //! the four spellings), and every state in which TypeScript would print a
-//! warning or rewrite the slots (a config.toml key shadowed by the vault or the
-//! environment, a persona layer naming a host-only key, embeddings on the
-//! PhantomOps endpoint), answers `None`: the command goes to TypeScript.
+//! warning or rewrite the slots (a persona layer naming a host-only key,
+//! embeddings on the PhantomOps endpoint), answers `None`: the command goes to TypeScript.
 
 use crate::vault::resolve::Host;
 use crate::vault::store::Undecryptable;
@@ -248,12 +247,13 @@ fn vault_secrets(host: &Host) -> Option<(Option<String>, Option<String>)> {
 }
 
 /// `personaEmbeddingKey`: vault, then the environment, then config.toml.
-/// `None` when the config.toml key loses (TypeScript warns about it).
+/// A config.toml key that loses is warned about, once per process.
 fn embedding_key(
     env_name: &str,
     from_vault: Option<String>,
     from_toml: Option<String>,
 ) -> Option<Option<String>> {
+    let vault_wins = from_vault.is_some();
     let resolved = match from_vault {
         Some(v) => Some(v),
         None => match env(env_name).ok()? {
@@ -263,7 +263,7 @@ fn embedding_key(
     };
     if let Some(t) = &from_toml {
         if !t.is_empty() && resolved.as_ref() != Some(t) {
-            return None;
+            crate::config::load::warn_shadowed_embedding_key(env_name, vault_wins);
         }
     }
     Some(resolved)

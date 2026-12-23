@@ -118,6 +118,7 @@ pub mod notify;
 pub mod p2p;
 pub mod p2p_frame;
 pub mod paths;
+pub mod pbot_catalog;
 pub mod pbot_env;
 pub mod pbot_host;
 pub mod pbot_pi_extension;

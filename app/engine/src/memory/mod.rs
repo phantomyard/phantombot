@@ -1,29 +1,21 @@
-//! `phantombot memory search` (src/cli/memory.ts `runMemorySearch`), ported
-//! read-only (#852 S3 memory, D; invariant 103).
+//! `phantombot memory` (src/cli/memory.ts), native.
 //!
-//! Rust searches the index and never writes it: the TypeScript engine stays
-//! the only writer of `memory-index/<persona>.sqlite` and of memory.sqlite.
-//! TypeScript refreshes the index before every search; Rust instead checks
-//! that the refresh would do nothing ([`index`]) and hands the command over
-//! when it would do something. One search pipeline ([`search`]) serves the
-//! three modes TypeScript picks between: hybrid BM25 + vector when an
-//! embedder is configured and the index holds vectors of its space, BM25 with
-//! link-graph expansion when that is on, plain BM25 otherwise.
+//! The command tree, its help, usage errors and argument parser live in
+//! `crate::cli`. `get`, `list`, `today`, `journal` and `drawers` always run
+//! here. `search`, `index`, `capture`, `backup` and `restore` write (search
+//! refreshes the index first), and until R9 the TypeScript engine stays the
+//! live writer of `memory-index/<persona>.sqlite` and memory.sqlite, so at the
+//! front door they run here only under `PHANTOMYARD_CONTRACT_ROUTE=memory`
+//! (app/PLAN.md). The `pbot_memory` tool calls the same actions directly.
 //!
-//! Taken: `memory search <query>` with `--persona`, `--scope
-//! memory|kb|turns|all` and `--limit <digits>`. Everything else goes to the
-//! `PHANTOMYARD_CONTRACT_ROUTE=memory` (R1 writes, app/PLAN.md): `memory
-//! capture`, `memory backup`, `memory restore`, `memory drawers` and `memory
-//! index` are built alongside TypeScript but not routed until R9.
+//! One exception until R9: a plain `memory search` whose index is already
+//! fresh is answered here read-only ([`live_search`]), and handed over when a
+//! refresh would do something.
 //!
-//! Since R7 the `memory` command tree, its help, usage errors and argument
-//! parser live in Rust (`crate::cli`). Ported with it: `get`, `list` and
-//! `today`, the read-only commands that touch only the persona directory (and,
-//! for a `drawers/<kind>/<id>.md` path, the drawer rows). Every other
-//! subcommand — `index` — hands the run over to TypeScript after the parse
-//! unless the contract-route gate is open, and the R1 writes (`capture`,
-//! `drawers`, `backup`, `restore`, `index`) keep their raw-argv paths under
-//! the contract-route gate.
+//! One search pipeline ([`search`]) serves the three modes TypeScript picks
+//! between: hybrid BM25 + vector when an embedder is configured and the index
+//! holds vectors of its space, BM25 with link-graph expansion when that is on,
+//! plain BM25 otherwise.
 
 pub mod api;
 pub mod backup;
@@ -61,6 +53,7 @@ pub mod turn_index;
 mod heartbeat_tests;
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
+use crate::sandbox::sandbox_cli::forward_own_session;
 use crate::vault::{err, out, parse, resolve};
 use crate::version;
 
@@ -69,25 +62,11 @@ use api::Journal as _;
 const HAND_OVER: i32 = i32::MIN;
 
 pub fn run(args: &[String]) -> Option<i32> {
-    // `search` keeps the raw-argv path of its port: it hands over on shapes
-    // the native parser does not take, and reads the flags itself. Help still
-    // renders from the tree below.
     let help = args.iter().any(|a| a == "--help" || a == "-h");
-    if !help {
+    if !help && !writes_routed() {
         if let Some((sub, rest)) = args.split_first() {
             if sub == "search" {
-                return search_command(rest);
-            }
-            // R1 writes are not live until R9: the front door routes them to
-            // Rust only under the contract runner's gate (app/PLAN.md).
-            if crate::contract_route("memory") {
-                match sub.as_str() {
-                    "capture" => return capture::run(rest),
-                    "backup" => return backup::backup_command(rest),
-                    "restore" => return backup::restore_command(rest),
-                    "index" => return index_cli::run(rest),
-                    _ => {}
-                }
+                return live_search(rest);
             }
         }
     }
@@ -106,8 +85,58 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
-fn hand_over(_: &Parsed) -> i32 {
-    HAND_OVER
+/// Whether the front door runs the writing commands here (module docs).
+fn writes_routed() -> bool {
+    crate::contract_route("memory")
+}
+
+fn routed(p: &Parsed, action: fn(&Parsed) -> Option<i32>) -> i32 {
+    if !writes_routed() {
+        return HAND_OVER;
+    }
+    action(p).unwrap_or(HAND_OVER)
+}
+
+fn search_run(p: &Parsed) -> i32 {
+    routed(p, |p| search_action(&search_input(p)))
+}
+
+fn index_run(p: &Parsed) -> i32 {
+    routed(p, index_cli::run)
+}
+
+fn capture_run(p: &Parsed) -> i32 {
+    routed(p, capture::run)
+}
+
+fn backup_run(p: &Parsed) -> i32 {
+    routed(p, backup::backup_command)
+}
+
+fn restore_run(p: &Parsed) -> i32 {
+    routed(p, backup::restore_command)
+}
+
+/// `resolvePersonaDir` plus the `existsSync` check: `--persona`, then
+/// `PHANTOMBOT_PERSONA`, then the default. `Err` is the exit code after the
+/// "not found" line; a name that is not a plain folder name is never found.
+fn target(
+    host: &resolve::Host,
+    explicit: Option<&str>,
+) -> Result<(String, std::path::PathBuf), i32> {
+    let persona = explicit
+        .or(host.env_persona.as_deref())
+        .unwrap_or(&host.default_persona)
+        .to_string();
+    let dir = host.personas_dir.join(&persona);
+    if !resolve::plain_name(&persona) || !dir.is_dir() {
+        err(&format!(
+            "persona '{persona}' not found at {}\n",
+            dir.display()
+        ));
+        return Err(2);
+    }
+    Ok((persona, dir))
 }
 
 /// `resolvePersonaDir`: the persona and its directory, or `None` when
@@ -810,7 +839,7 @@ const SEARCH: CommandDef = CommandDef {
     description: "Search memory/ and kb/: hybrid BM25+vector when an embedding provider is set, else OKF field-weighted BM25 with link-graph expansion.",
     args: SEARCH_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(search_run),
 };
 
 const GET: CommandDef = CommandDef {
@@ -850,7 +879,7 @@ const INDEX: CommandDef = CommandDef {
     description: "Refresh FTS5 + embeddings (incremental by default; --rebuild for from-scratch; --reembed for a full derived-vector rebuild; --no-embed to skip vectors).",
     args: INDEX_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(index_run),
 };
 
 const CAPTURE: CommandDef = CommandDef {
@@ -858,7 +887,7 @@ const CAPTURE: CommandDef = CommandDef {
     description: "Append a tagged line to today's daily file and record the capture (decision | lesson | person | commitment | norm).",
     args: CAPTURE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(capture_run),
 };
 
 const BACKUP: CommandDef = CommandDef {
@@ -867,7 +896,7 @@ const BACKUP: CommandDef = CommandDef {
         "Take a verified snapshot of the memory database, or --list the restore points that exist.",
     args: BACKUP_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(backup_run),
 };
 
 const RESTORE: CommandDef = CommandDef {
@@ -875,7 +904,7 @@ const RESTORE: CommandDef = CommandDef {
     description: "Restore the memory database from a snapshot (stop phantombot first).",
     args: RESTORE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(restore_run),
 };
 
 const DRAWERS: CommandDef = CommandDef {
@@ -910,12 +939,19 @@ pub(crate) fn index_path(persona: &str) -> std::path::PathBuf {
         .join(format!("{persona}.sqlite"))
 }
 
-fn search_command(rest: &[String]) -> Option<i32> {
+/// The plain form only, read-only, over an index a refresh would leave as it
+/// is; `None` hands every other search to TypeScript.
+fn live_search(rest: &[String]) -> Option<i32> {
     // forwardToSandboxSession: a sandboxed turn's search goes to its broker.
     if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
         return None;
     }
     let a = parse(rest, 1, &["persona", "scope"], &["limit"], &[])?;
+    let query = *a.positionals.first()?;
+    let scope = match a.value("scope").unwrap_or("all") {
+        s @ ("memory" | "kb" | "turns" | "all") => s,
+        _ => return None,
+    };
     let limit = match a.value("limit") {
         None => 5,
         Some(v) => match v.parse::<usize>().ok()? {
@@ -923,44 +959,10 @@ fn search_command(rest: &[String]) -> Option<i32> {
             n => n,
         },
     };
-    run_search(
-        &SearchInput {
-            query: a.positionals.first()?.to_string(),
-            scope: a.value("scope").map(str::to_string),
-            limit,
-            persona: a.value("persona").map(str::to_string),
-        },
-        false,
-    )
-}
-
-/// `RunSearchInput` for [`run_search`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct SearchInput {
-    pub query: String,
-    pub scope: Option<String>,
-    pub limit: usize,
-    pub persona: Option<String>,
-}
-
-/// `runMemorySearch`. With `refresh` the index is brought up to date first, as
-/// TypeScript does; without it (the CLI until R9) a stale index hands over.
-pub(crate) fn run_search(input: &SearchInput, refresh: bool) -> Option<i32> {
-    if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
-        return None;
-    }
-    let query = input.query.as_str();
-    let limit = input.limit;
-    let scope = match input.scope.as_deref().unwrap_or("all") {
-        s @ ("memory" | "kb" | "turns" | "all") => s,
-        _ => return None,
-    };
     let host = resolve::host()?;
     let cfg = config::resolve(&host)?;
-    // resolvePersona: --persona, then PHANTOMBOT_PERSONA, then the default.
-    let persona = input
-        .persona
-        .as_deref()
+    let persona = a
+        .value("persona")
         .or(host.env_persona.as_deref())
         .unwrap_or(&host.default_persona)
         .to_string();
@@ -969,68 +971,127 @@ pub(crate) fn run_search(input: &SearchInput, refresh: bool) -> Option<i32> {
     }
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
-        if refresh && !dir.exists() {
-            err(&format!(
-                "persona '{persona}' not found at {}\n",
-                dir.display()
-            ));
-            return Some(2);
-        }
         return None;
     }
-    let ix_path = index_path(&persona);
-    if refresh {
-        if let Err(e) = refresh_for_search(&ix_path, &dir, &cfg.memory_db, &persona) {
-            err(&format!("memory search: index refresh failed: {e}\n"));
-            return Some(1);
-        }
+    let ix = index::open(&index_path(&persona))?;
+    if !ix.files_fresh(&dir)? {
+        return None;
     }
-    let ix = index::open(&ix_path)?;
-    // After a refresh a writer may already have moved on; TypeScript searches
-    // what it has just indexed and does not look again.
-    if !refresh {
-        if !ix.files_fresh(&dir)? {
+    if let Some(desired) = index::desired_drawers(&cfg.memory_db, &persona)? {
+        if !ix.drawers_fresh(&desired)? {
             return None;
         }
-        if let Some(desired) = index::desired_drawers(&cfg.memory_db, &persona)? {
-            if !ix.drawers_fresh(&desired)? {
-                return None;
-            }
-        }
     }
-
-    let space = cfg.embeddings.space();
-    let hybrid_space = match &space {
-        Some(s) if cfg.embeddings.has_query_embedder() && embedding_count(&ix, s)? > 0 => Some(s),
-        _ => None,
-    };
-    // The CLI hands a failed query embed to TypeScript; the tool path has no
-    // second engine, so it says so and searches by keyword, as TypeScript does.
-    let vector = match hybrid_space {
+    // A failed query embed is TypeScript's to ask again and report.
+    let vector = match vector_space(&ix, &cfg)? {
         None => None,
-        Some(s) if refresh => match embed::embed_text(&cfg.embeddings, false, query) {
-            Ok(vec) => Some((s, vec)),
-            Err(e) => {
-                err(&format!(
-                    "(query embed failed: {e}; falling back to FTS-only)\n"
-                ));
-                None
-            }
-        },
-        Some(s) => {
+        Some(space) => {
             let req = embed::request(&cfg.embeddings, query)?;
-            Some((s, embed::embed(&req)?))
+            Some((space, embed::embed(&req)?))
         }
     };
-    let hits = match vector {
-        Some((s, vec)) => search::hybrid(&ix, query, &vec, scope, limit, s)?,
-        None if cfg.graph.enabled => {
-            search::search_expanded(&ix, query, scope, limit, cfg.graph.hops, cfg.graph.max_add)?
-        }
-        None => search::search(&ix, query, scope, limit)?,
+    let hits = find(&ix, &cfg, query, scope, limit, vector)?;
+    out(&json::output(&persona, query, &hits));
+    Some(0)
+}
+
+/// `RunSearchInput` for [`search_action`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchInput {
+    pub query: String,
+    pub scope: Option<String>,
+    pub limit: usize,
+    pub persona: Option<String>,
+}
+
+fn search_input(p: &Parsed) -> SearchInput {
+    let limit = crate::mcp::js_number(&p.text("limit").unwrap_or_default());
+    SearchInput {
+        query: p.text("query").unwrap_or_default(),
+        scope: p.text("scope"),
+        limit: if limit.is_finite() && limit > 0.0 {
+            limit.floor() as usize
+        } else {
+            5
+        },
+        persona: p.truthy_text("persona"),
+    }
+}
+
+/// `runMemorySearch`: bring the index up to date, then search it. `None` = a
+/// host or config state the shared resolver does not take.
+pub(crate) fn search_action(input: &SearchInput) -> Option<i32> {
+    let mut operation = serde_json::json!({ "kind": "memory-search", "query": input.query });
+    if input.limit > 0 {
+        operation["limit"] = input.limit.into();
+    }
+    if let Some(code) = forward_own_session(&operation) {
+        return Some(code);
+    }
+    let host = resolve::host()?;
+    let cfg = config::resolve(&host)?;
+    let (persona, dir) = match target(&host, input.persona.as_deref()) {
+        Ok(t) => t,
+        Err(code) => return Some(code),
+    };
+    let ix_path = index_path(&persona);
+    if let Err(e) = refresh_for_search(&ix_path, &dir, &cfg.memory_db, &persona) {
+        cli::show_thrown(&format!("memory index refresh failed: {e}"));
+        return Some(1);
+    }
+    let query = input.query.as_str();
+    let scope = input.scope.as_deref().unwrap_or("all");
+    let hits = index::open(&ix_path).and_then(|ix| {
+        let vector = match vector_space(&ix, &cfg)? {
+            None => None,
+            Some(space) => match embed::embed_text(&cfg.embeddings, false, query) {
+                Ok(vec) => Some((space, vec)),
+                Err(e) => {
+                    err(&format!(
+                        "(query embed failed: {e}; falling back to FTS-only)\n"
+                    ));
+                    None
+                }
+            },
+        };
+        find(&ix, &cfg, query, scope, input.limit, vector)
+    });
+    let Some(hits) = hits else {
+        cli::show_thrown(&format!(
+            "the memory index could not be read: {}",
+            ix_path.display()
+        ));
+        return Some(1);
     };
     out(&json::output(&persona, query, &hits));
     Some(0)
+}
+
+/// The space to search vectors in: `Some(None)` when there is no query
+/// embedder or the index holds no vectors of its space.
+fn vector_space(ix: &index::Index, cfg: &config::SearchConfig) -> Option<Option<config::Space>> {
+    Some(match cfg.embeddings.space() {
+        Some(s) if cfg.embeddings.has_query_embedder() && embedding_count(ix, &s)? > 0 => Some(s),
+        _ => None,
+    })
+}
+
+/// Hybrid with a query vector, else BM25 (graph-expanded when that is on).
+fn find(
+    ix: &index::Index,
+    cfg: &config::SearchConfig,
+    query: &str,
+    scope: &str,
+    limit: usize,
+    vector: Option<(config::Space, Vec<f32>)>,
+) -> Option<Vec<search::Hit>> {
+    match vector {
+        Some((s, vec)) => search::hybrid(ix, query, &vec, scope, limit, &s),
+        None if cfg.graph.enabled => {
+            search::search_expanded(ix, query, scope, limit, cfg.graph.hops, cfg.graph.max_add)
+        }
+        None => search::search(ix, query, scope, limit),
+    }
 }
 
 /// `ix.refreshStale(dir)` then `syncDrawersInto`. A drawer sync that fails is

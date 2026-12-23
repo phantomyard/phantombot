@@ -4,12 +4,9 @@
  * from the TypeScript engine.
  *
  * Only the citty tree (help output, the `--help`/`-h` resolution, usage
- * errors and the usage path's colour probe) is part of this suite: `mcp help`,
- * `mcp add`, `mcp list` and `mcp remove` are native on the Rust engine now
- * (their output is pinned by `mcp::tests`), while the hub-backed subcommands
- * (`describe`, `status`, `search`, `call`, `login`, `proxy`) still hand over
- * to the TypeScript engine until the live MCP transport host is ported, so a
- * bare subcommand hands over and is not a case here.
+ * errors and the usage path's colour probe) is part of this suite: every
+ * subcommand is native on the Rust engine and its output is pinned by the
+ * module tests (`mcp`, `mcp_proxy_stdio`, `pbot_catalog`).
  *
  * `mcp add` is the flag-heavy one: positionals first (`id`, then `--persona`
  * as a flag), then the transport/auth flags, ending in `--dry-run`.

@@ -97,13 +97,13 @@ fn parse_id(s: &str) -> Option<i64> {
 /// `task cancel <id>`: `TaskStore.cancel` — `active = 0`, 0 on a hit and 1
 /// when no row matched (already inactive counts as a hit).
 fn cancel(rest: &[String]) -> Option<i32> {
-    // forwardToSandboxSession: a sandboxed turn's cancel is forwarded to its
-    // broker, never run here.
-    if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
-        return None;
-    }
     let [id] = rest else { return None };
     let id = parse_id(id)?;
+    // A sandboxed turn's cancel goes to its broker, never run here.
+    let operation = serde_json::json!({ "kind": "task-cancel", "id": id });
+    if let Some(code) = crate::sandbox::sandbox_cli::forward_own_session(&operation) {
+        return Some(code);
+    }
     let (_host, st) = open_write()?;
     if st.cancel(id)? {
         out(&format!("task {id} cancelled\n"));
