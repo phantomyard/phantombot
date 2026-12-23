@@ -13,16 +13,17 @@
 //! Taken: `memory search <query>` with `--persona`, `--scope
 //! memory|kb|turns|all` and `--limit <digits>`. Everything else goes to the
 //! `PHANTOMYARD_CONTRACT_ROUTE=memory` (R1 writes, app/PLAN.md): `memory
-//! capture`, `memory backup`, `memory restore` and `memory drawers` are built
-//! alongside TypeScript but not routed until R9.
+//! capture`, `memory backup`, `memory restore`, `memory drawers` and `memory
+//! index` are built alongside TypeScript but not routed until R9.
 //!
 //! Since R7 the `memory` command tree, its help, usage errors and argument
 //! parser live in Rust (`crate::cli`). Ported with it: `get`, `list` and
 //! `today`, the read-only commands that touch only the persona directory (and,
 //! for a `drawers/<kind>/<id>.md` path, the drawer rows). Every other
-//! subcommand — `index` — hands the run over to TypeScript after the parse,
-//! and the R1 writes (`capture`, `drawers`, `backup`, `restore`) keep their
-//! raw-argv paths under the contract-route gate.
+//! subcommand — `index` — hands the run over to TypeScript after the parse
+//! unless the contract-route gate is open, and the R1 writes (`capture`,
+//! `drawers`, `backup`, `restore`, `index`) keep their raw-argv paths under
+//! the contract-route gate.
 
 pub mod api;
 pub mod backup;
@@ -40,6 +41,7 @@ pub(crate) mod embed;
 pub mod embed_job;
 pub mod heartbeat;
 pub mod index;
+mod index_cli;
 pub mod index_refresh;
 pub mod index_write;
 pub mod journal;
@@ -83,6 +85,7 @@ pub fn run(args: &[String]) -> Option<i32> {
                     "capture" => return capture::run(rest),
                     "backup" => return backup::backup_command(rest),
                     "restore" => return backup::restore_command(rest),
+                    "index" => return index_cli::run(rest),
                     _ => {}
                 }
             }
