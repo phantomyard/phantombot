@@ -1867,6 +1867,20 @@ pub struct DefaultTaskSchedulerServiceControl {
 }
 
 impl DefaultTaskSchedulerServiceControl {
+    /// `defaultTaskSchedulerServiceControl()`: the real `schtasks` runner, the
+    /// Windows process manager, this process's pid, the default wait deps and
+    /// the current persona (resolved per call).
+    pub fn production() -> Self {
+        DefaultTaskSchedulerServiceControl {
+            runner: Box::new(ProcessSchtasksRunner),
+            process_manager: Box::new(WindowsProcessManager::default()),
+            self_pid: std::process::id(),
+            wait_deps: WaitDeps::default(),
+            persona: None,
+            real_runner: true,
+        }
+    }
+
     fn main_task(&mut self) -> Result<String, String> {
         // Lazy fallback: `unwrap_or` would evaluate current_persona_name()
         // eagerly and fail the whole call when the config cannot be loaded,

@@ -6,7 +6,8 @@
 //! `ensure_user_systemd_env` prepared, since a child process does not see
 //! runtime env mutations otherwise).
 
-use crate::binary_identity::is_current_phantombot_binary;
+use super::lifecycle::{RerenderResult, ServiceControl, ServiceControlResult};
+use crate::binary_identity::{is_current_phantombot_binary, is_phantombot_binary};
 use crate::paths;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -438,6 +439,163 @@ pub fn ensure_unit_current(
 pub struct EnsureUnitCurrentResult {
     pub rerendered: bool,
     pub backup_path: Option<PathBuf>,
+}
+
+/// Builds the usystemd env + systemctl runner for one call. Production probes
+/// the process env (`ensureUserSystemdEnv()` + `BunSystemctlRunner`); tests
+/// substitute a fake.
+pub type SystemdControlProbe = Box<dyn FnMut() -> (UserSystemdEnv, Box<dyn SystemctlRunner>)>;
+
+/// `ensureUserSystemdEnv()` + `new BunSystemctlRunner(buildSystemctlEnv(sysEnv))`.
+fn process_probe() -> (UserSystemdEnv, Box<dyn SystemctlRunner>) {
+    let sys_env = ensure_user_systemd_env_process(None);
+    let ambient: BTreeMap<String, String> = std::env::vars().collect();
+    let env = build_systemctl_env(&sys_env, &ambient);
+    (sys_env, Box::new(ProcessSystemctlRunner { env }))
+}
+
+/// `defaultSystemdServiceControl()`: `ServiceControl` backed by real
+/// `systemctl --user`. Returns `is_active = false` when systemd isn't
+/// reachable (no linger / no runtime dir) so callers can treat "service
+/// unknown" the same as "service not running".
+pub struct DefaultSystemdServiceControl {
+    probe: SystemdControlProbe,
+}
+
+impl DefaultSystemdServiceControl {
+    pub fn new() -> Self {
+        DefaultSystemdServiceControl {
+            probe: Box::new(process_probe),
+        }
+    }
+
+    pub fn with_probe(probe: SystemdControlProbe) -> Self {
+        DefaultSystemdServiceControl { probe }
+    }
+}
+
+impl Default for DefaultSystemdServiceControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `r.stderr.trim() || \`exit ${r.exitCode}\``.
+fn failure_from(r: &SystemctlResult) -> super::lifecycle::ServiceControlResult {
+    let stderr = crate::js::trim(&r.stderr);
+    super::lifecycle::ServiceControlResult {
+        ok: false,
+        stderr: Some(if stderr.is_empty() {
+            format!("exit {}", r.exit_code)
+        } else {
+            stderr.to_string()
+        }),
+    }
+}
+
+impl ServiceControl for DefaultSystemdServiceControl {
+    fn is_active(&mut self) -> bool {
+        let (sys_env, mut runner) = (self.probe)();
+        if !sys_env.ready {
+            return false;
+        }
+        let r = runner.run(&["--user", "is-active", PHANTOMBOT_UNIT_NAME]);
+        r.exit_code == 0 && crate::js::trim(&r.stdout) == "active"
+    }
+
+    fn start(&mut self) -> ServiceControlResult {
+        let (sys_env, mut runner) = (self.probe)();
+        if !sys_env.ready {
+            return ServiceControlResult {
+                ok: false,
+                stderr: sys_env.reason,
+            };
+        }
+        let r = runner.run(&["--user", "start", PHANTOMBOT_UNIT_NAME]);
+        if r.exit_code == 0 {
+            ServiceControlResult {
+                ok: true,
+                stderr: None,
+            }
+        } else {
+            failure_from(&r)
+        }
+    }
+
+    fn stop(&mut self) -> ServiceControlResult {
+        let (sys_env, mut runner) = (self.probe)();
+        if !sys_env.ready {
+            return ServiceControlResult {
+                ok: false,
+                stderr: sys_env.reason,
+            };
+        }
+        let r = runner.run(&["--user", "stop", PHANTOMBOT_UNIT_NAME]);
+        if r.exit_code == 0 {
+            ServiceControlResult {
+                ok: true,
+                stderr: None,
+            }
+        } else {
+            failure_from(&r)
+        }
+    }
+
+    fn restart(&mut self) -> ServiceControlResult {
+        let (sys_env, mut runner) = (self.probe)();
+        if !sys_env.ready {
+            return ServiceControlResult {
+                ok: false,
+                stderr: sys_env.reason,
+            };
+        }
+        match run_self_restart(&mut *runner) {
+            Ok(()) => ServiceControlResult {
+                ok: true,
+                stderr: None,
+            },
+            Err(e) => ServiceControlResult {
+                ok: false,
+                stderr: Some(e),
+            },
+        }
+    }
+
+    /// `defaultRerenderUnitIfStale`: only when the running binary is an
+    /// installed `phantombot`, a unit exists on disk, and the user-systemd bus
+    /// is reachable.
+    fn rerender_unit_if_stale(&mut self) -> RerenderResult {
+        let Some(bin_path) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+        else {
+            return RerenderResult::default();
+        };
+        if !is_phantombot_binary(&bin_path) {
+            return RerenderResult::default();
+        }
+        let unit_path = default_unit_path();
+        if !unit_path.exists() {
+            return RerenderResult::default();
+        }
+        let (sys_env, mut runner) = (self.probe)();
+        if !sys_env.ready {
+            return RerenderResult::default();
+        }
+        match ensure_unit_current(&unit_path, &bin_path, &mut *runner) {
+            Ok(r) => RerenderResult {
+                rerendered: r.rerendered,
+                backup_path: r.backup_path.map(|p| p.to_string_lossy().into_owned()),
+            },
+            Err(e) => {
+                crate::log::warn(
+                    "systemd: unit re-render failed",
+                    &[("error", serde_json::json!(e.to_string()))],
+                );
+                RerenderResult::default()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2282,5 +2440,136 @@ mod tests {
             "phantombot-heartbeat@kai.timer".into()
         ]));
         assert_eq!(err_buf, "");
+    }
+
+    #[derive(Clone)]
+    struct SharedRunner {
+        calls: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+        reply: std::rc::Rc<std::cell::RefCell<SystemctlResult>>,
+    }
+
+    impl SharedRunner {
+        fn new(reply: SystemctlResult) -> Self {
+            SharedRunner {
+                calls: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                reply: std::rc::Rc::new(std::cell::RefCell::new(reply)),
+            }
+        }
+        fn set_reply(&self, reply: SystemctlResult) {
+            *self.reply.borrow_mut() = reply;
+        }
+        fn calls(&self) -> Vec<Vec<String>> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl SystemctlRunner for SharedRunner {
+        fn run(&mut self, args: &[&str]) -> SystemctlResult {
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|s| s.to_string()).collect());
+            self.reply.borrow().clone()
+        }
+    }
+
+    fn ready_env() -> UserSystemdEnv {
+        UserSystemdEnv {
+            ready: true,
+            auto_set: false,
+            runtime_dir: Some("/run/user/1000".to_string()),
+            reason: None,
+        }
+    }
+
+    fn control_over(sys_env: UserSystemdEnv, runner: SharedRunner) -> DefaultSystemdServiceControl {
+        DefaultSystemdServiceControl::with_probe(Box::new(move || {
+            (
+                sys_env.clone(),
+                Box::new(runner.clone()) as Box<dyn SystemctlRunner>,
+            )
+        }))
+    }
+
+    #[test]
+    fn control_reports_inactive_when_the_bus_is_unreachable() {
+        let runner = SharedRunner::new(FakeSystemctl::ok("active\n"));
+        let reason = "/run/user/1000 does not exist".to_string();
+        let mut svc = control_over(
+            UserSystemdEnv {
+                ready: false,
+                auto_set: false,
+                runtime_dir: None,
+                reason: Some(reason.clone()),
+            },
+            runner.clone(),
+        );
+        assert!(!svc.is_active());
+        for r in [svc.start(), svc.stop(), svc.restart()] {
+            assert!(!r.ok);
+            assert_eq!(r.stderr.as_deref(), Some(reason.as_str()));
+        }
+        assert!(runner.calls().is_empty());
+    }
+
+    #[test]
+    fn control_maps_the_lifecycle_verbs_onto_systemctl() {
+        let runner = SharedRunner::new(FakeSystemctl::ok(" active \n"));
+        let mut svc = control_over(ready_env(), runner.clone());
+        assert!(svc.is_active());
+        runner.set_reply(FakeSystemctl::ok("inactive\n"));
+        assert!(!svc.is_active());
+
+        runner.set_reply(FakeSystemctl::ok(""));
+        assert!(svc.start().ok);
+        assert!(svc.stop().ok);
+
+        runner.set_reply(FakeSystemctl::fail(5, "  boom  \n"));
+        let r = svc.start();
+        assert!(!r.ok);
+        assert_eq!(r.stderr.as_deref(), Some("boom"));
+
+        runner.set_reply(FakeSystemctl::fail(3, ""));
+        let r = svc.stop();
+        assert!(!r.ok);
+        assert_eq!(r.stderr.as_deref(), Some("exit 3"));
+
+        let calls = runner.calls();
+        assert_eq!(calls[0], vec!["--user", "is-active", PHANTOMBOT_UNIT_NAME]);
+        assert_eq!(calls[1], vec!["--user", "is-active", PHANTOMBOT_UNIT_NAME]);
+        assert_eq!(calls[2], vec!["--user", "start", PHANTOMBOT_UNIT_NAME]);
+        assert_eq!(calls[3], vec!["--user", "stop", PHANTOMBOT_UNIT_NAME]);
+        assert_eq!(calls[4], vec!["--user", "start", PHANTOMBOT_UNIT_NAME]);
+        assert_eq!(calls[5], vec!["--user", "stop", PHANTOMBOT_UNIT_NAME]);
+    }
+
+    #[test]
+    fn control_restart_treats_self_restart_teardown_as_success() {
+        let mut tear = FakeSystemctl::ok("");
+        tear.exit_code = 143;
+        let runner = SharedRunner::new(tear);
+        let mut svc = control_over(ready_env(), runner.clone());
+        assert!(svc.restart().ok);
+        assert_eq!(
+            runner.calls()[0],
+            SELF_RESTART_ARGS
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        );
+
+        runner.set_reply(FakeSystemctl::fail(1, "nope\n"));
+        let r = svc.restart();
+        assert!(!r.ok);
+        assert_eq!(r.stderr.as_deref(), Some("nope"));
+    }
+
+    #[test]
+    fn control_rerender_is_a_noop_in_a_dev_build() {
+        let runner = SharedRunner::new(FakeSystemctl::ok(""));
+        let mut svc = control_over(ready_env(), runner.clone());
+        let r = svc.rerender_unit_if_stale();
+        assert!(!r.rerendered);
+        assert!(r.backup_path.is_none());
+        assert!(runner.calls().is_empty());
     }
 }
