@@ -34,6 +34,7 @@ pub mod telegram_poll;
 pub mod turn_reply;
 pub mod turn_workers;
 pub mod vault_secret;
+pub mod voice_models;
 
 // The R5 native channel daemon (turn loops, recovery replies, the #1075
 // shutdown guard). `phantombot run` reaches it through

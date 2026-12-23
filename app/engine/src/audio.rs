@@ -231,7 +231,11 @@ fn provider_of(voice: &Value) -> String {
 }
 
 /// `voiceApiKey(config)` for an already direction-resolved `voice` block.
-fn voice_api_key(config: &Config, voice: &Value, secret: SecretLookup<'_>) -> Option<String> {
+pub(crate) fn voice_api_key(
+    config: &Config,
+    voice: &Value,
+    secret: SecretLookup<'_>,
+) -> Option<String> {
     match provider_of(voice).as_str() {
         "elevenlabs" => {
             let name = str_at(voice, "keyEnv").unwrap_or(ELEVENLABS_KEY_ENV);
