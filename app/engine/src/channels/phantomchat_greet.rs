@@ -25,7 +25,7 @@ use crate::turn::{
 
 use super::phantomchat::{
     crypto::V2Context,
-    relay_pool::{OutboundRelayPool, ReadbackTiming},
+    relay_pool::{OutboundRelayPool, ReadbackTiming, Resend},
 };
 
 /// The greeting used when persona-flavored generation is unavailable.
@@ -277,6 +277,7 @@ pub(crate) async fn greet_pending_npubs(
         }
         outcome.greeted.push(npub);
     }
+    pool.finish_retries().await;
     pool.close().await;
     outcome
 }
@@ -290,12 +291,13 @@ async fn send_greeting(
     effective: &AbortSignal,
 ) -> Result<(), String> {
     let recipient = nostr::PublicKey::from_hex(recipient_hex).map_err(|e| e.to_string())?;
-    let (event, _rumor) = V2Context::new(keys.clone())
+    let v2 = V2Context::new(keys.clone());
+    let (event, rumor) = v2
         .wrap(&recipient, text, None, crate::js::now_ms() as u64)
         .map_err(|e| format!("{e:?}"))?;
     let event_id = event.id.to_hex();
     let accepted = pool
-        .publish_guarded(event, effective.clone())
+        .publish_message(event, effective.clone(), Resend::dm(v2, recipient, rumor))
         .await
         .map_err(|e| format!("{e:?}"))?;
     let reports = pool.flush().await.map_err(|e| format!("{e:?}"))?;

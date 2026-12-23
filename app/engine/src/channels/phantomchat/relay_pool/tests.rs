@@ -702,3 +702,132 @@ fn a_p2p_receipt_counts_when_no_relay_takes_the_wrap() {
         }
     });
 }
+
+/// Relays that keep only what `keeps` says, and every wrap they were sent.
+pub(crate) async fn recording_relay(
+    keeps: impl Fn(usize, &Event) -> bool + Send + 'static,
+) -> (String, Arc<Mutex<Vec<Event>>>) {
+    use futures_util::{SinkExt, StreamExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let sent = Arc::new(Mutex::new(Vec::<Event>::new()));
+    let log = sent.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let mut kept = None;
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let answer = if request[0] == "EVENT" {
+                    let event: Event = serde_json::from_value(request[1].clone()).unwrap();
+                    let answer = json!(["OK", event.id.to_hex(), true, ""]);
+                    let mut log = log.lock().unwrap();
+                    kept = keeps(log.len(), &event).then(|| event.clone());
+                    log.push(event);
+                    answer
+                } else if let Some(event) = &kept {
+                    json!(["EVENT", request[1], event])
+                } else {
+                    json!(["EOSE", request[1]])
+                };
+                let _ = socket.send(answer.to_string().into()).await;
+            }
+        }
+    });
+    (url, sent)
+}
+
+/// Send one DM to a relay that keeps what `keeps` says, wait out its retries,
+/// and return what the relay was sent, the reader's keys and the counters.
+async fn send_dm(
+    receipt: Option<bool>,
+    keeps: impl Fn(usize, &Event) -> bool + Send + 'static,
+) -> (Vec<Event>, V2Context, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, sent) = recording_relay(keeps).await;
+    let mut pool = OutboundRelayPool::new(vec![url], keys(), timing()).unwrap();
+    pool.hurry_retries(dir.path());
+    if let Some(accepted) = receipt {
+        pool.set_direct(P2pLink::answering(accepted).0);
+    }
+    let reader = Keys::generate();
+    let v2 = V2Context::new(keys());
+    let (event, rumor) = v2.wrap(&reader.public_key(), "hi", None, 1_000).unwrap();
+    let resend = Resend::dm(v2, reader.public_key(), rumor);
+    let sending = pool.publish_message(event, AbortSignal::new(), resend);
+    assert_eq!(sending.await, Ok(true));
+    pool.flush().await.unwrap();
+    pool.finish_retries().await;
+    let sent = sent.lock().unwrap().clone();
+    let read = V2Context::new(reader);
+    read.warm(&keys().public_key()).unwrap();
+    let counters = std::fs::read_to_string(dir.path().join("counters.json"));
+    (sent, read, counters.unwrap_or_default())
+}
+
+#[test]
+fn a_message_no_relay_kept_is_sent_again_until_one_does() {
+    runtime().block_on(async {
+        for receipt in [None, Some(false)] {
+            let (sent, reader, counters) = send_dm(receipt, |nth, _| nth == 2).await;
+            assert_eq!(sent.len(), 3);
+            // New to the relay each time, one message to the reader.
+            assert_ne!(sent[0].id, sent[1].id);
+            let first = reader.unwrap(&sent[0]).unwrap().id;
+            assert!(sent.iter().all(|e| reader.unwrap(e).unwrap().id == first));
+            assert_eq!(counters, "");
+        }
+    });
+}
+
+#[test]
+fn a_message_that_was_kept_or_read_is_sent_once() {
+    runtime().block_on(async {
+        assert_eq!(send_dm(None, |_, _| true).await.0.len(), 1);
+        assert_eq!(send_dm(Some(true), |_, _| false).await.0.len(), 1);
+    });
+}
+
+#[test]
+fn a_message_lost_after_every_retry_is_counted() {
+    runtime().block_on(async {
+        let (sent, _, counters) = send_dm(None, |_, _| false).await;
+        assert_eq!(sent.len(), 1 + RETRY_DELAYS.len());
+        let counters: Value = serde_json::from_str(&counters).unwrap();
+        assert_eq!(counters, json!({"delivery.lost.dm": 1}));
+    });
+}
+
+#[test]
+fn retries_wait_apart_from_the_queue_and_end_with_the_pool_or_its_signal() {
+    runtime().block_on(async {
+        let (url, sent) = recording_relay(|_, _| false).await;
+        for aborts in [true, false] {
+            let mut pool = OutboundRelayPool::new(vec![url.clone()], keys(), timing()).unwrap();
+            let signal = AbortSignal::new();
+            let resend = Resend {
+                label: "dm",
+                rewrap: Box::new(|| unreachable!("the pool stopped first")),
+            };
+            pool.publish_message(event(), signal.clone(), resend)
+                .await
+                .unwrap();
+            // Does not wait out the 8 seconds before the first retry.
+            timeout(Duration::from_secs(2), pool.flush())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(pool.retries.lock().unwrap().len(), 1);
+            let stop = async {
+                if aborts {
+                    signal.abort();
+                    pool.finish_retries().await;
+                } else {
+                    pool.close().await;
+                }
+            };
+            timeout(Duration::from_secs(2), stop).await.unwrap();
+        }
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    });
+}
