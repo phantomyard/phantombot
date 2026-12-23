@@ -220,4 +220,5 @@ mod tests {
         assert!(!route_matches(None, "memory"));
     }
 }
+pub mod mcp_catalog;
 pub mod mcp_proxy;
