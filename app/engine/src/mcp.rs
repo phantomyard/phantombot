@@ -172,18 +172,17 @@ fn js_number(text: &str) -> f64 {
     }
 }
 
-/// `waitMs: args.wait ? Number(args.wait) : undefined`. citty coerces a numeric
-/// `--wait` value to a number, so `--wait 0` is the number 0 and therefore
-/// falsy: like TypeScript it falls back to the 180 s default rather than
-/// opting out (`--wait 0` never reaches the flow). A non-finite or negative
-/// number waits 0 — the manual `--code` path (`setTimeout(NaN)` fires at once
-/// in TypeScript, which lands on the same pending hand-back).
+/// `waitMs: args.wait ? Number(args.wait) : undefined`. `wait` is declared
+/// `{ type: "string" }`, so citty leaves an empty value as `""` (falsy) but
+/// keeps every numeric value as its string: `--wait 0` reaches the flow as
+/// the string `"0"` → `Number("0") = 0` → `waitMs = 0`, which is nullish in
+/// `input.waitMs ?? DEFAULT_LOGIN_WAIT_MS` and therefore opts out. Only an
+/// absent/empty value falls back to the 180 s default. A non-finite or
+/// negative number waits 0 — the manual `--code` path (`setTimeout(NaN)`
+/// fires at once in TypeScript, which lands on the same pending hand-back).
 fn wait_ms_arg(p: &Parsed) -> Option<u64> {
     let text = p.truthy_text("wait")?;
     let n = js_number(&text);
-    if n == 0.0 {
-        return None;
-    }
     Some(if n.is_finite() && n > 0.0 {
         n.floor() as u64
     } else {
@@ -1367,9 +1366,7 @@ mod tests {
         assert!(is_fn(SEARCH.run, search_run));
         assert!(is_fn(CALL.run, call_run));
         // The stdio proxy server is still TypeScript's.
-        for c in [PROXY] {
-            assert!(is_fn(c.run, hand_over));
-        }
+        assert!(is_fn(PROXY.run, hand_over));
     }
 
     #[test]
@@ -1392,14 +1389,20 @@ mod tests {
             argv.extend(extra.iter().map(|s| s.to_string()));
             cli::parse_args(&argv, LOGIN_ARGS).expect("valid mcp login argv")
         }
-        // Absent, `--wait 0` (citty's number coercion makes 0 falsy, so
-        // TypeScript takes the default too), an empty value and `-5` (a string
-        // option given a bare flag parses as the empty string) all mean "no
-        // wait flag": the 180 s default.
+        // Absent and the empty value (`--wait` as a bare flag) are the only
+        // "no wait flag" cases: the 180 s default. `--wait 0` / `0.0` is the
+        // string `"0"` in TypeScript (citty keeps string options as strings),
+        // truthy, and `Number("0") = 0` opts straight out of the wait. `-5`
+        // and a NaN value wait 0 too (a non-positive/NaN waitMs returns
+        // pending at once).
         assert_eq!(wait_ms_arg(&parsed(&[])), None);
-        assert_eq!(wait_ms_arg(&parsed(&["--wait", "0"])), None);
-        assert_eq!(wait_ms_arg(&parsed(&["--wait", "0.0"])), None);
         assert_eq!(wait_ms_arg(&parsed(&["--wait", ""])), None);
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", "0"])), Some(0));
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", "0.0"])), Some(0));
+        assert_eq!(wait_ms_arg(&parsed(&["--wait=-5"])), Some(0));
+        // A bare `--wait` followed by a dash-leading token is a boolean flag in
+        // the parser (mri reads `-5` as a short flag), so the string option
+        // arrives as the empty string, i.e. absent.
         assert_eq!(wait_ms_arg(&parsed(&["--wait", "-5"])), None);
         assert_eq!(wait_ms_arg(&parsed(&["--wait", "2000"])), Some(2000));
         assert_eq!(wait_ms_arg(&parsed(&["--wait", " 1500 "])), Some(1500));

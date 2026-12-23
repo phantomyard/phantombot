@@ -49,8 +49,10 @@
 //!   header-less CORS retry result: no response, so discovery falls back /
 //!   continues rather than throwing.
 //! - `new URL(x)` parse failures report `url`'s error text, not Bun's.
-//! - The authorization URL's own query parameter order follows `url`'s
-//!   serialiser (`append_pair` preserves the server's existing params).
+//! - The authorization URL's query parameters use `searchParams.set`
+//!   semantics for the keys the SDK sets (an existing `scope`, `resource`,
+//!   etc. on the endpoint is replaced, not duplicated); unrelated params the
+//!   endpoint already carries are preserved.
 
 use std::time::Duration;
 
@@ -139,9 +141,11 @@ fn install_crypto_provider() {
 impl OAuthHttp for ReqwestOAuthHttp {
     fn send(&mut self, req: &HttpRequest) -> Result<HttpResponse, String> {
         install_crypto_provider();
+        // reqwest's default redirect policy follows redirects like `fetch`
+        // does (redirect: "follow"): a well-known, registration or token
+        // endpoint answering 301/302/307/308 works exactly as in TypeScript.
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(self.timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -207,18 +211,30 @@ impl OAuthFailure {
     }
 }
 
-/// The registered OAuth error codes (`OAUTH_ERRORS` in the SDK).
+/// The registered OAuth error codes (`OAUTH_ERRORS` in the SDK). Every
+/// registered code except `server_error` is a concrete `OAuthError` subclass
+/// that is NOT a `ServerError` — so a refresh failure carrying one is
+/// rethrown; `server_error` maps to `ServerError` itself and is swallowed into
+/// a fresh authorization flow. Unknown codes fall back to `Server`.
 fn oauth_error_code_class(code: &str) -> OAuthErrorKind {
     match code {
         "invalid_client" => OAuthErrorKind::InvalidClient,
         "unauthorized_client" => OAuthErrorKind::UnauthorizedClient,
         "invalid_grant" => OAuthErrorKind::InvalidGrant,
+        "server_error" => OAuthErrorKind::Server,
         "invalid_request"
         | "unsupported_grant_type"
         | "invalid_scope"
         | "access_denied"
-        | "server_error"
-        | "temporarily_unavailable" => OAuthErrorKind::OAuthOther(code.to_string()),
+        | "temporarily_unavailable"
+        | "unsupported_response_type"
+        | "unsupported_token_type"
+        | "invalid_token"
+        | "method_not_allowed"
+        | "too_many_requests"
+        | "invalid_client_metadata"
+        | "insufficient_scope"
+        | "invalid_target" => OAuthErrorKind::OAuthOther(code.to_string()),
         _ => OAuthErrorKind::Server,
     }
 }
@@ -445,6 +461,31 @@ pub fn discover_oauth_protected_resource_metadata(
         return Err(OAuthFailure::other(
             "invalid OAuth protected resource metadata: not a JSON object",
         ));
+    }
+    // `OAuthProtectedResourceMetadataSchema` (SDK): `resource` is required and
+    // must be a URL string; `authorization_servers`, when present, is an array
+    // of URL strings. A document that fails that parse is an error here, so
+    // `discover_oauth_server_info` swallows it and continues without resource
+    // metadata (the origin as authorization server), like the SDK's catch.
+    if !value
+        .get("resource")
+        .and_then(Value::as_str)
+        .is_some_and(|s| Url::parse(s).is_ok())
+    {
+        return Err(OAuthFailure::other(
+            "invalid OAuth protected resource metadata: 'resource' must be a URL string",
+        ));
+    }
+    if let Some(servers) = value.get("authorization_servers") {
+        let valid = servers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .all(|s| s.as_str().is_some_and(|u| Url::parse(u).is_ok()))
+        });
+        if !valid {
+            return Err(OAuthFailure::other(
+                "invalid OAuth protected resource metadata: 'authorization_servers' must be an array of URL strings",
+            ));
+        }
     }
     Ok(value)
 }
@@ -1103,7 +1144,28 @@ fn start_authorization(
         })?;
     let (code_verifier, code_challenge) = pkce_challenge_pair();
     {
+        // `authorizationUrl.searchParams.set(...)` overwrites: drop any
+        // pre-existing pairs for the keys the SDK sets before appending them
+        // (`prompt` is the one SDK `append`).
+        const SET_KEYS: [&str; 7] = [
+            "response_type",
+            "client_id",
+            "code_challenge",
+            "code_challenge_method",
+            "redirect_uri",
+            "scope",
+            "resource",
+        ];
+        let kept: Vec<(String, String)> = authorization_url
+            .query_pairs()
+            .filter(|(k, _)| !SET_KEYS.contains(&k.as_ref()))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
         let mut pairs = authorization_url.query_pairs_mut();
+        pairs.clear();
+        for (k, v) in &kept {
+            pairs.append_pair(k, v);
+        }
         pairs.append_pair("response_type", AUTHORIZATION_CODE_RESPONSE_TYPE);
         pairs.append_pair("client_id", client_id);
         pairs.append_pair("code_challenge", &code_challenge);
@@ -2296,5 +2358,182 @@ mod tests {
             err.message,
             "Incompatible auth server: does not support response type code"
         );
+    }
+
+    #[test]
+    fn server_error_is_swallowed_and_every_other_registered_code_is_rethrown() {
+        // SDK OAUTH_ERRORS: `server_error` is `ServerError` itself, so the
+        // refresh branch swallows it into a fresh authorization flow.
+        let server = parse_error_response(500, r#"{"error":"server_error"}"#);
+        assert_eq!(server.kind, OAuthErrorKind::Server);
+        assert!(server.is_swallowed_refresh_error());
+        // The remaining registered codes are concrete OAuthError subclasses,
+        // not ServerError: a refresh carrying one is rethrown.
+        for code in [
+            "unsupported_response_type",
+            "unsupported_token_type",
+            "invalid_token",
+            "method_not_allowed",
+            "too_many_requests",
+            "invalid_client_metadata",
+            "insufficient_scope",
+            "invalid_target",
+        ] {
+            let err = parse_error_response(400, &json!({ "error": code }).to_string());
+            assert_eq!(
+                err.kind,
+                OAuthErrorKind::OAuthOther(code.to_string()),
+                "{code}"
+            );
+            assert!(!err.is_swallowed_refresh_error(), "{code} must be rethrown");
+        }
+    }
+
+    #[test]
+    fn a_malformed_protected_resource_metadata_document_falls_back_to_the_origin() {
+        // A 200 PRM that fails the SDK schema (here `resource` is not a URL)
+        // is an error, swallowed by `discover_oauth_server_info` so the server
+        // origin becomes the authorization server with no resource param.
+        let prm_url = "https://mcp.example/.well-known/oauth-protected-resource/mcp";
+        let malformed_cases = [
+            json!({}),
+            json!({ "resource": "not-a-url" }),
+            json!({ "resource": "https://mcp.example/mcp", "authorization_servers": ["nope"] }),
+            json!({ "resource": "https://mcp.example/mcp", "authorization_servers": [7] }),
+        ];
+        for case in malformed_cases {
+            let mut http = FakeHttp::default().json_ok("GET", prm_url, case.clone());
+            let err = discover_oauth_protected_resource_metadata(
+                &mut http,
+                "https://mcp.example/mcp",
+                None,
+                LATEST_PROTOCOL_VERSION,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("expected an error for {case}"));
+            assert!(
+                err.message
+                    .contains("invalid OAuth protected resource metadata"),
+                "{case}: {}",
+                err.message
+            );
+        }
+        let http = FakeHttp::default()
+            .json_ok("GET", prm_url, json!({ "resource": "not-a-url" }))
+            .on(
+                "GET",
+                "https://mcp.example/.well-known/oauth-authorization-server",
+                HttpResponse {
+                    status: 404,
+                    body: String::new(),
+                },
+            )
+            .json_ok(
+                "GET",
+                "https://mcp.example/.well-known/openid-configuration",
+                json!({
+                    "issuer": "https://mcp.example",
+                    "authorization_endpoint": "https://mcp.example/authorize",
+                    "token_endpoint": "https://mcp.example/token",
+                    "registration_endpoint": "https://mcp.example/register",
+                    "response_types_supported": ["code"],
+                }),
+            )
+            .json_ok(
+                "POST",
+                "https://mcp.example/register",
+                json!({ "client_id": "c2" }),
+            );
+        let mut vault = FakeVault::default();
+        let mut engine = LiveOAuthAuthEngine::new(&mut vault, http);
+        let AuthOutcome::Redirect {
+            authorization_url: Some(url),
+        } = engine.auth(oauth_request(None)).unwrap()
+        else {
+            panic!("expected redirect");
+        };
+        assert!(url.starts_with("https://mcp.example/authorize?"));
+        assert!(!url.contains("resource="));
+    }
+
+    #[test]
+    fn start_authorization_overwrites_prefilled_query_params_like_search_params_set() {
+        let metadata = json!({
+            "authorization_endpoint": "https://auth.example/authorize?scope=old&resource=https://old.example&prompt=none&keep=1",
+            "token_endpoint": "https://auth.example/token",
+            "response_types_supported": ["code"],
+        });
+        let (url, _) = start_authorization(
+            "https://auth.example",
+            Some(&metadata),
+            &json!({"client_id": "c1"}),
+            "http://127.0.0.1:1/callback",
+            Some("read offline_access"),
+            Some("https://new.example/mcp"),
+        )
+        .unwrap();
+        let parsed = Url::parse(&url).unwrap();
+        let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+        let values = |key: &str| {
+            pairs
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        };
+        // `searchParams.set` replaces: the endpoint's prefilled values are gone.
+        assert_eq!(values("scope"), vec!["read offline_access"]);
+        assert_eq!(values("resource"), vec!["https://new.example/mcp"]);
+        assert_eq!(values("response_type"), vec!["code"]);
+        assert_eq!(values("client_id"), vec!["c1"]);
+        assert_eq!(values("redirect_uri"), vec!["http://127.0.0.1:1/callback"]);
+        assert_eq!(values("code_challenge_method"), vec!["S256"]);
+        // Unrelated params stay, and `prompt` is appended like the SDK does.
+        assert_eq!(values("keep"), vec!["1"]);
+        assert_eq!(values("prompt"), vec!["none", "consent"]);
+    }
+
+    #[test]
+    fn reqwest_oauth_http_follows_redirects_like_fetch() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                if req.starts_with("GET /start ") {
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    );
+                } else {
+                    let body = "{\"ok\":true}";
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                }
+            }
+        });
+        let mut http = ReqwestOAuthHttp::new(5_000);
+        let res = http
+            .send(&HttpRequest {
+                method: "GET",
+                url: format!("http://127.0.0.1:{port}/start"),
+                headers: vec![],
+                body: None,
+            })
+            .unwrap();
+        assert_eq!(res.status, 200);
+        assert_eq!(res.body, "{\"ok\":true}");
+        handle.join().unwrap();
     }
 }
