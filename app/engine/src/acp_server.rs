@@ -684,6 +684,7 @@ impl<'a> Engine<'a> {
             update_deps: None,
             status_probes: None,
             pi_models_runner: None,
+            model_catalog: None,
             restart: None,
         };
         if let Ok(baseline) = compute_status_baseline(&mut ctx) {
@@ -802,6 +803,7 @@ impl<'a> Engine<'a> {
             update_deps: None,
             status_probes: None,
             pi_models_runner: None,
+            model_catalog: None,
             restart: None,
         };
 
