@@ -48,4 +48,5 @@ pub mod terminal;
 pub mod text_input;
 pub mod theme;
 pub mod transcript_store;
+pub mod turn_runner;
 pub mod voice_flow;
