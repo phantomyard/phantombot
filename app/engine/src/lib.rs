@@ -107,6 +107,7 @@ pub mod pbot_host;
 pub mod pbot_tools;
 pub mod persisted_counters;
 pub mod persona;
+pub mod persona_backfill;
 pub mod persona_complete;
 pub mod persona_default;
 pub mod persona_template;

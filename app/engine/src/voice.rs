@@ -8,16 +8,19 @@
 //!
 //! API keys live in the persona's encrypted vault; voice metadata (provider,
 //! voice ID, model, modulation params) lives in that persona's config.toml
-//! under `[voice]`. This module is the pure half: no network, no disk — the
-//! live probes (`validateElevenLabsKey`, `fetchOpenAIAudioModels`, …) build on
-//! the seams defined here.
+//! under `[voice]`. The config half is pure — no network, no disk. The live
+//! probes (`validate_elevenlabs_key`, `fetch_open_ai_audio_models`, …) are
+//! written against the [`VoiceHttp`] seam (`fetchImpl` in the TS signatures)
+//! and degrade to empty / `Ok` exactly like the TS module.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use regex::Regex;
 use serde_json::Value;
 
+use crate::config::provider_key_probe::BROWSER_UA;
 use crate::embedding_models::locale_cmp;
 use crate::js;
 
@@ -509,6 +512,484 @@ pub enum OpenAIVoiceCheck {
     },
 }
 
+// ── Live probes ───────────────────────────────────────────────────────────
+
+/// ElevenLabs voices endpoint: the key-validation probe (and the voice count
+/// it returns). `show_legacy=false` keeps legacy v1 voices out of the list.
+pub const ELEVENLABS_VOICES_URL: &str = "https://api.elevenlabs.io/v1/voices?show_legacy=false";
+
+/// The deliberately-invalid voice the OpenAI speech probe sends. The endpoint
+/// rejects it before any synthesis, so one probe enumerates the model's
+/// voices at no TTS quota cost.
+pub const SPEECH_PROBE_VOICE: &str = "__phantombot_probe__";
+
+/// Default bound for one voice-probe request. The TS callers pass no signal
+/// (plain `fetch`), so the port bounds each request rather than hanging on a
+/// black-holed endpoint.
+pub const VOICE_PROBE_TIMEOUT_MS: u64 = 15_000;
+
+/// How one probe request turned out.
+///
+/// `Response` is an HTTP reply: the status plus the parsed JSON body, `None`
+/// when the body was empty or not JSON (TS `res.json()` rejecting — callers
+/// either catch it into `network: …` or degrade it to `null`). `Failed` is
+/// the request itself throwing: DNS, TLS, timeout, connection refused.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VoiceHttpReply {
+    Response { status: u16, json: Option<Value> },
+    Failed { message: String },
+}
+
+/// The HTTP seam the probes are written against (`fetchImpl` in the TS
+/// signatures): one GET or POST per call.
+pub trait VoiceHttp {
+    fn get(&mut self, url: &str, headers: &[(&str, &str)]) -> VoiceHttpReply;
+    fn post(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> VoiceHttpReply;
+}
+
+/// `GET /v1/voices` key validation (`validateElevenLabsKey`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElevenLabsKeyCheck {
+    Valid { voice_count: usize },
+    Invalid { error: String },
+}
+
+/// `GET /models` key validation (`validateOpenAIKey`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenAiKeyCheck {
+    Valid { model_count: usize },
+    Invalid { error: String },
+}
+
+/// TS `res.ok`.
+fn is_ok_status(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
+/// `body[field]?.length ?? 0` for a counted JSON list. A null body throws a
+/// TypeError in JS (no optional chain on `body` in the TS), which the probe
+/// catch reports as a network failure; a value without `length` counts 0.
+fn count_field(body: &Value, field: &str) -> Result<usize, String> {
+    if body.is_null() {
+        return Err("network: TypeError: null is not an object".into());
+    }
+    Ok(match body.get(field) {
+        Some(Value::Array(items)) => items.len(),
+        Some(Value::String(s)) => s.encode_utf16().count(),
+        _ => 0,
+    })
+}
+
+/// `body?.error?.message` as the JS string coercion the regex/template paths
+/// apply, `None` when the path is missing or null.
+fn raw_error_message(json: Option<&Value>) -> Option<String> {
+    let Value::Object(body) = json? else {
+        return None;
+    };
+    let Value::Object(error) = body.get("error")? else {
+        return None;
+    };
+    match error.get("message") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(js::to_string(Some(v))),
+    }
+}
+
+/// `body?.error?.message ?? ""`.
+fn error_message(json: Option<&Value>) -> String {
+    raw_error_message(json).unwrap_or_default()
+}
+
+/// `body?.error?.message?.trim()`; `None` when the message is absent.
+fn trimmed_error_message(json: Option<&Value>) -> Option<String> {
+    raw_error_message(json).map(|m| js::trim(&m).to_string())
+}
+
+/// Validate an ElevenLabs key by hitting `GET /v1/voices`.
+pub fn validate_elevenlabs_key(api_key: &str, http: &mut dyn VoiceHttp) -> ElevenLabsKeyCheck {
+    let (status, json) = match http.get(ELEVENLABS_VOICES_URL, &[("xi-api-key", api_key)]) {
+        VoiceHttpReply::Failed { message } => {
+            return ElevenLabsKeyCheck::Invalid {
+                error: format!("network: {message}"),
+            }
+        }
+        VoiceHttpReply::Response { status, json } => (status, json),
+    };
+    if status == 401 {
+        return ElevenLabsKeyCheck::Invalid {
+            error: "401 Unauthorized \u{2014} wrong key".into(),
+        };
+    }
+    if !is_ok_status(status) {
+        return ElevenLabsKeyCheck::Invalid {
+            error: format!("HTTP {status}"),
+        };
+    }
+    // `await res.json()` rejecting lands in the probe catch: a `network:`
+    // failure. The JSC wording is not reproduced here.
+    let Some(body) = json else {
+        return ElevenLabsKeyCheck::Invalid {
+            error: "network: JSON Parse error".into(),
+        };
+    };
+    match count_field(&body, "voices") {
+        Ok(voice_count) => ElevenLabsKeyCheck::Valid { voice_count },
+        Err(error) => ElevenLabsKeyCheck::Invalid { error },
+    }
+}
+
+/// Validate an OpenAI-compatible key by hitting `GET /models` (cheap, no
+/// quota cost).
+pub fn validate_open_ai_compatible_key(
+    api_key: &str,
+    base_url: &str,
+    http: &mut dyn VoiceHttp,
+) -> OpenAiKeyCheck {
+    let url = format!("{}/models", normalize_open_ai_compatible_base_url(base_url));
+    let auth = format!("Bearer {api_key}");
+    let (status, json) = match http.get(&url, &[("authorization", &auth)]) {
+        VoiceHttpReply::Failed { message } => {
+            return OpenAiKeyCheck::Invalid {
+                error: format!("network: {message}"),
+            }
+        }
+        VoiceHttpReply::Response { status, json } => (status, json),
+    };
+    if status == 401 {
+        return OpenAiKeyCheck::Invalid {
+            error: "401 Unauthorized \u{2014} wrong key".into(),
+        };
+    }
+    if !is_ok_status(status) {
+        return OpenAiKeyCheck::Invalid {
+            error: format!("HTTP {status}"),
+        };
+    }
+    let Some(body) = json else {
+        return OpenAiKeyCheck::Invalid {
+            error: "network: JSON Parse error".into(),
+        };
+    };
+    match count_field(&body, "data") {
+        Ok(model_count) => OpenAiKeyCheck::Valid { model_count },
+        Err(error) => OpenAiKeyCheck::Invalid { error },
+    }
+}
+
+/// Backward-compatible helper for callers that specifically probe OpenAI.
+pub fn validate_open_ai_key(api_key: &str, http: &mut dyn VoiceHttp) -> OpenAiKeyCheck {
+    validate_open_ai_compatible_key(api_key, OPENAI_BASE_URL, http)
+}
+
+/// Ask an OpenAI-compatible Models API for one audio capability. The
+/// modality annotation is REQUIRED: an endpoint that ignores the unknown
+/// query parameter must not turn its whole text-model catalogue into a bogus
+/// STT/TTS menu. An empty result is deliberately non-fatal.
+pub fn fetch_open_ai_audio_models(
+    api_key: &str,
+    base_url: &str,
+    modality: OpenAIAudioModality,
+    http: &mut dyn VoiceHttp,
+) -> Vec<OpenAIAudioModelOption> {
+    let url = format!(
+        "{}/models?output_modalities={}",
+        normalize_open_ai_compatible_base_url(base_url),
+        modality.as_str()
+    );
+    let auth = format!("Bearer {api_key}");
+    let (status, json) = match http.get(&url, &[("authorization", &auth)]) {
+        VoiceHttpReply::Response { status, json } => (status, json),
+        VoiceHttpReply::Failed { .. } => return Vec::new(),
+    };
+    if !is_ok_status(status) {
+        return Vec::new();
+    }
+    let Some(body) = json else {
+        return Vec::new();
+    };
+    if body.is_null() {
+        return Vec::new();
+    }
+    let rows = match body.get("data") {
+        None | Some(Value::Null) => return Vec::new(),
+        Some(Value::Array(rows)) => rows,
+        // `.filter` on a non-array throws inside the try: caught to [].
+        Some(_) => return Vec::new(),
+    };
+    let mut models: Vec<OpenAIAudioModelOption> = Vec::new();
+    for row in rows {
+        let annotated = row
+            .get("architecture")
+            .and_then(|a| a.get("output_modalities"))
+            .and_then(|m| m.as_array())
+            .is_some_and(|modalities| {
+                modalities
+                    .iter()
+                    .any(|m| m.as_str() == Some(modality.as_str()))
+            });
+        if !annotated {
+            continue;
+        }
+        let id = match row.get("id") {
+            Some(Value::String(id)) if !id.is_empty() => id.clone(),
+            _ => continue,
+        };
+        let voices: Vec<String> = match row.get("supported_voices") {
+            Some(Value::Array(items)) => unique_in_order(items.iter().filter_map(|v| {
+                let s = v.as_str()?;
+                if s.is_empty() || s == OTHER_VOICE || s == OTHER_AUDIO_MODEL {
+                    None
+                } else {
+                    Some(s.to_string())
+                }
+            })),
+            _ => Vec::new(),
+        };
+        // Map semantics: first-seen id order, voices merged per id.
+        match models.iter_mut().find(|m| m.id == id) {
+            Some(existing) => {
+                let mut merged = existing.voices.clone();
+                merged.extend(voices);
+                existing.voices = unique_in_order(merged);
+            }
+            None => models.push(OpenAIAudioModelOption { id, voices }),
+        }
+    }
+    models.sort_by(|a, b| locale_cmp(&a.id, &b.id));
+    models
+}
+
+/// The JSON body a speech probe sends: `JSON.stringify({ model, voice, input:
+/// ".", ...(preferMp3 ? { response_format: "mp3" } : {}) })` with the same
+/// key order.
+fn speech_request_body(model: &str, voice: &str, prefer_mp3: bool) -> String {
+    let mut body = format!(
+        "{{\"model\":{},\"voice\":{},\"input\":\".\"",
+        serde_json::to_string(model).unwrap_or_else(|_| "\"\"".into()),
+        serde_json::to_string(voice).unwrap_or_else(|_| "\"\"".into()),
+    );
+    if prefer_mp3 {
+        body.push_str(",\"response_format\":\"mp3\"");
+    }
+    body.push('}');
+    body
+}
+
+fn post_speech_probe(
+    http: &mut dyn VoiceHttp,
+    api_key: &str,
+    url: &str,
+    model: &str,
+    voice: &str,
+    prefer_mp3: bool,
+) -> VoiceHttpReply {
+    let auth = format!("Bearer {api_key}");
+    let body = speech_request_body(model, voice, prefer_mp3);
+    http.post(
+        url,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+        ],
+        &body,
+    )
+}
+
+/// The live OpenAI voice list for one model. There is no `/v1/voices`
+/// endpoint, but the speech endpoint's own validation error enumerates every
+/// voice the requested model accepts — one deliberately-invalid probe returns
+/// the authoritative, model-scoped set without spending TTS quota. Returns []
+/// whenever the list can't be read.
+pub fn fetch_open_ai_voice_options(
+    api_key: &str,
+    model: &str,
+    base_url: &str,
+    http: &mut dyn VoiceHttp,
+) -> Vec<String> {
+    let url = format!(
+        "{}/audio/speech",
+        normalize_open_ai_compatible_base_url(base_url)
+    );
+    let (status, json) =
+        match post_speech_probe(http, api_key, &url, model, SPEECH_PROBE_VOICE, true) {
+            VoiceHttpReply::Failed { .. } => return Vec::new(),
+            VoiceHttpReply::Response { status, json } => (status, json),
+        };
+    if is_ok_status(status) {
+        // The probe voice was accepted — cannot enumerate; fall back.
+        return Vec::new();
+    }
+    let mut message = error_message(json.as_ref());
+    if is_unsupported_speech_format_error(&message) {
+        let (status, json) =
+            match post_speech_probe(http, api_key, &url, model, SPEECH_PROBE_VOICE, false) {
+                VoiceHttpReply::Failed { .. } => return Vec::new(),
+                VoiceHttpReply::Response { status, json } => (status, json),
+            };
+        if is_ok_status(status) {
+            return Vec::new();
+        }
+        message = error_message(json.as_ref());
+    }
+    parse_open_ai_voice_options(&message)
+}
+
+/// Auth, permission, quota and server errors say nothing about the voice or
+/// model: only an actual validation rejection does.
+fn is_account_scoped_status(status: u16) -> bool {
+    matches!(status, 401 | 403 | 429) || status >= 500
+}
+
+/// Build the rejection for a non-account-scoped failure.
+fn voice_rejection(status: u16, message: Option<&str>) -> OpenAIVoiceCheck {
+    let error = match message {
+        Some(m) if !m.is_empty() => format!("HTTP {status}: {m}"),
+        _ => format!("HTTP {status}"),
+    };
+    OpenAIVoiceCheck::Rejected {
+        error,
+        supported: parse_open_ai_voice_options(message.unwrap_or("")),
+    }
+}
+
+/// Prove ONE (model, voice) pair against a live endpoint. This one synthesises
+/// for real — `input` is a single character, the smallest billable request
+/// there is — because the only thing that proves a voice is accepted is the
+/// endpoint accepting it.
+///
+/// A network failure or account-scoped response is NOT reported as a bad
+/// voice: reachability, authentication, permission and quota say nothing
+/// about whether this model accepts the voice.
+pub fn validate_open_ai_voice(
+    api_key: &str,
+    model: &str,
+    voice: &str,
+    base_url: &str,
+    http: &mut dyn VoiceHttp,
+) -> OpenAIVoiceCheck {
+    let url = format!(
+        "{}/audio/speech",
+        normalize_open_ai_compatible_base_url(base_url)
+    );
+    let (mut status, mut json) = match post_speech_probe(http, api_key, &url, model, voice, true) {
+        VoiceHttpReply::Failed { .. } => return OpenAIVoiceCheck::Ok,
+        VoiceHttpReply::Response { status, json } => (status, json),
+    };
+    if !is_ok_status(status) {
+        let message = error_message(json.as_ref());
+        if is_unsupported_speech_format_error(&message) {
+            match post_speech_probe(http, api_key, &url, model, voice, false) {
+                VoiceHttpReply::Failed { .. } => return OpenAIVoiceCheck::Ok,
+                VoiceHttpReply::Response {
+                    status: retry_status,
+                    json: retry_json,
+                } => {
+                    status = retry_status;
+                    json = retry_json;
+                }
+            }
+        } else {
+            if is_account_scoped_status(status) {
+                return OpenAIVoiceCheck::Ok;
+            }
+            let trimmed = trimmed_error_message(json.as_ref());
+            return voice_rejection(status, trimmed.as_deref());
+        }
+    }
+    if is_ok_status(status) || is_account_scoped_status(status) {
+        return OpenAIVoiceCheck::Ok;
+    }
+    let trimmed = trimmed_error_message(json.as_ref());
+    voice_rejection(status, trimmed.as_deref())
+}
+
+/// One live request over reqwest (rustls), bounded by `VOICE_PROBE_TIMEOUT_MS`
+/// and carrying a browser UA on every public-internet call.
+fn live_send(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> VoiceHttpReply {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            return VoiceHttpReply::Failed {
+                message: e.to_string(),
+            }
+        }
+    };
+    rt.block_on(async {
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_millis(VOICE_PROBE_TIMEOUT_MS))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return VoiceHttpReply::Failed {
+                    message: e.to_string(),
+                }
+            }
+        };
+        let mut rb = if method == "POST" {
+            client.post(url)
+        } else {
+            client.get(url)
+        };
+        rb = rb.header("User-Agent", BROWSER_UA);
+        for (name, value) in headers {
+            rb = rb.header(*name, *value);
+        }
+        if let Some(body) = body {
+            rb = rb.body(body.to_string());
+        }
+        let res = match rb.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return VoiceHttpReply::Failed {
+                    message: e.to_string(),
+                }
+            }
+        };
+        let status = res.status().as_u16();
+        let text = match res.text().await {
+            Ok(t) => t,
+            Err(e) => {
+                return VoiceHttpReply::Failed {
+                    message: e.to_string(),
+                }
+            }
+        };
+        let json = if text.is_empty() {
+            None
+        } else {
+            serde_json::from_str(&text).ok()
+        };
+        VoiceHttpReply::Response { status, json }
+    })
+}
+
+/// The real HTTP seam for the voice probes.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LiveVoiceHttp;
+
+impl VoiceHttp for LiveVoiceHttp {
+    fn get(&mut self, url: &str, headers: &[(&str, &str)]) -> VoiceHttpReply {
+        live_send("GET", url, headers, None)
+    }
+
+    fn post(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> VoiceHttpReply {
+        live_send("POST", url, headers, Some(body))
+    }
+}
+
 /// Deduplicate strings preserving first-seen order (JS `[...new Set(...)]`).
 pub fn unique_in_order(items: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
@@ -758,6 +1239,412 @@ mod tests {
                 &["Puck".to_string(), "kore".to_string(), "Kore".to_string()]
             ),
             vec!["kore", "Kore", "Puck"]
+        );
+    }
+
+    // ── live probes ──────────────────────────────────────────────────────
+
+    type RecordedCall = (String, String, Vec<(String, String)>, Option<String>);
+
+    struct FakeVoiceHttp {
+        replies: std::collections::VecDeque<VoiceHttpReply>,
+        calls: Vec<RecordedCall>,
+    }
+
+    impl FakeVoiceHttp {
+        fn new(replies: Vec<VoiceHttpReply>) -> Self {
+            Self {
+                replies: replies.into(),
+                calls: Vec::new(),
+            }
+        }
+
+        fn next(
+            &mut self,
+            method: &str,
+            url: &str,
+            headers: &[(&str, &str)],
+            body: Option<&str>,
+        ) -> VoiceHttpReply {
+            self.calls.push((
+                method.to_string(),
+                url.to_string(),
+                headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body.map(|b| b.to_string()),
+            ));
+            self.replies
+                .pop_front()
+                .expect("fake VoiceHttp ran out of replies")
+        }
+    }
+
+    impl VoiceHttp for FakeVoiceHttp {
+        fn get(&mut self, url: &str, headers: &[(&str, &str)]) -> VoiceHttpReply {
+            self.next("GET", url, headers, None)
+        }
+
+        fn post(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> VoiceHttpReply {
+            self.next("POST", url, headers, Some(body))
+        }
+    }
+
+    fn json_reply(body: Value, status: u16) -> VoiceHttpReply {
+        VoiceHttpReply::Response {
+            status,
+            json: Some(body),
+        }
+    }
+
+    fn ok_empty() -> VoiceHttpReply {
+        VoiceHttpReply::Response {
+            status: 200,
+            json: None,
+        }
+    }
+
+    #[test]
+    fn elevenlabs_ok_returns_the_voice_count() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(json!({ "voices": [{}, {}, {}] }), 200)]);
+        assert_eq!(
+            validate_elevenlabs_key("k", &mut http),
+            ElevenLabsKeyCheck::Valid { voice_count: 3 }
+        );
+        let (method, url, headers, body) = &http.calls[0];
+        assert_eq!(method, "GET");
+        assert_eq!(url, ELEVENLABS_VOICES_URL);
+        assert_eq!(headers, &vec![("xi-api-key".to_string(), "k".to_string())]);
+        assert!(body.is_none());
+    }
+
+    #[test]
+    fn elevenlabs_401_and_network_failures() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(json!({}), 401)]);
+        match validate_elevenlabs_key("badkey", &mut http) {
+            ElevenLabsKeyCheck::Invalid { error } => assert!(error.contains("401")),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        let mut http = FakeVoiceHttp::new(vec![VoiceHttpReply::Failed {
+            message: "ECONNREFUSED".into(),
+        }]);
+        match validate_elevenlabs_key("k", &mut http) {
+            ElevenLabsKeyCheck::Invalid { error } => assert!(error.contains("network")),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn elevenlabs_non_json_ok_body_is_a_network_failure() {
+        let mut http = FakeVoiceHttp::new(vec![ok_empty()]);
+        match validate_elevenlabs_key("k", &mut http) {
+            ElevenLabsKeyCheck::Invalid { error } => {
+                assert!(error.starts_with("network: "), "{error}")
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn openai_key_ok_returns_the_model_count() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(json!({ "data": [{}, {}] }), 200)]);
+        assert_eq!(
+            validate_open_ai_key("k", &mut http),
+            OpenAiKeyCheck::Valid { model_count: 2 }
+        );
+        let (method, url, headers, _) = &http.calls[0];
+        assert_eq!(method, "GET");
+        assert_eq!(url, "https://api.openai.com/v1/models");
+        assert_eq!(
+            headers,
+            &vec![("authorization".to_string(), "Bearer k".to_string())]
+        );
+    }
+
+    #[test]
+    fn openai_key_401_is_invalid_and_normalizes_the_base_url() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(json!({}), 401)]);
+        assert!(matches!(
+            validate_open_ai_key("k", &mut http),
+            OpenAiKeyCheck::Invalid { .. }
+        ));
+        let mut http = FakeVoiceHttp::new(vec![json_reply(json!({ "data": [] }), 200)]);
+        assert_eq!(
+            validate_open_ai_compatible_key("k", "https://openrouter.ai/api/v1/", &mut http),
+            OpenAiKeyCheck::Valid { model_count: 0 }
+        );
+        assert_eq!(http.calls[0].1, "https://openrouter.ai/api/v1/models");
+    }
+
+    #[test]
+    fn audio_models_preserve_model_scoped_voices_and_drop_sentinels() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(
+            json!({
+                "data": [{
+                    "id": "x-ai/grok-voice-tts-1.0",
+                    "supported_voices": [
+                        "eve", "ara", "rex", "sal", "leo",
+                        OTHER_VOICE, OTHER_AUDIO_MODEL
+                    ],
+                    "architecture": { "output_modalities": ["speech"] }
+                }]
+            }),
+            200,
+        )]);
+        assert_eq!(
+            fetch_open_ai_audio_models(
+                "k",
+                "https://openrouter.ai/api/v1",
+                OpenAIAudioModality::Speech,
+                &mut http,
+            ),
+            vec![OpenAIAudioModelOption {
+                id: "x-ai/grok-voice-tts-1.0".into(),
+                voices: ["eve", "ara", "rex", "sal", "leo"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+            }]
+        );
+    }
+
+    #[test]
+    fn audio_models_query_the_modality_and_keep_only_annotated_rows() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(
+            json!({
+                "data": [
+                    { "id": "deepgram/aura-2", "architecture": { "output_modalities": ["speech"] } },
+                    { "id": "openai/whisper-1", "architecture": { "output_modalities": ["transcription"] } }
+                ]
+            }),
+            200,
+        )]);
+        assert_eq!(
+            fetch_open_ai_audio_models(
+                "k",
+                "https://openrouter.ai/api/v1/",
+                OpenAIAudioModality::Speech,
+                &mut http,
+            ),
+            vec![OpenAIAudioModelOption {
+                id: "deepgram/aura-2".into(),
+                voices: Vec::new(),
+            }]
+        );
+        assert_eq!(
+            http.calls[0].1,
+            "https://openrouter.ai/api/v1/models?output_modalities=speech"
+        );
+    }
+
+    #[test]
+    fn audio_models_empty_when_the_endpoint_ignores_the_filter() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(
+            json!({ "data": [{ "id": "gpt-4.1" }] }),
+            200,
+        )]);
+        assert!(fetch_open_ai_audio_models(
+            "k",
+            "https://api.openai.com/v1",
+            OpenAIAudioModality::Speech,
+            &mut http,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn audio_models_merge_duplicate_ids_and_sort_by_locale() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(
+            json!({
+                "data": [
+                    { "id": "b-model", "supported_voices": ["v1"], "architecture": { "output_modalities": ["speech"] } },
+                    { "id": "a-model", "supported_voices": ["x"], "architecture": { "output_modalities": ["speech"] } },
+                    { "id": "b-model", "supported_voices": ["v1", "v2"], "architecture": { "output_modalities": ["speech"] } }
+                ]
+            }),
+            200,
+        )]);
+        assert_eq!(
+            fetch_open_ai_audio_models(
+                "k",
+                "https://openrouter.ai/api/v1",
+                OpenAIAudioModality::Speech,
+                &mut http,
+            ),
+            vec![
+                OpenAIAudioModelOption {
+                    id: "a-model".into(),
+                    voices: vec!["x".to_string()],
+                },
+                OpenAIAudioModelOption {
+                    id: "b-model".into(),
+                    voices: vec!["v1".to_string(), "v2".to_string()],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn voice_options_enumerate_from_the_validation_error() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(
+            json!({
+                "error": {
+                    "message": "Invalid value: '__phantombot_probe__'. Supported values are: 'nova', 'shimmer', 'echo', 'onyx', 'fable', 'alloy', 'ash', 'sage' or 'coral'."
+                }
+            }),
+            400,
+        )]);
+        let got = fetch_open_ai_voice_options("k", "tts-1", OPENAI_BASE_URL, &mut http);
+        assert_eq!(
+            got,
+            vec!["nova", "shimmer", "echo", "onyx", "fable", "alloy", "ash", "sage", "coral"]
+        );
+        let (method, url, headers, body) = &http.calls[0];
+        assert_eq!(method, "POST");
+        assert!(url.ends_with("/v1/audio/speech"));
+        assert_eq!(
+            headers,
+            &vec![
+                ("authorization".to_string(), "Bearer k".to_string()),
+                ("content-type".to_string(), "application/json".to_string())
+            ]
+        );
+        let raw = body.as_deref().unwrap();
+        assert_eq!(
+            raw,
+            "{\"model\":\"tts-1\",\"voice\":\"__phantombot_probe__\",\"input\":\".\",\"response_format\":\"mp3\"}"
+        );
+    }
+
+    #[test]
+    fn voice_options_retry_without_a_format_when_pcm_only_models_reject_mp3() {
+        let mut http = FakeVoiceHttp::new(vec![
+            json_reply(
+                json!({ "error": { "message": "Only response_format=\"pcm\" is supported, not mp3." } }),
+                400,
+            ),
+            json_reply(
+                json!({ "error": { "message": "Unknown voice. Supported voices: Kore, Puck." } }),
+                400,
+            ),
+        ]);
+        let got = fetch_open_ai_voice_options("k", "gemini-tts", OPENAI_BASE_URL, &mut http);
+        assert_eq!(got, vec!["Kore", "Puck"]);
+        let first: Value = serde_json::from_str(http.calls[0].3.as_deref().unwrap()).unwrap();
+        let second: Value = serde_json::from_str(http.calls[1].3.as_deref().unwrap()).unwrap();
+        assert_eq!(first["response_format"], "mp3");
+        assert!(second.get("response_format").is_none());
+    }
+
+    #[test]
+    fn voice_options_return_empty_on_401_and_network_error() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(
+            json!({ "error": { "message": "401" } }),
+            401,
+        )]);
+        assert!(fetch_open_ai_voice_options("bad", "tts-1", OPENAI_BASE_URL, &mut http).is_empty());
+        let mut http = FakeVoiceHttp::new(vec![VoiceHttpReply::Failed {
+            message: "ECONNREFUSED".into(),
+        }]);
+        assert!(fetch_open_ai_voice_options("k", "tts-1", OPENAI_BASE_URL, &mut http).is_empty());
+    }
+
+    #[test]
+    fn validate_voice_accepts_a_voice_the_endpoint_synthesises() {
+        let mut http = FakeVoiceHttp::new(vec![ok_empty()]);
+        assert_eq!(
+            validate_open_ai_voice(
+                "k",
+                "tts-1",
+                "shimmer",
+                "https://openrouter.ai/api/v1/",
+                &mut http
+            ),
+            OpenAIVoiceCheck::Ok
+        );
+        let (_, url, _, body) = &http.calls[0];
+        assert_eq!(url, "https://openrouter.ai/api/v1/audio/speech");
+        assert_eq!(
+            body.as_deref().unwrap(),
+            "{\"model\":\"tts-1\",\"voice\":\"shimmer\",\"input\":\".\",\"response_format\":\"mp3\"}"
+        );
+    }
+
+    #[test]
+    fn validate_voice_proves_a_valid_voice_after_a_pcm_only_model_rejects_mp3() {
+        let mut http = FakeVoiceHttp::new(vec![
+            json_reply(
+                json!({ "error": { "message": "Gemini only supports response_format=\"pcm\". Got \"mp3\"." } }),
+                400,
+            ),
+            ok_empty(),
+        ]);
+        assert_eq!(
+            validate_open_ai_voice("k", "gemini-tts", "Kore", OPENAI_BASE_URL, &mut http),
+            OpenAIVoiceCheck::Ok
+        );
+        let first: Value = serde_json::from_str(http.calls[0].3.as_deref().unwrap()).unwrap();
+        let second: Value = serde_json::from_str(http.calls[1].3.as_deref().unwrap()).unwrap();
+        assert_eq!(first["response_format"], "mp3");
+        assert!(second.get("response_format").is_none());
+    }
+
+    #[test]
+    fn validate_voice_reports_a_rejection_and_the_supported_voices() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(
+            json!({
+                "error": {
+                    "message": "Invalid value: 'ballad'. Supported values are: 'alloy', 'echo' and 'nova'."
+                }
+            }),
+            400,
+        )]);
+        match validate_open_ai_voice("k", "tts-1", "ballad", OPENAI_BASE_URL, &mut http) {
+            OpenAIVoiceCheck::Rejected { error, supported } => {
+                assert_eq!(
+                    error,
+                    "HTTP 400: Invalid value: 'ballad'. Supported values are: 'alloy', 'echo' and 'nova'."
+                );
+                assert_eq!(supported, vec!["alloy", "echo", "nova"]);
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_voice_rejection_without_a_message_is_plain_http_status() {
+        let mut http = FakeVoiceHttp::new(vec![json_reply(json!({}), 400)]);
+        assert_eq!(
+            validate_open_ai_voice("k", "tts-1", "nova", OPENAI_BASE_URL, &mut http),
+            OpenAIVoiceCheck::Rejected {
+                error: "HTTP 400".into(),
+                supported: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn validate_voice_account_scoped_errors_do_not_masquerade_as_bad_voices() {
+        for status in [401u16, 403, 429, 500, 502, 503] {
+            let mut http =
+                FakeVoiceHttp::new(vec![VoiceHttpReply::Response { status, json: None }]);
+            assert_eq!(
+                validate_open_ai_voice("bad", "tts-1", "nova", OPENAI_BASE_URL, &mut http),
+                OpenAIVoiceCheck::Ok,
+                "status {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_voice_network_failure_is_not_a_bad_voice() {
+        let mut http = FakeVoiceHttp::new(vec![VoiceHttpReply::Failed {
+            message: "ECONNRESET".into(),
+        }]);
+        assert_eq!(
+            validate_open_ai_voice("k", "tts-1", "nova", OPENAI_BASE_URL, &mut http),
+            OpenAIVoiceCheck::Ok
         );
     }
 }

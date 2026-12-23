@@ -18,23 +18,28 @@
 //! Both files live next to the phantombot config so they survive binary swaps
 //! and do not pollute `$HOME`.
 //!
-//! This slice is the whole IO/pure half: marker read/write/clear, the dedup
+//! This module holds the IO/pure half — marker read/write/clear, the dedup
 //! state (including the legacy plain-version file), channel routing
 //! ([`pending_update_channel`]), the shared success/failure line
 //! ([`render_post_restart_message`]) and the PhantomChat post-restart notify
-//! ([`notify_phantomchat_post_restart`]). The compose functions that reach
-//! outside this file — `runUpdateFlow` (needs `externalUpdates` +
-//! `githubReleases` + `runUpdate`), `checkAndNotifyOnce` (needs
-//! `githubReleases` + the Telegram transport) and `notifyPostRestartIfPending`
-//! (needs the typed `[channels.telegram]` config) — land once those R5/R6/R7
-//! backends are on `rust`.
+//! ([`notify_phantomchat_post_restart`]) — plus the three compose flows:
+//! `runUpdateFlow` ([`run_update_flow`]), `checkAndNotifyOnce`
+//! ([`check_and_notify_once`]) and `notifyPostRestartIfPending`
+//! ([`notify_post_restart_if_pending`]). The flows reach the network, the
+//! updater and the Telegram transport through seam traits
+//! ([`UpdateFlowDeps`], [`HeartbeatNotifyDeps`],
+//! [`PostRestartTelegramDeps`]); the wiring plugs in `externalUpdates`,
+//! `githubReleases`, `runUpdate`, `services/platform` and the Telegram
+//! transport once those backends are on `rust`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::config::Config;
 use crate::paths;
 
 /// `AUTO_UPDATE_NOTIFY_DELAY_MS`: 72 hours. New releases are held this long
@@ -538,6 +543,676 @@ pub fn notify_phantomchat_post_restart(
     }
 }
 
+/* -------------------------------------------------------------------------- *
+ * Compose: the /update flow (runUpdateFlow)
+ * -------------------------------------------------------------------------- */
+
+/// `DEFAULT_UPDATE_CHANNEL` (src/lib/githubReleases.ts).
+pub const DEFAULT_UPDATE_CHANNEL: &str = "stable";
+
+/// What the flows read off a `LatestRelease` (src/lib/githubReleases.ts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateRelease {
+    pub version: String,
+    pub tag: String,
+    pub published_at: Option<String>,
+}
+
+/// `process.platform` for this build.
+pub fn default_proc_platform() -> String {
+    match std::env::consts::OS {
+        "macos" => "darwin".into(),
+        "windows" => "win32".into(),
+        other => other.into(),
+    }
+}
+
+/// `process.arch` for this build.
+pub fn default_proc_arch() -> String {
+    match std::env::consts::ARCH {
+        "x86_64" => "x64".into(),
+        "aarch64" => "arm64".into(),
+        other => other.into(),
+    }
+}
+
+/// What the flow hands the `runUpdate` CLI handler.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunUpdateRequest<'a> {
+    /// Always `true`: `/update` is an explicit request.
+    pub force: bool,
+    /// Always `false`: the caller sends the reply first, then restarts.
+    pub restart: bool,
+    /// The ring just resolved, so the swap cannot pick a different one.
+    pub channel: &'a str,
+    pub current_version: &'a str,
+    pub proc_platform: Option<&'a str>,
+    pub proc_arch: Option<&'a str>,
+}
+
+/// `runUpdateFlow`'s reach-outs, as a seam: tests pass fakes exactly like the
+/// TypeScript suite does. The wiring supplies the real backends once
+/// `update/external_updates.rs`, `update/releases.rs`, the `runUpdate` command
+/// and `services/platform.rs` are all on `rust`.
+pub trait UpdateFlowDeps {
+    /// `detectExternalUpdateManager` + `externalUpdateMessage`: `Some(reply)`
+    /// when a package manager (mise, ...) owns this binary.
+    fn external_manager_reply(
+        &mut self,
+        bin_path: Option<&str>,
+        env: Option<&BTreeMap<String, String>>,
+    ) -> Option<String>;
+    /// `detectSupportedTarget(platform, arch)`.
+    fn detect_target(&mut self, platform: &str, arch: &str) -> Option<String>;
+    /// `findLatestRelease` for the resolved ring.
+    fn find_latest_release(&mut self, target: &str, channel: &str)
+        -> Result<UpdateRelease, String>;
+    /// `runUpdate`: the process exit code (0 = the binary was swapped).
+    fn run_update(&mut self, request: &RunUpdateRequest<'_>) -> i32;
+    /// `selfRestart`: `Err(stderr)` when the restart did not go out.
+    fn self_restart(&mut self, platform: &str) -> Result<(), String>;
+}
+
+pub struct RunUpdateFlowInput<'a> {
+    pub config: &'a Config,
+    pub current_version: &'a str,
+    /// Chat that issued `/update` (persisted into the marker).
+    pub chat_id: f64,
+    /// Channel-neutral conversation key that issued `/update`.
+    pub conversation: Option<&'a str>,
+    /// Persona whose listener handled `/update`.
+    pub persona: Option<&'a str>,
+    pub pending_path: Option<&'a Path>,
+    pub last_notified_path: Option<&'a Path>,
+    pub proc_platform: Option<&'a str>,
+    pub proc_arch: Option<&'a str>,
+    /// Binary path for package-manager detection (`process.execPath`).
+    pub bin_path: Option<&'a str>,
+    /// Environment for package-manager detection (`process.env`).
+    pub env: Option<&'a BTreeMap<String, String>>,
+}
+
+/// The restart trigger a successful swap hands back. Invoke it through
+/// [`invoke_restart`] after the reply has been sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestartTrigger {
+    platform: String,
+}
+
+/// Fire the restart the flow staged. POSIX delegates to the supervisor;
+/// Windows exits cleanly and lets the keep-alive task relaunch from the
+/// swapped binary. A failed restart logs and leaves the marker in place so a
+/// manual restart still surfaces the result.
+pub fn invoke_restart(trigger: RestartTrigger, deps: &mut dyn UpdateFlowDeps) {
+    if let Err(stderr) = deps.self_restart(&trigger.platform) {
+        crate::log::error(
+            "updateNotify: restart failed after binary swap",
+            &[("stderr", Value::String(stderr))],
+        );
+    }
+}
+
+/// What to tell the user via the channel, plus the restart trigger.
+pub struct UpdateFlowResult {
+    pub reply: String,
+    /// Set when the flow staged a successful binary swap. The caller MUST send
+    /// `reply` first, THEN call [`invoke_restart`] — invoking it from inside
+    /// the handler would race the send against a `systemctl restart` that
+    /// SIGTERMs us.
+    pub restart: Option<RestartTrigger>,
+}
+
+/// The `/update` command's core. Idempotent — already on latest returns a
+/// no-op reply without touching the filesystem. `Err` mirrors the TS promise
+/// rejection on a marker write failure.
+pub fn run_update_flow(
+    input: &RunUpdateFlowInput<'_>,
+    deps: &mut dyn UpdateFlowDeps,
+) -> Result<UpdateFlowResult, String> {
+    let platform = input
+        .proc_platform
+        .map(str::to_string)
+        .unwrap_or_else(default_proc_platform);
+    let arch = input
+        .proc_arch
+        .map(str::to_string)
+        .unwrap_or_else(default_proc_arch);
+
+    // A package manager owns this binary: say so before the network, the
+    // marker or the binary. Checked first so the answer is the same on every
+    // platform.
+    if let Some(reply) = deps.external_manager_reply(input.bin_path, input.env) {
+        return Ok(UpdateFlowResult {
+            reply,
+            restart: None,
+        });
+    }
+
+    let Some(target) = deps.detect_target(&platform, &arch) else {
+        return Ok(UpdateFlowResult {
+            reply: format!(
+                "can't self-update on this host: phantombot only ships binaries for linux-x64, linux-arm64, darwin-arm64, windows-x64, and windows-arm64 (this machine reports platform={platform} arch={arch})"
+            ),
+            restart: None,
+        });
+    };
+
+    // Same ring the `update` CLI would install from, so `/update` can never
+    // pull a build the host's configured channel would not have offered.
+    let channel = input
+        .config
+        .update_channel
+        .clone()
+        .unwrap_or_else(|| DEFAULT_UPDATE_CHANNEL.to_string());
+    let release = match deps.find_latest_release(&target, &channel) {
+        Ok(release) => release,
+        Err(error) => {
+            return Ok(UpdateFlowResult {
+                reply: format!("couldn't check for updates: {error}"),
+                restart: None,
+            })
+        }
+    };
+
+    // Idempotent no-op: already current.
+    if release.version == input.current_version {
+        return Ok(UpdateFlowResult {
+            reply: format!("already on {} — nothing to do", release.tag),
+            restart: None,
+        });
+    }
+
+    let pending_path = input
+        .pending_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(pending_update_path);
+    let last_notified_path = input
+        .last_notified_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(last_notified_path);
+
+    // Write the marker BEFORE touching the binary: if anything up to the
+    // restart goes wrong, a manual restart still surfaces the result. A swap
+    // failure clears it again below.
+    write_pending_update(
+        &PendingUpdate {
+            target_version: release.version.clone(),
+            target_tag: release.tag.clone(),
+            chat_id: Some(chat_id_number(input.chat_id).unwrap_or(Value::Null)),
+            conversation: input.conversation.map(str::to_string),
+            persona: input.persona.map(str::to_string),
+            previous_version: input.current_version.to_string(),
+            written_at: crate::js::iso(crate::js::now_ms()),
+        },
+        &pending_path,
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Run the in-process update: download, SHA256-verify, swap atomically.
+    // `restart: false` — the reply goes out before the restart kills us.
+    let request = RunUpdateRequest {
+        force: true,
+        restart: false,
+        channel: &channel,
+        current_version: input.current_version,
+        proc_platform: input.proc_platform,
+        proc_arch: input.proc_arch,
+    };
+    let exit_code = deps.run_update(&request);
+    if exit_code != 0 {
+        clear_pending_update(&pending_path);
+        return Ok(UpdateFlowResult {
+            reply: format!(
+                "update to {} failed during download/install (exit {exit_code}). Check phantombot logs.",
+                release.tag
+            ),
+            restart: None,
+        });
+    }
+
+    // Refresh the dedup cache so the heartbeat does not immediately re-notify
+    // "v1.0.99 available" while we are mid-restart.
+    if let Err(error) = write_last_notified(&release.version, &last_notified_path) {
+        crate::log::warn(
+            "updateNotify: failed to write last-notified",
+            &[("error", Value::String(error.to_string()))],
+        );
+    }
+
+    Ok(UpdateFlowResult {
+        reply: format!(
+            "installed {} (was {}). Restarting now to load the new binary…",
+            release.tag, input.current_version
+        ),
+        restart: Some(RestartTrigger { platform }),
+    })
+}
+
+/* -------------------------------------------------------------------------- *
+ * Compose: heartbeat check + once-per-version notify (checkAndNotifyOnce)
+ * -------------------------------------------------------------------------- */
+
+/// `[channels.telegram]` / `channels.telegramPersonas.<persona>` as these
+/// flows read it: the token and the numeric allowlist. R5 owns the typed
+/// account; this module only reads the two fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TelegramNotifyAccount {
+    pub token: String,
+    pub allowed_user_ids: Vec<Value>,
+}
+
+/// Parse one Telegram account object. `None` when the value is not an object
+/// or carries no string `token` (the config loader guarantees both in TS).
+fn parse_telegram_account(v: Option<&Value>) -> Option<TelegramNotifyAccount> {
+    let obj = v?.as_object()?;
+    let token = obj.get("token").and_then(Value::as_str)?.to_string();
+    let allowed = obj
+        .get("allowedUserIds")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Some(TelegramNotifyAccount {
+        token,
+        allowed_user_ids: allowed,
+    })
+}
+
+pub struct CheckAndNotifyOnceInput<'a> {
+    pub config: &'a Config,
+    pub current_version: &'a str,
+    pub now_ms: Option<f64>,
+    pub last_notified_path: Option<&'a Path>,
+    pub proc_platform: Option<&'a str>,
+    pub proc_arch: Option<&'a str>,
+    pub bin_path: Option<&'a str>,
+    pub env: Option<&'a BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckStatus {
+    NoTelegram,
+    ExternallyManaged,
+    NoTarget,
+    ReleaseCheckFailed,
+    AlreadyCurrent,
+    WaitingDelay,
+    AlreadyNotified,
+    NoAllowedUsers,
+    Notified,
+}
+
+impl CheckStatus {
+    /// The TS status string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckStatus::NoTelegram => "no_telegram",
+            CheckStatus::ExternallyManaged => "externally_managed",
+            CheckStatus::NoTarget => "no_target",
+            CheckStatus::ReleaseCheckFailed => "release_check_failed",
+            CheckStatus::AlreadyCurrent => "already_current",
+            CheckStatus::WaitingDelay => "waiting_delay",
+            CheckStatus::AlreadyNotified => "already_notified",
+            CheckStatus::NoAllowedUsers => "no_allowed_users",
+            CheckStatus::Notified => "notified",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckAndNotifyOnceResult {
+    pub status: CheckStatus,
+    pub latest_version: Option<String>,
+    pub notified_recipients: Option<u32>,
+    pub error: Option<String>,
+}
+
+impl CheckAndNotifyOnceResult {
+    fn status(status: CheckStatus) -> Self {
+        CheckAndNotifyOnceResult {
+            status,
+            latest_version: None,
+            notified_recipients: None,
+            error: None,
+        }
+    }
+
+    fn with_latest(status: CheckStatus, latest_version: &str) -> Self {
+        CheckAndNotifyOnceResult {
+            status,
+            latest_version: Some(latest_version.to_string()),
+            notified_recipients: None,
+            error: None,
+        }
+    }
+}
+
+/// `checkAndNotifyOnce`'s reach-outs, as a seam.
+pub trait HeartbeatNotifyDeps {
+    /// `detectExternalUpdateManager(...) !== null`.
+    fn externally_managed(
+        &mut self,
+        bin_path: Option<&str>,
+        env: Option<&BTreeMap<String, String>>,
+    ) -> bool;
+    /// `detectSupportedTarget(platform, arch)`.
+    fn detect_target(&mut self, platform: &str, arch: &str) -> Option<String>;
+    /// `findLatestRelease` for the configured ring.
+    fn find_latest_release(&mut self, target: &str, channel: &str)
+        -> Result<UpdateRelease, String>;
+    /// `transport.sendMessage(String(chatId), message)`.
+    fn send_telegram(&mut self, token: &str, chat_id: &str, message: &str) -> Result<(), String>;
+}
+
+/// Heartbeat-time update check. Idempotent: a release already notified about
+/// is a no-op, even across restarts (the dedup file is on disk). New releases
+/// are held for 72 hours before the automatic Telegram heads-up; manual
+/// `phantombot update` and `/update` stay immediate.
+///
+/// Failure modes are logged and returned as a status; like TypeScript this
+/// does not throw, because a transient network blip must not take the
+/// heartbeat down.
+pub fn check_and_notify_once(
+    input: &CheckAndNotifyOnceInput<'_>,
+    deps: &mut dyn HeartbeatNotifyDeps,
+) -> CheckAndNotifyOnceResult {
+    let Some(account) = parse_telegram_account(input.config.channels.get("telegram")) else {
+        return CheckAndNotifyOnceResult::status(CheckStatus::NoTelegram);
+    };
+
+    // A package manager owns updates here: pointing the user at `/update`
+    // would only earn a refusal. Skip the GitHub call entirely.
+    if deps.externally_managed(input.bin_path, input.env) {
+        return CheckAndNotifyOnceResult::status(CheckStatus::ExternallyManaged);
+    }
+
+    let platform = input
+        .proc_platform
+        .map(str::to_string)
+        .unwrap_or_else(default_proc_platform);
+    let arch = input
+        .proc_arch
+        .map(str::to_string)
+        .unwrap_or_else(default_proc_arch);
+    let Some(target) = deps.detect_target(&platform, &arch) else {
+        return CheckAndNotifyOnceResult::status(CheckStatus::NoTarget);
+    };
+
+    let channel = input
+        .config
+        .update_channel
+        .clone()
+        .unwrap_or_else(|| DEFAULT_UPDATE_CHANNEL.to_string());
+    let release = match deps.find_latest_release(&target, &channel) {
+        Ok(release) => release,
+        Err(error) => {
+            crate::log::warn(
+                "updateNotify: heartbeat release-check failed",
+                &[("error", Value::String(error.clone()))],
+            );
+            return CheckAndNotifyOnceResult {
+                status: CheckStatus::ReleaseCheckFailed,
+                latest_version: None,
+                notified_recipients: None,
+                error: Some(error),
+            };
+        }
+    };
+    let now = input.now_ms.unwrap_or_else(crate::js::now_ms);
+
+    if release.version == input.current_version {
+        return CheckAndNotifyOnceResult::with_latest(
+            CheckStatus::AlreadyCurrent,
+            &release.version,
+        );
+    }
+
+    let last_path = input
+        .last_notified_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(last_notified_path);
+    let state = read_last_notified_state(&last_path);
+    if let Some(state) = &state {
+        if state.version == release.version && state.notified_at.is_some() {
+            return CheckAndNotifyOnceResult::with_latest(
+                CheckStatus::AlreadyNotified,
+                &release.version,
+            );
+        }
+    }
+
+    let first_seen_at = state
+        .as_ref()
+        .filter(|s| s.version == release.version)
+        .map(|s| s.first_seen_at.clone())
+        .or_else(|| release.published_at.clone())
+        .unwrap_or_else(|| crate::js::iso(now));
+    let release_age_ms = crate::js::parse_iso(&first_seen_at).map(|t| now - t);
+    let ready = matches!(release_age_ms, Some(age) if age.is_finite() && age >= AUTO_UPDATE_NOTIFY_DELAY_MS as f64);
+    if !ready {
+        if let Err(error) = write_last_notified_state(
+            &LastNotifiedState {
+                version: release.version.clone(),
+                first_seen_at,
+                notified_at: None,
+            },
+            &last_path,
+        ) {
+            crate::log::warn(
+                "updateNotify: failed to write last-notified",
+                &[("error", Value::String(error.to_string()))],
+            );
+        }
+        return CheckAndNotifyOnceResult::with_latest(CheckStatus::WaitingDelay, &release.version);
+    }
+
+    if account.allowed_user_ids.is_empty() {
+        crate::log::warn(
+            "updateNotify: telegram has no allowed_user_ids; refusing to broadcast",
+            &[],
+        );
+        return CheckAndNotifyOnceResult::with_latest(
+            CheckStatus::NoAllowedUsers,
+            &release.version,
+        );
+    }
+
+    let message = format!(
+        "📦 phantombot {} is available (you're on {}).\n\nSend /update to install it.",
+        release.tag, input.current_version
+    );
+
+    let mut sent: u32 = 0;
+    for chat_id in &account.allowed_user_ids {
+        // The channel-neutral string id at the transport boundary; these
+        // recipients come from the numeric config allowlist.
+        let id = crate::js::to_string(Some(chat_id));
+        match deps.send_telegram(&account.token, &id, &message) {
+            Ok(()) => sent += 1,
+            Err(error) => {
+                crate::log::warn(
+                    "updateNotify: heartbeat notify send failed",
+                    &[("chatId", chat_id.clone()), ("error", Value::String(error))],
+                );
+            }
+        }
+    }
+
+    // Write the dedup marker even if some sends failed — otherwise a partial
+    // broadcast gets re-notified forever. Better one missed user than one
+    // re-pinged user.
+    if let Err(error) = write_last_notified_state(
+        &LastNotifiedState {
+            version: release.version.clone(),
+            first_seen_at,
+            notified_at: Some(crate::js::iso(now)),
+        },
+        &last_path,
+    ) {
+        crate::log::warn(
+            "updateNotify: failed to write last-notified",
+            &[("error", Value::String(error.to_string()))],
+        );
+    }
+
+    crate::log::info(
+        "updateNotify: heartbeat notified update available",
+        &[
+            ("latestVersion", Value::String(release.version.clone())),
+            ("recipients", Value::from(sent)),
+        ],
+    );
+
+    CheckAndNotifyOnceResult {
+        status: CheckStatus::Notified,
+        latest_version: Some(release.version),
+        notified_recipients: Some(sent),
+        error: None,
+    }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Compose: post-restart confirmation on startup (Telegram origin)
+ * -------------------------------------------------------------------------- */
+
+pub struct NotifyPostRestartInput<'a> {
+    pub config: &'a Config,
+    pub current_version: &'a str,
+    pub pending_path: Option<&'a Path>,
+    /// Account to use when there is no default `[channels.telegram]` block
+    /// (personas-only setup): the admin listener's account.
+    pub admin_account: Option<&'a Value>,
+}
+
+/// `notifyPostRestartIfPending`'s only reach-out: the Telegram send.
+pub trait PostRestartTelegramDeps {
+    fn send_telegram(&mut self, token: &str, chat_id: &str, message: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostRestartStatus {
+    NoMarker,
+    SuccessNotified,
+    FailureNotified,
+    NoTelegram,
+    /// The marker was raised by a non-Telegram channel (e.g. PhantomChat):
+    /// the marker is left UNTOUCHED for that channel's own post-restart
+    /// notify, instead of broadcasting to Telegram.
+    DeferredOtherChannel,
+}
+
+impl PostRestartStatus {
+    /// The TS status string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PostRestartStatus::NoMarker => "no_marker",
+            PostRestartStatus::SuccessNotified => "success_notified",
+            PostRestartStatus::FailureNotified => "failure_notified",
+            PostRestartStatus::NoTelegram => "no_telegram",
+            PostRestartStatus::DeferredOtherChannel => "deferred_other_channel",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PostRestartResult {
+    pub status: PostRestartStatus,
+    pub marker: Option<PendingUpdate>,
+}
+
+/// Read the pending-update marker (if any), notify Telegram with the
+/// appropriate success/failure message, and delete the marker.
+///
+/// Recipient: `marker.chat_id` when it is a number, otherwise broadcasts to
+/// the account's `allowedUserIds` (same fan-out as `phantombot notify`).
+pub fn notify_post_restart_if_pending(
+    input: &NotifyPostRestartInput<'_>,
+    deps: &mut dyn PostRestartTelegramDeps,
+) -> PostRestartResult {
+    let pending_path = input
+        .pending_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(pending_update_path);
+    let Some(marker) = read_pending_update(&pending_path) else {
+        return PostRestartResult {
+            status: PostRestartStatus::NoMarker,
+            marker: None,
+        };
+    };
+
+    // Non-Telegram origin: leave the marker in place so the owning channel's
+    // post-restart notify routes the confirmation back to the conversation
+    // that asked. Do NOT clear and do NOT broadcast to Telegram.
+    if pending_update_channel(marker.conversation.as_deref()) == "phantomchat" {
+        return PostRestartResult {
+            status: PostRestartStatus::DeferredOtherChannel,
+            marker: Some(marker),
+        };
+    }
+
+    // New markers name the persona that handled `/update`, so hybrid
+    // default+persona configs reply through that same bot. Older markers
+    // have no persona and fall back to the admin/default account.
+    let account = marker
+        .persona
+        .as_deref()
+        .and_then(|persona| {
+            parse_telegram_account(
+                input
+                    .config
+                    .channels
+                    .get("telegramPersonas")
+                    .and_then(|personas| personas.get(persona)),
+            )
+        })
+        .or_else(|| parse_telegram_account(input.admin_account))
+        .or_else(|| parse_telegram_account(input.config.channels.get("telegram")));
+    let Some(account) = account else {
+        // Marker exists but Telegram is not configured — just clear it. No
+        // way to notify; the user will see the version change on their next
+        // CLI call.
+        crate::log::info(
+            "updateNotify: pending-update marker present but telegram not configured; clearing without notify",
+            &[("targetTag", Value::String(marker.target_tag.clone()))],
+        );
+        clear_pending_update(&pending_path);
+        return PostRestartResult {
+            status: PostRestartStatus::NoTelegram,
+            marker: Some(marker),
+        };
+    };
+
+    let (success, message) = render_post_restart_message(&marker, input.current_version);
+
+    // Recipient rule: an explicit numeric chatId from the marker wins; fall
+    // back to broadcasting to allowed_user_ids when the marker came from a
+    // non-chat path (e.g. heartbeat-triggered, future feature).
+    let recipients: Vec<Value> = match &marker.chat_id {
+        Some(value @ Value::Number(_)) => vec![value.clone()],
+        _ => account.allowed_user_ids.clone(),
+    };
+
+    for chat_id in &recipients {
+        let id = crate::js::to_string(Some(chat_id));
+        if let Err(error) = deps.send_telegram(&account.token, &id, &message) {
+            crate::log::warn(
+                "updateNotify: post-restart notify send failed",
+                &[("chatId", chat_id.clone()), ("error", Value::String(error))],
+            );
+        }
+    }
+
+    clear_pending_update(&pending_path);
+
+    PostRestartResult {
+        status: if success {
+            PostRestartStatus::SuccessNotified
+        } else {
+            PostRestartStatus::FailureNotified
+        },
+        marker: Some(marker),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,5 +1640,902 @@ mod tests {
         assert!(p.ends_with("phantombot/.pending-update.json"));
         let l = last_notified_path();
         assert!(l.ends_with("phantombot/.last-update-notified"));
+    }
+
+    // ---- shared fixtures for the compose flows --------------------------
+
+    fn base_config(channels: Value) -> Config {
+        Config {
+            default_persona: "miles".into(),
+            autostart_personas: None,
+            autostart_modes: None,
+            persona_layer: None,
+            harness_idle_timeout_ms: 300_000,
+            harness_hard_timeout_ms: 3_600_000,
+            harness_soft_timeout_ms: None,
+            harness_nudge_cap: None,
+            harness_tool_timeout_ms: None,
+            harness_thinking_timeout_ms: None,
+            harness_startup_timeout_ms: 30_000,
+            personas_dir: std::path::PathBuf::from("/tmp/personas"),
+            memory_db_path: std::path::PathBuf::from("/tmp/personas/memory.sqlite"),
+            config_path: std::path::PathBuf::from("/tmp/config.toml"),
+            harnesses: crate::config::Harnesses {
+                chain: Vec::new(),
+                personas: None,
+                own_bins: None,
+                instances: None,
+                claude: crate::config::ClaudeHarness {
+                    bin: "claude".into(),
+                    model: "m".into(),
+                    fallback_model: "fm".into(),
+                },
+                pi: crate::config::PiHarness::default(),
+                codex: None,
+            },
+            channels,
+            telegram_streaming: None,
+            prompt_cache: None,
+            tick: None,
+            chattiness: None,
+            update_channel: None,
+            vault_agent_env: None,
+            embeddings: Value::Null,
+            retrieval: None,
+            durable_facts: None,
+            voice: Value::Null,
+            jev: None,
+            p2p: None,
+        }
+    }
+
+    fn telegram_channels(ids: &[i64]) -> Value {
+        serde_json::json!({"telegram": {"token": "tok", "allowedUserIds": ids}})
+    }
+
+    fn release(version: &str, tag: &str, published_at: Option<&str>) -> UpdateRelease {
+        UpdateRelease {
+            version: version.into(),
+            tag: tag.into(),
+            published_at: published_at.map(str::to_string),
+        }
+    }
+
+    #[derive(Debug, Default, Clone, PartialEq)]
+    struct RecordedUpdate {
+        force: bool,
+        restart: bool,
+        channel: String,
+        current_version: String,
+        proc_platform: Option<String>,
+        proc_arch: Option<String>,
+    }
+
+    struct FakeFlowDeps {
+        manager_reply: Option<String>,
+        target: Option<String>,
+        release: Result<UpdateRelease, String>,
+        update_exit: i32,
+        restart_result: Result<(), String>,
+        targets_asked: RefCell<Vec<String>>,
+        updates: RefCell<Vec<RecordedUpdate>>,
+        restart_platforms: RefCell<Vec<String>>,
+    }
+
+    impl FakeFlowDeps {
+        fn new() -> Self {
+            FakeFlowDeps {
+                manager_reply: None,
+                target: Some("linux-x64".into()),
+                release: Ok(release("1.0.99", "v1.0.99", Some("2026-05-01T00:00:00Z"))),
+                update_exit: 0,
+                restart_result: Ok(()),
+                targets_asked: RefCell::new(Vec::new()),
+                updates: RefCell::new(Vec::new()),
+                restart_platforms: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl UpdateFlowDeps for FakeFlowDeps {
+        fn external_manager_reply(
+            &mut self,
+            _bin_path: Option<&str>,
+            _env: Option<&BTreeMap<String, String>>,
+        ) -> Option<String> {
+            self.manager_reply.clone()
+        }
+        fn detect_target(&mut self, platform: &str, arch: &str) -> Option<String> {
+            self.targets_asked
+                .borrow_mut()
+                .push(format!("{platform}/{arch}"));
+            self.target.clone()
+        }
+        fn find_latest_release(
+            &mut self,
+            _target: &str,
+            _channel: &str,
+        ) -> Result<UpdateRelease, String> {
+            self.release.clone()
+        }
+        fn run_update(&mut self, request: &RunUpdateRequest<'_>) -> i32 {
+            self.updates.borrow_mut().push(RecordedUpdate {
+                force: request.force,
+                restart: request.restart,
+                channel: request.channel.to_string(),
+                current_version: request.current_version.to_string(),
+                proc_platform: request.proc_platform.map(str::to_string),
+                proc_arch: request.proc_arch.map(str::to_string),
+            });
+            self.update_exit
+        }
+        fn self_restart(&mut self, platform: &str) -> Result<(), String> {
+            self.restart_platforms
+                .borrow_mut()
+                .push(platform.to_string());
+            self.restart_result.clone()
+        }
+    }
+
+    fn flow_input<'a>(
+        config: &'a Config,
+        current: &'a str,
+        pending: &'a Path,
+        last: &'a Path,
+    ) -> RunUpdateFlowInput<'a> {
+        RunUpdateFlowInput {
+            config,
+            current_version: current,
+            chat_id: 42.0,
+            conversation: None,
+            persona: None,
+            pending_path: Some(pending),
+            last_notified_path: Some(last),
+            proc_platform: Some("linux"),
+            proc_arch: Some("x64"),
+            bin_path: None,
+            env: None,
+        }
+    }
+
+    // ---- runUpdateFlow ---------------------------------------------------
+
+    #[test]
+    fn flow_mise_managed_binary_refuses_before_marker_or_swap() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        deps.manager_reply =
+            Some("this binary is managed by mise — run `mise upgrade phantombot` instead".into());
+        let input = flow_input(&config, "1.0.42", &pending, &last);
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        assert!(r.reply.contains("mise upgrade phantombot"));
+        assert!(r.restart.is_none());
+        assert!(deps.updates.borrow().is_empty());
+        assert!(deps.restart_platforms.borrow().is_empty());
+        assert_eq!(read_pending_update(&pending), None);
+    }
+
+    #[test]
+    fn flow_already_on_latest_is_a_noop() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        let input = flow_input(&config, "1.0.99", &pending, &last);
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        assert!(r.reply.contains("already on v1.0.99"));
+        assert!(r.restart.is_none());
+        assert_eq!(read_pending_update(&pending), None);
+        assert!(deps.updates.borrow().is_empty());
+        assert!(deps.restart_platforms.borrow().is_empty());
+    }
+
+    #[test]
+    fn flow_update_available_writes_marker_swaps_and_returns_restart() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        let input = RunUpdateFlowInput {
+            conversation: Some("telegram:42"),
+            ..flow_input(&config, "1.0.42", &pending, &last)
+        };
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        assert_eq!(
+            r.reply,
+            "installed v1.0.99 (was 1.0.42). Restarting now to load the new binary…"
+        );
+        let marker = read_pending_update(&pending).unwrap();
+        assert_eq!(marker.target_version, "1.0.99");
+        assert_eq!(marker.target_tag, "v1.0.99");
+        assert_eq!(marker.chat_id, Some(Value::from(42)));
+        assert_eq!(marker.conversation.as_deref(), Some("telegram:42"));
+        assert_eq!(marker.previous_version, "1.0.42");
+        assert_eq!(
+            deps.updates.borrow().as_slice(),
+            &[RecordedUpdate {
+                force: true,
+                restart: false,
+                channel: "stable".into(),
+                current_version: "1.0.42".into(),
+                proc_platform: Some("linux".into()),
+                proc_arch: Some("x64".into()),
+            }]
+        );
+        assert_eq!(read_last_notified(&last).as_deref(), Some("1.0.99"));
+        // The restart callback is the caller's to invoke after sending reply.
+        assert!(deps.restart_platforms.borrow().is_empty());
+        invoke_restart(r.restart.unwrap(), &mut deps);
+        assert_eq!(deps.restart_platforms.borrow().as_slice(), &["linux"]);
+    }
+
+    #[test]
+    fn flow_failed_restart_keeps_the_marker() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        deps.restart_result = Err("systemctl failed".into());
+        let input = flow_input(&config, "1.0.42", &pending, &last);
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        invoke_restart(r.restart.unwrap(), &mut deps);
+        assert_eq!(deps.restart_platforms.borrow().as_slice(), &["linux"]);
+        // Marker stays so a manual restart still surfaces the result.
+        assert!(read_pending_update(&pending).is_some());
+    }
+
+    #[test]
+    fn flow_failed_swap_clears_the_marker_and_reports_exit_code() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        deps.update_exit = 3;
+        let input = flow_input(&config, "1.0.42", &pending, &last);
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        assert_eq!(
+            r.reply,
+            "update to v1.0.99 failed during download/install (exit 3). Check phantombot logs."
+        );
+        assert!(r.restart.is_none());
+        assert_eq!(read_pending_update(&pending), None);
+        assert_eq!(read_last_notified(&last), None);
+    }
+
+    #[test]
+    fn flow_release_check_failure_reports_error_and_writes_nothing() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        deps.release = Err("github API HTTP 503".into());
+        let input = flow_input(&config, "1.0.42", &pending, &last);
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        assert_eq!(r.reply, "couldn't check for updates: github API HTTP 503");
+        assert!(r.restart.is_none());
+        assert_eq!(read_pending_update(&pending), None);
+        assert!(deps.updates.borrow().is_empty());
+    }
+
+    #[test]
+    fn flow_unsupported_platform_refuses_with_platform_and_arch() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        deps.target = None;
+        let input = RunUpdateFlowInput {
+            proc_platform: Some("plan9"),
+            proc_arch: Some("mips"),
+            ..flow_input(&config, "1.0.42", &pending, &last)
+        };
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        assert_eq!(
+            r.reply,
+            "can't self-update on this host: phantombot only ships binaries for linux-x64, linux-arm64, darwin-arm64, windows-x64, and windows-arm64 (this machine reports platform=plan9 arch=mips)"
+        );
+        assert!(r.restart.is_none());
+        assert_eq!(read_pending_update(&pending), None);
+    }
+
+    #[test]
+    fn flow_persists_the_conversation_key_and_nan_chat_id_as_null() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        let conversation = format!("phantomchat:{}", "ab".repeat(32));
+        let input = RunUpdateFlowInput {
+            chat_id: f64::NAN,
+            conversation: Some(&conversation),
+            persona: Some("lena"),
+            ..flow_input(&config, "1.0.42", &pending, &last)
+        };
+        let _ = run_update_flow(&input, &mut deps).unwrap();
+        let marker = read_pending_update(&pending).unwrap();
+        assert_eq!(marker.conversation.as_deref(), Some(conversation.as_str()));
+        assert_eq!(marker.persona.as_deref(), Some("lena"));
+        assert_eq!(marker.chat_id, Some(Value::Null));
+    }
+
+    #[test]
+    fn flow_passes_the_configured_channel_to_the_swap() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let mut config = base_config(Value::Null);
+        config.update_channel = Some("preview".into());
+        let mut deps = FakeFlowDeps::new();
+        let input = flow_input(&config, "1.0.42", &pending, &last);
+        let _ = run_update_flow(&input, &mut deps).unwrap();
+        assert_eq!(deps.updates.borrow()[0].channel, "preview");
+    }
+
+    #[test]
+    fn flow_win32_is_supported() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeFlowDeps::new();
+        deps.target = Some("windows-x64".into());
+        let input = RunUpdateFlowInput {
+            proc_platform: Some("win32"),
+            ..flow_input(&config, "1.0.42", &pending, &last)
+        };
+        let r = run_update_flow(&input, &mut deps).unwrap();
+        assert!(r.restart.is_some());
+        assert_eq!(deps.targets_asked.borrow().as_slice(), &["win32/x64"]);
+    }
+
+    // ---- checkAndNotifyOnce ---------------------------------------------
+
+    struct FakeHeartbeat {
+        managed: bool,
+        target: Option<String>,
+        release: Result<UpdateRelease, String>,
+        sent: RefCell<Vec<(String, String, String)>>,
+        fail_chat: Option<String>,
+        release_checks: RefCell<u32>,
+    }
+
+    impl FakeHeartbeat {
+        fn new() -> Self {
+            FakeHeartbeat {
+                managed: false,
+                target: Some("linux-x64".into()),
+                release: Ok(release("1.0.99", "v1.0.99", Some("2026-05-01T00:00:00Z"))),
+                sent: RefCell::new(Vec::new()),
+                fail_chat: None,
+                release_checks: RefCell::new(0),
+            }
+        }
+    }
+
+    impl HeartbeatNotifyDeps for FakeHeartbeat {
+        fn externally_managed(
+            &mut self,
+            _bin_path: Option<&str>,
+            _env: Option<&BTreeMap<String, String>>,
+        ) -> bool {
+            self.managed
+        }
+        fn detect_target(&mut self, _platform: &str, _arch: &str) -> Option<String> {
+            self.target.clone()
+        }
+        fn find_latest_release(
+            &mut self,
+            _target: &str,
+            _channel: &str,
+        ) -> Result<UpdateRelease, String> {
+            *self.release_checks.borrow_mut() += 1;
+            self.release.clone()
+        }
+        fn send_telegram(
+            &mut self,
+            token: &str,
+            chat_id: &str,
+            message: &str,
+        ) -> Result<(), String> {
+            if self.fail_chat.as_deref() == Some(chat_id) {
+                return Err("network error".into());
+            }
+            self.sent.borrow_mut().push((
+                token.to_string(),
+                chat_id.to_string(),
+                message.to_string(),
+            ));
+            Ok(())
+        }
+    }
+
+    fn heartbeat_input<'a>(
+        config: &'a Config,
+        current: &'a str,
+        now_ms: f64,
+        last: &'a Path,
+    ) -> CheckAndNotifyOnceInput<'a> {
+        CheckAndNotifyOnceInput {
+            config,
+            current_version: current,
+            now_ms: Some(now_ms),
+            last_notified_path: Some(last),
+            proc_platform: Some("linux"),
+            proc_arch: Some("x64"),
+            bin_path: None,
+            env: None,
+        }
+    }
+
+    const MAY_05: f64 = 1_777_939_200_000.0; // 2026-05-05T00:00:00Z
+    const MAY_02: f64 = 1_777_680_000_000.0; // 2026-05-02T00:00:00Z
+
+    #[test]
+    fn heartbeat_no_telegram_is_a_noop() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(Value::Null);
+        let mut deps = FakeHeartbeat::new();
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::NoTelegram);
+        assert_eq!(*deps.release_checks.borrow(), 0);
+        assert!(deps.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn heartbeat_mise_managed_binary_skips_the_release_check() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeHeartbeat::new();
+        deps.managed = true;
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::ExternallyManaged);
+        assert_eq!(*deps.release_checks.borrow(), 0);
+        assert!(deps.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn heartbeat_unsupported_platform_is_no_target() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111]));
+        let mut deps = FakeHeartbeat::new();
+        deps.target = None;
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::NoTarget);
+        assert_eq!(*deps.release_checks.borrow(), 0);
+        assert!(deps.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn heartbeat_release_check_failure_reports_the_error() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111]));
+        let mut deps = FakeHeartbeat::new();
+        deps.release = Err("github API HTTP 503".into());
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::ReleaseCheckFailed);
+        assert_eq!(r.error.as_deref(), Some("github API HTTP 503"));
+        assert!(deps.sent.borrow().is_empty());
+        assert_eq!(read_last_notified(&last), None);
+    }
+
+    #[test]
+    fn heartbeat_update_available_sends_one_message_per_recipient_and_writes_dedup() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeHeartbeat::new();
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::Notified);
+        assert_eq!(r.latest_version.as_deref(), Some("1.0.99"));
+        assert_eq!(r.notified_recipients, Some(2));
+        let sent = deps.sent.borrow();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].0, "tok");
+        assert_eq!(sent[0].1, "111");
+        assert_eq!(sent[1].1, "222");
+        assert_eq!(
+            sent[0].2,
+            "📦 phantombot v1.0.99 is available (you're on 1.0.42).\n\nSend /update to install it."
+        );
+        assert_eq!(read_last_notified(&last).as_deref(), Some("1.0.99"));
+    }
+
+    #[test]
+    fn heartbeat_release_younger_than_72h_records_first_seen_without_notifying() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeHeartbeat::new();
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_02, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::WaitingDelay);
+        assert_eq!(r.latest_version.as_deref(), Some("1.0.99"));
+        assert!(deps.sent.borrow().is_empty());
+        // Not notified: read_last_notified stays None, the state records firstSeenAt.
+        assert_eq!(read_last_notified(&last), None);
+        let state = read_last_notified_state(&last).unwrap();
+        assert_eq!(state.version, "1.0.99");
+        assert_eq!(state.first_seen_at, "2026-05-01T00:00:00Z");
+        assert_eq!(state.notified_at, None);
+    }
+
+    #[test]
+    fn heartbeat_same_pending_release_notifies_after_the_72h_delay() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeHeartbeat::new();
+        let first = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_02, &last),
+            &mut deps,
+        );
+        assert_eq!(first.status, CheckStatus::WaitingDelay);
+        // Release with no published_at: the recorded firstSeenAt is what ages.
+        deps.release = Ok(release("1.0.99", "v1.0.99", None));
+        let second = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05 + 1000.0, &last),
+            &mut deps,
+        );
+        assert_eq!(second.status, CheckStatus::Notified);
+        assert_eq!(deps.sent.borrow().len(), 2);
+        assert_eq!(read_last_notified(&last).as_deref(), Some("1.0.99"));
+    }
+
+    #[test]
+    fn heartbeat_already_current_sends_nothing_and_writes_no_dedup() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeHeartbeat::new();
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.99", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::AlreadyCurrent);
+        assert_eq!(r.latest_version.as_deref(), Some("1.0.99"));
+        assert!(deps.sent.borrow().is_empty());
+        assert_eq!(read_last_notified(&last), None);
+    }
+
+    #[test]
+    fn heartbeat_already_notified_dedup_wins_and_is_idempotent() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeHeartbeat::new();
+        write_last_notified("1.0.99", &last).unwrap();
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::AlreadyNotified);
+        assert!(deps.sent.borrow().is_empty());
+
+        // Two consecutive heartbeats after a fresh notify: only the first sends.
+        let last2 = dir.path().join(".last-update-notified.2");
+        let first = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last2),
+            &mut deps,
+        );
+        assert_eq!(first.status, CheckStatus::Notified);
+        let second = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last2),
+            &mut deps,
+        );
+        assert_eq!(second.status, CheckStatus::AlreadyNotified);
+        assert_eq!(deps.sent.borrow().len(), 2);
+    }
+
+    #[test]
+    fn heartbeat_empty_allowlist_refuses_to_broadcast() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[]));
+        let mut deps = FakeHeartbeat::new();
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::NoAllowedUsers);
+        assert_eq!(r.latest_version.as_deref(), Some("1.0.99"));
+        assert!(deps.sent.borrow().is_empty());
+        assert_eq!(read_last_notified(&last), None);
+    }
+
+    #[test]
+    fn heartbeat_writes_dedup_even_on_partial_send_failure() {
+        let dir = tmpdir();
+        let last = dir.path().join(".last-update-notified");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeHeartbeat::new();
+        deps.fail_chat = Some("222".into());
+        let r = check_and_notify_once(
+            &heartbeat_input(&config, "1.0.42", MAY_05, &last),
+            &mut deps,
+        );
+        assert_eq!(r.status, CheckStatus::Notified);
+        assert_eq!(r.notified_recipients, Some(1));
+        assert_eq!(deps.sent.borrow().len(), 1);
+        assert_eq!(read_last_notified(&last).as_deref(), Some("1.0.99"));
+    }
+
+    // ---- notifyPostRestartIfPending -------------------------------------
+
+    struct FakeTelegram {
+        sent: RefCell<Vec<(String, String, String)>>,
+        fail: bool,
+    }
+
+    impl FakeTelegram {
+        fn new() -> Self {
+            FakeTelegram {
+                sent: RefCell::new(Vec::new()),
+                fail: false,
+            }
+        }
+    }
+
+    impl PostRestartTelegramDeps for FakeTelegram {
+        fn send_telegram(
+            &mut self,
+            token: &str,
+            chat_id: &str,
+            message: &str,
+        ) -> Result<(), String> {
+            if self.fail {
+                return Err("blocked by test".into());
+            }
+            self.sent.borrow_mut().push((
+                token.to_string(),
+                chat_id.to_string(),
+                message.to_string(),
+            ));
+            Ok(())
+        }
+    }
+
+    fn post_restart_input<'a>(
+        config: &'a Config,
+        current: &'a str,
+        pending: &'a Path,
+    ) -> NotifyPostRestartInput<'a> {
+        NotifyPostRestartInput {
+            config,
+            current_version: current,
+            pending_path: Some(pending),
+            admin_account: None,
+        }
+    }
+
+    #[test]
+    fn post_restart_no_marker_is_a_noop() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let config = base_config(telegram_channels(&[111, 222]));
+        let deps = FakeTelegram::new();
+        let mut deps = deps;
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.99", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::NoMarker);
+        assert!(deps.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn post_restart_matching_version_notifies_marker_chat_only_and_clears() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        write_pending_update(&marker(), &pending).unwrap();
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeTelegram::new();
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.99", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::SuccessNotified);
+        assert_eq!(
+            deps.sent.borrow().as_slice(),
+            &[(
+                "tok".into(),
+                "42".into(),
+                "✅ Updated to v1.0.99 (was v1.0.42). Back online.".into()
+            )]
+        );
+        assert_eq!(read_pending_update(&pending), None);
+    }
+
+    #[test]
+    fn post_restart_mismatch_notifies_failure_and_clears() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        write_pending_update(&marker(), &pending).unwrap();
+        let config = base_config(telegram_channels(&[111]));
+        let mut deps = FakeTelegram::new();
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.42", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::FailureNotified);
+        assert_eq!(deps.sent.borrow()[0].2, "⚠️ Update to v1.0.99 didn't take — still on v1.0.42. Check phantombot logs and try /update again.");
+        assert_eq!(read_pending_update(&pending), None);
+    }
+
+    #[test]
+    fn post_restart_without_chat_id_broadcasts_to_allowlist() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let m = PendingUpdate {
+            chat_id: None,
+            ..marker()
+        };
+        write_pending_update(&m, &pending).unwrap();
+        let config = base_config(telegram_channels(&[111, 222]));
+        let mut deps = FakeTelegram::new();
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.99", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::SuccessNotified);
+        let sent = deps.sent.borrow();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].1, "111");
+        assert_eq!(sent[1].1, "222");
+    }
+
+    #[test]
+    fn post_restart_no_telegram_clears_without_notify() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        write_pending_update(&marker(), &pending).unwrap();
+        let config = base_config(Value::Null);
+        let mut deps = FakeTelegram::new();
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.99", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::NoTelegram);
+        assert!(deps.sent.borrow().is_empty());
+        assert_eq!(read_pending_update(&pending), None);
+    }
+
+    #[test]
+    fn post_restart_malformed_marker_reads_as_no_marker() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        fs::write(&pending, "{not json").unwrap();
+        let config = base_config(telegram_channels(&[111]));
+        let mut deps = FakeTelegram::new();
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.99", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::NoMarker);
+        assert_eq!(fs::read_to_string(&pending).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn post_restart_personas_only_setup_uses_the_admin_account() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let m = PendingUpdate {
+            chat_id: None,
+            persona: None,
+            ..marker()
+        };
+        write_pending_update(&m, &pending).unwrap();
+        let config = base_config(Value::Null);
+        let admin = serde_json::json!({"token": "admintok", "allowedUserIds": [777]});
+        let mut deps = FakeTelegram::new();
+        let input = NotifyPostRestartInput {
+            admin_account: Some(&admin),
+            ..post_restart_input(&config, "1.0.99", &pending)
+        };
+        let r = notify_post_restart_if_pending(&input, &mut deps);
+        assert_eq!(r.status, PostRestartStatus::SuccessNotified);
+        assert_eq!(deps.sent.borrow().as_slice()[0].0, "admintok");
+        assert_eq!(deps.sent.borrow()[0].1, "777");
+    }
+
+    #[test]
+    fn post_restart_hybrid_marker_with_persona_uses_the_persona_account() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        write_pending_update(&marker(), &pending).unwrap(); // persona: miles, chatId 42
+        let config = base_config(serde_json::json!({
+            "telegram": {"token": "defaulttok", "allowedUserIds": [111]},
+            "telegramPersonas": {"miles": {"token": "milestok", "allowedUserIds": [999]}}
+        }));
+        let mut deps = FakeTelegram::new();
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.99", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::SuccessNotified);
+        assert_eq!(
+            deps.sent.borrow().as_slice(),
+            &[(
+                "milestok".into(),
+                "42".into(),
+                "✅ Updated to v1.0.99 (was v1.0.42). Back online.".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn post_restart_defers_phantomchat_markers_without_sending_or_clearing() {
+        let dir = tmpdir();
+        let pending = dir.path().join(".pending-update.json");
+        let m = pc_marker("lena", "1.0.99");
+        write_pending_update(&m, &pending).unwrap();
+        let config = base_config(telegram_channels(&[111]));
+        let mut deps = FakeTelegram::new();
+        let r = notify_post_restart_if_pending(
+            &post_restart_input(&config, "1.0.99", &pending),
+            &mut deps,
+        );
+        assert_eq!(r.status, PostRestartStatus::DeferredOtherChannel);
+        assert!(deps.sent.borrow().is_empty());
+        assert!(read_pending_update(&pending).is_some());
+    }
+
+    #[test]
+    fn status_strings_match_typescript() {
+        for (s, want) in [
+            (CheckStatus::NoTelegram, "no_telegram"),
+            (CheckStatus::ExternallyManaged, "externally_managed"),
+            (CheckStatus::NoTarget, "no_target"),
+            (CheckStatus::ReleaseCheckFailed, "release_check_failed"),
+            (CheckStatus::AlreadyCurrent, "already_current"),
+            (CheckStatus::WaitingDelay, "waiting_delay"),
+            (CheckStatus::AlreadyNotified, "already_notified"),
+            (CheckStatus::NoAllowedUsers, "no_allowed_users"),
+            (CheckStatus::Notified, "notified"),
+        ] {
+            assert_eq!(s.as_str(), want);
+        }
+        for (s, want) in [
+            (PostRestartStatus::NoMarker, "no_marker"),
+            (PostRestartStatus::SuccessNotified, "success_notified"),
+            (PostRestartStatus::FailureNotified, "failure_notified"),
+            (PostRestartStatus::NoTelegram, "no_telegram"),
+            (
+                PostRestartStatus::DeferredOtherChannel,
+                "deferred_other_channel",
+            ),
+        ] {
+            assert_eq!(s.as_str(), want);
+        }
     }
 }
