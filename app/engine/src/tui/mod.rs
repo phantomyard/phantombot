@@ -29,6 +29,7 @@ pub mod image_drop;
 pub mod keys;
 pub mod layout;
 pub mod log_buffer;
+pub mod log_sources;
 pub mod log_viewport;
 pub mod markdown;
 pub mod mcp;
