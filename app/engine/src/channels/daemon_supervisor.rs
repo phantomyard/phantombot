@@ -1,0 +1,542 @@
+//! Production supervisor for the native channel listeners.
+//!
+//! Builds one listener per configured persona/account from the shared startup
+//! plan, owns the single-instance run lock for the whole lifetime, and drains
+//! both channels and their in-flight turns before releasing it.
+
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, UNIX_EPOCH},
+};
+
+use futures_util::{stream::FuturesUnordered, FutureExt};
+use tokio::sync::Mutex;
+
+use super::{
+    daemon_facts,
+    daemon_lifecycle::DaemonLifecycle,
+    daemon_phantomchat,
+    daemon_plan::{prepare_daemon, DaemonPlan},
+    daemon_telegram,
+    daemon_turn::DaemonTurnRunner,
+    phantomchat::{
+        channel_keys, channel_relays,
+        crypto::V2Context,
+        group_roster,
+        relay_pool::{OutboundRelayPool, ReadbackTiming},
+        transport::TransportStep,
+    },
+    phantomchat_profile::{allowed_principal_hexes, channel_profile_content, publish_profile},
+};
+use crate::{config::Config, run_lock::LockConflict, turn::harness::AbortSignal};
+
+/// Why the native daemon did not start (or stopped).
+///
+/// `AlreadyRunning` is typed so the `run` CLI can honour `--if-not-running`
+/// (exit 0 silently) while every other failure exits non-zero.
+#[derive(Debug)]
+pub(crate) enum DaemonError {
+    AlreadyRunning(LockConflict),
+    /// Nothing runnable is configured (exit 2, as TypeScript).
+    NotConfigured(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DaemonError::AlreadyRunning(conflict) => match conflict.pid {
+                Some(pid) => write!(
+                    f,
+                    "phantombot is already running (pid {pid}; lock at {})",
+                    conflict.path.display()
+                ),
+                None => write!(
+                    f,
+                    "phantombot is already running (pid unknown; lock at {})",
+                    conflict.path.display()
+                ),
+            },
+            DaemonError::NotConfigured(message) | DaemonError::Failed(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for DaemonError {}
+
+impl From<String> for DaemonError {
+    fn from(message: String) -> Self {
+        DaemonError::Failed(message)
+    }
+}
+
+/// Start the native channel daemon: Telegram pollers and PhantomChat relay
+/// listeners under one run lock until shutdown or a fatal listener failure.
+pub(crate) async fn run(one_shot: bool) -> Result<(), DaemonError> {
+    run_with(
+        &crate::run_lock::default_lock_path(),
+        one_shot,
+        |warning| eprintln!("{warning}"),
+        after_lock,
+    )
+    .await
+}
+
+/// Startup work that runs once the run lock is held and before any listener
+/// starts. Item 12's `run_startup::after_lock` (host maintenance: stale update
+/// artifacts, Windows boot schema, memory store, restart notify) plugs in here.
+fn after_lock(_plan: &DaemonPlan) -> Result<(), String> {
+    Ok(())
+}
+
+async fn run_with(
+    lock_path: &Path,
+    one_shot: bool,
+    mut warn: impl FnMut(String),
+    after_lock: impl FnOnce(&DaemonPlan) -> Result<(), String>,
+) -> Result<(), DaemonError> {
+    // Plan and validate every listener before taking the lock: same order as
+    // TS runRun, so a config error surfaces even while another instance runs.
+    let plan = prepare_daemon(&mut warn)?;
+    let daemon = DaemonLifecycle::acquire(lock_path).map_err(DaemonError::AlreadyRunning)?;
+    if let Err(error) = after_lock(&plan) {
+        return Err(DaemonError::Failed(error));
+    }
+    let tasks = listener_tasks(&daemon, plan, one_shot).map_err(DaemonError::Failed)?;
+    daemon.supervise(tasks).await.map_err(DaemonError::Failed)
+}
+
+fn listener_tasks<'a>(
+    daemon: &'a DaemonLifecycle,
+    plan: DaemonPlan,
+    one_shot: bool,
+) -> Result<FuturesUnordered<futures_util::future::LocalBoxFuture<'a, Result<(), String>>>, String>
+{
+    let tasks: FuturesUnordered<futures_util::future::LocalBoxFuture<'a, Result<(), String>>> =
+        FuturesUnordered::new();
+    for listener in plan.telegram {
+        let config = plan
+            .configs
+            .get(&listener.persona)
+            .cloned()
+            .ok_or_else(|| format!("telegram: no config for '{}'", listener.persona))?;
+        let runner = Arc::new(turn_runner(config, &listener.persona)?);
+        let account = listener.account;
+        tasks.push(
+            async move { daemon_telegram::listen(daemon, runner, &account, one_shot).await }
+                .boxed_local(),
+        );
+    }
+    for (persona, dir, channel) in plan.phantomchat {
+        let config = plan
+            .configs
+            .get(&persona)
+            .cloned()
+            .ok_or_else(|| format!("phantomchat: no config for '{persona}'"))?;
+        // One persona with no usable harness is warned about and skipped,
+        // as TS runRun's runnablePhantomchatPersonas does — it must never
+        // stop the other listeners.
+        let runner = match turn_runner(config.clone(), &persona) {
+            Ok(runner) => Arc::new(runner),
+            Err(_) => {
+                eprintln!(
+                    "warning: phantomchat persona '{persona}' has no usable harnesses — skipping"
+                );
+                continue;
+            }
+        };
+        let keys = channel_keys(&dir, &channel)
+            .ok_or_else(|| format!("phantomchat: persona '{persona}' has no channel identity"))?;
+        let roster = group_roster(&channel);
+        let outbound = Mutex::new(
+            OutboundRelayPool::new(
+                channel_relays(&channel),
+                keys.clone(),
+                ReadbackTiming::default(),
+            )
+            .map_err(|error| format!("phantomchat: relay pool for '{persona}': {error:?}"))?,
+        );
+        let recent = Mutex::new(super::reactions::RecentOutbound::new());
+        // Register/refresh this persona's public profile (NIP-01 kind 0) so the
+        // PWA shows a real name and a bot badge, exactly like TS run: published
+        // detached so a relay hiccup never delays the listener coming up.
+        let bot_hex = keys.public_key().to_hex();
+        let principals = allowed_principal_hexes(&channel);
+        let update_channel = config
+            .update_channel
+            .clone()
+            .unwrap_or_else(|| crate::update::notify::DEFAULT_UPDATE_CHANNEL.to_owned());
+        let profile_content =
+            channel_profile_content(&persona, &bot_hex, &update_channel, &principals);
+        let profile_relays = channel_relays(&channel);
+        let profile_keys = keys.clone();
+        let profile_persona = persona.clone();
+        tasks.push(
+            async move {
+                if let Err(error) =
+                    publish_profile(&profile_relays, profile_keys, &profile_content).await
+                {
+                    eprintln!("phantomchat[{profile_persona}]: profile publish failed: {error}");
+                }
+                Ok(())
+            }
+            .boxed_local(),
+        );
+        // Proactive onboarding: reach out to every allowed npub not yet
+        // greeted, once, in the persona's voice. Runs as its own task so a
+        // slow greeting turn never delays the relay listener coming up.
+        let greet_allowed = super::phantomchat_greet::string_list(&channel, "allowed_npubs");
+        let greet_done = super::phantomchat_greet::string_list(&channel, "greeted");
+        if !super::phantomchat_greet::pending_npubs(&greet_allowed, &greet_done).is_empty() {
+            let greet_runner = runner.clone();
+            let greet_keys = keys.clone();
+            let greet_relays = channel_relays(&channel);
+            let greet_dir = dir.clone();
+            let greet_persona = persona.clone();
+            let greet_shutdown = daemon.shutdown_signal();
+            tasks.push(
+                async move {
+                    let spawned = daemon
+                        .workers
+                        .lock()
+                        .await
+                        .spawn(AbortSignal::new(), move |signal| {
+                            greet_runner.resolve_greeting(&signal)
+                        });
+                    let Some((effective, greeting)) = spawned else {
+                        return Ok(());
+                    };
+                    let Ok(greeting) = greeting.await else {
+                        return Ok(());
+                    };
+                    if effective.is_aborted() || greet_shutdown.is_aborted() {
+                        return Ok(());
+                    }
+                    let mut out = std::io::stdout();
+                    let mut err = std::io::stderr();
+                    let outcome = super::phantomchat_greet::greet_pending_npubs(
+                        &greet_persona,
+                        &greet_dir,
+                        greet_keys,
+                        &greet_relays,
+                        &greet_allowed,
+                        &greet_done,
+                        &greeting,
+                        effective,
+                        Some(&mut out),
+                        Some(&mut err),
+                    )
+                    .await;
+                    if !outcome.failed.is_empty() {
+                        eprintln!(
+                            "phantomchat[{}]: {:?} greeting(s) left pending for the next start",
+                            greet_persona,
+                            outcome.failed.len()
+                        );
+                    }
+                    Ok(())
+                }
+                .boxed_local(),
+            );
+        }
+        let now_seconds = unix_seconds();
+        let self_name = persona.clone();
+        let own_hex = keys.public_key().to_hex();
+        let v2 = V2Context::new(keys.clone());
+        // A first-use trust commit republishes the profile so the PWA learns
+        // the principal that just locked the persona.
+        let trust_relays = channel_relays(&channel);
+        let trust_keys = keys.clone();
+        let trust_persona = persona.clone();
+        let trust_update_channel = update_channel.clone();
+        let on_first_principal = move |principal_hex: String| {
+            let relays = trust_relays.clone();
+            let keys = trust_keys.clone();
+            let persona = trust_persona.clone();
+            let update_channel = trust_update_channel.clone();
+            async move {
+                let bot_hex = keys.public_key().to_hex();
+                let principals = [principal_hex];
+                let content =
+                    channel_profile_content(&persona, &bot_hex, &update_channel, &principals);
+                publish_profile(&relays, keys, &content).await
+            }
+        };
+        tasks.push(
+            async move {
+                daemon_phantomchat::listen(
+                    daemon,
+                    &dir,
+                    &v2,
+                    &channel,
+                    now_seconds,
+                    &own_hex,
+                    &roster.siblings,
+                    &self_name,
+                    &roster.names,
+                    |message| {
+                        let runner = runner.clone();
+                        let dir = &dir;
+                        let v2 = &v2;
+                        let outbound = &outbound;
+                        let recent = &recent;
+                        async move {
+                            daemon_phantomchat::run_live_message(
+                                daemon, runner, dir, v2, outbound, recent, &message,
+                            )
+                            .await
+                        }
+                    },
+                    |reaction| {
+                        let runner = runner.clone();
+                        let v2 = &v2;
+                        let outbound = &outbound;
+                        let recent = &recent;
+                        async move {
+                            daemon_phantomchat::run_reaction(
+                                daemon, runner, v2, outbound, recent, reaction,
+                            )
+                            .await
+                        }
+                    },
+                    on_first_principal,
+                    async |step| {
+                        if let TransportStep::Read {
+                            relay,
+                            result: Err(error),
+                        } = step
+                        {
+                            eprintln!(
+                                "phantomchat[{self_name}]: relay read failed: {relay}: {error:?}"
+                            );
+                        }
+                    },
+                )
+                .await
+                .map_err(|error| format!("phantomchat[{self_name}]: {error:?}"))
+            }
+            .boxed_local(),
+        );
+    }
+    let host = plan
+        .configs
+        .get(&plan.default_persona)
+        .cloned()
+        .ok_or_else(|| format!("no host config for '{}'", plan.default_persona))?;
+    let default_persona = plan.default_persona.clone();
+    let configs = Arc::new(plan.configs);
+    let signal = daemon.shutdown_signal();
+    tasks.push(
+        async move {
+            daemon_facts::drain_loop(daemon, default_persona, Arc::new(host), configs, signal)
+                .await;
+            Ok(())
+        }
+        .boxed_local(),
+    );
+    Ok(tasks)
+}
+
+fn turn_runner(config: Config, persona: &str) -> Result<DaemonTurnRunner, String> {
+    let mut stderr = std::io::stderr();
+    DaemonTurnRunner::new(config, persona.to_owned(), &mut stderr)
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine_scope::{run_in_engine_scope, EngineScope};
+
+    fn empty_scope(root: &Path) -> EngineScope {
+        EngineScope {
+            config_home: root.join("config").display().to_string(),
+            data_home: root.join("data").display().to_string(),
+            state_home: root.join("state").display().to_string(),
+            log_sink: None,
+            persona: None,
+        }
+    }
+
+    /// A minimal PhantomChat-only install: one persona with keys, so planning
+    /// yields a runnable listener and startup reaches the run lock.
+    fn channel_scope(root: &Path) -> EngineScope {
+        let config_home = root.join("config");
+        let data_home = root.join("data");
+        let host_dir = config_home.join("phantombot");
+        let persona_dir = data_home.join("phantombot/personas/main");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::create_dir_all(&persona_dir).unwrap();
+        std::fs::write(persona_dir.join("IDENTITY.md"), "").unwrap();
+        let keys = nostr::Keys::generate();
+        std::fs::write(
+            persona_dir.join("phantomchat.json"),
+            serde_json::json!({ "nsec": keys.secret_key().to_secret_hex() }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            host_dir.join("config.toml"),
+            "default_persona = \"main\"\nautostart_personas = []\n",
+        )
+        .unwrap();
+        empty_scope(root)
+    }
+
+    fn plan_config(root: &Path, chain: Vec<String>) -> Config {
+        Config {
+            default_persona: "good".into(),
+            autostart_personas: None,
+            autostart_modes: None,
+            persona_layer: None,
+            harness_idle_timeout_ms: 300_000,
+            harness_hard_timeout_ms: 3_600_000,
+            harness_soft_timeout_ms: None,
+            harness_nudge_cap: None,
+            harness_tool_timeout_ms: None,
+            harness_thinking_timeout_ms: None,
+            harness_startup_timeout_ms: 30_000,
+            personas_dir: root.join("personas"),
+            memory_db_path: root.join("memory.sqlite"),
+            config_path: root.join("config.toml"),
+            harnesses: crate::config::Harnesses {
+                chain,
+                personas: None,
+                own_bins: None,
+                instances: None,
+                claude: crate::config::ClaudeHarness {
+                    bin: "claude".into(),
+                    model: "m".into(),
+                    fallback_model: "fm".into(),
+                },
+                pi: crate::config::PiHarness::default(),
+                codex: None,
+            },
+            channels: serde_json::json!({}),
+            telegram_streaming: None,
+            prompt_cache: None,
+            tick: None,
+            chattiness: None,
+            update_channel: None,
+            vault_agent_env: None,
+            embeddings: serde_json::json!({}),
+            retrieval: None,
+            durable_facts: None,
+            voice: serde_json::json!({}),
+            jev: None,
+            p2p: None,
+        }
+    }
+
+    #[test]
+    fn a_phantomchat_persona_without_a_usable_harness_is_skipped_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("run.lock");
+        let keys = nostr::Keys::generate();
+        let mut phantomchat = Vec::new();
+        for persona in ["good", "empty"] {
+            let persona_dir = dir.path().join("personas").join(persona);
+            std::fs::create_dir_all(&persona_dir).unwrap();
+            phantomchat.push((
+                persona.to_string(),
+                persona_dir,
+                serde_json::json!({ "nsec": keys.secret_key().to_secret_hex() }),
+            ));
+        }
+        let plan = DaemonPlan {
+            default_persona: "good".into(),
+            telegram: Vec::new(),
+            phantomchat,
+            configs: std::collections::HashMap::from([
+                (
+                    "good".to_string(),
+                    plan_config(dir.path(), vec!["claude".into()]),
+                ),
+                ("empty".to_string(), plan_config(dir.path(), Vec::new())),
+            ]),
+        };
+        run_in_engine_scope(empty_scope(dir.path()), || {
+            let daemon = DaemonLifecycle::acquire(&lock).unwrap();
+            let tasks = listener_tasks(&daemon, plan, false).unwrap();
+            // The good persona's profile publish + listener, plus the facts drain.
+            assert_eq!(tasks.len(), 3);
+        });
+    }
+
+    #[test]
+    fn supervisor_refuses_a_second_daemon_with_a_typed_lock_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("run.lock");
+        let held = crate::run_lock::acquire_run_lock(&lock).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let scope = channel_scope(dir.path());
+        let result = run_in_engine_scope(scope, || {
+            runtime.block_on(supervise_with_warnings(&lock, |_| {}))
+        });
+        match result.unwrap_err() {
+            DaemonError::AlreadyRunning(conflict) => assert_eq!(conflict.path, lock),
+            other => panic!("expected a typed lock conflict, got {other:?}"),
+        }
+        drop(held);
+    }
+
+    #[test]
+    fn supervisor_releases_the_run_lock_when_no_channel_can_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("run.lock");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let error = run_in_engine_scope(empty_scope(dir.path()), || {
+            runtime
+                .block_on(supervise_with_warnings(&lock, |_| {}))
+                .unwrap_err()
+        });
+        let message = error.to_string();
+        assert!(matches!(error, DaemonError::NotConfigured(_)));
+        assert!(message.starts_with("no channels configured."), "{message}");
+        assert!(crate::run_lock::acquire_run_lock(&lock).is_ok());
+    }
+
+    #[test]
+    fn after_lock_runs_while_the_lock_is_held_and_releases_it_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("run.lock");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let saw_conflict = std::cell::Cell::new(false);
+        let scope = channel_scope(dir.path());
+        let result = run_in_engine_scope(scope, || {
+            runtime.block_on(run_with(
+                &lock,
+                false,
+                |_| {},
+                |_| {
+                    saw_conflict.set(crate::run_lock::acquire_run_lock(&lock).is_err());
+                    Err("after-lock failed".into())
+                },
+            ))
+        });
+        assert!(matches!(result, Err(DaemonError::Failed(ref m)) if m == "after-lock failed"));
+        assert!(saw_conflict.get());
+        assert!(crate::run_lock::acquire_run_lock(&lock).is_ok());
+    }
+
+    async fn supervise_with_warnings(
+        lock: &Path,
+        warn: impl FnMut(String),
+    ) -> Result<(), DaemonError> {
+        run_with(lock, false, warn, |_| Ok(())).await
+    }
+}

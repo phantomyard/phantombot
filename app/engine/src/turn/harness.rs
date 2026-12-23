@@ -3,8 +3,8 @@
 //! chunks that come back out.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// `HistoryTurn.role`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,40 +47,54 @@ pub enum ToolsMode {
 /// `"aborted"`, the DOM default.
 #[derive(Debug, Clone, Default)]
 pub struct AbortSignal {
-    aborted: Arc<AtomicBool>,
-    reason: Arc<Mutex<Option<String>>>,
+    abort: Arc<OnceLock<(u64, String)>>,
+    sources: Arc<[AbortSignal]>,
 }
 
 impl AbortSignal {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Observe the earliest cancellation across the supplied signals. The
+    /// sources remain live for harness and recovery work that outlasts the
+    /// call that assembled the effective turn signal.
+    pub fn any<const N: usize>(sources: [Self; N]) -> Self {
+        Self {
+            sources: sources.into(),
+            ..Self::default()
+        }
+    }
+
     /// `controller.abort()` with no argument — the DOM default reason.
     pub fn abort(&self) {
         self.abort_with_reason("aborted");
     }
     /// `controller.abort(reason)` — e.g. `"stop"` or `"reset"`.
     pub fn abort_with_reason(&self, reason: &str) {
-        *self.reason.lock().unwrap() = Some(reason.to_string());
-        self.aborted.store(true, Ordering::SeqCst);
+        static ABORT_ORDER: AtomicU64 = AtomicU64::new(0);
+        self.abort.get_or_init(|| {
+            (
+                ABORT_ORDER.fetch_add(1, Ordering::Relaxed),
+                reason.to_string(),
+            )
+        });
     }
     pub fn is_aborted(&self) -> bool {
-        self.aborted.load(Ordering::SeqCst)
+        self.abort.get().is_some() || self.sources.iter().any(Self::is_aborted)
     }
     /// `abortReasonString(signal.reason)` folded to a plain string: `None`
     /// until aborted, then the given reason (or `"aborted"` for a
     /// parameterless abort).
     pub fn abort_reason(&self) -> Option<String> {
-        if !self.is_aborted() {
-            return None;
-        }
-        Some(
-            self.reason
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_else(|| "aborted".to_string()),
-        )
+        self.first_abort().map(|(_, reason)| reason.clone())
+    }
+
+    fn first_abort(&self) -> Option<&(u64, String)> {
+        self.abort
+            .get()
+            .into_iter()
+            .chain(self.sources.iter().filter_map(Self::first_abort))
+            .min_by_key(|(order, _)| *order)
     }
 }
 
@@ -237,6 +251,31 @@ pub trait Harness: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_signal_observes_shutdown_without_aborting_the_turn_controller() {
+        let turn = AbortSignal::new();
+        let shutdown = AbortSignal::new();
+        let effective = AbortSignal::any([turn.clone(), shutdown.clone()]);
+        assert!(!effective.is_aborted());
+
+        shutdown.abort_with_reason("shutdown");
+        assert!(effective.is_aborted());
+        assert_eq!(effective.abort_reason().as_deref(), Some("shutdown"));
+        assert!(!turn.is_aborted());
+    }
+
+    #[test]
+    fn effective_signal_preserves_first_reason_when_shutdown_follows_reset() {
+        let turn = AbortSignal::new();
+        let shutdown = AbortSignal::new();
+        turn.abort_with_reason("reset");
+        shutdown.abort_with_reason("shutdown");
+
+        let effective = AbortSignal::any([shutdown, turn.clone()]);
+        turn.abort_with_reason("stop");
+        assert_eq!(effective.abort_reason().as_deref(), Some("reset"));
+    }
 
     #[test]
     fn abort_signal_carries_the_reason_and_folds_the_parameterless_default() {

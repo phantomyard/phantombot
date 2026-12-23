@@ -3,8 +3,9 @@
 //!
 //! Time is supplied by the caller so rumor seconds and the ms ordering tag
 //! always come from the same clock reading. Keys are never persisted here.
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::{
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
@@ -260,33 +261,39 @@ fn derive_v2_key(local: &Keys, peer: &PublicKey) -> Result<[u8; 32]> {
 }
 
 /// Context is identity-scoped. Replacing it on logout drops the entire peer
-/// cache; a key from another persona can never participate in unwrap.
+/// cache; a key from another persona can never participate in unwrap. Clones
+/// share the cache, so a peer one of them wrote to can be read by the others.
+#[derive(Clone)]
 pub struct V2Context {
     local: Keys,
-    peers: BTreeMap<String, Zeroizing<[u8; 32]>>,
+    peers: Arc<Mutex<PeerKeys>>,
 }
+type PeerKeys = BTreeMap<String, Zeroizing<[u8; 32]>>;
 
 impl V2Context {
     pub fn new(local: Keys) -> Self {
         Self {
             local,
-            peers: BTreeMap::new(),
+            peers: Arc::default(),
         }
     }
-    pub fn warm(&mut self, peer: &PublicKey) -> Result<()> {
-        if !self.peers.contains_key(&peer.to_hex()) {
-            self.peers.insert(
-                peer.to_hex(),
-                Zeroizing::new(derive_v2_key(&self.local, peer)?),
-            );
+    pub fn keys(&self) -> &Keys {
+        &self.local
+    }
+    fn peers(&self) -> MutexGuard<'_, PeerKeys> {
+        self.peers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn warm(&self, peer: &PublicKey) -> Result<()> {
+        if let Entry::Vacant(unknown) = self.peers().entry(peer.to_hex()) {
+            unknown.insert(Zeroizing::new(derive_v2_key(&self.local, peer)?));
         }
         Ok(())
     }
-    pub fn clear(&mut self) {
-        self.peers.clear();
+    pub fn clear(&self) {
+        self.peers().clear();
     }
     pub fn wrap(
-        &mut self,
+        &self,
         recipient: &PublicKey,
         content: impl Into<String>,
         reply_to: Option<(&str, &str)>,
@@ -304,12 +311,10 @@ impl V2Context {
         let event = self.rewrap(recipient, &rumor, now_ms)?;
         Ok((event, rumor))
     }
-    pub fn rewrap(&mut self, recipient: &PublicKey, rumor: &Rumor, now_ms: u64) -> Result<Event> {
+    pub fn rewrap(&self, recipient: &PublicKey, rumor: &Rumor, now_ms: u64) -> Result<Event> {
         self.warm(recipient)?;
-        let key = self
-            .peers
-            .get(&recipient.to_hex())
-            .ok_or(Error::InvalidKey)?;
+        let peers = self.peers();
+        let key = peers.get(&recipient.to_hex()).ok_or(Error::InvalidKey)?;
         let plaintext = serde_json::to_vec(rumor).map_err(|_| Error::InvalidEvent)?;
         let encrypted = encrypt_v2(&plaintext, key)?;
         signed(
@@ -322,7 +327,7 @@ impl V2Context {
     }
     pub fn unwrap(&self, event: &Event) -> Result<Rumor> {
         event.verify().map_err(|_| Error::WrapSignature)?;
-        for (peer, key) in &self.peers {
+        for (peer, key) in self.peers().iter() {
             if let Ok(plaintext) = decrypt_v2(&event.content, key) {
                 let rumor: Rumor =
                     serde_json::from_slice(&plaintext).map_err(|_| Error::InvalidEvent)?;

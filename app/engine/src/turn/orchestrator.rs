@@ -416,6 +416,15 @@ impl<'a> TurnInput<'a> {
 /// `runTurn`: register the turn for its duration, run the body, release with
 /// the outcome, and return the chunk stream.
 pub fn run_turn(input: &TurnInput) -> Result<Vec<HarnessChunk>, TurnError> {
+    run_turn_streaming(input, None)
+}
+
+/// Run the same turn while delivering nonterminal output as it arrives.
+/// Callers still use the returned chunks for the authoritative final outcome.
+pub fn run_turn_streaming(
+    input: &TurnInput,
+    on_stream_chunk: Option<&dyn Fn(&HarnessChunk)>,
+) -> Result<Vec<HarnessChunk>, TurnError> {
     let origin = input.origin.unwrap_or(TurnOrigin::Channel);
     let handle = registry::register(
         input.persona,
@@ -443,7 +452,7 @@ pub fn run_turn(input: &TurnInput) -> Result<Vec<HarnessChunk>, TurnError> {
             now_ms: Some(input.now()),
         })
         .ok();
-    let result = run_turn_body(input, &handle.id, scratch.as_ref());
+    let result = run_turn_body(input, &handle.id, scratch.as_ref(), on_stream_chunk);
 
     match &result {
         Ok(chunks) => {
@@ -491,6 +500,7 @@ fn run_turn_body(
     input: &TurnInput,
     turn_id: &str,
     scratch: Option<&crate::turn::scratch::TurnScratch>,
+    on_stream_chunk: Option<&dyn Fn(&HarnessChunk)>,
 ) -> Result<Vec<HarnessChunk>, TurnError> {
     let origin = input.origin.unwrap_or(TurnOrigin::Channel);
     let now = input.now();
@@ -1128,6 +1138,7 @@ fn run_turn_body(
             now_ms: now_fn.as_deref(),
             on_tool_call: Some(&tool_sink),
             on_harness_failure: Some(&*failure_sink),
+            on_stream_chunk,
             ..Default::default()
         };
         let chunks = run_with_fallback(&chain_harnesses, &req, &opts);
@@ -2180,6 +2191,134 @@ mod tests {
         let none = bound_history_by_bytes(&history, 3);
         assert!(none.history.is_empty());
         assert_eq!(none.included_bytes, 0);
+    }
+
+    #[test]
+    fn channel_recovery_replaces_partial_output_and_respects_shutdown() {
+        use crate::channels::turn_reply::{run_channel_turn, ChannelReply, ReplyChannel};
+
+        for channel in [
+            ReplyChannel::Telegram,
+            ReplyChannel::PhantomChat {
+                woken_by_phantom: false,
+            },
+        ] {
+            for cancel_during_recovery in [false, true] {
+                let fx = fixture();
+                let shutdown = AbortSignal::new();
+                let effective = AbortSignal::any([AbortSignal::new(), shutdown.clone()]);
+                let harness = MockHarness::new("mock-channel-recovery", move |request| {
+                    if request.tools_mode == Some(ToolsMode::None) {
+                        if cancel_during_recovery {
+                            shutdown.abort_with_reason("shutdown");
+                        }
+                        return done("Please try again.");
+                    }
+                    vec![
+                        HarnessChunk::Text("Partial reply".into()),
+                        HarnessChunk::Error(HarnessError {
+                            error: "turn failed".into(),
+                            ..Default::default()
+                        }),
+                    ]
+                });
+                let chain: Vec<Arc<dyn Harness>> = vec![harness.clone()];
+                let mut input = TurnInput::new(
+                    "omar",
+                    "telegram:123",
+                    "Hello",
+                    &fx.agent_dir,
+                    fx.dir.path(),
+                    &chain,
+                    &fx.store,
+                    60_000,
+                );
+                input.trusted = true;
+                input.registry_dir = Some(fx.registry_dir.clone());
+                input.digest_dir = Some(fx.digest_dir.clone());
+                let streamed = std::cell::RefCell::new(Vec::new());
+                let reply = run_channel_turn(channel, input, &effective, &|chunk| {
+                    streamed.borrow_mut().push(chunk.clone());
+                })
+                .unwrap()
+                .reply;
+                assert_eq!(
+                    streamed.into_inner(),
+                    vec![HarnessChunk::Text("Partial reply".into())],
+                );
+                assert_eq!(harness.call_count(), 2);
+                assert_eq!(
+                    reply,
+                    if cancel_during_recovery {
+                        ChannelReply::Silent
+                    } else {
+                        ChannelReply::Recovered("Please try again.".into())
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn channel_shutdown_persists_partial_turn_without_generating_recovery() {
+        use crate::channels::turn_reply::{run_channel_turn, ChannelReply, ReplyChannel};
+
+        let fx = fixture();
+        let harness = MockHarness::new("mock-channel-shutdown", |_| {
+            vec![
+                HarnessChunk::Text("Partial reply".into()),
+                HarnessChunk::Error(HarnessError {
+                    error: "aborted".into(),
+                    kill_cause: Some(KillCause::Aborted),
+                    ..Default::default()
+                }),
+            ]
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![harness.clone()];
+        let shutdown = AbortSignal::new();
+        let effective = AbortSignal::any([AbortSignal::new(), shutdown.clone()]);
+        let mut input = TurnInput::new(
+            "omar",
+            "phantomchat:dm:test",
+            "Remember this",
+            &fx.agent_dir,
+            fx.dir.path(),
+            &chain,
+            &fx.store,
+            60_000,
+        );
+        input.trusted = true;
+        input.registry_dir = Some(fx.registry_dir.clone());
+        input.digest_dir = Some(fx.digest_dir.clone());
+        let reply = run_channel_turn(
+            ReplyChannel::PhantomChat {
+                woken_by_phantom: false,
+            },
+            input,
+            &effective,
+            &|_| shutdown.abort_with_reason("shutdown"),
+        )
+        .unwrap()
+        .reply;
+
+        assert_eq!(reply, ChannelReply::Silent);
+        assert_eq!(harness.call_count(), 1);
+        let turns = fx
+            .store
+            .recent_turns("omar", "phantomchat:dm:test", 10)
+            .unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0], (Role::User, "Remember this".into()));
+        assert_eq!(
+            turns[1],
+            (
+                Role::Assistant,
+                format!(
+                    "Partial reply\n\n{}",
+                    crate::turn::interrupted::INTERRUPTED_MARKER
+                ),
+            ),
+        );
     }
 
     #[test]

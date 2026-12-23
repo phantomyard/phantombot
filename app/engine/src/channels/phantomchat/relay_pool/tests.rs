@@ -603,3 +603,45 @@ fn dropping_pool_cancels_active_recovery_without_releasing_quarantine() {
     });
     worker.join().unwrap();
 }
+
+#[test]
+fn effective_shutdown_suppresses_reply_retry_after_relay_authentication() {
+    let shutdown = AbortSignal::new();
+    let effective = AbortSignal::any([AbortSignal::new(), shutdown.clone()]);
+    let reply = event();
+    let reply_id = reply.id.to_hex();
+    let (url, worker) = relay(move |mut peer| {
+        assert_eq!(read(&mut peer)[0], "EVENT");
+        send(
+            &mut peer,
+            json!(["OK", reply_id, false, "auth-required: login"]),
+        );
+        send(&mut peer, json!(["AUTH", "test-challenge"]));
+        let auth = read(&mut peer);
+        assert_eq!(auth[0], "AUTH");
+        let auth: Event = serde_json::from_value(auth[1].clone()).unwrap();
+        shutdown.abort_with_reason("shutdown");
+        send(&mut peer, json!(["OK", auth.id.to_hex(), true, ""]));
+        close(peer);
+    });
+
+    runtime().block_on(async {
+        let mut pool = OutboundRelayPool::new(vec![url], keys(), timing()).unwrap();
+        assert!(!pool.publish_guarded(reply, effective).await.unwrap());
+        assert!(pool.flush().await.unwrap()[0].missing.is_empty());
+    });
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_long_lived_sender_never_fills_the_pool() {
+    runtime().block_on(async {
+        let mut pool =
+            OutboundRelayPool::new(vec!["ws://127.0.0.1:1".into()], keys(), timing()).unwrap();
+        // Finished jobs are cleared, and a burst waits instead of failing.
+        for sent in 0..2 * MAX_INFLIGHT + 1 {
+            pool.make_room().await;
+            assert_eq!(pool.publish(event()).await, Ok(false), "send {sent}");
+        }
+    });
+}

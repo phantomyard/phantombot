@@ -4,6 +4,7 @@
 //! primitive. Dropping/closing the pool cancels every owned network operation.
 use super::relay_health::{RelayHealthTracker, RelayRecovery, RelayReport, PUBLISH_CONFIRM_QUORUM};
 use super::relay_session::{Error, Incoming, RelaySession};
+use crate::turn::harness::AbortSignal;
 use futures_util::future::join_all;
 use nostr::{Event, EventId, Filter, Keys, RelayUrl};
 use std::sync::{Arc, Mutex};
@@ -108,6 +109,19 @@ impl OutboundRelayPool {
     /// flush reports storage separately, with a two-copy confirmation quorum.
     /// Busy callers must drain rather than grow the background queue forever.
     pub async fn publish(&mut self, event: Event) -> Result<bool, Error> {
+        self.publish_guarded(event, AbortSignal::new()).await
+    }
+
+    /// Keep the turn's effective signal in the fan-out jobs, including retries
+    /// that can run after the first relay has acknowledged the reply.
+    pub async fn publish_guarded(
+        &mut self,
+        event: Event,
+        effective: AbortSignal,
+    ) -> Result<bool, Error> {
+        if effective.is_aborted() {
+            return Ok(false);
+        }
         if self.closed {
             return Err(Error::Closed);
         }
@@ -134,13 +148,26 @@ impl OutboundRelayPool {
                 let keys = keys.clone();
                 let tx = ack_tx.clone();
                 let state = state.clone();
+                let effective = effective.clone();
                 async move {
+                    if effective.is_aborted() {
+                        return None;
+                    }
                     let start = Instant::now();
                     let mut session = RelaySession::connect(&relay, keys).await.ok();
                     let accepted = match session.as_mut() {
-                        Some(session) => session.publish(&event).await.is_ok(),
+                        Some(session) => session
+                            .publish_when(&event, || !effective.is_aborted())
+                            .await
+                            .is_ok(),
                         None => false,
                     };
+                    if !accepted && effective.is_aborted() {
+                        if let Some(session) = session.as_mut() {
+                            session.close().await;
+                        }
+                        return None;
+                    }
                     state.lock().expect("pool state").health.record_accept(
                         &relay,
                         start.elapsed().as_secs_f64() * 1000.0,
@@ -149,7 +176,7 @@ impl OutboundRelayPool {
                         jitter(),
                     );
                     let _ = tx.send(accepted).await;
-                    (relay, session, accepted)
+                    Some((relay, session, accepted))
                 }
             }))
             .await;
@@ -160,31 +187,33 @@ impl OutboundRelayPool {
             }
             // Wait until ALL publishes settle before measuring storage. A slow
             // ACK must never be scored as a silent drop because of a fast peer.
-            let checked = join_all(outcomes.into_iter().map(|(relay, mut session, accepted)| {
-                let event = &event;
-                let state = state.clone();
-                async move {
-                    let found = if ephemeral {
-                        false
-                    } else {
-                        match session.as_mut() {
-                            Some(session) => read_back(session, event, timing.timeout).await,
-                            None => false,
+            let checked = join_all(outcomes.into_iter().flatten().map(
+                |(relay, mut session, accepted)| {
+                    let event = &event;
+                    let state = state.clone();
+                    async move {
+                        let found = if ephemeral {
+                            false
+                        } else {
+                            match session.as_mut() {
+                                Some(session) => read_back(session, event, timing.timeout).await,
+                                None => false,
+                            }
+                        };
+                        if !ephemeral {
+                            let mut state = state.lock().expect("pool state");
+                            state.health.record(&relay, found, now(), jitter());
+                            if found {
+                                state.recovery.confirmed(&relay, &event.id.to_hex());
+                            }
                         }
-                    };
-                    if !ephemeral {
-                        let mut state = state.lock().expect("pool state");
-                        state.health.record(&relay, found, now(), jitter());
-                        if found {
-                            state.recovery.confirmed(&relay, &event.id.to_hex());
+                        if let Some(session) = session.as_mut() {
+                            session.close().await;
                         }
+                        (relay, accepted, found)
                     }
-                    if let Some(session) = session.as_mut() {
-                        session.close().await;
-                    }
-                    (relay, accepted, found)
-                }
-            }))
+                },
+            ))
             .await;
             let mut report = DeliveryReport {
                 event_id: event.id.to_hex(),
@@ -280,6 +309,15 @@ impl OutboundRelayPool {
             reports.push(result.map_err(|_| Error::Io)?);
         }
         Ok(reports)
+    }
+
+    /// For a sender that lives as long as the daemon: clears finished jobs, and
+    /// waits for one when the pool is full of running ones.
+    pub async fn make_room(&mut self) {
+        while self.jobs.try_join_next().is_some() {}
+        while self.jobs.len() >= MAX_INFLIGHT {
+            self.jobs.join_next().await;
+        }
     }
 
     /// Drain completed results regularly; the bounded queue counts completed

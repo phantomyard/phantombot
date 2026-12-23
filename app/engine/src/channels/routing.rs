@@ -155,6 +155,9 @@ pub struct HandoffBudget {
 pub struct HandoffDecision {
     pub wake: bool,
     pub pause_notice: Option<String>,
+    /// True only when this wake came from a phantom teammate's handoff, not a
+    /// human message. Drives the phantom-wake prompt and SILENT handling.
+    pub woken_by_phantom: bool,
 }
 
 impl Default for HandoffBudget {
@@ -194,6 +197,7 @@ impl HandoffBudget {
             return HandoffDecision {
                 wake: false,
                 pause_notice: None,
+                woken_by_phantom: false,
             };
         }
         self.count = self.count.saturating_add(1);
@@ -208,7 +212,11 @@ impl HandoffBudget {
         } else {
             None
         };
-        HandoffDecision { wake, pause_notice }
+        HandoffDecision {
+            wake,
+            pause_notice,
+            woken_by_phantom: wake,
+        }
     }
 }
 

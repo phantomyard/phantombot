@@ -45,7 +45,7 @@ pub struct RecoveryReplyInput<'a> {
     pub persona_name: Option<&'a str>,
     /// Subprocess working dir. Defaults to the running user's home.
     pub working_dir: Option<PathBuf>,
-    /// Abort signal — a new inbound message should cancel recovery too.
+    /// Effective turn signal, including channel shutdown when applicable.
     pub signal: Option<&'a AbortSignal>,
 }
 
@@ -127,6 +127,10 @@ pub fn generate_recovery_reply(input: RecoveryReplyInput<'_>) -> Option<String> 
             }
             _ => {}
         }
+    }
+
+    if input.signal.is_some_and(AbortSignal::is_aborted) {
+        return None;
     }
 
     let trimmed = text.trim();
@@ -362,6 +366,49 @@ mod tests {
         assert_eq!(out.as_deref(), Some("try again"));
         assert_eq!(first.call_count(), 1);
         assert_eq!(second.call_count(), 1);
+    }
+
+    #[test]
+    fn channel_shutdown_skips_recovery_without_aborting_the_turn_controller() {
+        let turn = AbortSignal::new();
+        let shutdown = AbortSignal::new();
+        let effective = AbortSignal::any([turn.clone(), shutdown.clone()]);
+        let h = MockHarness::new("claude", |_| done("try again"));
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+
+        shutdown.abort_with_reason("shutdown");
+        let out = generate_recovery_reply(RecoveryReplyInput {
+            harnesses: &chain,
+            user_message: "hi",
+            persona_name: None,
+            working_dir: None,
+            signal: Some(&effective),
+        });
+
+        assert_eq!(out, None);
+        assert_eq!(h.call_count(), 0);
+        assert!(!turn.is_aborted());
+    }
+
+    #[test]
+    fn shutdown_during_recovery_discards_the_reply() {
+        let shutdown = AbortSignal::new();
+        let effective = AbortSignal::any([AbortSignal::new(), shutdown.clone()]);
+        let h = MockHarness::new("claude", move |_| {
+            shutdown.abort_with_reason("shutdown");
+            done("try again")
+        });
+        let chain: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let out = generate_recovery_reply(RecoveryReplyInput {
+            harnesses: &chain,
+            user_message: "hi",
+            persona_name: None,
+            working_dir: None,
+            signal: Some(&effective),
+        });
+
+        assert_eq!(out, None);
+        assert_eq!(h.call_count(), 1);
     }
 
     #[test]

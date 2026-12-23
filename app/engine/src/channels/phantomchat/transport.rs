@@ -1,5 +1,6 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
+    crypto::V2Context,
     group_control::{classify, load_membership, persist_control},
     inbox_filter,
     ingress::{Inbound, Ingress},
@@ -28,7 +29,7 @@ const LIVE_REPLAY_SECONDS: u64 = 120;
 /// Delivery obligation for an admitted live group message.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LiveGroupDelivery {
-    Wake,
+    Wake { woken_by_phantom: bool },
     Quiet { pause_notice: Option<String> },
 }
 
@@ -43,7 +44,7 @@ impl LiveGroupDelivery {
         publish_pause: impl AsyncFnOnce(&super::crypto::Rumor, &str) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match self {
-            Self::Wake => wake(rumor).await,
+            Self::Wake { .. } => wake(rumor).await,
             Self::Quiet { pause_notice } => {
                 record_quiet(rumor).await?;
                 if let Some(notice) = pause_notice {
@@ -58,17 +59,34 @@ impl LiveGroupDelivery {
 impl From<HandoffDecision> for LiveGroupDelivery {
     fn from(decision: HandoffDecision) -> Self {
         match decision {
-            HandoffDecision { wake: true, .. } => Self::Wake,
+            HandoffDecision {
+                wake: true,
+                woken_by_phantom,
+                ..
+            } => Self::Wake { woken_by_phantom },
             HandoffDecision { pause_notice, .. } => Self::Quiet { pause_notice },
         }
     }
 }
 
-fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
+pub(in crate::channels) fn group_id(rumor: &super::crypto::Rumor) -> Option<&str> {
     rumor.tags.iter().find_map(|tag| match tag.as_slice() {
         [kind, id, ..] if kind == "group" && !id.is_empty() => Some(id.as_str()),
         _ => None,
     })
+}
+
+/// Decode the legacy typed text envelope or a plain NIP-17 message.
+pub(in crate::channels) fn message_text(content: &str) -> Option<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    let envelope = serde_json::from_str::<serde_json::Value>(content).ok();
+    match envelope.as_ref().and_then(|value| value["type"].as_str()) {
+        Some("text") => envelope
+            .and_then(|value| value["content"].as_str().map(str::to_owned))
+            .map(Cow::Owned),
+        Some(_) => None,
+        None => Some(Cow::Borrowed(content)),
+    }
 }
 
 /// The persona store holds both trust tiers. A relay identity stays ineligible
@@ -121,6 +139,7 @@ impl GroupRoster {
         HandoffDecision {
             wake,
             pause_notice: None,
+            woken_by_phantom: false,
         }
     }
 
@@ -262,14 +281,29 @@ pub struct RelayTransport {
 }
 
 impl RelayTransport {
-    /// Open the receive transport for a configured persona.
-    pub fn start_configured(persona_dir: &Path, now_seconds: u64) -> Result<Option<Self>, Error> {
+    /// Open the receive transport for a configured persona. `v2` is shared with
+    /// its sender: whoever the persona writes to can be read from then on.
+    pub fn start_configured(
+        persona_dir: &Path,
+        v2: V2Context,
+        now_seconds: u64,
+    ) -> Result<Option<Self>, Error> {
         let Some(config) = super::read_channel_config(persona_dir)? else {
             return Ok(None);
         };
         let keys = super::channel_keys(persona_dir, &config).ok_or(Error::InvalidRequest)?;
         let relays = super::channel_relays(&config);
-        Self::start(keys, relays.clone(), relays, now_seconds).map(Some)
+        let mut transport = Self::start(keys, relays.clone(), relays, now_seconds)?;
+        transport.ingress.share_keys(v2);
+        // A v2 wrap is signed by a throwaway key, so only peers whose key is
+        // already derived can be read (`warmSymmetricKeyCache`).
+        for npub in config["allowed_npubs"].as_array().into_iter().flatten() {
+            let peer = npub.as_str().and_then(crate::persona::decode_npub_to_hex);
+            if let Some(peer) = peer.and_then(|hex| PublicKey::from_hex(&hex).ok()) {
+                let _ = transport.ingress.warm_peer(&peer);
+            }
+        }
+        Ok(Some(transport))
     }
 
     pub fn start(
@@ -472,20 +506,16 @@ impl RelayTransport {
         let profile = profiles.get(&sender);
         let phantom_name = (siblings.contains(&sender) || profile.is_some_and(|p| p.bot))
             .then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
+        let text = message_text(&rumor.content).unwrap_or_default();
         if !live {
             if phantom_name.is_none() {
-                state.replay_human_message(
-                    &rumor.content,
-                    &roster.names,
-                    self_name,
-                    roster.other_bot,
-                );
+                state.replay_human_message(&text, &roster.names, self_name, roster.other_bot);
             }
             return Ok(None);
         }
         Ok(Some(roster.address_live_message(
             state,
-            &rumor.content,
+            &text,
             self_name,
             phantom_name,
         )))
@@ -497,6 +527,7 @@ impl RelayTransport {
     #[allow(clippy::too_many_arguments)]
     pub async fn run_configured_channel(
         persona_dir: &Path,
+        v2: V2Context,
         now_seconds: u64,
         shutdown: impl Future<Output = ()>,
         siblings: &HashSet<PublicKey>,
@@ -506,7 +537,7 @@ impl RelayTransport {
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
-        let Some(transport) = Self::start_configured(persona_dir, now_seconds)? else {
+        let Some(transport) = Self::start_configured(persona_dir, v2, now_seconds)? else {
             return Ok(());
         };
         let own_public_key = transport.ingress.recipient_key();
@@ -674,11 +705,16 @@ impl RelayTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nostr::nips::nip19::ToBech32;
+
+    fn v2() -> V2Context {
+        V2Context::new(Keys::generate())
+    }
 
     #[test]
     fn configured_start_distinguishes_absent_and_invalid_configuration() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(RelayTransport::start_configured(dir.path(), 0)
+        assert!(RelayTransport::start_configured(dir.path(), v2(), 0)
             .unwrap()
             .is_none());
 
@@ -686,7 +722,7 @@ mod tests {
         for content in ["{", "[]", "{}"] {
             std::fs::write(&path, content).unwrap();
             assert!(matches!(
-                RelayTransport::start_configured(dir.path(), 0),
+                RelayTransport::start_configured(dir.path(), v2(), 0),
                 Err(Error::InvalidRequest)
             ));
         }
@@ -694,9 +730,50 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(matches!(
-            RelayTransport::start_configured(dir.path(), 0),
+            RelayTransport::start_configured(dir.path(), v2(), 0),
             Err(Error::Io)
         ));
+    }
+
+    #[test]
+    fn a_configured_principal_can_send_v2_direct_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, principal) = (Keys::generate(), Keys::generate());
+        let config = serde_json::json!({
+            "nsec": own.secret_key().to_secret_hex(),
+            "relays": ["ws://127.0.0.1:1"],
+            "allowed_npubs": [principal.public_key().to_bech32().unwrap()],
+        });
+        std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+        let (event, _) = V2Context::new(principal)
+            .wrap(&own.public_key(), "hello", None, 1_700_000_000_000)
+            .unwrap();
+        let incoming = Incoming::Event {
+            subscription: INBOX_SUBSCRIPTION.into(),
+            event: Box::new(event),
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let v2 = V2Context::new(own);
+                let mut transport = RelayTransport::start_configured(dir.path(), v2, 0)
+                    .unwrap()
+                    .unwrap();
+                let mut seen = Vec::new();
+                transport
+                    .ingest(incoming, true, async |inbound| {
+                        if let Inbound::Message { rumor, .. } = inbound {
+                            seen.push(rumor.content);
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                transport.close().await;
+                assert_eq!(seen, ["hello"]);
+            });
     }
 
     #[test]
@@ -711,7 +788,12 @@ mod tests {
         for _ in 0..2 {
             for _ in 0..PHANTOM_HANDOFF_BUDGET {
                 let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
-                assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+                assert_eq!(
+                    LiveGroupDelivery::from(decision),
+                    LiveGroupDelivery::Wake {
+                        woken_by_phantom: true
+                    }
+                );
             }
             let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
             assert!(matches!(
@@ -725,7 +807,12 @@ mod tests {
                 LiveGroupDelivery::Quiet { pause_notice: None }
             );
             let decision = roster.address_live_message(&mut state, "@Kai continue", "Kai", None);
-            assert_eq!(LiveGroupDelivery::from(decision), LiveGroupDelivery::Wake);
+            assert_eq!(
+                LiveGroupDelivery::from(decision),
+                LiveGroupDelivery::Wake {
+                    woken_by_phantom: false
+                }
+            );
         }
     }
 
@@ -974,6 +1061,7 @@ mod tests {
                 let configured_names = ["Lena".into()];
                 let run = RelayTransport::run_configured_channel(
                     dir.path(),
+                    V2Context::new(recipient.clone()),
                     0,
                     async { shutdown.await.unwrap() },
                     &siblings,
@@ -998,7 +1086,9 @@ mod tests {
                             "@Lena message" | "one more detail" => {
                                 LiveGroupDelivery::Quiet { pause_notice: None }
                             }
-                            "@Kai message before deletion" => LiveGroupDelivery::Wake,
+                            "@Kai message before deletion" => LiveGroupDelivery::Wake {
+                                woken_by_phantom: false,
+                            },
                             other => panic!("unexpected delivery for {other}"),
                         };
                         let decision = decision.expect("delivery obligation");

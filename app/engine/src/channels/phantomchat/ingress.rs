@@ -59,6 +59,11 @@ impl Ingress {
         self.recipient.public_key()
     }
 
+    /// Read with the keys `v2` holds now and gains later.
+    pub(super) fn share_keys(&mut self, v2: V2Context) {
+        self.v2 = v2;
+    }
+
     pub fn warm_peer(&mut self, peer: &PublicKey) -> super::crypto::Result<()> {
         self.v2.warm(peer)
     }

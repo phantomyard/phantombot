@@ -202,7 +202,7 @@ impl ControlLink {
             ReadbackTiming::default(),
         )
         .map_err(invalid)?;
-        let mut v2 = V2Context::new(identity.keys.clone());
+        let v2 = V2Context::new(identity.keys.clone());
         for hex in &identity.principals {
             if let Ok(peer) = PublicKey::from_hex(hex) {
                 let _ = v2.warm(&peer);
