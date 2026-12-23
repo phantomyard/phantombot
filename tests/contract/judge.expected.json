@@ -208,6 +208,28 @@
       ]
     }
   },
+  "a persona with its own config.toml files its ruling like any other": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID>\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "filed decision <ID> (replaces 1 earlier)\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are not to be acted on; hold them for the owner. [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
+        "index: lena.sqlite"
+      ]
+    }
+  },
   "unknown flags are accepted and --flag=value forms parse": {
     "steps": [
       {

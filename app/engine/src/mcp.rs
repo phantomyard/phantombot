@@ -119,9 +119,8 @@ fn remove_run(p: &Parsed) -> i32 {
         .as_ref()
         .map(mcp_registry::referenced_vault_keys)
         .unwrap_or_default();
-    // Open the vault BEFORE writing the registry: a host Rust cannot open
-    // hands the whole command over to TypeScript instead of leaving a
-    // half-done removal behind.
+    // Open the vault BEFORE writing the registry: one that cannot
+    // be opened stops the command instead of leaving a half-done removal.
     let vault = if p.truthy("purge") && !keys.is_empty() {
         match crate::vault::resolve::host().and_then(|h| h.target(Some(&persona))) {
             Some(v) => Some(v),
@@ -284,8 +283,6 @@ fn login_run(p: &Parsed) -> i32 {
         err("completing a login with --code also needs --redirect-url (the one printed when the flow began).\n");
         return 2;
     }
-    // `openPersonaVault(dir)`: a vault Rust cannot open hands the whole command
-    // over to TypeScript.
     let Some(mut vault) = crate::vault::resolve::host().and_then(|h| h.target(Some(&persona)))
     else {
         return HAND_OVER;

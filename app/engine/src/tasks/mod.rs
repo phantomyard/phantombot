@@ -1,22 +1,11 @@
-//! `phantombot task list|show|log` (src/cli/task.ts), ported read-only
-//! (#852 tasks, T1; invariant 104), with the command tree, help, usage
-//! errors and parser in Rust since R7 (`crate::cli`), and R2's writes
-//! (`cancel`, `add`) behind `PHANTOMYARD_CONTRACT_ROUTE=tasks` (#861).
+//! `phantombot task` (src/cli/task.ts), with the command tree, help, usage
+//! errors and parser in `crate::cli`.
 //!
-//! The tasks and task_runs tables live in memory.sqlite. Reads happen when the
-//! file carries exactly the schema version this build knows ([`crate::memdb`])
-//! and is already in WAL mode, so opening it the way TypeScript does would
-//! change nothing.
-//!
-//! Taken: `task list` with `--all` and `--persona <name>`, `task show <id>`,
-//! `task log <id>`. Everything else goes to the TypeScript engine: other forms
-//! and `--help`; a config TypeScript would warn about; a missing database or
-//! one TypeScript would migrate; `--persona` naming no persona dir (its error
-//! text is TypeScript's); and any row Rust cannot print byte for byte the
-//! same ([`store`]): a time that is not the engine's own ISO form, a claim or
-//! secrets cell that is not plain JSON, a number past 2^53, and every local time `formatLocal`
-//! would print in a zone Rust does not name with certainty
-//! ([`crate::localtime`]).
+//! The tasks and task_runs tables live in memory.sqlite ([`store`]). `list`,
+//! `show` and `log` always run here; the writes (`add`, `cancel`, `selftest`)
+//! run here only behind `PHANTOMYARD_CONTRACT_ROUTE=tasks` until R9 (#861),
+//! and hand over otherwise. A command that cannot go on leaves its reason in
+//! [`resolve::take_failure`], which the front door prints.
 
 pub(crate) mod add;
 pub(crate) mod dispatch;
@@ -68,214 +57,163 @@ pub fn run(args: &[String]) -> Option<i32> {
 /// `pbot_task` tool runner calls through [`crate::pbot_runner`] (`task add`
 /// is [`add::create`]). The CLI front door keeps its gate until R9.
 pub(crate) fn native_cancel(rest: &[String]) -> Option<i32> {
-    cancel(rest)
+    let [id] = rest else { return None };
+    cancel(parse_id(id))
 }
 
 fn open() -> Option<(resolve::Host, store::Store)> {
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let st = store::open(&cfg.memory_db)?;
     Some((host, st))
 }
 
 fn open_write() -> Option<(resolve::Host, store::Store)> {
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let st = store::open_write(&cfg.memory_db)?;
     Some((host, st))
 }
 
-/// A task id as `Number(args.id)` reads it when it is plain decimal digits
-/// (leading zeros read the same); anything else is TypeScript's to coerce.
-fn parse_id(s: &str) -> Option<i64> {
-    if s.is_empty() || s.len() > 15 || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+/// `Number(args.id)`: a task id, or how JavaScript prints a number that can
+/// name no task (`1.5`, `NaN`).
+fn parse_id(s: &str) -> Result<i64, String> {
+    let n = crate::log_rotate::js_number_str(s);
+    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+        return Ok(n as i64);
     }
-    s.parse().ok()
+    Err(if n.is_finite() {
+        crate::memory::json::js_number(n)
+    } else {
+        n.to_string().replace("inf", "Infinity")
+    })
+}
+
+/// The `id` positional of `show`, `log` and `cancel`.
+fn id_arg(p: &Parsed) -> Result<i64, String> {
+    match p.str_value("id") {
+        RawStr::Str(s) => parse_id(s),
+        _ => Err("NaN".into()),
+    }
 }
 
 /// `task cancel <id>`: `TaskStore.cancel` — `active = 0`, 0 on a hit and 1
 /// when no row matched (already inactive counts as a hit).
-fn cancel(rest: &[String]) -> Option<i32> {
-    let [id] = rest else { return None };
-    let id = parse_id(id)?;
+fn cancel(id: Result<i64, String>) -> Option<i32> {
+    let missing = |id: &str| {
+        err(&format!("task {id} not found (or already inactive)\n"));
+        Some(1)
+    };
+    let id = match id {
+        Ok(id) => id,
+        Err(id) => return missing(&id),
+    };
     // A sandboxed turn's cancel goes to its broker, never run here.
     let operation = serde_json::json!({ "kind": "task-cancel", "id": id });
     if let Some(code) = crate::sandbox::sandbox_cli::forward_own_session(&operation) {
         return Some(code);
     }
     let (_host, st) = open_write()?;
-    if st.cancel(id)? {
-        out(&format!("task {id} cancelled\n"));
-        Some(0)
-    } else {
-        err(&format!("task {id} not found (or already inactive)\n"));
-        Some(1)
+    if !st.cancel(id)? {
+        return missing(&id.to_string());
     }
+    out(&format!("task {id} cancelled\n"));
+    Some(0)
 }
 
-fn list_run(p: &Parsed) -> i32 {
-    let persona = match p.str_value("persona") {
-        RawStr::Other => return HAND_OVER,
-        RawStr::Absent => None,
-        RawStr::Str(s) => {
-            // A numeric-looking name is left to TypeScript, as before.
-            let t = crate::js::trim(s);
-            if !t.is_empty() && t.parse::<f64>().is_ok() {
-                return HAND_OVER;
-            }
-            Some(s.to_string())
+fn list(p: &Parsed) -> Option<i32> {
+    let requested = match p.str_value("persona") {
+        RawStr::Other => {
+            resolve::fail("--persona takes one name".into());
+            return None;
         }
+        RawStr::Str(s) if !s.is_empty() => Some(s),
+        _ => None,
     };
-    let include_inactive = p.truthy("all");
-    let (host, st) = match open() {
-        Some(v) => v,
-        None => return HAND_OVER,
-    };
-    let persona = match persona {
-        // An explicit persona must exist; the error text is TypeScript's.
+    let (host, st) = open()?;
+    let persona = match requested {
         Some(p) => {
-            if resolve::check_name(&p).is_none() || !host.personas_dir.join(&p).is_dir() {
-                return HAND_OVER;
+            resolve::check_name(p)?;
+            let dir = host.personas_dir.join(p);
+            if !dir.is_dir() {
+                err(&format!("no persona '{p}' at {}\n", dir.display()));
+                return Some(2);
             }
-            p
+            p.to_string()
         }
-        None => host
-            .env_persona
-            .clone()
-            .unwrap_or_else(|| host.default_persona.clone()),
+        None => host.env_persona.unwrap_or(host.default_persona),
     };
-    if resolve::check_name(&persona).is_none() {
-        return HAND_OVER;
-    }
-    let tasks = match st.list(&persona, include_inactive) {
-        Some(v) => v,
-        None => return HAND_OVER,
-    };
+    resolve::check_name(&persona)?;
+    let tasks = st.list(&persona, p.truthy("all"))?;
     if tasks.is_empty() {
         out(&format!("(no tasks for persona '{persona}')\n"));
-        return 0;
+        return Some(0);
     }
-    let me = match format::hostname() {
-        Some(m) => m,
-        None => return HAND_OVER,
-    };
-    let mut text = String::new();
+    let me = format::hostname().unwrap_or_default();
     for t in &tasks {
-        match format::one_line(t, &me) {
-            Some(line) => {
-                text.push_str(&line);
-                text.push('\n');
-            }
-            None => return HAND_OVER,
-        }
+        out(&format!("{}\n", format::one_line(t, &me)));
     }
-    out(&text);
-    0
+    Some(0)
 }
 
 /// `show <id>` and `log <id>`.
-fn one_run(p: &Parsed, with_runs: bool) -> i32 {
-    let RawStr::Str(id) = p.str_value("id") else {
-        return HAND_OVER;
-    };
-    // `Number(args.id)`: plain decimal digits only (leading zeros read the
-    // same); anything else is TypeScript's to coerce.
-    if id.is_empty() || id.len() > 15 || !id.bytes().all(|b| b.is_ascii_digit()) {
-        return HAND_OVER;
-    }
-    let id: i64 = match id.parse().ok() {
-        Some(n) => n,
-        None => return HAND_OVER,
-    };
-    let (_host, st) = match open() {
-        Some(v) => v,
-        None => return HAND_OVER,
-    };
-    let Some(t) = st.get(id) else {
-        return HAND_OVER;
-    };
-    let Some(t) = t else {
+fn one(p: &Parsed, with_runs: bool) -> Option<i32> {
+    let missing = |id: &str| {
         err(&format!("task {id} not found\n"));
-        return 1;
+        Some(1)
     };
-    let mut text = match format::full(&t) {
-        Some(s) => s,
-        None => return HAND_OVER,
+    let id = match id_arg(p) {
+        Ok(id) => id,
+        Err(id) => return missing(&id),
     };
+    let (_host, st) = open()?;
+    let Some(t) = st.get(id)? else {
+        return missing(&id.to_string());
+    };
+    let mut text = format::full(&t);
     if with_runs {
-        let runs = match st.runs(id) {
-            Some(r) => r,
-            None => return HAND_OVER,
-        };
+        let runs = st.runs(id)?;
         text.push('\n');
         if runs.is_empty() {
             text.push_str("(no runs yet)\n");
         } else {
             text.push_str(&format!("--- {} most recent runs ---\n", runs.len()));
             for r in &runs {
-                match format::run(r) {
-                    Some(line) => {
-                        text.push_str(&line);
-                        text.push('\n');
-                    }
-                    None => return HAND_OVER,
-                }
+                text.push_str(&format!("{}\n", format::run(r)));
             }
         }
     }
     out(&text);
-    0
+    Some(0)
 }
 
 fn list_handler(p: &Parsed) -> i32 {
-    list_run(p)
+    list(p).unwrap_or(HAND_OVER)
 }
 fn show_handler(p: &Parsed) -> i32 {
-    one_run(p, false)
+    one(p, false).unwrap_or(HAND_OVER)
 }
 fn log_handler(p: &Parsed) -> i32 {
-    one_run(p, true)
-}
-fn raw_rest() -> Vec<String> {
-    RAW_ARGS.with(|r| {
-        r.borrow()
-            .split_first()
-            .map(|(_, rest)| rest.to_vec())
-            .unwrap_or_default()
-    })
+    one(p, true).unwrap_or(HAND_OVER)
 }
 
-fn cancel_handler(_p: &Parsed) -> i32 {
-    // R2 writes are not live until R9: the front door routes them to Rust
-    // only under the contract runner's gate (app/PLAN.md).
+/// A write behind the route gate, given its own args.
+fn write(run: impl FnOnce(&[String]) -> Option<i32>) -> i32 {
     if !crate::contract_route("tasks") {
         return HAND_OVER;
     }
-    match cancel(&raw_rest()) {
-        Some(code) => code,
-        None => HAND_OVER,
-    }
+    let args = RAW_ARGS.with(|r| r.borrow().clone());
+    run(args.get(1..).unwrap_or_default()).unwrap_or(HAND_OVER)
 }
 
+fn cancel_handler(p: &Parsed) -> i32 {
+    write(|_| cancel(id_arg(p)))
+}
 fn add_handler(_p: &Parsed) -> i32 {
-    if !crate::contract_route("tasks") {
-        return HAND_OVER;
-    }
-    match add::run(&raw_rest()) {
-        Some(code) => code,
-        None => HAND_OVER,
-    }
+    write(add::run)
 }
-
 fn selftest_handler(_p: &Parsed) -> i32 {
-    if !crate::contract_route("tasks") {
-        return HAND_OVER;
-    }
-    match selftest::run(&raw_rest()) {
-        Some(code) => code,
-        None => HAND_OVER,
-    }
+    write(selftest::run)
 }
 
 const ADD_ARGS: &[ArgDef] = &[
@@ -537,16 +475,8 @@ mod tests {
     }
 
     #[test]
-    fn other_forms_go_to_the_engine() {
-        // The route gate is closed here (no PHANTOMYARD_CONTRACT_ROUTE), so an
-        // R2 write like `cancel 1` goes to the engine too.
+    fn writes_go_to_the_engine_until_the_flip() {
         for args in [
-            vec!["list", "--persona", "007"],
-            vec!["show", "1.5"],
-            vec!["show", "0x10"],
-            vec!["show", "1e3"],
-            vec!["show", " 1"],
-            vec!["show", "1234567890123456"],
             vec!["add", "p", "d", "--in", "10m"],
             vec!["cancel", "1"],
             vec!["selftest"],
@@ -556,20 +486,18 @@ mod tests {
     }
 
     #[test]
-    fn cancel_id_takes_plain_digits_only() {
-        assert_eq!(parse_id("7"), Some(7));
-        assert_eq!(parse_id("0004"), Some(4));
-        for bad in [
-            "",
-            "abc",
-            "-1",
-            "1.0",
-            "0x1",
-            "--help",
-            " 1",
-            "1234567890123456",
+    fn ids_read_as_number_reads_them() {
+        for (raw, id) in [
+            ("7", 7),
+            ("0004", 4),
+            ("0x10", 16),
+            ("1e3", 1000),
+            ("1.0", 1),
         ] {
-            assert!(parse_id(bad).is_none(), "{bad:?}");
+            assert_eq!(parse_id(raw), Ok(id), "{raw:?}");
+        }
+        for (raw, shown) in [("abc", "NaN"), ("1.5", "1.5"), ("-Infinity", "-Infinity")] {
+            assert_eq!(parse_id(raw), Err(shown.into()), "{raw:?}");
         }
     }
 }

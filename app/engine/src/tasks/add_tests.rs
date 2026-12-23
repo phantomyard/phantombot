@@ -324,10 +324,8 @@ mod creates {
         let first = f.rows()[0].id;
         let row = &f.rows()[0];
         assert!(crate::tasks::format::one_line(row, "h")
-            .unwrap()
             .contains("  type=recur trusted group=phantomchat:group:abc  next="));
         assert!(crate::tasks::format::full(row)
-            .unwrap()
             .contains("\ndelivery:     phantomchat:group:abc\ncreated:"));
 
         let (code, _, err) = f.add_env(&i, &env);

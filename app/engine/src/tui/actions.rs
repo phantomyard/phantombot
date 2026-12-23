@@ -945,53 +945,6 @@ fn vault_write_secret(config: &Config, name: &str, value: &str, persona: &str) -
     crate::decision_model_cli::set_persona_secret(config, name, value, Some(persona))
 }
 
-/// `config.embeddings` (the loaded, camelCase block) as the memory side reads
-/// it. `memory::config::resolve` answers the same shape from the host.
-fn get_at<'a>(parent: Option<&'a Value>, key: &str) -> Option<&'a Value> {
-    match parent {
-        Some(p) => p.get(key),
-        None => None,
-    }
-}
-
-fn memory_embeddings(config: &Config) -> MemoryEmbeddings {
-    let text = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
-    let int = |v: Option<&Value>| -> i64 {
-        match v {
-            Some(Value::Number(n)) => n
-                .as_i64()
-                .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
-                .unwrap_or(0),
-            _ => 0,
-        }
-    };
-    match config.embeddings.get("provider").and_then(Value::as_str) {
-        Some("gemini") => {
-            let g = config.embeddings.get("gemini");
-            MemoryEmbeddings::Gemini {
-                api_key: text(get_at(g, "apiKey")),
-                model: text(get_at(g, "model")),
-                dims: int(get_at(g, "dims")),
-            }
-        }
-        Some("openai-compatible") => {
-            let o = config.embeddings.get("openaiCompatible");
-            MemoryEmbeddings::OpenAi {
-                base_url: text(get_at(o, "baseUrl")),
-                model: text(get_at(o, "model")),
-                api_key: text(get_at(o, "apiKey")),
-                dims: int(get_at(o, "dims")),
-                query_prefix: text(get_at(o, "queryPrefix")),
-                document_prefix: text(get_at(o, "documentPrefix")),
-                max_chunk_chars: get_at(o, "maxChunkChars")
-                    .map(|v| int(Some(v)))
-                    .filter(|n| *n > 0),
-            }
-        }
-        _ => MemoryEmbeddings::None,
-    }
-}
-
 /// `runMemoryIndex({ persona, reembed: true, onProgress, out, err })`: probe
 /// the provider once, then rebuild only the derived vectors (notes + turns)
 /// and drop obsolete embedding spaces. Mirrors `memory index --reembed` line
@@ -1016,7 +969,7 @@ fn live_run_reembed(
             return 1;
         }
     };
-    let embeddings = memory_embeddings(config);
+    let embeddings = MemoryEmbeddings::of(config);
     let Some(embedder) = ConfigEmbedder::new(&embeddings) else {
         let _ = writeln!(
             err,
@@ -2166,7 +2119,7 @@ mod tests {
     #[test]
     fn the_loaded_embeddings_block_converts_to_the_memory_config_shape() {
         let cfg = base_config();
-        match memory_embeddings(&cfg) {
+        match MemoryEmbeddings::of(&cfg) {
             MemoryEmbeddings::Gemini { model, dims, .. } => {
                 assert_eq!(model, "gemini-embedding-001");
                 assert_eq!(dims, 1536);
@@ -2185,7 +2138,7 @@ mod tests {
                 "maxChunkChars": 5000
             }
         }));
-        match memory_embeddings(&cfg) {
+        match MemoryEmbeddings::of(&cfg) {
             MemoryEmbeddings::OpenAi {
                 base_url,
                 model,
@@ -2206,7 +2159,7 @@ mod tests {
             other => panic!("expected openai-compatible, got {other:?}"),
         }
         let none = config_with_embeddings(serde_json::json!({ "provider": "none" }));
-        assert_eq!(memory_embeddings(&none), MemoryEmbeddings::None);
+        assert_eq!(MemoryEmbeddings::of(&none), MemoryEmbeddings::None);
     }
 
     #[test]

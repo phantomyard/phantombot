@@ -1,6 +1,5 @@
 //! The text `task list|show|log` print (src/cli/task.ts `formatTaskOneLine`,
-//! `formatTaskFull`, `formatTaskRun`). `None` = a part only TypeScript can
-//! print the same (a local time, see [`crate::localtime`]).
+//! `formatTaskFull`, `formatTaskRun`).
 
 use super::store::{Claim, Run, Task};
 use crate::js::iso;
@@ -22,9 +21,18 @@ pub fn hostname() -> Option<String> {
     String::from_utf8(buf[..end].to_vec()).ok()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub fn hostname() -> Option<String> {
-    None
+    const DNS_HOSTNAME: i32 = 1;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetComputerNameExW(kind: i32, buf: *mut u16, len: *mut u32) -> i32;
+    }
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: writes at most `len` units into our buffer and sets `len`.
+    let done = unsafe { GetComputerNameExW(DNS_HOSTNAME, buf.as_mut_ptr(), &mut len) };
+    (done != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 /// `claimIsStale(claim)` without a clock: a claim from another host is
@@ -34,7 +42,7 @@ fn stale(c: &Claim, me: &str) -> bool {
 }
 
 /// `formatTaskOneLine`.
-pub fn one_line(t: &Task, me: &str) -> Option<String> {
+pub fn one_line(t: &Task, me: &str) -> String {
     let flag = if t.active { "" } else { " [inactive]" };
     let kind = if t.one_off { "once" } else { "recur" };
     let mode = format!(
@@ -59,17 +67,17 @@ pub fn one_line(t: &Task, me: &str) -> Option<String> {
     } else {
         format!("  schedule={}", t.schedule)
     };
-    Some(format!(
+    format!(
         "[{}] {}{flag}  type={kind}{mode}  next={}  runs={}{schedule}{running}",
         t.id,
         t.description,
         format_local(t.next_run_at),
         t.run_count
-    ))
+    )
 }
 
 /// `formatTaskFull`.
-pub fn full(t: &Task) -> Option<String> {
+pub fn full(t: &Task) -> String {
     let mut s = String::new();
     s += &format!("id:           {}\n", t.id);
     s += &format!("description:  {}\n", t.description);
@@ -123,24 +131,24 @@ pub fn full(t: &Task) -> Option<String> {
         }
     }
     s += &format!("--- prompt ---\n{}\n", t.prompt);
-    Some(s)
+    s
 }
 
 /// `formatTaskRun`.
-pub fn run(r: &Run) -> Option<String> {
+pub fn run(r: &Run) -> String {
     let flag = match r.status.as_str() {
         "error" => " !ERR",
         "held" => " !HELD",
         _ => "",
     };
     let delivered = if r.delivered { " [notified]" } else { "" };
-    Some(format!(
+    format!(
         "  {}  {}  exit={}{flag}{delivered}\n    {}",
         iso(r.fired_at as f64),
         r.status,
         r.exit_code,
         utf16_prefix(&r.output_excerpt, 120)
-    ))
+    )
 }
 
 /// `s.slice(0, n)` as written to stdout: a surrogate pair cut in half leaves
@@ -185,7 +193,7 @@ mod tests {
             delivered: true,
         };
         assert_eq!(
-            run(&r).unwrap(),
+            run(&r),
             format!(
                 "  2026-12-20T16:05:00.000Z  held  exit=0 !HELD [notified]\n    {}",
                 "x".repeat(120)

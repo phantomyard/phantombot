@@ -417,6 +417,7 @@ mod tests {
         .unwrap();
         // Only the v1 snapshot's row: the v2 write is not mixed in.
         assert_eq!(got.keys().collect::<Vec<_>>(), vec!["drawers/norms/a.md"]);
-        assert!(desired_drawers(&path, "p").is_none());
+        // The newer file is read whole next time.
+        assert_eq!(desired_drawers(&path, "p").unwrap().unwrap().len(), 2);
     }
 }
