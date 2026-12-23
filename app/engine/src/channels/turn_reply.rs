@@ -107,6 +107,9 @@ pub fn run_channel_turn(
         Some(HarnessChunk::Done {
             final_text, meta, ..
         }) => {
+            // The stream ends before its closing chunk, which carries the reply
+            // mode the model asked for.
+            terminal.into_iter().for_each(on_chunk);
             if meta.get("silentReply").and_then(serde_json::Value::as_bool) == Some(true) {
                 return Ok(ChannelTurnResult::new(ChannelReply::Silent, true));
             }
@@ -121,8 +124,20 @@ pub fn run_channel_turn(
             Ok(ChannelTurnResult::new(ChannelReply::Silent, false))
         }
         Some(HarnessChunk::Error(_)) => Ok(ChannelTurnResult::new(failure(), false)),
-        _ => chunks
-            .map(|_| ChannelTurnResult::new(completed_reply(channel, &partial, failure), false)),
+        _ => match chunks {
+            Ok(_) => Ok(ChannelTurnResult::new(
+                completed_reply(channel, &partial, failure),
+                false,
+            )),
+            // A turn that threw is answered like one that failed.
+            Err(error) => {
+                crate::log::error(
+                    "channel turn threw",
+                    &[("error", serde_json::json!(format!("{error:?}")))],
+                );
+                Ok(ChannelTurnResult::new(failure(), false))
+            }
+        },
     }
 }
 
@@ -131,7 +146,8 @@ fn completed_reply(
     text: &str,
     recover: impl FnOnce() -> ChannelReply,
 ) -> ChannelReply {
-    if !crate::js::trim(text).is_empty() {
+    // Telegram answers an empty reply too: `(no reply)` in a DM.
+    if matches!(channel, ReplyChannel::Telegram) || !crate::js::trim(text).is_empty() {
         ChannelReply::Completed(text.to_owned())
     } else if matches!(
         channel,

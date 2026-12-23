@@ -242,6 +242,10 @@ impl DaemonTurnRunner {
         self.config.personas_dir.join(&self.persona)
     }
 
+    pub(super) fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub(super) fn started_at(&self) -> f64 {
         self.started_at
     }

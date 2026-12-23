@@ -58,4 +58,10 @@ pub(crate) mod daemon_supervisor;
 mod daemon_telegram;
 #[allow(dead_code)]
 mod daemon_turn;
+#[allow(dead_code)]
+mod telegram_admission;
+#[allow(dead_code)]
+mod telegram_bot;
+#[allow(dead_code)]
+mod telegram_turn;
 pub mod voice_turn;
