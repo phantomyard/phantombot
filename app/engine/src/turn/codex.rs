@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::mcp_harness_config::foreground_mcp_config_for;
+use crate::persona::prompt::adapt_request_for_pbot_tools;
 use crate::turn::env;
 use crate::turn::fallback::describe_invoke_throw;
 use crate::turn::harness::{
@@ -446,19 +448,19 @@ impl Harness for CodexHarness {
         }
     }
 
-    fn invoke(&self, raw_req: HarnessRequest) -> ChunkStream {
-        // #820: foreground turns get phantombot's proxy as codex's
-        // `phantombot` MCP server. The foreground config comes from the R6
-        // registry; until it lands the override list is empty and the request
-        // passes through unchanged (adaptRequestForPbotTools is a no-op when
-        // hasTools is false).
-        let mut mcp: Vec<String> = Vec::new();
-        if codex_gets_pbot_tools(&raw_req) {
-            // No foreground config yet (R6): codex_proxy_overrides is wired
-            // and unit-tested, the config source lands with the MCP registry.
-            mcp.clear();
-        }
-        let req: HarnessRequest = raw_req;
+    fn invoke(&self, mut req: HarnessRequest) -> ChunkStream {
+        // #820: a foreground turn gets phantombot's proxy (the pbot_* tools and
+        // the persona's servers) as codex's `phantombot` MCP server.
+        let mcp = if codex_gets_pbot_tools(&req) {
+            codex_proxy_overrides(&foreground_mcp_config_for(&req))
+        } else {
+            Vec::new()
+        };
+        (req.system_prompt, req.turn_context) = adapt_request_for_pbot_tools(
+            &req.system_prompt,
+            req.turn_context.as_deref(),
+            !mcp.is_empty(),
+        );
         let args = self.build_args(req.tools_mode.as_ref(), &mcp);
 
         let spawn = harness_spawn_env(req.persona.as_deref());
@@ -878,6 +880,52 @@ mod tests {
         std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         (dir, bin)
+    }
+
+    #[test]
+    fn a_foreground_turn_carries_the_proxy_and_the_personas_secrets() {
+        use crate::engine_scope::{run_in_engine_scope, EngineScope};
+        let (dir, bin) = fake_codex(
+            "tools",
+            "cat >/dev/null; d=${0%/*}; printf '%s\\n' \"$@\" > $d/args; env > $d/env",
+        );
+        let persona = dir.join("data/phantombot/personas/kai");
+        std::fs::create_dir_all(&persona).unwrap();
+        let vault = crate::vault::resolve::open_or_create(&persona).unwrap();
+        vault.set("GITHUB_PAT", "ghp").unwrap();
+        let at = |d: &str| dir.join(d).display().to_string();
+        let harness = CodexHarness::new(CodexHarnessConfig {
+            bin: bin.to_string_lossy().into_owned(),
+            model: String::new(),
+            reasoning_replay: None,
+        });
+        let turn = |mcp_none| {
+            let scope = EngineScope {
+                config_home: at("config"),
+                data_home: at("data"),
+                state_home: at("state"),
+                ..Default::default()
+            };
+            let req = HarnessRequest {
+                user_message: "hi".into(),
+                persona: Some("kai".into()),
+                idle_timeout_ms: 5_000,
+                working_dir: Some(dir.clone()),
+                mcp_none,
+                ..Default::default()
+            };
+            run_in_engine_scope(scope, || harness.invoke(req).for_each(drop));
+            let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+            assert!(read("env").contains("GITHUB_PAT=ghp"));
+            read("args")
+        };
+        let args = turn(false);
+        assert!(
+            args.contains(r#"["mcp","proxy","--persona","kai"]"#),
+            "{args}"
+        );
+        assert!(!turn(true).contains("proxy"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

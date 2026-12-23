@@ -67,6 +67,11 @@ fn config(persona: Option<&str>) -> Result<Config, String> {
     Ok(config)
 }
 
+/// `(await loadConfig()).defaultPersona`, from the cached config.
+pub fn default_persona() -> Result<String, String> {
+    Ok(config(None)?.default_persona)
+}
+
 fn named(persona: Option<&str>) -> Option<String> {
     persona.filter(|p| !p.is_empty()).map(str::to_string)
 }
