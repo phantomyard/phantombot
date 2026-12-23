@@ -1,7 +1,8 @@
 //! `vault exec` (`runVaultExec`, #820): one `bash -c` command with only the
 //! named secrets added to its environment, its output redacted to `«NAME»`.
 //!
-//! The environment is the caller's with every name the target vault holds
+//! The environment is the caller's (the CLI's own process, or the turn's env
+//! for the `pbot_vault` tool) with every name the target vault holds
 //! removed, then the requested ones put back. TypeScript also removes the
 //! names its bootstrap injected (`vaultTrackedKeys`), but it only injects a
 //! name the caller's environment did not have, so in Rust, which injects
@@ -11,6 +12,7 @@
 //! (Unix only; on Windows `exec` stays TypeScript).
 
 use super::{env_var_name, err, out, resolve, store};
+use std::collections::BTreeMap;
 use std::io::Read;
 
 pub const DEFAULT_TIMEOUT_S: u64 = 120;
@@ -78,13 +80,18 @@ pub(super) fn js_number(s: &str) -> f64 {
     t.parse::<f64>().unwrap_or(f64::NAN)
 }
 
-/// `Math.min(MAX, Math.max(1, Math.trunc(Number(timeout) ?? DEFAULT)))`:
-/// NaN propagates (TypeScript's `setTimeout(NaN)` fires immediately).
+/// [`clamp_timeout`] for the CLI's `--timeout` string.
 pub(super) fn timeout_seconds(timeout: Option<&str>) -> f64 {
+    clamp_timeout(timeout.map(js_number))
+}
+
+/// `Math.min(MAX, Math.max(1, Math.trunc(timeoutS ?? DEFAULT)))`: NaN
+/// propagates (TypeScript's `setTimeout(NaN)` fires immediately).
+pub(super) fn clamp_timeout(timeout: Option<f64>) -> f64 {
     match timeout {
         None => DEFAULT_TIMEOUT_S as f64,
-        Some(t) => {
-            let n = js_number(t).trunc();
+        Some(n) => {
+            let n = n.trunc();
             if n.is_nan() {
                 n
             } else {
@@ -106,15 +113,18 @@ pub fn redact(text: &str, secrets: &[(String, String)]) -> String {
     text
 }
 
-pub fn run(
+/// `env` is the environment the command starts from; `None` = this process's
+/// own (the CLI).
+pub fn run<'a>(
     host: &resolve::Host,
     command: &str,
-    secrets: Option<&str>,
-    timeout: Option<&str>,
+    secrets: impl IntoIterator<Item = &'a str>,
+    timeout_s: f64,
     persona: Option<&str>,
+    env: Option<&BTreeMap<String, String>>,
 ) -> Option<i32> {
     let mut names: Vec<String> = vec![];
-    for n in secrets.unwrap_or("").split(',') {
+    for n in secrets {
         let n = crate::js::trim(n);
         if !n.is_empty() && !names.iter().any(|x| x == n) {
             names.push(n.to_string());
@@ -130,7 +140,6 @@ pub fn run(
         err("vault exec: empty command\n");
         return Some(2);
     }
-    let timeout_s = timeout_seconds(timeout);
     let vault = host.target(persona)?;
     let all = match vault.list() {
         Ok(all) => all,
@@ -155,7 +164,7 @@ pub fn run(
         }
     }
     drop(vault);
-    spawn(command, &all, &values, timeout_s)
+    spawn(command, env, &all, &values, timeout_s)
 }
 
 #[cfg(unix)]
@@ -163,6 +172,7 @@ pub fn run(
 /// so TypeScript answers with its own error.
 fn spawn(
     command: &str,
+    env: Option<&BTreeMap<String, String>>,
     all: &[String],
     values: &[(String, String)],
     timeout_s: f64,
@@ -177,6 +187,9 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(env) = env {
+        cmd.env_clear().envs(env);
+    }
     for k in all {
         cmd.env_remove(k);
     }
@@ -274,7 +287,13 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[cfg(not(unix))]
-fn spawn(_: &str, _: &[String], _: &[(String, String)], _: f64) -> Option<i32> {
+fn spawn(
+    _: &str,
+    _: Option<&BTreeMap<String, String>>,
+    _: &[String],
+    _: &[(String, String)],
+    _: f64,
+) -> Option<i32> {
     unreachable!("vault exec is not taken natively off Unix")
 }
 
@@ -291,5 +310,39 @@ mod tests {
             ("D".to_string(), String::new()),
         ];
         assert_eq!(redact("abc ab x y", &s), "«B» «A» «C» y");
+    }
+
+    /// The child starts from the env it is given, not this process's: an
+    /// untrusted turn's markers reach the command, the vault's own names do
+    /// not, and the requested secret does (redacted in the output).
+    #[cfg(unix)]
+    #[test]
+    fn the_child_env_is_the_given_env_minus_the_vaults_names() {
+        let env = [
+            ("PATH", std::env::var("PATH").unwrap_or_default().as_str()),
+            ("PHANTOMBOT_CONVERSATION", "tick:1"),
+            ("PHANTOMBOT_TURN_ID", "turn-1"),
+            ("PHANTOMBOT_TRUSTED", "0"),
+            ("OTHER_SECRET", "leaked"),
+            ("ASKED_FOR", "stale"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        // Cargo sets CARGO_MANIFEST_DIR for the test process only.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let (code, out, err) = crate::vault::capture_output(|| {
+            super::spawn(
+                "echo \"$PHANTOMBOT_CONVERSATION $PHANTOMBOT_TURN_ID $PHANTOMBOT_TRUSTED\"; \
+                 echo \"[$OTHER_SECRET] [$CARGO_MANIFEST_DIR] [$ASKED_FOR]\"",
+                Some(&env),
+                &["OTHER_SECRET".to_string(), "ASKED_FOR".to_string()],
+                &[("ASKED_FOR".to_string(), "fresh".to_string())],
+                30.0,
+            )
+        });
+        assert_eq!(err, "");
+        assert_eq!(out, "tick:1 turn-1 0\n[] [] [«ASKED_FOR»]\n");
+        assert_eq!(code, Some(0));
     }
 }

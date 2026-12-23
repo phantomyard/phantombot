@@ -14,12 +14,11 @@
 //! one TypeScript would migrate; `--persona` naming no persona dir (its error
 //! text is TypeScript's); and any row Rust cannot print byte for byte the
 //! same ([`store`]): a time that is not the engine's own ISO form, a claim or
-//! secrets cell that is not plain JSON, a number past 2^53, a tie in the sort
-//! order SQLite may break differently, and every local time `formatLocal`
+//! secrets cell that is not plain JSON, a number past 2^53, and every local time `formatLocal`
 //! would print in a zone Rust does not name with certainty
 //! ([`crate::localtime`]).
 
-mod add;
+pub(crate) mod add;
 pub(crate) mod dispatch;
 pub(crate) mod format;
 pub(crate) mod run_tick;
@@ -63,6 +62,13 @@ pub fn run(args: &[String]) -> Option<i32> {
     } else {
         Some(code)
     }
+}
+
+/// `task cancel` without the `PHANTOMYARD_CONTRACT_ROUTE=tasks` gate: what the
+/// `pbot_task` tool runner calls through [`crate::pbot_runner`] (`task add`
+/// is [`add::create`]). The CLI front door keeps its gate until R9.
+pub(crate) fn native_cancel(rest: &[String]) -> Option<i32> {
+    cancel(rest)
 }
 
 fn open() -> Option<(resolve::Host, store::Store)> {

@@ -916,11 +916,6 @@ fn search_command(rest: &[String]) -> Option<i32> {
         return None;
     }
     let a = parse(rest, 1, &["persona", "scope"], &["limit"], &[])?;
-    let query = *a.positionals.first()?;
-    let scope = match a.value("scope").unwrap_or("all") {
-        s @ ("memory" | "kb" | "turns" | "all") => s,
-        _ => return None,
-    };
     let limit = match a.value("limit") {
         None => 5,
         Some(v) => match v.parse::<usize>().ok()? {
@@ -928,11 +923,44 @@ fn search_command(rest: &[String]) -> Option<i32> {
             n => n,
         },
     };
+    run_search(
+        &SearchInput {
+            query: a.positionals.first()?.to_string(),
+            scope: a.value("scope").map(str::to_string),
+            limit,
+            persona: a.value("persona").map(str::to_string),
+        },
+        false,
+    )
+}
+
+/// `RunSearchInput` for [`run_search`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchInput {
+    pub query: String,
+    pub scope: Option<String>,
+    pub limit: usize,
+    pub persona: Option<String>,
+}
+
+/// `runMemorySearch`. With `refresh` the index is brought up to date first, as
+/// TypeScript does; without it (the CLI until R9) a stale index hands over.
+pub(crate) fn run_search(input: &SearchInput, refresh: bool) -> Option<i32> {
+    if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
+        return None;
+    }
+    let query = input.query.as_str();
+    let limit = input.limit;
+    let scope = match input.scope.as_deref().unwrap_or("all") {
+        s @ ("memory" | "kb" | "turns" | "all") => s,
+        _ => return None,
+    };
     let host = resolve::host()?;
     let cfg = config::resolve(&host)?;
     // resolvePersona: --persona, then PHANTOMBOT_PERSONA, then the default.
-    let persona = a
-        .value("persona")
+    let persona = input
+        .persona
+        .as_deref()
         .or(host.env_persona.as_deref())
         .unwrap_or(&host.default_persona)
         .to_string();
@@ -941,15 +969,33 @@ fn search_command(rest: &[String]) -> Option<i32> {
     }
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
+        if refresh && !dir.exists() {
+            err(&format!(
+                "persona '{persona}' not found at {}\n",
+                dir.display()
+            ));
+            return Some(2);
+        }
         return None;
     }
-    let ix = index::open(&index_path(&persona))?;
-    if !ix.files_fresh(&dir)? {
-        return None;
+    let ix_path = index_path(&persona);
+    if refresh {
+        if let Err(e) = refresh_for_search(&ix_path, &dir, &cfg.memory_db, &persona) {
+            err(&format!("memory search: index refresh failed: {e}\n"));
+            return Some(1);
+        }
     }
-    if let Some(desired) = index::desired_drawers(&cfg.memory_db, &persona)? {
-        if !ix.drawers_fresh(&desired)? {
+    let ix = index::open(&ix_path)?;
+    // After a refresh a writer may already have moved on; TypeScript searches
+    // what it has just indexed and does not look again.
+    if !refresh {
+        if !ix.files_fresh(&dir)? {
             return None;
+        }
+        if let Some(desired) = index::desired_drawers(&cfg.memory_db, &persona)? {
+            if !ix.drawers_fresh(&desired)? {
+                return None;
+            }
         }
     }
 
@@ -958,12 +1004,26 @@ fn search_command(rest: &[String]) -> Option<i32> {
         Some(s) if cfg.embeddings.has_query_embedder() && embedding_count(&ix, s)? > 0 => Some(s),
         _ => None,
     };
-    let hits = match hybrid_space {
+    // The CLI hands a failed query embed to TypeScript; the tool path has no
+    // second engine, so it says so and searches by keyword, as TypeScript does.
+    let vector = match hybrid_space {
+        None => None,
+        Some(s) if refresh => match embed::embed_text(&cfg.embeddings, false, query) {
+            Ok(vec) => Some((s, vec)),
+            Err(e) => {
+                err(&format!(
+                    "(query embed failed: {e}; falling back to FTS-only)\n"
+                ));
+                None
+            }
+        },
         Some(s) => {
             let req = embed::request(&cfg.embeddings, query)?;
-            let vec = embed::embed(&req)?;
-            search::hybrid(&ix, query, &vec, scope, limit, s)?
+            Some((s, embed::embed(&req)?))
         }
+    };
+    let hits = match vector {
+        Some((s, vec)) => search::hybrid(&ix, query, &vec, scope, limit, s)?,
         None if cfg.graph.enabled => {
             search::search_expanded(&ix, query, scope, limit, cfg.graph.hops, cfg.graph.max_add)?
         }
@@ -971,6 +1031,25 @@ fn search_command(rest: &[String]) -> Option<i32> {
     };
     out(&json::output(&persona, query, &hits));
     Some(0)
+}
+
+/// `ix.refreshStale(dir)` then `syncDrawersInto`. A drawer sync that fails is
+/// skipped: the search still runs over files and turns.
+fn refresh_for_search(
+    index_path: &std::path::Path,
+    persona_dir: &std::path::Path,
+    memory_db: &std::path::Path,
+    persona: &str,
+) -> Result<(), String> {
+    let ix = index_write::open(index_path).map_err(|e| e.to_string())?;
+    ix.refresh_stale(persona_dir, false)
+        .map_err(|e| e.to_string())?;
+    if memory_db.exists() {
+        if let Ok(st) = store::open(memory_db) {
+            let _ = drawer_index::sync_drawer_index(&ix, &st, persona);
+        }
+    }
+    Ok(())
 }
 
 /// `embeddingCount(space)`.
@@ -1026,5 +1105,53 @@ mod tests {
         for args in [vec!["--help"], vec!["get", "--help"], vec!["search", "-h"]] {
             assert_eq!(run(&a(&args)), Some(0), "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_search_refresh_leaves_files_and_drawers_fresh() {
+        let root = std::env::temp_dir().join(format!(
+            "phantombot-search-refresh-{}-{}",
+            std::process::id(),
+            crate::js::now_ms()
+        ));
+        let (dir, db, ix) = (
+            root.join("p"),
+            root.join("memory.sqlite"),
+            root.join("ix.sqlite"),
+        );
+        std::fs::create_dir_all(dir.join("kb")).unwrap();
+        std::fs::write(dir.join("kb/a.md"), "# Alpha\nzebra crossing\n").unwrap();
+        store::open(&db)
+            .unwrap()
+            .drawer_file_entry(&drawers::FileDrawerEntry {
+                persona: "p".into(),
+                kind: Some(api::DrawerKind::Lessons),
+                content: "never feed the giraffe".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        refresh_for_search(&ix, &dir, &db, "p").unwrap();
+        let reader = index::open(&ix).unwrap();
+        assert_eq!(reader.files_fresh(&dir), Some(true));
+        let desired = index::desired_drawers(&db, "p").unwrap().unwrap();
+        assert_eq!(desired.len(), 1);
+        assert_eq!(reader.drawers_fresh(&desired), Some(true));
+        let paths = |q: &str| -> Vec<String> {
+            search::search(&reader, q, "all", 5)
+                .unwrap()
+                .iter()
+                .map(|h| h.path.clone())
+                .collect()
+        };
+        assert_eq!(paths("zebra"), vec!["kb/a.md"]);
+        assert_eq!(paths("giraffe").len(), 1);
+        drop(reader);
+
+        // A second file written later is found by the next refresh.
+        std::fs::write(dir.join("kb/b.md"), "# Beta\nwalrus\n").unwrap();
+        refresh_for_search(&ix, &dir, &db, "p").unwrap();
+        let reader = index::open(&ix).unwrap();
+        assert_eq!(reader.files_fresh(&dir), Some(true));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

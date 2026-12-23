@@ -19,7 +19,7 @@
 //! from `run_native` and never reach this module.
 
 use crate::js;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ArgKind {
@@ -966,20 +966,18 @@ pub fn show_usage(cmd: &CommandDef, parent: Option<Parent>) {
     let color = color_supported();
     let text = render_usage(cmd, parent, color);
     let message = format!("{text}\n");
-    let mut out = std::io::stdout().lock();
-    if basic_reporter() {
-        let _ = out.write_all(format!("[log] {message}\n").as_bytes());
+    let line = if basic_reporter() {
+        format!("[log] {message}\n")
     } else {
-        let _ = out.write_all(format!("{}\n", character_format(&message, color)).as_bytes());
-    }
-    let _ = out.flush();
+        format!("{}\n", character_format(&message, color))
+    };
+    crate::vault::out(&line);
 }
 
 /// citty's `consola.error(error.message)` for a CLIError.
 pub fn show_error(message: &str) {
-    let mut err = std::io::stderr().lock();
     if basic_reporter() {
-        let _ = err.write_all(format!("[error] {message}\n").as_bytes());
+        crate::vault::err(&format!("[error] {message}\n"));
         return;
     }
     let color = color_supported();
@@ -991,7 +989,7 @@ pub fn show_error(message: &str) {
     };
     // FancyReporter badges errors (level < 2): "\n" + line + "\n", then the
     // reporter writes the line plus its own newline to stderr.
-    let _ = err.write_all(format!("\n{badge} {msg}\n\n").as_bytes());
+    crate::vault::err(&format!("\n{badge} {msg}\n\n"));
 }
 
 /// citty's `runMain` catch for a thrown non-CLIError (a command's own
@@ -1001,9 +999,8 @@ pub fn show_error(message: &str) {
 /// message again. The caller's contract normalisation strips the stack
 /// frames, so the badge line twice is what remains.
 pub fn show_thrown(message: &str) {
-    let mut err = std::io::stderr().lock();
     if basic_reporter() {
-        let _ = err.write_all(format!("[error] {message}\n\n[error] {message}\n").as_bytes());
+        crate::vault::err(&format!("[error] {message}\n\n[error] {message}\n"));
         return;
     }
     let color = color_supported();
@@ -1013,7 +1010,7 @@ pub fn show_thrown(message: &str) {
     } else {
         " ERROR "
     };
-    let _ = err.write_all(format!("\n{badge} {msg}\n\n{badge} {msg}\n\n").as_bytes());
+    crate::vault::err(&format!("\n{badge} {msg}\n\n{badge} {msg}\n\n"));
 }
 
 fn help_target(
