@@ -12,7 +12,7 @@ pub(crate) mod dispatch;
 pub(crate) mod format;
 pub(crate) mod run_tick;
 mod selftest;
-mod store;
+pub(crate) mod store;
 pub(crate) mod tick;
 pub(crate) mod tick_entry;
 pub(crate) mod wake;

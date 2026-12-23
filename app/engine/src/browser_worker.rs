@@ -710,7 +710,14 @@ mod tests {
         let started = std::time::Instant::now();
         let open = std::thread::spawn(move || {
             let open = serde_json::json!({ "action": "open", "url": "http://127.0.0.1:9/" });
-            live_browser_call(&at, &open, None, None)
+            // A read below can hold the slot first; then `open` is the busy one.
+            loop {
+                let result = live_browser_call(&at, &open, None, None);
+                if !matches!(&result, Err(e) if e.starts_with("Browser is busy")) {
+                    return result;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         });
         // Busy, not queued, once the first call holds the slot.
         let read = serde_json::json!({ "action": "read" });

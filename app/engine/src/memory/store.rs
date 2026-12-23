@@ -350,6 +350,40 @@ impl SqliteMemoryStore {
         )?)
     }
 
+    /// `countUserTurnsForPersonaSince`: user turns of one persona across every
+    /// conversation starting with `prefix` (LIKE wildcards in it are literal).
+    pub fn count_user_turns_for_persona_since(
+        &self,
+        persona: &str,
+        prefix: &str,
+        since: &str,
+    ) -> Result<i64> {
+        let mut like = String::with_capacity(prefix.len() + 1);
+        for c in prefix.chars() {
+            if matches!(c, '\\' | '%' | '_') {
+                like.push('\\');
+            }
+            like.push(c);
+        }
+        like.push('%');
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) AS n FROM turns
+             WHERE persona = ? AND role = 'user' AND created_at >= ?
+               AND conversation LIKE ? ESCAPE '\\'",
+            params![persona, since, like],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// `countCapturesSince`.
+    pub fn count_captures_since(&self, persona: &str, since: &str) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) AS n FROM capture_log WHERE persona = ? AND created_at >= ?",
+            params![persona, since],
+            |r| r.get(0),
+        )?)
+    }
+
     /// `lastCaptureAt`.
     pub fn last_capture_at(&self, persona: &str, conversation: &str) -> Result<Option<String>> {
         Ok(self
