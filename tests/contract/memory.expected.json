@@ -613,6 +613,111 @@
       ]
     }
   },
+  "embeddings on the PhantomOps endpoint are kept or turned off by the brain that pays for them": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.38752585251,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the \u00abrustacean\u00bb gateway health before a deploy./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"lena\",\n  \"query\": \"rustacean\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.465173340808,\n      \"snippet\": \"\u00abRustacean\u00bb Gateway/nWhat the front door is/n/n# Gateway/n/nThe \u00abrustacean\u00bb gateway sits \u2026 \"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    },\n    {\n      \"path\": \"kb/runbooks/restart.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Restart Restart steps for the box.\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "lena.sqlite user_version=1",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3",
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
+      ]
+    }
+  },
+  "a persona layer naming a host-only key is warned about, not refused": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"kospel\",\n  \"results\": [\n    {\n      \"path\": \"drawers/decisions/aaaa000000000002.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 1.21600858032,\n      \"snippet\": \"decisions [aaaa000000000002]/n/n\u00abKospel\u00bb comfort stays at 65 C max./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
+      ]
+    }
+  },
+  "loosely typed retrieval and embedding settings are read as loadConfig reads them": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000200888715269,\n      \"snippet\": \"Rustacean \u00abGateway\u00bb/nWhat the front door is/n/n# \u00abGateway\u00bb/n/nThe rustacean \u00abgateway\u00bb sits \u2026 \"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.00000193115318417,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the rustacean \u00abgateway\u00bb health before a deploy./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000200888715269,\n      \"snippet\": \"Rustacean \u00abGateway\u00bb/nWhat the front door is/n/n# \u00abGateway\u00bb/n/nThe rustacean \u00abgateway\u00bb sits \u2026 \"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.00000193115318417,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the rustacean \u00abgateway\u00bb health before a deploy./n\"\n    }\n  ]\n}\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "{\n  \"persona\": \"phantom\",\n  \"query\": \"gateway\",\n  \"results\": [\n    {\n      \"path\": \"kb/concepts/gateway.md\",\n      \"scope\": \"kb\",\n      \"ftsScore\": 0.00000200888715269,\n      \"snippet\": \"Rustacean \u00abGateway\u00bb/nWhat the front door is/n/n# \u00abGateway\u00bb/n/nThe rustacean \u00abgateway\u00bb sits \u2026 \"\n    },\n    {\n      \"path\": \"drawers/lessons/aaaa000000000001.md\",\n      \"scope\": \"memory\",\n      \"ftsScore\": 0.00000193115318417,\n      \"snippet\": \"lessons [aaaa000000000001]/n/nAlways check the rustacean \u00abgateway\u00bb health before a deploy./n\"\n    },\n    {\n      \"path\": \"kb/concepts/heat-pump.md\",\n      \"scope\": \"kb\",\n      \"snippet\": \"Heat Pump The kospel boiler and the heat pump quotes. Links to [[long-notes]].\",\n      \"expanded\": true\n    }\n  ]\n}\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "index": [
+        "phantom.sqlite user_version=1",
+        "  drawers/decisions/aaaa000000000002.md (virtual)",
+        "  drawers/lessons/aaaa000000000001.md (virtual)",
+        "  kb/concepts/gateway.md",
+        "  kb/concepts/heat-pump.md",
+        "  kb/projects/archive/kept.md",
+        "  kb/runbooks/long-notes.md",
+        "  kb/runbooks/orphan.md",
+        "  kb/runbooks/restart.md",
+        "  memory/2026-12-01.md",
+        "  resolved links: 3"
+      ],
+      "db": [
+        "memory.sqlite"
+      ]
+    }
+  },
   "a persona that does not exist": {
     "steps": [
       {

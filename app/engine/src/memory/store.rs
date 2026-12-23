@@ -8,9 +8,8 @@
 //!
 //! [`open`] builds a fresh file from `schema_v1.sql` (recorded from
 //! dbSchema.ts, drift-guarded by tests/memory-schema-rust-asset.test.ts) and
-//! refuses any file it cannot vouch for: an unstamped file that already has
-//! tables (a pre-stamp install the TypeScript migrations would upgrade) or a
-//! stamp other than [`MEMORY_DB_SCHEMA_VERSION`].
+//! upgrades an older one in place ([`super::migrate`]). A newer stamp is a
+//! superset (changes are additive) and is left alone.
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -68,35 +67,16 @@ fn is_busy(e: &rusqlite::Error) -> bool {
     )
 }
 
-/// The Rust side of `ensureMemoryDbSchema`. The version is read as the first
-/// statement INSIDE the IMMEDIATE transaction, so two openers of a new file
-/// cannot both decide to create it.
+/// `ensureMemoryDbSchema`. A current file costs one read. The version is read
+/// again as the first statement INSIDE the IMMEDIATE transaction, so two
+/// openers of one old file cannot both upgrade it.
 fn ensure_schema(db: &Connection) -> Result<()> {
-    if schema_version(db)? == MEMORY_DB_SCHEMA_VERSION {
+    if schema_version(db)? >= MEMORY_DB_SCHEMA_VERSION {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-    match schema_version(&tx)? {
-        MEMORY_DB_SCHEMA_VERSION => {}
-        0 => {
-            let tables: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
-                [],
-                |r| r.get(0),
-            )?;
-            if tables > 0 {
-                return Err(MemError(
-                    "memory.sqlite predates the schema stamp; the TypeScript engine migrates it"
-                        .into(),
-                ));
-            }
-            tx.execute_batch(SCHEMA_V1)?;
-        }
-        v => {
-            return Err(MemError(format!(
-                "memory.sqlite schema {v} is not {MEMORY_DB_SCHEMA_VERSION}"
-            )))
-        }
+    if schema_version(&tx)? < MEMORY_DB_SCHEMA_VERSION {
+        super::migrate::migrate(&tx)?;
     }
     tx.commit()?;
     Ok(())
@@ -888,23 +868,14 @@ mod tests {
     }
 
     #[test]
-    fn refuses_files_it_cannot_vouch_for() {
+    fn a_newer_file_is_used_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("old.sqlite");
-        Connection::open(&old)
-            .unwrap()
-            .execute_batch("CREATE TABLE turns (id INTEGER)")
-            .unwrap();
-        assert!(open(&old).is_err());
-        let newer = dir.path().join("newer.sqlite");
-        Connection::open(&newer)
-            .unwrap()
-            .execute_batch(&format!(
-                "PRAGMA user_version = {}",
-                MEMORY_DB_SCHEMA_VERSION + 1,
-            ))
-            .unwrap();
-        assert!(open(&newer).is_err());
+        let path = dir.path().join("newer.sqlite");
+        let newer = MEMORY_DB_SCHEMA_VERSION + 1;
+        let s = open(&path).unwrap();
+        s.db.pragma_update(None, "user_version", newer).unwrap();
+        drop(s);
+        assert_eq!(schema_version(&open(&path).unwrap().db).unwrap(), newer);
     }
 
     #[test]

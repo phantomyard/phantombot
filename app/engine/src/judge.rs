@@ -17,10 +17,10 @@
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::js;
 use crate::memory::api::{DrawerKind, FactSource};
-use crate::memory::config::SearchConfig;
 use crate::memory::drawer_index::sync_drawer_index;
 use crate::memory::drawers::{DrawerStatus, FileDrawerEntry};
 use crate::vault::{err, out};
+use std::path::PathBuf;
 
 const RULE_ARGS: &[ArgDef] = &[
     ArgDef {
@@ -87,9 +87,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     if !args.iter().any(|a| a == "--help" || a == "-h") {
         if let Some(i) = sub.filter(|&i| args[i] == "rule") {
             if let Ok(parsed) = cli::parse_args(&args[i + 1..], RULE_ARGS) {
-                // A host or persona state TypeScript would warn about or
-                // rewrite sends the command to TypeScript rather than decide
-                // it here.
+                // A config that cannot be read stops here, its error recorded.
                 rule_state(&parsed)?;
             }
         }
@@ -98,30 +96,29 @@ pub fn run(args: &[String]) -> Option<i32> {
 }
 
 struct RuleState {
-    cfg: SearchConfig,
+    memory_db: PathBuf,
     persona: String,
 }
 
-/// `loadConfigForPersona(args.persona ? String(args.persona) : undefined ||
-/// process.env.PHANTOMBOT_PERSONA?.trim())` plus the host gate: `None` when
-/// Rust may not decide this invocation (the caller hands it to TypeScript).
+/// `loadConfigForPersona(args.persona || PHANTOMBOT_PERSONA)`; `None` when it
+/// cannot be read, with the error recorded.
 fn rule_state(a: &Parsed) -> Option<RuleState> {
     let host = crate::vault::resolve::host()?;
-    let cfg = crate::memory::config::resolve(&host)?;
     let persona = a
         .truthy_text("persona")
         .or_else(|| host.env_persona.clone())
         .unwrap_or_else(|| host.default_persona.clone());
     crate::vault::resolve::check_name(&persona)?;
-    // loadConfigForPersona reads that persona's own layer when it is not the
-    // default one; a present layer could carry a key TypeScript warns about,
-    // so only a missing layer (pure defaults) is Rust's to take.
-    if persona != host.default_persona
-        && std::fs::symlink_metadata(host.personas_dir.join(&persona).join("config.toml")).is_ok()
-    {
-        return None;
+    match crate::config::load::load_for_persona(&persona) {
+        Ok(config) => Some(RuleState {
+            memory_db: config.memory_db_path,
+            persona,
+        }),
+        Err(e) => {
+            crate::vault::resolve::fail(e.to_string());
+            None
+        }
     }
-    Some(RuleState { cfg, persona })
 }
 
 fn rule_run(a: &Parsed) -> i32 {
@@ -147,13 +144,7 @@ fn rule_run(a: &Parsed) -> i32 {
     let key = ruling_key("judge", &about);
     let text = judge_ruling_text(&ruling, &about, note.as_deref());
     let now = js::now_ms();
-    let filed = file_ruling(
-        &state.cfg.memory_db,
-        &state.persona,
-        &key,
-        text.as_deref(),
-        now,
-    );
+    let filed = file_ruling(&state.memory_db, &state.persona, &key, text.as_deref(), now);
     let (id, superseded) = match filed {
         Ok(v) => v,
         // `fileRuling` never throws: a store it cannot open is logged and

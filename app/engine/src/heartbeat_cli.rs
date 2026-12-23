@@ -121,18 +121,11 @@ pub fn run_heartbeat_cli(persona: Option<&str>) -> i32 {
     })
 }
 
-/// The resolved embedding config: host config + vault-injected keys, the same
-/// resolution `memory capture` and `wake` use.
-fn resolved_embeddings() -> Option<crate::memory::config::SearchConfig> {
-    crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host))
-}
-
 /// `defaultEmbedNotes`: build the configured embedder and run an incremental
 /// embed job over the note index. `None` when no embedder is configured or
 /// the index cannot be opened; never throws.
 fn default_embed_notes(config: &Config, dir: &Path, index_path: &Path) -> Option<EmbedNotesResult> {
-    let resolved = resolved_embeddings();
-    let embeddings = resolved.as_ref().map(|c| c.embeddings.clone())?;
+    let embeddings = crate::memory::config::Embeddings::of(config);
     let embedder = ConfigEmbedder::new(&embeddings)?;
     let max_chunk_chars = embeddings
         .document_chunk_chars()
@@ -250,14 +243,11 @@ pub fn run_heartbeat_cli_with(input: RunHeartbeatCliInput<'_>) -> i32 {
     if let Some(settings) = turn_indexing_from_retrieval(config.retrieval.as_ref()) {
         match crate::memory::store::open(&config.memory_db_path) {
             Ok(store) => {
-                let resolved = resolved_embeddings();
-                let embedder = resolved
-                    .as_ref()
-                    .and_then(|c| ConfigEmbedder::new(&c.embeddings));
+                let embeddings = crate::memory::config::Embeddings::of(config);
+                let embedder = ConfigEmbedder::new(&embeddings);
                 let space = embedder.as_ref().and_then(|e| e.space.clone());
-                let max_chars = resolved
-                    .as_ref()
-                    .and_then(|c| c.embeddings.document_chunk_chars())
+                let max_chars = embeddings
+                    .document_chunk_chars()
                     .unwrap_or(TURN_EMBED_FALLBACK_MAX_CHARS);
                 let flush = flush_due_conversation_turns(&FlushDueConversationsInput {
                     persona: &persona,

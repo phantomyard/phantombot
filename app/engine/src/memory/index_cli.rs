@@ -102,7 +102,7 @@ pub(crate) fn embed_line(r: &EmbedJobResult) -> String {
 /// `memory index [--persona P] [--rebuild] [--no-embed] [--turns] [--reembed]`.
 pub(super) fn run(p: &Parsed) -> Option<i32> {
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let (persona, dir) = match super::target(&host, p.truthy_text("persona").as_deref()) {
         Ok(t) => t,
         Err(code) => return Some(code),

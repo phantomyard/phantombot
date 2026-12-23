@@ -130,11 +130,11 @@ fn plan_persona_dir(name: &str, dir: &Path) -> PersonaBackfillResult {
     }
 }
 
-/// `runBackfillIdentity` — return `None` when the native side declines
-/// (config load / I/O failure) so TypeScript answers it, else the exit code.
+/// `runBackfillIdentity`.
 fn backfill_identity_run(p: &Parsed) -> i32 {
-    let Ok(cfg) = crate::config::load(None) else {
-        return HAND_OVER;
+    let cfg = match crate::config::load(None) {
+        Ok(cfg) => cfg,
+        Err(e) => return crate::vault::resolve::stopped(e),
     };
     let persona = p.truthy_text("persona");
     let dry_run = p.truthy("dry-run");
@@ -161,12 +161,12 @@ fn backfill_identity_run(p: &Parsed) -> i32 {
     } else if let Some(name) = &persona {
         match crate::persona_backfill::backfill_persona_dir(name, &cfg.personas_dir.join(name)) {
             Ok(r) => results.push(r),
-            Err(_) => return HAND_OVER,
+            Err(e) => return crate::vault::resolve::stopped(e),
         }
     } else {
         match crate::persona_backfill::backfill_all_personas(&cfg) {
             Ok(r) => results = r,
-            Err(_) => return HAND_OVER,
+            Err(e) => return crate::vault::resolve::stopped(e),
         }
     }
 
@@ -306,7 +306,7 @@ fn fix_signing_run(_p: &Parsed) -> i32 {
 }
 
 /// `update | fix-signing | backfill-identity` (the command name, then its
-/// arguments). `None` when the action itself must be answered by TypeScript.
+/// arguments). `None` when it could not go on, with the reason recorded.
 pub fn run(command: &str, args: &[String]) -> Option<i32> {
     let cmd: &'static CommandDef = match command {
         "update" => &UPDATE,
@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unopenable_vault_hands_over_to_typescript() {
+    fn an_unopenable_vault_stops() {
         let (code, out, err, seen) = run_with("darwin", "/opt/phantombot", None);
         assert_eq!(code, HAND_OVER);
         assert_eq!(
