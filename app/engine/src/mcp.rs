@@ -1,19 +1,147 @@
 //! `phantombot mcp` (src/cli/mcp.ts, R7): the MCP server management tree.
 //!
-//! Only the help, usage errors and parser are ported here; every action
-//! (registry writes, OAuth login, the loopback proxy, the MCP hub) stays on
-//! the TypeScript engine until its backend is ported, so each run handler
-//! hands over. Behind `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
+//! `help`, `list` and `remove` run natively on the ported registry (+ the
+//! vault for `--purge`). The hub-backed subcommands (`describe`, `status`,
+//! `search`, `call`, `login`, `proxy`) and `add` still hand over to the
+//! TypeScript engine: the live MCP transport host (`@modelcontextprotocol/sdk`)
+//! is not ported yet. Behind `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
+
+use std::path::PathBuf;
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
+use crate::mcp_help::MCP_HELP;
+use crate::mcp_registry::{self, McpAuth, McpRegistry, McpTransport};
 use crate::version;
 
-/// A run the native side declines (the MCP registry, login flow and proxy are
-/// not ported yet): the TypeScript engine answers that one.
+/// A run the native side declines (the hub-backed subcommands and `add` need
+/// the live MCP transport host): the TypeScript engine answers that one.
 const HAND_OVER: i32 = i32::MIN;
 
 fn hand_over(_a: &Parsed) -> i32 {
     HAND_OVER
+}
+
+/// `resolvePersonaDir` (src/cli/mcp.ts): load the host config, resolve the
+/// persona (flag, then `PHANTOMBOT_PERSONA`, then the default), join its dir.
+fn resolve_persona_dir(p: &Parsed) -> Result<(String, PathBuf), String> {
+    let cfg = crate::config::load(None).map_err(|e| e.to_string())?;
+    let persona = crate::ask::resolve_persona(p.text("persona").as_deref(), &cfg);
+    let dir = cfg.personas_dir.join(&persona);
+    Ok((persona, dir))
+}
+
+/// `mcp help`: the full guide for agents.
+fn help_run(_a: &Parsed) -> i32 {
+    print!("{MCP_HELP}");
+    0
+}
+
+/// `runMcpList`: one line per registered server, sorted by id — never a
+/// secret value.
+fn list_lines(registry: &McpRegistry) -> Vec<String> {
+    registry
+        .mcp_servers
+        .iter()
+        .map(|(id, e)| {
+            let transport = match e.transport {
+                McpTransport::Stdio => "stdio",
+                McpTransport::Http => "http",
+            };
+            let auth = match &e.auth {
+                McpAuth::None => "none",
+                McpAuth::Env(_) => "env",
+                McpAuth::Header { .. } => "header",
+                McpAuth::OAuth { .. } => "oauth",
+            };
+            let target = match e.transport {
+                McpTransport::Stdio => {
+                    let command = e.command.clone().unwrap_or_default();
+                    let args = e.args.clone().unwrap_or_default().join(" ");
+                    format!("{command} {args}").trim().to_string()
+                }
+                McpTransport::Http => e.url.clone().unwrap_or_default(),
+            };
+            format!("{id}  [{transport}, auth={auth}]  {target}")
+        })
+        .collect()
+}
+
+fn list_run(p: &Parsed) -> i32 {
+    let (_, dir) = match resolve_persona_dir(p) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let registry = match mcp_registry::load_registry(&dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let lines = list_lines(&registry);
+    if lines.is_empty() {
+        println!("(no MCP servers registered)");
+        return 0;
+    }
+    for line in lines {
+        println!("{line}");
+    }
+    0
+}
+
+/// `runMcpRemove`: unregister a server, optionally purging its vault secrets.
+fn remove_run(p: &Parsed) -> i32 {
+    let id = p.text("id").unwrap_or_default();
+    let (persona, dir) = match resolve_persona_dir(p) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let registry = match mcp_registry::load_registry(&dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let entry = registry.mcp_servers.get(&id).cloned();
+    let keys = entry
+        .as_ref()
+        .map(mcp_registry::referenced_vault_keys)
+        .unwrap_or_default();
+    // Open the vault BEFORE writing the registry: a host Rust cannot open
+    // hands the whole command over to TypeScript instead of leaving a
+    // half-done removal behind.
+    let vault = if p.truthy("purge") && !keys.is_empty() {
+        match crate::vault::resolve::host().and_then(|h| h.target(Some(&persona))) {
+            Some(v) => Some(v),
+            None => return HAND_OVER,
+        }
+    } else {
+        None
+    };
+    let (next, removed) = mcp_registry::remove_server(&registry, &id);
+    if !removed {
+        eprintln!("no such MCP server: '{id}'");
+        return 1;
+    }
+    if let Err(e) = mcp_registry::save_registry(&dir, &next) {
+        eprintln!("{e}");
+        return 1;
+    }
+    println!("removed MCP server '{id}'");
+    if let Some(vault) = vault {
+        for k in &keys {
+            let _ = vault.unset(k);
+        }
+        println!("  purged vault secrets: {}", keys.join(", "));
+    }
+    0
 }
 
 const PERSONA_ARG: ArgDef = ArgDef {
@@ -310,7 +438,7 @@ const HELP: CommandDef = CommandDef {
         "Full guide: the three auth methods and the zero-config-file setup flow (for agents).",
     args: &[],
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(help_run),
 };
 
 const ADD: CommandDef = CommandDef {
@@ -326,7 +454,7 @@ const LIST: CommandDef = CommandDef {
     description: "List registered servers (never prints secret values).",
     args: LIST_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(list_run),
 };
 
 const DESCRIBE: CommandDef = CommandDef {
@@ -374,7 +502,7 @@ const REMOVE: CommandDef = CommandDef {
     description: "Unregister a server (optionally purge its vault secrets).",
     args: REMOVE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(remove_run),
 };
 
 const PROXY: CommandDef = CommandDef {
@@ -438,6 +566,73 @@ mod tests {
         assert_eq!(ADD_ARGS[1].name, "persona");
         assert_eq!(ADD_ARGS[19].name, "dry-run");
         assert_eq!(ADD_ARGS[19].kind, ArgKind::Boolean);
+    }
+
+    #[test]
+    fn list_lines_match_the_typescript_format() {
+        let mut reg = McpRegistry::default();
+        reg.mcp_servers.insert(
+            "github".into(),
+            crate::mcp_registry::McpServerEntry {
+                transport: McpTransport::Stdio,
+                command: Some("npx".into()),
+                args: Some(vec![
+                    "-y".into(),
+                    "@modelcontextprotocol/server-github".into(),
+                ]),
+                url: None,
+                auth: McpAuth::None,
+                note: None,
+            },
+        );
+        reg.mcp_servers.insert(
+            "linear".into(),
+            crate::mcp_registry::McpServerEntry {
+                transport: McpTransport::Http,
+                command: None,
+                args: None,
+                url: Some("https://mcp.linear.app/sse".into()),
+                auth: McpAuth::Header {
+                    header: "Authorization".into(),
+                    value_ref: "MCP_LINEAR_TOKEN".into(),
+                    prefix: None,
+                },
+                note: None,
+            },
+        );
+        assert_eq!(
+            list_lines(&reg),
+            vec![
+                "github  [stdio, auth=none]  npx -y @modelcontextprotocol/server-github",
+                "linear  [http, auth=header]  https://mcp.linear.app/sse",
+            ]
+        );
+        // No args: the trailing space is trimmed.
+        let mut bare = McpRegistry::default();
+        bare.mcp_servers.insert(
+            "local".into(),
+            crate::mcp_registry::McpServerEntry {
+                transport: McpTransport::Stdio,
+                command: Some("my-mcp".into()),
+                args: None,
+                url: None,
+                auth: McpAuth::None,
+                note: None,
+            },
+        );
+        assert_eq!(list_lines(&bare), vec!["local  [stdio, auth=none]  my-mcp"]);
+        assert!(list_lines(&McpRegistry::default()).is_empty());
+    }
+
+    #[test]
+    fn help_list_and_remove_are_native_and_the_rest_hand_over() {
+        assert_eq!(HELP.run, Some(help_run as fn(&Parsed) -> i32));
+        assert_eq!(LIST.run, Some(list_run as fn(&Parsed) -> i32));
+        assert_eq!(REMOVE.run, Some(remove_run as fn(&Parsed) -> i32));
+        // The hub-backed subcommands and add still hand over to TypeScript.
+        for c in [DESCRIBE, STATUS, SEARCH, CALL, LOGIN, PROXY, ADD] {
+            assert_eq!(c.run, Some(hand_over as fn(&Parsed) -> i32));
+        }
     }
 
     #[test]
