@@ -1457,8 +1457,14 @@ mod action_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut launchctl = FakeLaunchctl::default();
         let calls = launchctl.calls.clone();
+        // Pre-init host: no persona roster is known yet, so the backend must
+        // install the legacy single-persona heartbeat plist. Pin the seam so
+        // the test never reads the ambient config (whose personas dir does
+        // not exist on a bare CI runner, filtering the roster to empty).
+        let no_personas = || None;
         let mut seams = InstallSeams {
             launchctl: Some(&mut launchctl),
+            personas: Some(&no_personas),
             ..Default::default()
         };
         let mut input = RunInstallInput {
