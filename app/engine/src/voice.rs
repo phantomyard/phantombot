@@ -364,8 +364,7 @@ pub fn parse_open_ai_voice_options(message: &str) -> Vec<String> {
         let trimmed: String = scope
             .trim_end_matches(|c: char| c == '.' || is_js_space(c))
             .to_string();
-        let split_re =
-            Regex::new(&format!(r"(?i),|[{ws}]+(?:and|or)[{ws}]+")).unwrap();
+        let split_re = Regex::new(&format!(r"(?i),|[{ws}]+(?:and|or)[{ws}]+")).unwrap();
         for part in split_re.split(&trimmed) {
             let v = js::trim(part);
             if token_re.is_match(v) && !voices.iter().any(|x| x == v) {
