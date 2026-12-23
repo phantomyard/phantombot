@@ -399,8 +399,12 @@ pub fn run_ask(input: RunAskInput<'_>) -> i32 {
                 match chunk {
                     HarnessChunk::Text(text) => {
                         if stream {
-                            // Flush each text chunk straight to `out` as it
-                            // lands. text chunks are guaranteed
+                            // NOTE: `run_turn` returns the turn's chunks
+                            // after the turn completes (no chunk sink exists
+                            // on this branch), so `--stream` currently writes
+                            // the reply once the turn is over — it does NOT
+                            // preserve first-sentence latency for the Twilio
+                            // voice relay yet (R9 gate). Text chunks are
                             // assistant-spoken text only — tool calls and
                             // chain-of-thought come through as
                             // progress/heartbeat and are dropped here, same as
