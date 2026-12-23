@@ -8,6 +8,7 @@ pub mod ingress;
 pub mod local_tools;
 pub mod media;
 pub mod one_shot;
+pub mod persona_store;
 pub mod relay_catchup;
 pub mod relay_health;
 pub mod relay_pool;
@@ -22,6 +23,16 @@ use std::path::Path;
 
 use nostr::{Filter, Keys, Kind, PublicKey, SecretKey, Timestamp};
 use serde_json::Value;
+
+/// `DEFAULT_PHANTOMCHAT_RELAYS` (src/config.ts): the seed when the canonical
+/// list was never fetched.
+pub const DEFAULT_PHANTOMCHAT_RELAYS: [&str; 5] = [
+    "wss://relay.damus.io",
+    "wss://nos.lol",
+    "wss://relay.primal.net",
+    "wss://nostr.mom",
+    "wss://nostr.data.haus",
+];
 
 pub(crate) fn load_channel_config(persona_dir: &Path) -> Option<Value> {
     read_channel_config(persona_dir).ok().flatten()
@@ -62,15 +73,7 @@ pub(crate) fn channel_relays(channel: &Value) -> Vec<String> {
         .map(str::to_owned)
         .collect();
     if relays.is_empty() {
-        relays = [
-            "wss://relay.damus.io",
-            "wss://nos.lol",
-            "wss://relay.primal.net",
-            "wss://nostr.mom",
-            "wss://nostr.data.haus",
-        ]
-        .map(str::to_owned)
-        .to_vec();
+        relays = DEFAULT_PHANTOMCHAT_RELAYS.map(str::to_owned).to_vec();
     }
     relays
 }

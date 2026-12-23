@@ -16,7 +16,7 @@ pub const IDENTITY_FILE: &str = "identity.json";
 const LEGACY_PHANTOMCHAT_FILE: &str = "phantomchat.json";
 
 /// `readNsecFromJson`: the trimmed, non-empty string `nsec`, not yet decoded.
-fn read_nsec(path: &Path) -> Option<String> {
+pub(crate) fn read_nsec(path: &Path) -> Option<String> {
     let raw = std::fs::read(path).ok()?;
     let parsed: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&raw)).ok()?;
     let nsec = crate::js::trim(parsed.get("nsec")?.as_str()?);
@@ -85,7 +85,7 @@ pub fn get_or_create(persona_dir: &Path) -> Result<[u8; 32], String> {
 }
 
 /// `generateSecretKey`: 32 random bytes that are a valid secp256k1 secret.
-fn generate_secret() -> [u8; 32] {
+pub(crate) fn generate_secret() -> [u8; 32] {
     loop {
         let key: [u8; 32] = rand::random();
         if valid_scalar(&key) {
@@ -127,7 +127,7 @@ pub fn read_secret(persona_dir: &Path) -> Option<[u8; 32]> {
 
 /// `identityFromNsec`: bech32 `nsec1…` or 64 hex digits, holding a valid
 /// secp256k1 secret.
-fn decode_secret(nsec: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode_secret(nsec: &str) -> Option<[u8; 32]> {
     let key = if nsec.starts_with("nsec1") {
         decode_nsec(nsec)?
     } else if nsec.len() == 64 && nsec.bytes().all(|b| b.is_ascii_hexdigit()) {
