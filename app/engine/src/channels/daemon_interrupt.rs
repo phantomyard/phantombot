@@ -29,12 +29,24 @@ struct ActiveEntry {
     token: u64,
     signal: AbortSignal,
     started_at: f64,
+    /// See [`ActiveTurns::set_interruptible`].
+    interruptible: bool,
+    progress: Option<String>,
 }
 
 #[derive(Default)]
 struct Inner {
     backlog: ConversationBacklog,
     active: HashMap<String, ActiveEntry>,
+}
+
+impl Inner {
+    /// The turn a new message interrupts and `/stop` aborts.
+    fn interruptible(&self, conversation: &str) -> Option<&ActiveEntry> {
+        self.active
+            .get(conversation)
+            .filter(|entry| entry.interruptible)
+    }
 }
 
 #[derive(Default)]
@@ -63,8 +75,7 @@ impl ActiveTurns {
     pub fn begin_message(&self, conversation: &str) -> u64 {
         let mut inner = self.inner();
         if let Some((started_at, signal)) = inner
-            .active
-            .get(conversation)
+            .interruptible(conversation)
             .map(|active| (active.started_at, active.signal.clone()))
         {
             let dropped = inner.backlog.flush(conversation, FlushReason::Interrupt);
@@ -101,9 +112,28 @@ impl ActiveTurns {
                 token,
                 signal: signal.clone(),
                 started_at: crate::js::now_ms(),
+                interruptible: true,
+                progress: None,
             },
         );
         (token, signal)
+    }
+
+    /// Off while a voice note or file is still being fetched, so a message
+    /// typed meanwhile does not discard it, and once the reply is on its way
+    /// out, so that message does not cut it in half. TypeScript registers the
+    /// turn only for the part in between; the queue waits either way.
+    pub fn set_interruptible(&self, conversation: &str, interruptible: bool) {
+        if let Some(entry) = self.inner().active.get_mut(conversation) {
+            entry.interruptible = interruptible;
+        }
+    }
+
+    /// What the running turn is doing, for `/status`.
+    pub fn note_progress(&self, conversation: &str, note: &str) {
+        if let Some(entry) = self.inner().active.get_mut(conversation) {
+            entry.progress = Some(crate::audio::utf16_prefix(note, 500));
+        }
     }
 
     /// Deregister a finished turn. Only removes the entry when our token is
@@ -133,7 +163,7 @@ impl ActiveTurns {
     pub fn stop(&self, conversation: &str) -> u64 {
         let mut inner = self.inner();
         let dropped = inner.backlog.flush(conversation, FlushReason::Stop);
-        if let Some(signal) = inner.active.get(conversation).map(|a| a.signal.clone()) {
+        if let Some(signal) = inner.interruptible(conversation).map(|a| a.signal.clone()) {
             signal.abort_with_reason("stop");
         }
         dropped
@@ -148,8 +178,7 @@ impl ActiveTurns {
     /// conversation (slash-command `/stop` seams).
     pub fn active_signal(&self, conversation: &str) -> Option<AbortSignal> {
         self.inner()
-            .active
-            .get(conversation)
+            .interruptible(conversation)
             .map(|entry| entry.signal.clone())
     }
 
@@ -157,11 +186,10 @@ impl ActiveTurns {
     /// the start time the interrupt log reports.
     pub fn active_handle(&self, conversation: &str) -> Option<ActiveTurnHandle> {
         let inner = self.inner();
-        let entry = inner.active.get(conversation)?;
-        Some(ActiveTurnHandle::new(
-            entry.signal.clone(),
-            entry.started_at,
-        ))
+        let entry = inner.interruptible(conversation)?;
+        let mut handle = ActiveTurnHandle::new(entry.signal.clone(), entry.started_at);
+        handle.last_progress_note = entry.progress.clone();
+        Some(handle)
     }
 
     pub fn pending(&self, conversation: &str) -> u64 {
@@ -218,6 +246,24 @@ mod tests {
         assert!(!turns.claim("phantomchat:abc", pending_epoch));
         turns.finish_turn("phantomchat:abc", token);
         assert_eq!(turns.pending("phantomchat:abc"), 0);
+    }
+
+    #[test]
+    fn a_turn_is_interrupted_only_while_the_model_runs() {
+        let turns = ActiveTurns::new();
+        let (_, signal) = turns.start_turn("telegram:1");
+        turns.set_interruptible("telegram:1", false);
+        turns.begin_message("telegram:1");
+        assert_eq!(turns.stop("telegram:1"), 1);
+        assert!(turns.active_handle("telegram:1").is_none());
+        assert!(!signal.is_aborted());
+
+        turns.set_interruptible("telegram:1", true);
+        turns.note_progress("telegram:1", "bash: ls");
+        let handle = turns.active_handle("telegram:1").unwrap();
+        assert_eq!(handle.last_progress_note.as_deref(), Some("bash: ls"));
+        turns.begin_message("telegram:1");
+        assert_eq!(signal.abort_reason().as_deref(), Some("interrupt"));
     }
 
     #[test]

@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::channels::commands::BotCommand;
 use crate::channels::telegram_format::markdown_to_telegram_html;
 use crate::log::{self, Level};
+use crate::memory::embed::encode_uri_component;
 use crate::version::VERSION;
 
 pub const TELEGRAM_CONTROL_TIMEOUT_MS: u64 = 30_000;
@@ -41,9 +43,33 @@ pub enum TelegramBody {
     },
 }
 
-/// `fetch` for the Bot API: `Ok(status)` or `Err` when the request threw.
+/// A completed Bot API exchange, whatever its status.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TelegramResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+impl From<u16> for TelegramResponse {
+    fn from(status: u16) -> Self {
+        Self {
+            status,
+            ..Self::default()
+        }
+    }
+}
+
+/// `fetch` for the Bot API. `Err` when the request threw; its text never holds
+/// the URL, which carries the bot token.
 pub trait TelegramHttp {
-    fn post(&self, url: &str, body: &TelegramBody, timeout: Duration) -> Result<u16, String>;
+    fn post(
+        &self,
+        url: &str,
+        body: &TelegramBody,
+        timeout: Duration,
+    ) -> Result<TelegramResponse, String>;
+    fn get(&self, url: &str, timeout: Duration) -> Result<TelegramResponse, String>;
 }
 
 /// The real fetcher.
@@ -76,13 +102,46 @@ pub(crate) fn multipart_bytes(
     out
 }
 
-impl TelegramHttp for ReqwestTelegramHttp {
-    fn post(&self, url: &str, body: &TelegramBody, timeout: Duration) -> Result<u16, String> {
+impl ReqwestTelegramHttp {
+    fn send(
+        timeout: Duration,
+        request: impl FnOnce(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<TelegramResponse, String> {
         ensure_crypto_provider();
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let error = |e: reqwest::Error| e.without_url().to_string();
+        tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(timeout)
+                    .user_agent(format!("phantombot/{VERSION}"))
+                    .build()
+                    .map_err(error)?;
+                let res = request(&client).send().await.map_err(error)?;
+                let status = res.status().as_u16();
+                let content_type = res
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                Ok(TelegramResponse {
+                    status,
+                    content_type,
+                    body: res.bytes().await.map_err(error)?.to_vec(),
+                })
+            })
+    }
+}
+
+impl TelegramHttp for ReqwestTelegramHttp {
+    fn post(
+        &self,
+        url: &str,
+        body: &TelegramBody,
+        timeout: Duration,
+    ) -> Result<TelegramResponse, String> {
         let (content_type, bytes) = match body {
             TelegramBody::Json(v) => (
                 "application/json".to_string(),
@@ -99,24 +158,16 @@ impl TelegramHttp for ReqwestTelegramHttp {
                 multipart_bytes(fields, file_field, file_name, file_mime, file),
             ),
         };
-        rt.block_on(async {
-            let client = reqwest::Client::builder()
-                .timeout(timeout)
-                .user_agent(format!("phantombot/{VERSION}"))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let res = client
+        Self::send(timeout, |client| {
+            client
                 .post(url)
                 .header("content-type", content_type)
                 .body(bytes)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            let status = res.status().as_u16();
-            // Drain the body so the connection settles before the runtime drops.
-            let _ = res.bytes().await;
-            Ok(status)
         })
+    }
+
+    fn get(&self, url: &str, timeout: Duration) -> Result<TelegramResponse, String> {
+        Self::send(timeout, |client| client.get(url))
     }
 }
 
@@ -156,6 +207,17 @@ pub struct HttpTelegramSender<'a> {
 impl HttpTelegramSender<'_> {
     /// `sendMessage(conversationId, text)`.
     pub fn send_message(&self, conversation_id: &str, text: &str) -> Result<(), String> {
+        self.send_message_recorded(conversation_id, text, |_, _| {})
+    }
+
+    /// `sendMessage` with `setOutboundRecorder`: `sent` gets the new message's
+    /// id and the text it carries, so a later reaction can name what it is about.
+    pub fn send_message_recorded(
+        &self,
+        conversation_id: &str,
+        text: &str,
+        sent: impl FnOnce(&str, &str),
+    ) -> Result<(), String> {
         let chat_id = chat_id_json(conversation_id);
         let url = format!("https://api.telegram.org/bot{}/sendMessage", self.token);
         // Telegram caps at 4096; ~3500 source chars leaves headroom for tags.
@@ -166,12 +228,14 @@ impl HttpTelegramSender<'_> {
         };
         let html = markdown_to_telegram_html(&safe);
         let timeout = Duration::from_millis(TELEGRAM_CONTROL_TIMEOUT_MS);
-        let status = self.http.post(
+        let res = self.http.post(
             &url,
             &TelegramBody::Json(json!({ "chat_id": chat_id, "text": html, "parse_mode": "HTML" })),
             timeout,
         )?;
+        let status = res.status;
         if ok(status) {
+            record_sent(&res, &safe, sent);
             return Ok(());
         }
         if status == 400 {
@@ -189,11 +253,13 @@ impl HttpTelegramSender<'_> {
                 &TelegramBody::Json(json!({ "chat_id": chat_id, "text": safe })),
                 timeout,
             )?;
-            if !ok(fallback) {
+            if ok(fallback.status) {
+                record_sent(&fallback, &safe, sent);
+            } else {
                 log::emit(
                     Level::Warn,
                     "telegram: plain-text fallback also failed",
-                    &[("chatId", chat_id), ("status", json!(fallback))],
+                    &[("chatId", chat_id), ("status", json!(fallback.status))],
                 );
             }
             return Ok(());
@@ -222,7 +288,7 @@ impl HttpTelegramSender<'_> {
         };
         let method = if wav { "sendAudio" } else { "sendVoice" };
         let url = format!("https://api.telegram.org/bot{}/{method}", self.token);
-        let status = self.http.post(
+        let res = self.http.post(
             &url,
             &TelegramBody::Multipart {
                 fields: vec![("chat_id".into(), chat_id_string(conversation_id))],
@@ -233,6 +299,7 @@ impl HttpTelegramSender<'_> {
             },
             Duration::from_millis(TELEGRAM_DOWNLOAD_TIMEOUT_MS),
         )?;
+        let status = res.status;
         if !ok(status) {
             log::emit(
                 Level::Warn,
@@ -244,6 +311,82 @@ impl HttpTelegramSender<'_> {
             );
         }
         Ok(())
+    }
+
+    /// `sendTyping` / `sendRecording`. Best effort: the dots are a courtesy.
+    pub fn send_chat_action(&self, conversation_id: &str, action: &str) {
+        let _ = self.http.post(
+            &format!("https://api.telegram.org/bot{}/sendChatAction", self.token),
+            &TelegramBody::Json(json!({
+                "chat_id": chat_id_json(conversation_id),
+                "action": action,
+            })),
+            Duration::from_millis(TELEGRAM_CONTROL_TIMEOUT_MS),
+        );
+    }
+
+    /// `setMyCommands`: replaces the `/` menu, including commands left in it by
+    /// hand that nothing answers.
+    pub fn set_my_commands(&self, commands: &[BotCommand]) -> Result<(), String> {
+        let commands: Vec<Value> = commands
+            .iter()
+            .map(|c| json!({ "command": c.command, "description": c.description }))
+            .collect();
+        let res = self.http.post(
+            &format!("https://api.telegram.org/bot{}/setMyCommands", self.token),
+            &TelegramBody::Json(json!({ "commands": commands })),
+            Duration::from_millis(TELEGRAM_CONTROL_TIMEOUT_MS),
+        )?;
+        if ok(res.status) {
+            Ok(())
+        } else {
+            Err(format!("HTTP {}", res.status))
+        }
+    }
+
+    /// `downloadFile(fileId)`: the file and its MIME type.
+    pub fn download_file(&self, file_id: &str) -> Result<(Vec<u8>, String), String> {
+        let meta = self.http.get(
+            &format!(
+                "https://api.telegram.org/bot{}/getFile?file_id={}",
+                self.token,
+                encode_uri_component(file_id)
+            ),
+            Duration::from_millis(TELEGRAM_CONTROL_TIMEOUT_MS),
+        )?;
+        let meta: Value = serde_json::from_slice(&meta.body).map_err(|e| e.to_string())?;
+        let path = meta["result"]["file_path"].as_str().unwrap_or("");
+        if meta["ok"] != json!(true) || path.is_empty() {
+            return Err(format!("getFile failed for {file_id}"));
+        }
+        let file = self.http.get(
+            &format!("https://api.telegram.org/file/bot{}/{path}", self.token),
+            Duration::from_millis(TELEGRAM_DOWNLOAD_TIMEOUT_MS),
+        )?;
+        if !ok(file.status) {
+            return Err(format!("HTTP {}", file.status));
+        }
+        let mime = file
+            .content_type
+            .unwrap_or_else(|| guess_mime_from_path(path).to_string());
+        Ok((file.body, mime))
+    }
+}
+
+/// Hands `sent` the message id. An odd body only means a reaction to this
+/// message arrives without its text.
+fn record_sent(res: &TelegramResponse, text: &str, sent: impl FnOnce(&str, &str)) {
+    let body: Value = serde_json::from_slice(&res.body).unwrap_or_default();
+    if let Some(id) = body["result"]["message_id"].as_i64() {
+        sent(&id.to_string(), text);
+    }
+}
+
+fn guess_mime_from_path(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("mp3") => "audio/mpeg",
+        Some("m4a") => "audio/mp4",
+        _ => "audio/ogg",
     }
 }
 
@@ -267,11 +410,19 @@ mod tests {
     }
 
     impl TelegramHttp for Fake {
-        fn post(&self, url: &str, body: &TelegramBody, _t: Duration) -> Result<u16, String> {
+        fn post(
+            &self,
+            url: &str,
+            body: &TelegramBody,
+            _t: Duration,
+        ) -> Result<TelegramResponse, String> {
             self.calls
                 .borrow_mut()
                 .push((url.to_string(), body.clone()));
-            self.statuses.borrow_mut().remove(0)
+            self.statuses.borrow_mut().remove(0).map(Into::into)
+        }
+        fn get(&self, _: &str, _: Duration) -> Result<TelegramResponse, String> {
+            unreachable!("only posts here")
         }
     }
 
@@ -397,5 +548,98 @@ mod tests {
             "name=\"voice\"; filename=\"voice.ogg\"\r\nContent-Type: audio/ogg\r\n\r\nX\r\n"
         ));
         assert!(s.ends_with(&format!("--{BOUNDARY}--\r\n")));
+    }
+
+    /// Answers each call with the next response.
+    struct Replies(RefCell<Vec<TelegramResponse>>, RefCell<Vec<String>>);
+
+    impl Replies {
+        fn new(replies: &[(u16, Option<&str>, &str)]) -> Self {
+            let reply = |(status, mime, body): &(u16, Option<&str>, &str)| TelegramResponse {
+                status: *status,
+                content_type: mime.map(str::to_owned),
+                body: body.as_bytes().to_vec(),
+            };
+            Self(
+                RefCell::new(replies.iter().map(reply).collect()),
+                RefCell::default(),
+            )
+        }
+        fn next(&self, url: &str) -> Result<TelegramResponse, String> {
+            self.1.borrow_mut().push(url.to_owned());
+            Ok(self.0.borrow_mut().remove(0))
+        }
+        fn bot(&self) -> HttpTelegramSender<'_> {
+            HttpTelegramSender {
+                token: "T".into(),
+                http: self,
+            }
+        }
+    }
+
+    impl TelegramHttp for Replies {
+        fn post(
+            &self,
+            url: &str,
+            _: &TelegramBody,
+            _: Duration,
+        ) -> Result<TelegramResponse, String> {
+            self.next(url)
+        }
+        fn get(&self, url: &str, _: Duration) -> Result<TelegramResponse, String> {
+            self.next(url)
+        }
+    }
+
+    #[test]
+    fn a_sent_message_is_recorded_by_id_even_after_the_plain_text_retry() {
+        let sent = r#"{"ok":true,"result":{"message_id":77}}"#;
+        let http = Replies::new(&[(400, None, ""), (200, None, sent), (200, None, "<html>")]);
+        let recorded = RefCell::new(Vec::new());
+        for text in ["one", "two"] {
+            http.bot()
+                .send_message_recorded("5", text, |id, text| {
+                    recorded.borrow_mut().push((id.to_owned(), text.to_owned()));
+                })
+                .unwrap();
+        }
+        assert_eq!(*recorded.borrow(), [("77".to_owned(), "one".to_owned())]);
+    }
+
+    #[test]
+    fn a_file_is_looked_up_and_then_fetched() {
+        let found = r#"{"ok":true,"result":{"file_path":"music/a.mp3"}}"#;
+        let http = Replies::new(&[
+            (200, None, found),
+            (200, None, "MP3"),
+            (400, None, r#"{"ok":false}"#),
+            (200, None, found),
+            (404, Some("text/html"), "gone"),
+        ]);
+        assert_eq!(
+            http.bot().download_file("a/b").unwrap(),
+            (b"MP3".to_vec(), "audio/mpeg".to_owned())
+        );
+        assert_eq!(
+            *http.1.borrow(),
+            [
+                "https://api.telegram.org/botT/getFile?file_id=a%2Fb",
+                "https://api.telegram.org/file/botT/music/a.mp3",
+            ]
+        );
+        assert_eq!(
+            http.bot().download_file("x").unwrap_err(),
+            "getFile failed for x"
+        );
+        assert_eq!(http.bot().download_file("x").unwrap_err(), "HTTP 404");
+    }
+
+    #[test]
+    fn a_failed_request_never_names_the_token() {
+        let url = "http://127.0.0.1:1/botSECRET/getFile";
+        let error = ReqwestTelegramHttp
+            .get(url, Duration::from_secs(5))
+            .unwrap_err();
+        assert!(!error.contains("SECRET"), "{error}");
     }
 }

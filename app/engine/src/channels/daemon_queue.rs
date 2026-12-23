@@ -195,4 +195,42 @@ mod tests {
             assert!(seen.contains(&"third".to_string()), "{seen:?}");
         });
     }
+
+    #[test]
+    fn one_chat_stays_in_order_without_blocking_another() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (send, mut receive) = mpsc::unbounded_channel();
+            send.send(vec![("a", "first"), ("a", "second"), ("b", "other")])
+                .unwrap();
+            drop(send);
+            let other_ran = Notify::new();
+            let order = StdMutex::new(Vec::new());
+            let drain = drain_conversations(
+                &mut receive,
+                std::future::pending::<()>(),
+                |(chat, _)| chat.to_string(),
+                Arc::new(ActiveTurns::new()),
+                |(_, text), _| {
+                    let (other_ran, order) = (&other_ran, &order);
+                    async move {
+                        match text {
+                            "first" => other_ran.notified().await,
+                            "other" => other_ran.notify_one(),
+                            _ => {}
+                        }
+                        order.lock().unwrap().push(text);
+                        Ok(())
+                    }
+                },
+            );
+            tokio::time::timeout(Duration::from_secs(5), drain)
+                .await
+                .unwrap();
+            assert_eq!(*order.lock().unwrap(), ["other", "first", "second"]);
+        });
+    }
 }
