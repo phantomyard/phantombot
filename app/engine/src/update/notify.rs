@@ -591,9 +591,9 @@ pub struct RunUpdateRequest<'a> {
 }
 
 /// `runUpdateFlow`'s reach-outs, as a seam: tests pass fakes exactly like the
-/// TypeScript suite does. The wiring supplies the real backends once
-/// `update/external_updates.rs`, `update/releases.rs`, the `runUpdate` command
-/// and `services/platform.rs` are all on `rust`.
+/// TypeScript suite does. `update/flow_host.rs` (`SystemUpdateFlowDeps`)
+/// supplies the real backends (external manager detection, releases, the
+/// `runUpdate` action and `services/platform.rs`'s `self_restart`).
 pub trait UpdateFlowDeps {
     /// `detectExternalUpdateManager` + `externalUpdateMessage`: `Some(reply)`
     /// when a package manager (mise, ...) owns this binary.

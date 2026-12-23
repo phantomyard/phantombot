@@ -5,11 +5,13 @@
 //! the S-last `phantombot` alias hook: every update recreates the permanent
 //! alias beside the binary. On top sit the flow (`action.rs`, a port of
 //! `runUpdate` in `src/cli/update.ts`) and its production wiring (`host.rs`),
-//! which `maintain.rs`'s `update` command runs natively.
+//! which `maintain.rs`'s `update` command runs natively, and the `/update`
+//! flow's own production wiring (`notify.rs` core, `flow_host.rs` backends).
 
 pub mod action;
 pub mod binary;
 pub mod external_updates;
+pub mod flow_host;
 pub mod host;
 pub mod releases;
 

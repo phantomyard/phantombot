@@ -22,6 +22,14 @@ use super::releases::{self, FindLatestOpts, ReqwestReleaseFetch, VaultProvenance
 pub struct SystemUpdateHost {
     service_control: Box<dyn crate::services::lifecycle::ServiceControl>,
     env: BTreeMap<String, String>,
+    /// Ring to use instead of re-reading config. `/update` resolved the ring it
+    /// wrote the pending marker for, so the swap must not pick another.
+    channel_override: Option<UpdateChannel>,
+    /// `procPlatform` / `procArch` the caller resolved (`None` = this host's).
+    proc_platform_override: Option<String>,
+    proc_arch_override: Option<String>,
+    /// `currentVersion` the caller named (`None` = this build's version).
+    version_override: Option<String>,
 }
 
 impl SystemUpdateHost {
@@ -29,7 +37,33 @@ impl SystemUpdateHost {
         SystemUpdateHost {
             service_control: crate::services::platform::default_service_control(),
             env: std::env::vars().collect(),
+            channel_override: None,
+            proc_platform_override: None,
+            proc_arch_override: None,
+            version_override: None,
         }
+    }
+
+    /// Install from an already-resolved ring instead of re-reading config
+    /// (`runUpdate`'s `channel` override).
+    pub fn with_channel(mut self, channel: UpdateChannel) -> Self {
+        self.channel_override = Some(channel);
+        self
+    }
+
+    /// Answer with the platform/arch the caller resolved (`runUpdate`'s
+    /// `procPlatform` / `procArch` overrides; `None` leaves this host's own).
+    pub fn with_platform(mut self, platform: Option<&str>, arch: Option<&str>) -> Self {
+        self.proc_platform_override = platform.map(str::to_string);
+        self.proc_arch_override = arch.map(str::to_string);
+        self
+    }
+
+    /// Compare against the version the caller named rather than this build's
+    /// (`runUpdate`'s `currentVersion` override).
+    pub fn with_version(mut self, version: &str) -> Self {
+        self.version_override = Some(version.to_string());
+        self
     }
 }
 
@@ -148,11 +182,15 @@ fn default_confirm(prompt: &str) -> bool {
 
 impl UpdateHost for SystemUpdateHost {
     fn proc_arch(&self) -> String {
-        super::notify::default_proc_arch()
+        self.proc_arch_override
+            .clone()
+            .unwrap_or_else(super::notify::default_proc_arch)
     }
 
     fn proc_platform(&self) -> String {
-        super::notify::default_proc_platform()
+        self.proc_platform_override
+            .clone()
+            .unwrap_or_else(super::notify::default_proc_platform)
     }
 
     fn exec_path(&self) -> String {
@@ -162,13 +200,18 @@ impl UpdateHost for SystemUpdateHost {
     }
 
     fn version(&self) -> String {
-        crate::version::VERSION.to_string()
+        self.version_override
+            .clone()
+            .unwrap_or_else(|| crate::version::VERSION.to_string())
     }
 
     /// `resolveHostChannel`: config `update_channel` (which already resolves
     /// `PHANTOMBOT_UPDATE_CHANNEL` first) falling back to stable when the
     /// config cannot be read.
     fn resolve_channel(&mut self) -> UpdateChannel {
+        if let Some(channel) = self.channel_override {
+            return channel;
+        }
         crate::config::load(None)
             .ok()
             .and_then(|c| c.update_channel)
@@ -353,6 +396,31 @@ mod tests {
             checksums_url: "https://example.invalid/SHA256SUMS".into(),
             body: None,
         }
+    }
+
+    #[test]
+    fn channel_override_answers_without_reading_config() {
+        let mut host = SystemUpdateHost::new().with_channel(UpdateChannel::Preview);
+        assert_eq!(host.resolve_channel(), UpdateChannel::Preview);
+        let mut host = SystemUpdateHost::new().with_channel(UpdateChannel::Stable);
+        assert_eq!(host.resolve_channel(), UpdateChannel::Stable);
+    }
+
+    #[test]
+    fn platform_and_version_overrides_answer_for_the_flow_caller() {
+        let host = SystemUpdateHost::new()
+            .with_platform(Some("win32"), Some("arm64"))
+            .with_version("9.9.9");
+        assert_eq!(host.proc_platform(), "win32");
+        assert_eq!(host.proc_arch(), "arm64");
+        assert_eq!(host.version(), "9.9.9");
+    }
+
+    #[test]
+    fn partial_platform_override_keeps_the_hosts_own_arch() {
+        let host = SystemUpdateHost::new().with_platform(Some("linux"), None);
+        assert_eq!(host.proc_platform(), "linux");
+        assert_eq!(host.proc_arch(), super::super::notify::default_proc_arch());
     }
 
     #[test]
