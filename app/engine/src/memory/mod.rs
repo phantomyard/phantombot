@@ -61,6 +61,8 @@ use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::vault::{err, out, parse, resolve};
 use crate::version;
 
+use api::Journal as _;
+
 const HAND_OVER: i32 = i32::MIN;
 
 pub fn run(args: &[String]) -> Option<i32> {
@@ -291,6 +293,138 @@ fn today_run(p: &Parsed) -> i32 {
         "{}\n",
         mem_dir.join(format!("{date}.md")).display()
     ));
+    0
+}
+
+/// `runMemoryJournal` (src/cli/memory.ts): `--absorb` a day's markdown into
+/// rows, `--render` the closed days, `--export <dir>` every day back out as
+/// markdown, or print one day (`# <date>` + one rendered row per line).
+/// Behind `PHANTOMYARD_CONTRACT_ROUTE=memory` until R9, like the other R1
+/// writes: the TypeScript engine stays the live writer of the memory db.
+fn journal_run(p: &Parsed) -> i32 {
+    if !crate::contract_route("memory") {
+        return HAND_OVER;
+    }
+    let Some((persona, dir, cfg)) = context(p) else {
+        return HAND_OVER;
+    };
+    if !dir.is_dir() {
+        err(&format!(
+            "persona '{persona}' not found at {}\n",
+            dir.display()
+        ));
+        return 2;
+    }
+    let date_arg = match p.str_value("date") {
+        RawStr::Absent => None,
+        RawStr::Str(s) => Some(s.to_string()),
+        RawStr::Other => return HAND_OVER,
+    };
+    let today: String = crate::js::iso(crate::js::now_ms())
+        .chars()
+        .take(10)
+        .collect();
+    let st = match store::open(&cfg.memory_db) {
+        Ok(s) => s,
+        Err(_) => return HAND_OVER,
+    };
+    let json = p.truthy("json");
+
+    if p.truthy("absorb") {
+        let date = date_arg.clone().unwrap_or_else(|| today.clone());
+        let r = match journal_ingest::absorb_day(&st, &dir, &persona, &date) {
+            Ok(r) => r,
+            Err(_) => return HAND_OVER,
+        };
+        if json {
+            out(&format!("{}\n", json::journal_ingest(r.as_ref())));
+        } else {
+            match &r {
+                None => out(&format!("no memory/{date}.md to absorb\n")),
+                Some(r) => out(&format!(
+                    "{}.md: {} parsed, {} new, {} already filed\n",
+                    r.date, r.parsed, r.inserted, r.merged
+                )),
+            }
+        }
+        return 0;
+    }
+
+    if p.truthy("render") {
+        let now = std::time::SystemTime::now();
+        let r = match journal_render::render_closed_days(&st, &dir, &persona, &today, now, None) {
+            Ok(r) => r,
+            Err(_) => return HAND_OVER,
+        };
+        if json {
+            out(&format!("{}\n", json::journal_render(&r)));
+        } else {
+            out(&format!(
+                "rendered {}, pruned {}, failed {}, backlog {} day(s)\n",
+                r.rendered.len(),
+                r.pruned.len(),
+                r.failed.len(),
+                r.backlog_days
+            ));
+            for d in &r.rendered {
+                out(&format!("  rendered memory/{d}.md\n"));
+            }
+            for d in &r.pruned {
+                out(&format!("  pruned rows for {d}\n"));
+            }
+            for d in &r.failed {
+                out(&format!("  FAILED {d} (rows kept)\n"));
+            }
+        }
+        return if r.failed.is_empty() { 0 } else { 1 };
+    }
+
+    if let Some(target) = p.truthy_text("export") {
+        if std::fs::create_dir_all(&target).is_err() {
+            return HAND_OVER;
+        }
+        let dates = match st.journal_dates(&persona) {
+            Ok(d) => d,
+            Err(_) => return HAND_OVER,
+        };
+        let mut days = 0usize;
+        for date in dates {
+            let entries = match st.by_date(&persona, &date) {
+                Ok(e) => e,
+                Err(_) => return HAND_OVER,
+            };
+            let path = std::path::Path::new(&target).join(format!("{date}.md"));
+            if std::fs::write(&path, journal::render_day(&date, &entries)).is_err() {
+                return HAND_OVER;
+            }
+            days += 1;
+            out(&format!("{date}.md: {} entries\n", entries.len()));
+        }
+        out(&format!("exported {days} day(s) to {target}\n"));
+        return 0;
+    }
+
+    let date = date_arg.unwrap_or_else(|| today.clone());
+    let entries = match st.by_date(&persona, &date) {
+        Ok(e) => e,
+        Err(_) => return HAND_OVER,
+    };
+    if json {
+        out(&format!("{}\n", json::journal_entries(&entries)));
+        return 0;
+    }
+    if entries.is_empty() {
+        // Not an error: an empty day is the normal state of a day that has not
+        // happened yet. Say which day, so a mistyped date is obvious.
+        out(&format!(
+            "no journal entries for {date} (persona {persona})\n"
+        ));
+        return 0;
+    }
+    out(&format!("# {date}\n"));
+    for e in &entries {
+        out(&format!("{}\n", journal::render_entry(e)));
+    }
     0
 }
 
@@ -704,7 +838,7 @@ const JOURNAL: CommandDef = CommandDef {
     description: "The daily journal table: print a day, --export it as markdown, --absorb a hand-edited daily file, or --render closed days now.",
     args: JOURNAL_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(journal_run),
 };
 
 const INDEX: CommandDef = CommandDef {
