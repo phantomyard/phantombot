@@ -310,11 +310,8 @@ pub fn azure_edge_defaults() -> AzureEdgeVoice {
 // Error-message voice parsing
 // ---------------------------------------------------------------------------
 
-/// ECMAScript `\s` as a regex character class (Rust's `\s` also has U+0085).
-const JS_WS_CLASS: &str = r"[\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
-
 fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+    crate::js::is_space(c)
 }
 
 /// Parse the voice list out of a speech-endpoint validation error. Two error
@@ -332,10 +329,11 @@ pub fn parse_open_ai_voice_options(message: &str) -> Vec<String> {
     static SUPPORTED_VOICES_ANY: OnceLock<Regex> = OnceLock::new();
     static TOKEN: OnceLock<Regex> = OnceLock::new();
 
+    let ws = crate::js::WS;
     let sv =
         SUPPORTED_VALUES.get_or_init(|| Regex::new(r"(?i)Supported values are: (.+)$").unwrap());
     let sd = SUPPORTED_VOICES
-        .get_or_init(|| Regex::new(&format!(r"(?i)Supported voices:{JS_WS_CLASS}*(.+)$")).unwrap());
+        .get_or_init(|| Regex::new(&format!(r"(?i)Supported voices:[{ws}]*(.+)$")).unwrap());
     let ex = EXPECTED.get_or_init(|| Regex::new(r#""?expected"?\s*:\s*"(.+?)""#).unwrap());
     let ib = INPUT_SHOULD_BE.get_or_init(|| Regex::new(r#"Input should be (.+?)""#).unwrap());
     let quoted = QUOTED.get_or_init(|| Regex::new(r#"(?i)['"]([a-z][a-z0-9_-]*)['"]"#).unwrap());
@@ -367,7 +365,7 @@ pub fn parse_open_ai_voice_options(message: &str) -> Vec<String> {
             .trim_end_matches(|c: char| c == '.' || is_js_space(c))
             .to_string();
         let split_re =
-            Regex::new(&format!(r"(?i),|{JS_WS_CLASS}+(?:and|or){JS_WS_CLASS}+")).unwrap();
+            Regex::new(&format!(r"(?i),|[{ws}]+(?:and|or)[{ws}]+")).unwrap();
         for part in split_re.split(&trimmed) {
             let v = js::trim(part);
             if token_re.is_match(v) && !voices.iter().any(|x| x == v) {

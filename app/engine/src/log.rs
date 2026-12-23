@@ -98,25 +98,25 @@ pub fn redact(text: &str) -> String {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
         let b = r"(?-u:\b)";
+        let ws = crate::js::WS;
         [
             (format!(r"{b}(ghp|github_pat|sk|xox[baprs])[-_][-A-Za-z0-9_]{{16,}}{b}"), "${1}_[REDACTED]"),
-            (format!(r"(?i){b}(bearer)\s+[A-Za-z0-9._~+/=-]{{12,}}"), "${1} [REDACTED]"),
+            (format!(r"(?i){b}(bearer)[{ws}]+[A-Za-z0-9._~+/=-]{{12,}}"), "${1} [REDACTED]"),
             (
                 format!(r"{b}(?:A3T[A-Z0-9]|AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{{16}}{b}"),
                 "[AWS_KEY_REDACTED]",
             ),
             (
-                format!(r"(?i){b}(aws_secret_access_key|aws_secret)\s*[:=]\s*([A-Za-z0-9/+=]{{40}})"),
+                format!(r"(?i){b}(aws_secret_access_key|aws_secret)[{ws}]*[:=][{ws}]*([A-Za-z0-9/+=]{{40}})"),
                 "${1}=[REDACTED]",
             ),
             (format!(r"(?i){b}[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{{2,}}{b}"), "[EMAIL_REDACTED]"),
             (
-                format!(r#"(?i){b}([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*)\s*=\s*([^\s"'`]+)"#),
+                format!(r#"(?i){b}([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*)[{ws}]*=[{ws}]*([^{ws}"'`]+)"#),
                 "${1}=[REDACTED]",
             ),
             (
-                r#"(?i)("[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)"#
-                    .to_string(),
+                format!(r#"(?i)("[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*"[{ws}]*:[{ws}]*)(?:"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)"#),
                 r#"${1}"[REDACTED]""#,
             ),
         ]
@@ -189,5 +189,13 @@ mod tests {
         );
         assert_eq!(redact("ñAKIAIOSFODNN7EXAMPLE x"), "ñ[AWS_KEY_REDACTED] x");
         assert_eq!(redact("\u{0301}TOKEN=abc"), "\u{0301}TOKEN=[REDACTED]");
+        // JS `\s` in the redaction rules: U+FEFF is whitespace, U+0085 is not.
+        assert_eq!(
+            redact("secret_key=abc\u{FEFF}def"),
+            "secret_key=[REDACTED]\u{FEFF}def"
+        );
+        assert_eq!(redact("TOKEN=abg\u{0085}def"), "TOKEN=[REDACTED]");
+        assert_eq!(redact("bearer\u{FEFF}abcdefghijkl"), "bearer [REDACTED]");
+        assert_eq!(redact("API_KEY\u{0085}=abc"), "API_KEY\u{0085}=abc");
     }
 }

@@ -618,23 +618,10 @@ pub struct LanguageGuess {
 /// JavaScript's `\s` (WhiteSpace + LineTerminator): it includes U+FEFF, which
 /// Unicode White_Space excludes, and excludes U+0085, which Unicode includes.
 /// Rust's `\s` follows Unicode, so every JS whitespace class is spelled out.
-const JS_WS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{FEFF}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
+const JS_WS: &str = crate::js::WS;
 
 fn js_whitespace(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x09..=0x0D
-            | 0x20
-            | 0xA0
-            | 0xFEFF
-            | 0x1680
-            | 0x2000..=0x200A
-            | 0x2028
-            | 0x2029
-            | 0x202F
-            | 0x205F
-            | 0x3000
-    )
+    crate::js::is_space(ch)
 }
 
 fn ascii_word(ch: char) -> bool {
