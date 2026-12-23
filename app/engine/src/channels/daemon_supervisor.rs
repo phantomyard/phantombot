@@ -177,13 +177,14 @@ fn listener_tasks<'a>(
 {
     let tasks: FuturesUnordered<futures_util::future::LocalBoxFuture<'a, Result<(), String>>> =
         FuturesUnordered::new();
+    let fleet = Arc::new(daemon_startup::Fleet::of(&plan));
     for listener in plan.telegram {
         let config = plan
             .configs
             .get(&listener.persona)
             .cloned()
             .ok_or_else(|| format!("telegram: no config for '{}'", listener.persona))?;
-        let runner = Arc::new(turn_runner(config, &listener.persona)?);
+        let runner = Arc::new(turn_runner(config, &listener.persona)?.with_fleet(fleet.clone()));
         let account = listener.account;
         tasks.push(
             async move { daemon_telegram::listen(daemon, runner, &account, one_shot).await }
@@ -200,7 +201,7 @@ fn listener_tasks<'a>(
         // as TS runRun's runnablePhantomchatPersonas does — it must never
         // stop the other listeners.
         let runner = match turn_runner(config.clone(), &persona) {
-            Ok(runner) => Arc::new(runner),
+            Ok(runner) => Arc::new(runner.with_fleet(fleet.clone())),
             Err(_) => {
                 eprintln!(
                     "warning: phantomchat persona '{persona}' has no usable harnesses — skipping"

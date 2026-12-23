@@ -21,15 +21,30 @@ use super::phantomchat_greet::string_list;
 use super::relays_source::same_relays;
 use crate::config::Config;
 use crate::lifecycle_broadcast::{
-    notify_lifecycle_back_if_pending, LifecycleAccount, NotifyLifecycleBackInput,
-    NotifyLifecycleBackStatus, TelegramTransport,
+    http_transport, notify_lifecycle_back_if_pending, LifecycleAccount, NotifyLifecycleBackInput,
+    NotifyLifecycleBackStatus,
 };
 use crate::persona::decode_allowed_npubs;
-use crate::telegram_send::{HttpTelegramSender, ReqwestTelegramHttp};
 use crate::{log, turn::chain::build_harness_chain, version};
 
 /// Config, running personas, their accounts.
 type BackOnline<'a> = dyn Fn(&Config, &[String], &[LifecycleAccount]) + 'a;
+
+/// Who this process serves, for `/status`, `/restart` and `/update` in any
+/// persona's chat.
+pub(super) struct Fleet {
+    pub running: Vec<String>,
+    pub accounts: Vec<LifecycleAccount>,
+}
+
+impl Fleet {
+    pub fn of(plan: &DaemonPlan) -> Self {
+        Self {
+            running: running_personas(plan),
+            accounts: lifecycle_accounts(plan),
+        }
+    }
+}
 
 /// The network, for tests.
 pub(super) struct Network<'a> {
@@ -47,7 +62,8 @@ pub(super) fn prepare_channels(
     // From the cached relays: the fetch comes later, and the cache is the last
     // known-good set.
     if let Some(config) = plan.configs.get(&plan.default_persona) {
-        (network.back_online)(config, &running_personas(plan), &lifecycle_accounts(plan));
+        let fleet = Fleet::of(plan);
+        (network.back_online)(config, &fleet.running, &fleet.accounts);
     }
     if plan.phantomchat.is_empty() {
         return;
@@ -223,27 +239,8 @@ fn report_persona(
     }
 }
 
-struct Telegram {
-    token: String,
-}
-
-impl TelegramTransport for Telegram {
-    fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
-        HttpTelegramSender {
-            token: self.token.clone(),
-            http: &ReqwestTelegramHttp,
-        }
-        .send_message(chat_id, text)
-    }
-}
-
 /// Tell the personas warned before `/restart` or `/update` that we are back.
 pub(super) fn back_online(config: &Config, running: &[String], accounts: &[LifecycleAccount]) {
-    let telegram = |token: &str| -> Result<Box<dyn TelegramTransport>, String> {
-        Ok(Box::new(Telegram {
-            token: token.to_string(),
-        }))
-    };
     let back = notify_lifecycle_back_if_pending(&NotifyLifecycleBackInput {
         config,
         current_version: version::VERSION,
@@ -251,7 +248,7 @@ pub(super) fn back_online(config: &Config, running: &[String], accounts: &[Lifec
         accounts: Some(accounts),
         path: None,
         now_ms: None,
-        create_transport: Some(&telegram),
+        create_transport: Some(&http_transport),
         send_phantomchat: Some(&RelayOneShotSend),
     });
     if back.status == NotifyLifecycleBackStatus::Notified {
