@@ -165,6 +165,7 @@ struct Plan {
 /// The last instant with a four-digit year, the form every stored time has.
 const LAST_MS: i64 = 253_402_300_799_999;
 
+/// Rust's own refusal: TypeScript would store a year no other reader takes.
 fn storable(ms: i64, raw: &str) -> Result<i64, String> {
     if ms > LAST_MS {
         return Err(format!("too far in the future: {raw}"));

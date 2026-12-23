@@ -55,6 +55,7 @@ mod heartbeat_tests;
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::sandbox::sandbox_cli::forward_own_session;
+use crate::vault::resolve::stopped;
 use crate::vault::{err, out, parse, resolve};
 use crate::version;
 
@@ -146,7 +147,10 @@ fn context(p: &Parsed) -> Option<(String, std::path::PathBuf, config::SearchConf
     let host = resolve::host()?;
     let cfg = config::resolve(&host)?;
     let explicit = match p.str_value("persona") {
-        RawStr::Other => return None,
+        RawStr::Other => {
+            resolve::fail("--persona takes one name".into());
+            return None;
+        }
         RawStr::Str(s) if !s.is_empty() => Some(s.to_string()),
         _ => None,
     };
@@ -196,9 +200,7 @@ fn get_run(p: &Parsed) -> i32 {
     let Some((persona, dir, cfg)) = context(p) else {
         return HAND_OVER;
     };
-    let Some(rel) = p.text("path") else {
-        return HAND_OVER;
-    };
+    let rel = p.text("path").unwrap_or_default();
     let Some((target, shown)) = safe_join(&dir, &rel) else {
         err(&format!("refusing path outside persona dir: {rel}\n"));
         return 2;
@@ -216,9 +218,7 @@ fn get_run(p: &Parsed) -> i32 {
     }
     let bytes = match std::fs::read(&target) {
         Ok(b) => b,
-        // A directory, or an unreadable file: TypeScript's thrown error and
-        // its exit are the contract there.
-        Err(_) => return HAND_OVER,
+        Err(e) => return stopped(e),
     };
     out(&String::from_utf8_lossy(&bytes));
     0
@@ -265,9 +265,7 @@ fn list_run(p: &Parsed) -> i32 {
     let Some((_persona, dir, _cfg)) = context(p) else {
         return HAND_OVER;
     };
-    let Some(rel) = p.text("path") else {
-        return HAND_OVER;
-    };
+    let rel = p.text("path").unwrap_or_default();
     let Some((target, shown)) = safe_join(&dir, &rel) else {
         err(&format!("refusing path outside persona dir: {rel}\n"));
         return 2;
@@ -278,25 +276,25 @@ fn list_run(p: &Parsed) -> i32 {
     }
     let rd = match std::fs::read_dir(&target) {
         Ok(r) => r,
-        Err(_) => return HAND_OVER,
+        Err(e) => return stopped(e),
     };
     let mut text = String::new();
     for entry in rd {
-        let Ok(e) = entry else {
-            return HAND_OVER;
+        let e = match entry {
+            Ok(e) => e,
+            Err(e) => return stopped(e),
         };
         let name = e.file_name();
-        let Some(name) = name.to_str() else {
-            return HAND_OVER;
-        };
+        let name = name.to_string_lossy();
         if name.starts_with('.') {
             continue;
         }
-        let Ok(ft) = e.file_type() else {
-            return HAND_OVER;
-        };
-        text.push_str(if ft.is_dir() { "d  " } else { "f  " });
-        text.push_str(name);
+        text.push_str(if e.file_type().is_ok_and(|t| t.is_dir()) {
+            "d  "
+        } else {
+            "f  "
+        });
+        text.push_str(&name);
         text.push('\n');
     }
     out(&text);
@@ -317,8 +315,8 @@ fn today_run(p: &Parsed) -> i32 {
     let iso = crate::js::iso(crate::js::now_ms());
     let date = &iso[..10];
     let mem_dir = dir.join("memory");
-    if std::fs::create_dir_all(&mem_dir).is_err() {
-        return HAND_OVER;
+    if let Err(e) = std::fs::create_dir_all(&mem_dir) {
+        return stopped(e);
     }
     out(&format!(
         "{}\n",
@@ -349,7 +347,7 @@ fn journal_run(p: &Parsed) -> i32 {
     let date_arg = match p.str_value("date") {
         RawStr::Absent => None,
         RawStr::Str(s) => Some(s.to_string()),
-        RawStr::Other => return HAND_OVER,
+        RawStr::Other => return stopped("--date takes one value"),
     };
     let today: String = crate::js::iso(crate::js::now_ms())
         .chars()
@@ -357,7 +355,7 @@ fn journal_run(p: &Parsed) -> i32 {
         .collect();
     let st = match store::open(&cfg.memory_db) {
         Ok(s) => s,
-        Err(_) => return HAND_OVER,
+        Err(e) => return stopped(e),
     };
     let json = p.truthy("json");
 
@@ -365,7 +363,7 @@ fn journal_run(p: &Parsed) -> i32 {
         let date = date_arg.clone().unwrap_or_else(|| today.clone());
         let r = match journal_ingest::absorb_day(&st, &dir, &persona, &date) {
             Ok(r) => r,
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         if json {
             out(&format!("{}\n", json::journal_ingest(r.as_ref())));
@@ -385,7 +383,7 @@ fn journal_run(p: &Parsed) -> i32 {
         let now = std::time::SystemTime::now();
         let r = match journal_render::render_closed_days(&st, &dir, &persona, &today, now, None) {
             Ok(r) => r,
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         if json {
             out(&format!("{}\n", json::journal_render(&r)));
@@ -411,22 +409,22 @@ fn journal_run(p: &Parsed) -> i32 {
     }
 
     if let Some(target) = p.truthy_text("export") {
-        if std::fs::create_dir_all(&target).is_err() {
-            return HAND_OVER;
+        if let Err(e) = std::fs::create_dir_all(&target) {
+            return stopped(e);
         }
         let dates = match st.journal_dates(&persona) {
             Ok(d) => d,
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         let mut days = 0usize;
         for date in dates {
             let entries = match st.by_date(&persona, &date) {
                 Ok(e) => e,
-                Err(_) => return HAND_OVER,
+                Err(e) => return stopped(e),
             };
             let path = std::path::Path::new(&target).join(format!("{date}.md"));
-            if std::fs::write(&path, journal::render_day(&date, &entries)).is_err() {
-                return HAND_OVER;
+            if let Err(e) = std::fs::write(&path, journal::render_day(&date, &entries)) {
+                return stopped(e);
             }
             days += 1;
             out(&format!("{date}.md: {} entries\n", entries.len()));
@@ -438,7 +436,7 @@ fn journal_run(p: &Parsed) -> i32 {
     let date = date_arg.unwrap_or_else(|| today.clone());
     let entries = match st.by_date(&persona, &date) {
         Ok(e) => e,
-        Err(_) => return HAND_OVER,
+        Err(e) => return stopped(e),
     };
     if json {
         out(&format!("{}\n", json::journal_entries(&entries)));

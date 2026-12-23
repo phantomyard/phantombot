@@ -132,6 +132,12 @@ pub(crate) fn fail(why: String) {
     *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
 }
 
+/// [`fail`] for a command handler: the exit code that means "could not go on".
+pub(crate) fn stopped(why: impl std::fmt::Display) -> i32 {
+    fail(why.to_string());
+    i32::MIN
+}
+
 /// The recorded reason, once.
 pub(crate) fn take_failure() -> Option<String> {
     FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take()
