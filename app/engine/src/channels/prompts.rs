@@ -5,6 +5,7 @@
 //! so they apply to chat turns without leaking into unattended CLI / nightly
 //! turns. The constant names match TypeScript exactly.
 
+use crate::audio::AudioSupport;
 use crate::memory::api::Result as MemResult;
 
 /// `MAX_WHOLE_HANDOFF_BYTES` (`src/channels/core/routing.ts`) — the longest
@@ -425,31 +426,22 @@ Output only the final answer — no narration of your work
 reads them awkwardly), no "according to my analysis" preamble.
 Just the human reply."####;
 
-/// Why TTS/STT is unavailable — the `{ ok: false }` half of `AudioSupport`
-/// (`src/lib/audio.ts`), shaped so the message carries exactly the fields its
-/// reason needs. Fold into the ported `AudioSupport` when `lib/audio.ts` lands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AudioUnavailable {
-    ProviderNone { provider: String },
-    ProviderNoStt { provider: String },
-    ProviderRemoved { provider: String },
-    KeyMissing { provider: String, env_var: String },
-}
-
 /// Render an honest, actionable explanation when `sttSupport()` rules a voice
-/// message out. Each variant names the user action that fixes it.
-pub fn voice_unavailable_message(s: &AudioUnavailable) -> String {
+/// message out. Each variant names the user action that fixes it; `Ok` has
+/// nothing to explain.
+pub fn voice_unavailable_message(s: &AudioSupport) -> String {
     match s {
-        AudioUnavailable::ProviderNone { .. } => {
+        AudioSupport::Ok => String::new(),
+        AudioSupport::ProviderNone { .. } => {
             "voice transcription is disabled — run `phantombot voice` to set up OpenAI or ElevenLabs".to_string()
         }
-        AudioUnavailable::ProviderNoStt { provider } => format!(
+        AudioSupport::ProviderNoStt { provider } => format!(
             "current provider '{provider}' has no STT — switch via `phantombot voice`"
         ),
-        AudioUnavailable::ProviderRemoved { .. } => {
+        AudioSupport::ProviderRemoved { .. } => {
             "Azure Edge TTS was removed — run `phantombot voice` and choose ElevenLabs or OpenAI Compatible".to_string()
         }
-        AudioUnavailable::KeyMissing { provider, env_var } => format!(
+        AudioSupport::KeyMissing { provider, env_var } => format!(
             "voice key not loaded into the service environment — run `phantombot install` to refresh the service definition, then try again. (provider '{provider}', expected env var {env_var})"
         ),
     }
@@ -577,25 +569,25 @@ id:999999}`."####
     #[test]
     fn voice_unavailable_message_matches_typescript() {
         assert_eq!(
-            voice_unavailable_message(&AudioUnavailable::ProviderNone {
+            voice_unavailable_message(&AudioSupport::ProviderNone {
                 provider: "none".into()
             }),
             r####"voice transcription is disabled — run `phantombot voice` to set up OpenAI or ElevenLabs"####
         );
         assert_eq!(
-            voice_unavailable_message(&AudioUnavailable::ProviderNoStt {
+            voice_unavailable_message(&AudioSupport::ProviderNoStt {
                 provider: "elevenlabs".into()
             }),
             r####"current provider 'elevenlabs' has no STT — switch via `phantombot voice`"####
         );
         assert_eq!(
-            voice_unavailable_message(&AudioUnavailable::ProviderRemoved {
+            voice_unavailable_message(&AudioSupport::ProviderRemoved {
                 provider: "azure_edge".into()
             }),
             r####"Azure Edge TTS was removed — run `phantombot voice` and choose ElevenLabs or OpenAI Compatible"####
         );
         assert_eq!(
-            voice_unavailable_message(&AudioUnavailable::KeyMissing {
+            voice_unavailable_message(&AudioSupport::KeyMissing {
                 provider: "openai-compatible".into(),
                 env_var: "PHANTOMBOT_OPENAI_COMPATIBLE_API_KEY".into()
             }),

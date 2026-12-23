@@ -83,6 +83,8 @@ pub struct StreamSegmenter {
     line_buffer: String,
     sentence_count: usize,
     force_reopen_fence: Option<Fence>,
+    /// Bytes of `current` that are a reopened fence line, not input.
+    reopened: usize,
 }
 
 impl StreamSegmenter {
@@ -96,7 +98,16 @@ impl StreamSegmenter {
             line_buffer: String::new(),
             sentence_count: 0,
             force_reopen_fence: None,
+            reopened: 0,
         }
+    }
+
+    /// Input bytes still held back. A caller works out what has been sent from
+    /// this and not from the segments' lengths: a force-split code fence adds
+    /// lines the input never had, and counting those as sent text cut that
+    /// many characters off the end of the answer.
+    pub fn held_len(&self) -> usize {
+        self.current.len() - self.reopened + self.line_buffer.len()
     }
 
     pub fn push(&mut self, text: &str) -> Vec<String> {
@@ -196,6 +207,7 @@ impl StreamSegmenter {
         if let Some(marker) = self.force_reopen_fence.take() {
             self.current.push_str(marker.as_str());
             self.current.push('\n');
+            self.reopened = self.current.len();
         }
         self.current.push_str(text);
     }
@@ -214,6 +226,7 @@ impl StreamSegmenter {
         if js_trim(&self.current).is_empty() {
             if force {
                 self.current.clear();
+                self.reopened = 0;
             }
             return;
         }
@@ -226,6 +239,7 @@ impl StreamSegmenter {
             return;
         }
         segments.push(std::mem::take(&mut self.current));
+        self.reopened = 0;
         self.sentence_count = 0;
     }
 
@@ -241,6 +255,7 @@ impl StreamSegmenter {
         if self.state.in_fence {
             if let Some(marker) = self.state.fence_marker {
                 let mut closed = std::mem::take(&mut self.current);
+                self.reopened = 0;
                 closed.push('\n');
                 closed.push_str(marker.as_str());
                 closed.push('\n');
@@ -446,6 +461,17 @@ mod tests {
         assert!(joined.contains("```"));
         assert!(joined.contains("tail"));
         assert_eq!(rest, vec!["```\ntail\n```\n"]);
+    }
+
+    #[test]
+    fn held_text_does_not_count_the_reopened_fence_line() {
+        let mut s = StreamSegmenter::new(StreamSegmenterOptions::new(1, 700));
+        let text = format!("```\n{}", "line of code\n".repeat(400));
+        let sent = s.push(&text).concat();
+        let held = &text[text.len() - s.held_len()..];
+        assert!(held.starts_with("line of code\n"));
+        let lines = |t: &str| t.matches("line of code\n").count();
+        assert_eq!(lines(&sent) + lines(held), 400);
     }
 
     #[test]
