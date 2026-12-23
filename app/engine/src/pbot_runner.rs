@@ -350,7 +350,10 @@ impl<B: ActionBackend> NativeRunner<B> {
                 error: None,
             },
             None => {
-                let message = not_native(area);
+                let mut message = not_native(area);
+                if let Some(why) = vault::resolve::take_failure() {
+                    message.err = format!("{why}\n");
+                }
                 Outcome {
                     code: message.code,
                     out,

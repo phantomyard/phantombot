@@ -13,8 +13,7 @@ use crate::vault;
 use crate::version;
 use std::io::Write;
 
-/// A vault run the native side declines (a vault it may not open as-is, a row
-/// that will not decrypt): the TypeScript engine answers that one.
+/// The vault runner stopped with its error recorded (`resolve::take_failure`).
 pub(crate) const HAND_OVER: i32 = i32::MIN;
 
 const NOTICE: &str =
@@ -66,21 +65,25 @@ fn notice() {
 fn set_run(a: &Parsed) -> i32 {
     let name = a.text("name").unwrap_or_default();
     let value = a.text("value");
-    vault::alias_set(&name, value.as_deref(), &notice).unwrap_or(HAND_OVER)
+    notice();
+    vault::alias_set(&name, value.as_deref()).unwrap_or(HAND_OVER)
 }
 
 fn get_run(a: &Parsed) -> i32 {
     let name = a.text("name").unwrap_or_default();
-    vault::alias_get(&name, &notice).unwrap_or(HAND_OVER)
+    notice();
+    vault::alias_get(&name).unwrap_or(HAND_OVER)
 }
 
 fn list_run(_a: &Parsed) -> i32 {
-    vault::alias_list(&notice).unwrap_or(HAND_OVER)
+    notice();
+    vault::alias_list().unwrap_or(HAND_OVER)
 }
 
 fn unset_run(a: &Parsed) -> i32 {
     let name = a.text("name").unwrap_or_default();
-    vault::alias_unset(&name, &notice).unwrap_or(HAND_OVER)
+    notice();
+    vault::alias_unset(&name).unwrap_or(HAND_OVER)
 }
 
 const SET: CommandDef = CommandDef {
@@ -125,7 +128,7 @@ const ENV: CommandDef = CommandDef {
 };
 
 /// `env <sub> ...` (without the leading `env`). `None` when the vault runner
-/// declined and TypeScript must answer.
+/// stopped with its error recorded.
 pub fn run(args: &[String]) -> Option<i32> {
     let code = cli::run_command(
         &ENV,

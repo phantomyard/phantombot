@@ -63,6 +63,7 @@ pub mod cli_restart;
 pub mod completion;
 pub mod completion_install;
 pub mod config;
+pub mod cron;
 pub mod decision_model;
 pub mod decision_model_cli;
 pub mod device;
@@ -81,6 +82,7 @@ pub mod heartbeat_cli;
 pub mod importer;
 pub mod install;
 pub mod js;
+pub mod js_date;
 pub mod js_json;
 pub mod judge;
 pub mod language_gate;
@@ -166,6 +168,20 @@ pub fn run_native(args: &[String]) -> Option<i32> {
     if !native_enabled() {
         return None;
     }
+    vault::bootstrap::enter_cli();
+    let code = dispatch(args);
+    // A command that stopped because the host or a vault cannot be read ends
+    // as TypeScript's thrown error does, not as a hand-over.
+    match (code, vault::resolve::take_failure()) {
+        (None, Some(why)) => {
+            cli::show_thrown(&why);
+            Some(1)
+        }
+        (code, _) => code,
+    }
+}
+
+fn dispatch(args: &[String]) -> Option<i32> {
     if root_help::requested(args) {
         return contract_route("root-help").then(root_help::show);
     }

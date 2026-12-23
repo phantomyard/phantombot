@@ -586,7 +586,7 @@
       "legacy": []
     }
   },
-  "a legacy plaintext ~/.env is imported by TypeScript first": {
+  "a legacy plaintext ~/.env is imported first": {
     "steps": [
       {
         "exit": 0,
@@ -611,7 +611,7 @@
       ]
     }
   },
-  "a retired mirror in the launch vault is evicted by TypeScript": {
+  "a retired mirror in the launch vault is evicted": {
     "steps": [
       {
         "exit": 0,
@@ -633,7 +633,7 @@
       "legacy": []
     }
   },
-  "an undecryptable row is TypeScript's to report": {
+  "an undecryptable row is reported": {
     "steps": [
       {
         "exit": 1,
@@ -656,12 +656,12 @@
       "legacy": []
     }
   },
-  "a config.toml that will not parse is TypeScript's to report": {
+  "a config.toml that will not parse is reported": {
     "steps": [
       {
         "exit": 1,
         "stdout": "",
-        "stderr": "\n ERROR  Invalid TOML document: incomplete key-value declaration: no value specified\n\n1:  default_persona = \n                      ^\n\n ERROR  Invalid TOML document: incomplete key-value declaration: no value specified\n\n1:  default_persona = \n                      ^\n\n"
+        "stderr": "\n ERROR  Invalid TOML document: <REASON>\n\n1:  default_persona = \n                      ^\n\n ERROR  Invalid TOML document: <REASON>\n\n1:  default_persona = \n                      ^\n\n"
       }
     ],
     "files": {
@@ -669,6 +669,89 @@
         "phantom/identity.json seeded",
         "phantom/vault.sqlite",
         "  GOOD = \"fine\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "both legacy files reach every persona, ~/.env wins, a later rotation survives": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "user\n",
+        "stderr": "[log] {\"level\":\"info\",\"msg\":\"vault-migrate: fanned ~/.env into all persona vaults\",\"personaCount\":2,\"keyCount\":\"[REDACTED]\"}\n[log] {\"level\":\"warn\",\"msg\":\"vault-migrate: NOT importing non-secret names from <HOME>/config/phantombot/.env — retired config.toml mirrors would override config.toml on every startup, and routing names would let a vault choose which phantom a process is. Set a model with `phantombot /model` or in config.toml; choose a phantom with --persona or the configured default: PHANTOMBOT_PERSONA, PHANTOMBOT_PRIMARY_MODEL\"}\n[log] {\"level\":\"info\",\"msg\":\"vault-migrate: fanned central .env into all persona vaults\",\"personaCount\":2,\"keyCount\":\"[REDACTED]\"}\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "saved SHARED to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "rotated\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "two words\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "kai/identity.json seeded",
+        "kai/vault.sqlite",
+        "  CENTRAL = \"two words\" (nonce 12, <TIME>)",
+        "  OWN = \"k\" (nonce 12, <TIME>)",
+        "  SHARED = \"user\" (nonce 12, <TIME>)",
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  CENTRAL = \"two words\" (nonce 12, <TIME>)",
+        "  SHARED = \"rotated\" (nonce 12, <TIME>)"
+      ],
+      "legacy": [
+        ".env",
+        ".env.migrated-to-vault",
+        "config/phantombot/.env",
+        "config/phantombot/.env.migrated-to-vault"
+      ]
+    }
+  },
+  "a vaulted personas dir moves the target, and exec does not see it": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no entries in the vault)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[][]\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  HERE = \"1\" (nonce 12, <TIME>)",
+        "  PHANTOMBOT_PERSONAS_DIR = \"elsewhere\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "an identity that will not parse is reported and kept": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  identity.json exists at <HOME>/data/phantombot/personas/phantom/identity.json but its nsec is unreadable; refusing to return a transient identity that would orphan encrypted vault data\n\n ERROR  identity.json exists at <HOME>/data/phantombot/personas/phantom/identity.json but its nsec is unreadable; refusing to return a transient identity that would orphan encrypted vault data\n\n"
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json <unreadable>",
+        "phantom/vault.sqlite",
+        "  GOOD = <undecryptable> (nonce 12, <TIME>)"
       ],
       "legacy": []
     }

@@ -302,7 +302,7 @@ pub fn short_time(value: Option<&str>) -> String {
     let Some(ms) = js::parse_iso(value) else {
         return "—".to_string();
     };
-    localtime::clock_local(ms as i64).unwrap_or_else(|| "—".to_string())
+    localtime::clock_local(ms as i64)
 }
 
 /// `spark`: one block per history sample (`▇` up, `▁` down), `—` if none.
@@ -500,7 +500,6 @@ mod tests {
         assert_eq!(
             reading,
             localtime::clock_local(js::parse_iso("2026-12-22T03:15:00.000Z").unwrap() as i64)
-                .unwrap()
         );
         assert_eq!(reading.len(), 8, "{reading}");
         assert!(

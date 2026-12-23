@@ -41,6 +41,9 @@ pub fn derive_key(secret_key: &[u8; 32]) -> Key<Aes256Gcm> {
 #[derive(Debug)]
 pub struct Undecryptable;
 
+/// What node:crypto throws for such a row.
+pub(crate) const UNDECRYPTABLE: &str = "Unsupported state or unable to authenticate data";
+
 pub struct Vault {
     db: Connection,
     cipher: Aes256Gcm,

@@ -171,13 +171,8 @@ export const envSuite: Suite = {
         { env: PLAIN, args: () => ["env", "unset"], color: false },
       ],
     },
-    // ── handed to TypeScript on purpose ──────────────────────────────────
     {
-      // A fresh persona is a hand-over: the native alias runner writes no
-      // notice before declining, so TypeScript creates the identity and vault
-      // and prints the notice exactly once.
-      name: "a fresh home: TypeScript creates the identity and prints the notice once",
-      fallback: true,
+      name: "a fresh home: the identity is created and the notice printed once",
       steps: [
         { args: () => ["env", "list"] },
         { args: () => ["env", "set", "FIRST", "1"] },
