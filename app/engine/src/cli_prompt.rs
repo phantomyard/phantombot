@@ -146,8 +146,14 @@ impl<R: BufRead, W: Write> Prompter for LinePrompter<R, W> {
             let answer = self.ask("> ")?;
             let trimmed = answer.trim();
             if trimmed.is_empty() {
-                // clack cannot submit an empty picker: re-ask instead of
-                // inventing a choice.
+                // clack's `p.select` submits the highlighted option on Enter: an
+                // empty line takes the documented `initial` default when there
+                // is one, and only re-asks when there is nothing to accept.
+                if let Some(initial) = input.initial.as_deref() {
+                    if !initial.is_empty() {
+                        return Some(initial.to_string());
+                    }
+                }
                 let _ = writeln!(self.out, "   enter a number 1-{}", input.options.len());
                 continue;
             }
@@ -258,11 +264,25 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_line_re_asks_a_picker() {
+    fn an_empty_line_takes_the_initial_picker_default() {
+        let mut out = Vec::new();
+        {
+            let mut p = LinePrompter::new(std::io::Cursor::new(b"\n".to_vec()), &mut out);
+            assert_eq!(p.choose(&choose_prompt()).as_deref(), Some("typesafe"));
+        }
+        assert!(!String::from_utf8(out)
+            .unwrap()
+            .contains("enter a number 1-2"));
+    }
+
+    #[test]
+    fn an_empty_line_re_asks_a_picker_with_no_default() {
+        let mut prompt = choose_prompt();
+        prompt.initial = None;
         let mut out = Vec::new();
         {
             let mut p = LinePrompter::new(std::io::Cursor::new(b"\n2\n".to_vec()), &mut out);
-            assert_eq!(p.choose(&choose_prompt()).as_deref(), Some("typesafe"));
+            assert_eq!(p.choose(&prompt).as_deref(), Some("typesafe"));
         }
         assert!(String::from_utf8(out)
             .unwrap()

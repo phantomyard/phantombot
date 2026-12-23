@@ -67,33 +67,52 @@ fn persona_dir(config: &Config, persona: &str) -> std::path::PathBuf {
     config.personas_dir.join(persona)
 }
 
-/// `getPersonaSecret(config, env, persona)` — the persona's own vault first,
+/// `getPersonaSecretStrict(config, name, persona)`: the persona's OWN vault
+/// value and nothing else. Opens an EXISTING vault only (never mints an
+/// identity or a vault), and a row counts only when `value !== ""` — a
+/// whitespace-only row is the persona's value in TS. Never throws.
+fn read_persona_vault_secret(dir: &std::path::Path, name: &str) -> Option<String> {
+    if !crate::vault::store::vault_path(dir).is_file() {
+        return None;
+    }
+    let vault = crate::vault::resolve::open(dir)?;
+    match vault.get(name) {
+        Ok(Some(Ok(value))) if !value.is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+/// `getPersonaSecret(config, name, persona?)` — the persona's own vault first,
 /// then the ambient environment behind the vault-injection guard: on a
 /// multi-persona host the injected environment belongs to whichever vault was
 /// loaded at startup, so reading it raw could offer (and validate) the DEFAULT
-/// persona's key for a different target vault.
+/// persona's key for a different target vault. A vault with no row for `name`
+/// (or an unopenable vault) still falls through to the guarded environment —
+/// that is where a shell export / systemd `Environment=` key lives.
 pub fn get_persona_secret(config: &Config, persona: &str, name: &str) -> Option<String> {
-    let dir = persona_dir(config, persona);
-    if let Some(vault) = crate::vault::resolve::open(&dir) {
-        if let Ok(Some(Ok(value))) = vault.get(name) {
-            if !value.trim().is_empty() {
-                return Some(value);
-            }
-        }
-        return None;
-    }
-    let value = std::env::var(name).ok()?;
-    if value.trim().is_empty() {
-        return None;
-    }
-    let dir_str = dir.to_string_lossy();
-    if !crate::vault::tracking::is_vault_injected_env_key(name)
-        || crate::vault::tracking::is_vault_loaded_persona_dir(&dir_str)
-    {
-        Some(value)
+    // `persona || config.personaLayer || config.defaultPersona`.
+    let target = if persona.is_empty() {
+        config
+            .persona_layer
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| config.default_persona.clone())
     } else {
-        None
+        persona.to_string()
+    };
+    let dir = persona_dir(config, &target);
+    if let Some(value) = read_persona_vault_secret(&dir, name) {
+        return Some(value);
     }
+    // `ambientEnvKeyAllowed`: a key this process injected from ANOTHER
+    // persona's vault must not stand in; anything else is host-wide.
+    let dir_str = dir.to_string_lossy();
+    if crate::vault::tracking::is_vault_injected_env_key(name)
+        && !crate::vault::tracking::is_vault_loaded_persona_dir(&dir_str)
+    {
+        return None;
+    }
+    std::env::var(name).ok()
 }
 
 /// `setPersonaSecret(config, name, value, persona)` — store and verify by
@@ -1274,6 +1293,92 @@ mod tests {
             });
         assert_eq!(keys.len(), 1, "deduped by env name");
         assert_eq!(keys[0].env, "TYPESAFE_API_KEY");
+    }
+
+    /// A persona dir with a real identity.json + vault.sqlite (the schema
+    /// `openVaultWithSecret` leaves behind).
+    fn make_existing_vault(dir: &std::path::Path) -> crate::vault::store::Vault {
+        std::fs::create_dir_all(dir).unwrap();
+        let key = [9u8; 32];
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::write(
+            dir.join(crate::vault::identity::IDENTITY_FILE),
+            format!(r#"{{"nsec":"{hex}"}}"#),
+        )
+        .unwrap();
+        std::fs::write(crate::vault::store::vault_path(dir), b"").unwrap();
+        crate::vault::store::Vault::open_existing(dir, &key).unwrap()
+    }
+
+    #[test]
+    fn a_missing_vault_row_falls_through_to_the_guarded_environment() {
+        let root = std::env::temp_dir().join(format!("dmcli-fallthrough-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("phantom");
+        let vault = make_existing_vault(&dir);
+        let config = base_config(&root);
+
+        // A provisioned persona (vault exists) with NO row for the name still
+        // falls through to the environment, the way `getPersonaSecret` does.
+        let name = "PHANTOMBOT_DMCLI_FALLTHROUGH_KEY";
+        std::env::set_var(name, "exported-key");
+        assert_eq!(
+            get_persona_secret(&config, "phantom", name).as_deref(),
+            Some("exported-key"),
+            "a shell-exported key is offered when the vault has no row"
+        );
+
+        // A vault row wins over the environment.
+        vault.set(name, "vault-key").unwrap();
+        assert_eq!(
+            get_persona_secret(&config, "phantom", name).as_deref(),
+            Some("vault-key")
+        );
+
+        // A whitespace-only row is the persona's own value (`value !== ""`),
+        // never a reason to substitute a different ambient key.
+        vault.set(name, "   ").unwrap();
+        assert_eq!(
+            get_persona_secret(&config, "phantom", name).as_deref(),
+            Some("   ")
+        );
+
+        // A key this process injected from ANOTHER persona's vault is refused
+        // (`ambientEnvKeyAllowed`): no row, tracked, loaded persona elsewhere.
+        vault.unset(name).unwrap();
+        crate::vault::tracking::track_vault_key(name);
+        assert_eq!(get_persona_secret(&config, "phantom", name), None);
+        crate::vault::tracking::forget_vault_key(name);
+
+        std::env::remove_var(name);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_empty_persona_resolves_like_get_persona_secret() {
+        let root = std::env::temp_dir().join(format!("dmcli-persona-{}", std::process::id()));
+        let mut config = base_config(&root);
+        // Persona layer wins over the default persona.
+        config.persona_layer = Some("omar".into());
+        let omar = root.join("omar");
+        let vault = make_existing_vault(&omar);
+        vault.set("PHANTOMBOT_DMCLI_LAYER_KEY", "omar-key").unwrap();
+        assert_eq!(
+            get_persona_secret(&config, "", "PHANTOMBOT_DMCLI_LAYER_KEY").as_deref(),
+            Some("omar-key")
+        );
+        // No layer: the default persona.
+        config.persona_layer = None;
+        let phantom = root.join("phantom");
+        let vault = make_existing_vault(&phantom);
+        vault
+            .set("PHANTOMBOT_DMCLI_LAYER_KEY", "phantom-key")
+            .unwrap();
+        assert_eq!(
+            get_persona_secret(&config, "", "PHANTOMBOT_DMCLI_LAYER_KEY").as_deref(),
+            Some("phantom-key")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // ---------------------------------------------------------------------
