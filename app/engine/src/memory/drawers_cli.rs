@@ -647,7 +647,7 @@ pub fn run(p: &Parsed) -> i32 {
             };
             out(&format!(
                 "  [{}] {id}{}\n",
-                to_fixed(*score, 3),
+                to_fixed(rounded4(*score), 3),
                 one_line(&e.content)
             ));
         }
@@ -691,6 +691,11 @@ mod tests {
         assert_eq!(to_fixed(0.99999, 4), "1.0000");
         assert_eq!(to_fixed(9.9995, 3), "9.999");
         assert_eq!(rounded4(0.12345), 0.1235);
+        // Text listing rounds the already-4-rounded payload score to 3
+        // (TS: Number(scoreEntry(e, now).toFixed(4)).toFixed(3)).
+        assert_eq!(to_fixed(rounded4(0.2495478058462136), 3), "0.249");
+        assert_eq!(to_fixed(rounded4(0.5475466966482914), 3), "0.547");
+        assert_eq!(to_fixed(0.2495478058462136, 3), "0.250");
     }
 
     #[test]
