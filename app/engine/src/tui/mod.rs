@@ -25,6 +25,7 @@ pub mod dashboard;
 pub mod decision_model_flow;
 pub mod doctor;
 pub mod editor_buffer;
+pub mod entry;
 pub mod frame;
 pub mod gate;
 pub mod image_drop;
