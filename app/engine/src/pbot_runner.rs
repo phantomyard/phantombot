@@ -12,7 +12,8 @@
 //! the CLI route cannot drift.
 //!
 //! Two shapes of call. Requests that carry free text (memory `search` and
-//! `capture`, task `add`, notify, browser, device, group) go in typed. The rest go in as the CLI's
+//! `capture`, task `add`, notify, browser, device, group) or need the turn's
+//! env (task `add`, vault `exec`) go in typed. The rest go in as the CLI's
 //! argv, mirroring `src/pbot/tools.ts`: the same flags and the same defaults
 //! (`list` defaults its path to `.`, an absent `limit` stays absent, …).
 //!
@@ -90,6 +91,16 @@ pub trait ActionBackend {
     /// host process's own env does not carry that tier.
     fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32>;
 
+    /// `runVaultExec`. `env` is the turn's env here too: the command it runs
+    /// must see the turn's tier, or `phantombot task add --trusted` inside an
+    /// untrusted turn is not refused.
+    fn vault_exec(
+        &mut self,
+        args: &VaultArgs,
+        persona: Option<&str>,
+        env: &BTreeMap<String, String>,
+    ) -> Option<i32>;
+
     /// `runNotify` for `persona`.
     fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32>;
 
@@ -154,6 +165,21 @@ impl ActionBackend for NativeBackend {
 
     fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32> {
         crate::tasks::add::create(input, &|name| env.get(name).cloned())
+    }
+
+    fn vault_exec(
+        &mut self,
+        args: &VaultArgs,
+        persona: Option<&str>,
+        env: &BTreeMap<String, String>,
+    ) -> Option<i32> {
+        vault::exec_in_env(
+            args.command.as_deref().unwrap_or_default(),
+            &args.secrets,
+            args.timeout_s,
+            persona,
+            env,
+        )
     }
 
     fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32> {
@@ -378,23 +404,12 @@ impl<B: ActionBackend> NativeRunner<B> {
                 end_positionals(&mut argv);
                 argv.push(args.name.clone().unwrap_or_default());
             }
-            "set" => {
+            _ => {
+                // set (exec goes in typed)
                 push_option(&mut argv, "persona", &ctx.persona);
                 end_positionals(&mut argv);
                 argv.push(args.name.clone().unwrap_or_default());
                 argv.push(args.value.clone().unwrap_or_default());
-            }
-            _ => {
-                // exec
-                if !args.secrets.is_empty() {
-                    push_flag(&mut argv, "secrets", &args.secrets.join(","));
-                }
-                if let Some(n) = args.timeout_s {
-                    push_flag(&mut argv, "timeout", &js_num(n));
-                }
-                push_option(&mut argv, "persona", &ctx.persona);
-                end_positionals(&mut argv);
-                argv.push(args.command.clone().unwrap_or_default());
             }
         }
         argv
@@ -511,6 +526,11 @@ impl<B: ActionBackend> PbotActionRunner for NativeRunner<B> {
     }
 
     fn vault(&mut self, args: VaultArgs, ctx: &PbotContext) -> Outcome {
+        if args.action == "exec" {
+            return self.captured(Area::Vault, |b| {
+                b.vault_exec(&args, ctx.persona.as_deref(), &ctx.env)
+            });
+        }
         let argv = Self::vault_argv(&args, ctx);
         self.exec(Area::Vault, argv)
     }
@@ -610,6 +630,7 @@ mod tests {
         Search(SearchInput),
         Capture(Capture),
         Add(Box<AddInput>, BTreeMap<String, String>),
+        Exec(VaultArgs, Option<String>, BTreeMap<String, String>),
         Notify(NotifyArgs, Option<String>),
         Browser(Value),
         Device(DeviceArgs),
@@ -666,6 +687,18 @@ mod tests {
         }
         fn task_add(&mut self, input: &AddInput, env: &BTreeMap<String, String>) -> Option<i32> {
             self.typed(Request::Add(Box::new(input.clone()), env.clone()))
+        }
+        fn vault_exec(
+            &mut self,
+            args: &VaultArgs,
+            persona: Option<&str>,
+            env: &BTreeMap<String, String>,
+        ) -> Option<i32> {
+            self.typed(Request::Exec(
+                args.clone(),
+                persona.map(str::to_string),
+                env.clone(),
+            ))
         }
         fn notify(&mut self, args: &NotifyArgs, persona: Option<&str>) -> Option<i32> {
             self.typed(Request::Notify(args.clone(), persona.map(str::to_string)))
@@ -808,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn vault_get_list_unset_and_exec_match_the_ts_call() {
+    fn vault_get_list_and_unset_match_the_ts_call() {
         assert_eq!(
             one_argv("pbot_vault", json!({"action":"get","name":"A"})),
             vec!["vault", "get", "--persona=robbie", "--", "A"]
@@ -821,20 +854,27 @@ mod tests {
             one_argv("pbot_vault", json!({"action":"unset","name":"A"})),
             vec!["vault", "unset", "--persona=robbie", "--", "A"]
         );
+    }
+
+    #[test]
+    fn vault_exec_carries_every_field_and_the_turns_own_env() {
         assert_eq!(
-            one_argv(
+            one_typed(
                 "pbot_vault",
                 json!({"action":"exec","secrets":["A","B"],"command":"echo hi","timeout_s":30})
             ),
-            vec![
-                "vault",
-                "exec",
-                "--secrets=A,B",
-                "--timeout=30",
-                "--persona=robbie",
-                "--",
-                "echo hi"
-            ]
+            Request::Exec(
+                VaultArgs {
+                    action: "exec".into(),
+                    secrets: vec!["A".into(), "B".into()],
+                    command: Some("echo hi".into()),
+                    timeout_s: Some(30.0),
+                    name: None,
+                    value: None,
+                },
+                Some("robbie".into()),
+                ctx().env
+            )
         );
     }
 
@@ -1110,6 +1150,14 @@ mod tests {
             fn task_add(&mut self, _: &AddInput, _: &BTreeMap<String, String>) -> Option<i32> {
                 None
             }
+            fn vault_exec(
+                &mut self,
+                _: &VaultArgs,
+                _: Option<&str>,
+                _: &BTreeMap<String, String>,
+            ) -> Option<i32> {
+                None
+            }
             fn notify(&mut self, _: &NotifyArgs, _: Option<&str>) -> Option<i32> {
                 None
             }
@@ -1143,6 +1191,14 @@ mod tests {
                 None
             }
             fn task_add(&mut self, _: &AddInput, _: &BTreeMap<String, String>) -> Option<i32> {
+                None
+            }
+            fn vault_exec(
+                &mut self,
+                _: &VaultArgs,
+                _: Option<&str>,
+                _: &BTreeMap<String, String>,
+            ) -> Option<i32> {
                 None
             }
             fn notify(&mut self, _: &NotifyArgs, _: Option<&str>) -> Option<i32> {

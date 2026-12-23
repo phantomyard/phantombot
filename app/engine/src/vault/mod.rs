@@ -401,13 +401,37 @@ fn exec_run(a: &Parsed) -> i32 {
     match exec::run(
         &host,
         &command,
-        a.truthy_text("secrets").as_deref(),
-        timeout.as_deref(),
+        a.truthy_text("secrets").unwrap_or_default().split(','),
+        exec::timeout_seconds(timeout.as_deref()),
         a.truthy_text("persona").as_deref(),
+        None,
     ) {
         Some(c) => c,
         None => HAND_OVER,
     }
+}
+
+/// `runVaultExec` for the `pbot_vault` tool. `env` is the TURN's env: the
+/// command must see the turn's tier, which the host process's env does not
+/// carry. `None` where [`run`] would hand over.
+pub(crate) fn exec_in_env(
+    command: &str,
+    secrets: &[String],
+    timeout_s: Option<f64>,
+    persona: Option<&str>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<i32> {
+    if cfg!(windows) {
+        return None;
+    }
+    exec::run(
+        &resolve::host()?,
+        command,
+        secrets.iter().map(String::as_str),
+        exec::clamp_timeout(timeout_s),
+        persona,
+        Some(env),
+    )
 }
 
 const SET: CommandDef = CommandDef {
