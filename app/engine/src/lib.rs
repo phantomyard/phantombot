@@ -67,6 +67,7 @@ pub mod cron;
 pub mod decision_model;
 pub mod decision_model_cli;
 pub mod device;
+pub mod doctor_cli;
 pub mod embedding_cli;
 pub mod embedding_models;
 pub mod engine_embeddings;
@@ -236,6 +237,7 @@ fn dispatch(args: &[String]) -> Option<i32> {
             setup::run(command, rest)
         }
         "persona" if contract_route("setup") => Some(persona_cli::run(rest)),
+        "doctor" if contract_route("setup") => Some(doctor_cli::run(rest)),
         _ => None,
     }
 }
