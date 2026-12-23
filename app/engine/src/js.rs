@@ -65,6 +65,10 @@ pub fn is_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
+/// ECMAScript `\s` as a regex character-class body: includes U+FEFF and
+/// excludes U+0085 (Rust's `\s` follows Unicode, so it does the opposite).
+pub const WS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{FEFF}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
+
 /// `String.prototype.trim`: ECMAScript white space and line terminators.
 /// Not Rust's `trim`, which also strips U+0085 and keeps U+FEFF.
 pub fn trim(s: &str) -> &str {
