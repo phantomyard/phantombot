@@ -490,12 +490,7 @@ pub fn apply_embedding(
             error: None,
         };
     }
-    let code = deps.run_reembed(
-        input.persona,
-        input.on_progress,
-        input.out,
-        input.err,
-    );
+    let code = deps.run_reembed(input.persona, input.on_progress, input.out, input.err);
     if code == 0 {
         ApplyEmbeddingResult {
             ok: true,
