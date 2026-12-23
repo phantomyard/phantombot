@@ -49,9 +49,9 @@ pub trait TelegramHttp {
 /// The real fetcher.
 pub struct ReqwestTelegramHttp;
 
-const BOUNDARY: &str = "----phantombot-notify-7c1f0e2b";
+pub(crate) const BOUNDARY: &str = "----phantombot-notify-7c1f0e2b";
 
-fn multipart_bytes(
+pub(crate) fn multipart_bytes(
     fields: &[(String, String)],
     file_field: &str,
     file_name: &str,

@@ -831,6 +831,16 @@ pub(crate) mod tests {
 
     struct OkAudio;
     impl AudioHttp for OkAudio {
+        fn post_form(
+            &self,
+            _url: &str,
+            _h: &[(&str, String)],
+            _f: &audio::AudioForm,
+            _t: std::time::Duration,
+        ) -> Result<audio::AudioHttpResponse, String> {
+            unreachable!("notify never transcribes")
+        }
+
         fn post_json(
             &self,
             _url: &str,
