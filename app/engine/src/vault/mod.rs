@@ -2,10 +2,11 @@
 //! (S3), with the command tree, help, usage errors and parser in Rust since
 //! R7 (`crate::cli`).
 //!
-//! What still goes back to TypeScript: every vault Rust may not open as-is
-//! (see [`resolve`]) and a row that will not decrypt. `vaultMigrate` (the
-//! legacy plaintext import) stays TypeScript.
+//! The start-up import of the legacy plaintext files is [`bootstrap`]. A
+//! vault or row that cannot be read ends the command with the error
+//! TypeScript throws (see [`resolve`]).
 
+pub(crate) mod bootstrap;
 mod exec;
 pub(crate) mod identity;
 pub(crate) mod resolve;
@@ -339,7 +340,6 @@ fn set_run(a: &Parsed) -> i32 {
         value.as_deref(),
         a.is_true("allowEmpty"),
         a.truthy_text("persona").as_deref(),
-        None,
     ) {
         Some(c) => c,
         None => HAND_OVER,
@@ -352,7 +352,7 @@ fn get_run(a: &Parsed) -> i32 {
         Some(v) => v,
         None => return HAND_OVER,
     };
-    match get(&vault, &name, None) {
+    match get(&vault, &name) {
         Some(c) => c,
         None => HAND_OVER,
     }
@@ -363,7 +363,7 @@ fn list_run(a: &Parsed) -> i32 {
         Some(v) => v,
         None => return HAND_OVER,
     };
-    list(&vault, None)
+    list(&vault)
 }
 
 fn unset_run(a: &Parsed) -> i32 {
@@ -377,7 +377,7 @@ fn unset_run(a: &Parsed) -> i32 {
         return 2;
     }
     match host.target(a.truthy_text("persona").as_deref()) {
-        Some(vault) => unset(&vault, &name, None),
+        Some(vault) => unset(&vault, &name),
         None => HAND_OVER,
     }
 }
@@ -412,7 +412,7 @@ fn exec_run(a: &Parsed) -> i32 {
 
 /// `runVaultExec` for the `pbot_vault` tool. `env` is the TURN's env: the
 /// command must see the turn's tier, which the host process's env does not
-/// carry. `None` where [`run`] would hand over.
+/// carry. `None` with the error recorded, as in [`run`].
 pub(crate) fn exec_in_env(
     command: &str,
     secrets: &[String],
@@ -479,8 +479,8 @@ const VAULT: CommandDef = CommandDef {
     run: None,
 };
 
-/// `vault <sub> ...` (without the leading `vault`). `None` when TypeScript
-/// must answer: a vault Rust may not open as-is.
+/// `vault <sub> ...` (without the leading `vault`). `None` when the
+/// command cannot go on; the reason is in [`resolve::take_failure`].
 pub fn run(args: &[String]) -> Option<i32> {
     let code = cli::run_command(
         &VAULT,
@@ -500,42 +500,25 @@ pub fn run(args: &[String]) -> Option<i32> {
 /// `env` alias runners (src/cli/env.ts, R7): the same vault runners with no
 /// `--persona`/`--allow-empty` and no stdin value, so `phantombot env ...`
 /// behaves exactly like `phantombot vault ...` after its deprecation notice.
-///
-/// `pre` runs right before this side writes anything, once every hand-over
-/// point has passed: `env` prints its deprecation notice there so a call
-/// TypeScript answers never prints it twice.
-fn call_pre(pre: Option<&dyn Fn()>) {
-    if let Some(p) = pre {
-        p();
-    }
+pub(crate) fn alias_list() -> Option<i32> {
+    Some(list(&resolve::host()?.target(None)?))
 }
 
-pub(crate) fn alias_list(pre: &dyn Fn()) -> Option<i32> {
-    let vault = resolve::host()?.target(None)?;
-    Some(list(&vault, Some(pre)))
+pub(crate) fn alias_get(name: &str) -> Option<i32> {
+    get(&resolve::host()?.target(None)?, name)
 }
 
-pub(crate) fn alias_get(name: &str, pre: &dyn Fn()) -> Option<i32> {
-    let vault = resolve::host()?.target(None)?;
-    get(&vault, name, Some(pre))
-}
-
-pub(crate) fn alias_unset(name: &str, pre: &dyn Fn()) -> Option<i32> {
+pub(crate) fn alias_unset(name: &str) -> Option<i32> {
     let host = resolve::host()?;
     if !env_var_name(name) {
-        // The check precedes the vault open; the answer is the same either
-        // way, so the notice goes out with it.
-        call_pre(Some(pre));
         err(&format!("'{name}' is not a valid env var name.\n"));
         return Some(2);
     }
-    let vault = host.target(None)?;
-    Some(unset(&vault, name, Some(pre)))
+    Some(unset(&host.target(None)?, name))
 }
 
-pub(crate) fn alias_set(name: &str, value: Option<&str>, pre: &dyn Fn()) -> Option<i32> {
-    let host = resolve::host()?;
-    set(&host, name, value, false, None, Some(pre))
+pub(crate) fn alias_set(name: &str, value: Option<&str>) -> Option<i32> {
+    set(&resolve::host()?, name, value, false, None)
 }
 
 fn io_failure(e: rusqlite::Error) -> i32 {
@@ -543,8 +526,7 @@ fn io_failure(e: rusqlite::Error) -> i32 {
     1
 }
 
-fn list(vault: &store::Vault, pre: Option<&dyn Fn()>) -> i32 {
-    call_pre(pre);
+fn list(vault: &store::Vault) -> i32 {
     match vault.list() {
         Err(e) => io_failure(e),
         Ok(names) if names.is_empty() => {
@@ -563,15 +545,9 @@ fn list(vault: &store::Vault, pre: Option<&dyn Fn()>) -> i32 {
     }
 }
 
-/// `None` for a row that will not decrypt: TypeScript's thrown error and its
-/// exit are the contract there, so it answers.
-fn get(vault: &store::Vault, name: &str, pre: Option<&dyn Fn()>) -> Option<i32> {
-    let result = match vault.get(name) {
-        Ok(Some(Err(store::Undecryptable))) => return None,
-        other => other,
-    };
-    call_pre(pre);
-    Some(match result {
+/// `None` for a row that will not decrypt, with the error recorded.
+fn get(vault: &store::Vault, name: &str) -> Option<i32> {
+    Some(match vault.get(name) {
         Err(e) => io_failure(e),
         Ok(None) => {
             err(&format!("{name} not set\n"));
@@ -581,12 +557,14 @@ fn get(vault: &store::Vault, name: &str, pre: Option<&dyn Fn()>) -> Option<i32> 
             out(&format!("{v}\n"));
             0
         }
-        Ok(Some(Err(store::Undecryptable))) => unreachable!("handled before the notice"),
+        Ok(Some(Err(store::Undecryptable))) => {
+            resolve::fail(store::UNDECRYPTABLE.into());
+            return None;
+        }
     })
 }
 
-fn unset(vault: &store::Vault, name: &str, pre: Option<&dyn Fn()>) -> i32 {
-    call_pre(pre);
+fn unset(vault: &store::Vault, name: &str) -> i32 {
     match vault.unset(name) {
         Err(e) => io_failure(e),
         Ok(()) => {
@@ -604,33 +582,26 @@ fn set(
     value: Option<&str>,
     allow_empty: bool,
     persona: Option<&str>,
-    pre: Option<&dyn Fn()>,
 ) -> Option<i32> {
     if !env_var_name(name) {
-        call_pre(pre);
         err(&format!(
             "'{name}' is not a valid env var name (alphanumerics + underscore, must start with letter or underscore).\n"
         ));
         return Some(2);
     }
     if resolve::is_config_owned_mirror(name) {
-        call_pre(pre);
         err(&format!(
             "{name} is a setting, not a secret: it now lives in config.toml and the vault is no longer read for it. Run `phantombot harness` (or `/model` in chat) to set it, or edit [harnesses] in config.toml directly.\n"
         ));
         return Some(2);
     }
     if resolve::is_routing_name(name) {
-        call_pre(pre);
         err(&format!(
             "{name} routes a process to a phantom, so a phantom's vault is never read for it. Pass `--persona <name>`, set it in the environment phantombot starts in, or change the default with `phantombot persona`.\n"
         ));
         return Some(2);
     }
-    // Resolve BEFORE reading stdin: a vault Rust will not open goes to
-    // TypeScript with stdin still unread.
     let vault = host.target(persona)?;
-    call_pre(pre);
     let value = match value {
         Some(v) => v.to_string(),
         None => match read_stdin(allow_empty) {

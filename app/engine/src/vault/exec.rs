@@ -3,13 +3,12 @@
 //!
 //! The environment is the caller's (the CLI's own process, or the turn's env
 //! for the `pbot_vault` tool) with every name the target vault holds
-//! removed, then the requested ones put back. TypeScript also removes the
-//! names its bootstrap injected (`vaultTrackedKeys`), but it only injects a
-//! name the caller's environment did not have, so in Rust, which injects
-//! nothing, that removal has nothing to remove.
+//! removed, then the requested ones put back. The names the start-up
+//! bootstrap injected (`vaultTrackedKeys`) go too: they come from the launch
+//! persona's vault, which may not be the target's.
 //!
 //! The command runs in its own session, so the timeout kills the whole tree
-//! (Unix only; on Windows `exec` stays TypeScript).
+//! (on Windows a kill-on-close Job Object does the same).
 
 use super::{env_var_name, err, out, resolve, store};
 use std::collections::BTreeMap;
@@ -159,7 +158,10 @@ pub fn run<'a>(
                 err(&format!("{n} not set\n"));
                 return Some(1);
             }
-            Ok(Some(Err(store::Undecryptable))) => return None,
+            Ok(Some(Err(store::Undecryptable))) => {
+                resolve::fail(store::UNDECRYPTABLE.into());
+                return None;
+            }
             Ok(Some(Ok(v))) => values.push((n.clone(), v)),
         }
     }
@@ -167,8 +169,7 @@ pub fn run<'a>(
     spawn(command, env, &all, &values, timeout_s)
 }
 
-/// `None` when bash cannot be started at all: nothing has been printed yet,
-/// so TypeScript answers with its own error.
+/// `None` when bash cannot be started at all, with the error recorded.
 fn spawn(
     command: &str,
     env: Option<&BTreeMap<String, String>>,
@@ -185,8 +186,15 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(env) = env {
-        cmd.env_clear().envs(env);
+    match env {
+        Some(env) => {
+            cmd.env_clear().envs(env);
+        }
+        None => {
+            for k in super::bootstrap::injected() {
+                cmd.env_remove(k);
+            }
+        }
     }
     for k in all {
         cmd.env_remove(k);
@@ -215,7 +223,10 @@ fn spawn(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| resolve::fail("Executable not found in $PATH: \"bash\"".into()))
+        .ok()?;
     let pid = child.id();
     // Windows: TS's `spawnInNewSession` owns the whole descendant tree with a
     // kill-on-close Job Object, assigned right after the spawn. POSIX has no
@@ -302,7 +313,6 @@ fn spawn(
                 status = child.wait().ok();
                 #[cfg(windows)]
                 if !job_closed {
-                    job_closed = true;
                     if let Some(job) = &job {
                         job.close();
                     }

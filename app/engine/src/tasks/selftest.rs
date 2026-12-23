@@ -23,9 +23,7 @@ pub fn run(rest: &[String]) -> Option<i32> {
     let persona = match a.value("persona") {
         Some(p) => {
             let dir = host.personas_dir.join(p);
-            if !resolve::plain_name(p) {
-                return None;
-            }
+            resolve::check_name(p)?;
             if !dir.is_dir() {
                 if dir.exists() {
                     return None; // existsSync true for a file: TS decides
@@ -42,7 +40,7 @@ pub fn run(rest: &[String]) -> Option<i32> {
     };
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
-        if dir.exists() || !resolve::plain_name(&persona) {
+        if dir.exists() {
             return None;
         }
         err(&format!(

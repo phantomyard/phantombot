@@ -9,15 +9,10 @@
  * persona's own key. `--alt` makes the two engines take turns on the same
  * vault, so a row one writes is read, overwritten and removed by the other.
  *
- * The `exec` cases are `unixOnly`: they need bash and POSIX signals, and the
- * Rust side takes `exec` only on Unix (Windows keeps TypeScript's Job Object
- * tree kill).
+ * The `exec` cases are `unixOnly`: they need bash and POSIX signals.
  *
- * `fallback` cases are the ones the Rust side hands to TypeScript on purpose
- * (app/engine/src/vault/resolve.rs): the legacy plaintext import, a retired
- * mirror the bootstrap evicts, an undecryptable row, a config that will not parse. They
- * run against TypeScript and every packaged app (which proves the hand-over is
- * clean) but not the bare Rust engine.
+ * The last cases are the start-up bootstrap: the legacy plaintext import, a
+ * retired mirror it evicts, an undecryptable row, a config that will not parse.
  */
 
 import { Database } from "bun:sqlite";
@@ -162,6 +157,8 @@ export const vaultSuite: Suite = {
       .split("\n")
       .filter((l) => !/^\s+at /.test(l))
       .join("\n")
+      // The reason is the TOML parser's own wording; the line and caret are not.
+      .replace(/(Invalid TOML document: ).*/g, "$1<REASON>")
       .replace(/\n{3,}/g, "\n\n"),
   cases: [
     {
@@ -349,10 +346,9 @@ export const vaultSuite: Suite = {
       setup: (c) => seedIdentity(c, "phantom", "phantomchat.json"),
       steps: [{ args: () => ["vault", "list"] }, { args: () => ["vault", "list"] }],
     },
-    // ── handed to TypeScript on purpose ──────────────────────────────────
+    // ── the start-up bootstrap ───────────────────────────────────────────
     {
-      name: "a legacy plaintext ~/.env is imported by TypeScript first",
-      fallback: false,
+      name: "a legacy plaintext ~/.env is imported first",
       setup: (c) => {
         seedPersona(c, "phantom");
         c.write(c.home, ".env", "LEGACY_KEY=legacy-value\n");
@@ -360,8 +356,7 @@ export const vaultSuite: Suite = {
       steps: [{ args: () => ["vault", "get", "LEGACY_KEY"] }, { args: () => ["vault", "list"] }],
     },
     {
-      name: "a retired mirror in the launch vault is evicted by TypeScript",
-      fallback: false,
+      name: "a retired mirror in the launch vault is evicted",
       setup: (c) => {
         seedPersona(c, "phantom", { PHANTOMBOT_PRIMARY_MODEL: "old", KEEP: "k" });
         writeConfig(c, '[harnesses.pi.routing]\nprimary_model = "new"\n');
@@ -369,8 +364,7 @@ export const vaultSuite: Suite = {
       steps: [{ args: () => ["vault", "list"] }, { args: () => ["vault", "list"] }],
     },
     {
-      name: "an undecryptable row is TypeScript's to report",
-      fallback: false,
+      name: "an undecryptable row is reported",
       setup: (c) => {
         seedPersona(c, "phantom", { GOOD: "fine" });
         seedPoisonedRow(c, "phantom", "BROKEN");
@@ -378,11 +372,46 @@ export const vaultSuite: Suite = {
       steps: [{ args: () => ["vault", "get", "BROKEN"] }, { args: () => ["vault", "get", "GOOD", "--persona", "phantom"] }],
     },
     {
-      name: "a config.toml that will not parse is TypeScript's to report",
-      fallback: false,
+      name: "a config.toml that will not parse is reported",
       setup: (c) => {
         seedPersona(c, "phantom", { GOOD: "fine" });
         writeConfig(c, "default_persona = \n");
+      },
+      steps: [{ args: () => ["vault", "get", "GOOD"] }],
+    },
+    {
+      name: "both legacy files reach every persona, ~/.env wins, a later rotation survives",
+      setup: (c) => {
+        seedPersona(c, "phantom");
+        seedPersona(c, "kai", { OWN: "k" });
+        // Settings only in the central file: Bun run from source loads the
+        // working directory's .env into its own environment.
+        c.write(c.home, ".env", "SHARED=user\n");
+        c.write(join(c.home, "config", "phantombot"), ".env", "SHARED=central\nCENTRAL='two words'\nPHANTOMBOT_PERSONA=ghost\nPHANTOMBOT_PRIMARY_MODEL=old\n");
+      },
+      steps: [
+        { args: () => ["vault", "get", "SHARED", "--persona", "kai"] },
+        { args: () => ["vault", "set", "SHARED", "rotated"] },
+        { args: () => ["vault", "get", "SHARED"] },
+        { args: () => ["vault", "get", "CENTRAL"] },
+      ],
+    },
+    {
+      name: "a vaulted personas dir moves the target, and exec does not see it",
+      unixOnly: true,
+      setup: (c) => {
+        seedPersona(c, "phantom", { PHANTOMBOT_PERSONAS_DIR: "elsewhere", HERE: "1" });
+      },
+      steps: [
+        { args: () => ["vault", "list"] },
+        { args: () => ["vault", "exec", 'echo "[$PHANTOMBOT_PERSONAS_DIR][$HERE]"'] },
+      ],
+    },
+    {
+      name: "an identity that will not parse is reported and kept",
+      setup: (c) => {
+        seedPersona(c, "phantom", { GOOD: "fine" });
+        c.write(pdir(c, "phantom"), "identity.json", "{ cut off");
       },
       steps: [{ args: () => ["vault", "get", "GOOD"] }],
     },

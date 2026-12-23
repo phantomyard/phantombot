@@ -140,8 +140,7 @@ fn target(
 }
 
 /// `resolvePersonaDir`: the persona and its directory, or `None` when
-/// TypeScript has to resolve it (a host or config it would act on or warn
-/// about, or a persona name Rust may not join onto `personasDir`).
+/// the host or the persona name cannot be used, with the error recorded.
 fn context(p: &Parsed) -> Option<(String, std::path::PathBuf, config::SearchConfig)> {
     let host = resolve::host()?;
     let cfg = config::resolve(&host)?;
@@ -153,9 +152,7 @@ fn context(p: &Parsed) -> Option<(String, std::path::PathBuf, config::SearchConf
     let persona = explicit
         .or(host.env_persona.clone())
         .unwrap_or_else(|| host.default_persona.clone());
-    if !resolve::plain_name(&persona) {
-        return None;
-    }
+    resolve::check_name(&persona)?;
     let dir = host.personas_dir.join(&persona);
     Some((persona, dir, cfg))
 }
@@ -966,9 +963,7 @@ fn live_search(rest: &[String]) -> Option<i32> {
         .or(host.env_persona.as_deref())
         .unwrap_or(&host.default_persona)
         .to_string();
-    if !resolve::plain_name(&persona) {
-        return None;
-    }
+    resolve::check_name(&persona)?;
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
         return None;

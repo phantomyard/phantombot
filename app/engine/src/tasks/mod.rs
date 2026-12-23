@@ -135,7 +135,7 @@ fn list_run(p: &Parsed) -> i32 {
     let persona = match persona {
         // An explicit persona must exist; the error text is TypeScript's.
         Some(p) => {
-            if !resolve::plain_name(&p) || !host.personas_dir.join(&p).is_dir() {
+            if resolve::check_name(&p).is_none() || !host.personas_dir.join(&p).is_dir() {
                 return HAND_OVER;
             }
             p
@@ -145,7 +145,7 @@ fn list_run(p: &Parsed) -> i32 {
             .clone()
             .unwrap_or_else(|| host.default_persona.clone()),
     };
-    if !resolve::plain_name(&persona) {
+    if resolve::check_name(&persona).is_none() {
         return HAND_OVER;
     }
     let tasks = match st.list(&persona, include_inactive) {

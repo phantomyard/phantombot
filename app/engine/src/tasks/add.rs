@@ -272,9 +272,7 @@ pub(crate) fn create(input: &AddInput, env: Env) -> Option<i32> {
         .map(str::to_string)
         .or_else(|| host.env_persona.clone())
         .unwrap_or_else(|| host.default_persona.clone());
-    if !resolve::plain_name(&persona) {
-        return None;
-    }
+    resolve::check_name(&persona)?;
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
         if dir.exists() {

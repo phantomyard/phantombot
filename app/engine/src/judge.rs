@@ -112,9 +112,7 @@ fn rule_state(a: &Parsed) -> Option<RuleState> {
         .truthy_text("persona")
         .or_else(|| host.env_persona.clone())
         .unwrap_or_else(|| host.default_persona.clone());
-    if !crate::vault::resolve::plain_name(&persona) {
-        return None;
-    }
+    crate::vault::resolve::check_name(&persona)?;
     // loadConfigForPersona reads that persona's own layer when it is not the
     // default one; a present layer could carry a key TypeScript warns about,
     // so only a missing layer (pure defaults) is Rust's to take.
