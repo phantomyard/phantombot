@@ -184,14 +184,14 @@ const HARNESS: CommandDef = CommandDef {
 };
 
 /// `--max-dates`: TypeScript `Number(s)` when the returned text is non-empty
-/// and finite, else unset. A cap counts dates, so a fraction floors; a
+/// and finite, else unset. `Number()` trims JS whitespace, so `" 3 "` is 3; the
+/// value is carried unrounded so the driver's `cap > 0` check and its
+/// `slice(0, cap)` truncation match TypeScript (a fraction still caps). A
 /// negative or non-finite value leaves the sweep uncapped.
-fn max_dates_arg(raw: &str) -> Option<usize> {
-    let n: f64 = raw.parse().ok()?;
-    if !n.is_finite() || n < 0.0 {
-        return None;
-    }
-    Some(n as usize)
+fn max_dates_arg(raw: &str) -> Option<f64> {
+    let t = crate::js::trim(raw);
+    let n: f64 = t.parse().ok()?;
+    n.is_finite().then_some(n)
 }
 
 /// `phantombot nightly`: the cognitive distillation sweep, native on rust
@@ -309,12 +309,14 @@ mod tests {
 
     #[test]
     fn max_dates_reads_a_finite_count_and_ignores_the_rest() {
-        assert_eq!(max_dates_arg("3"), Some(3));
-        assert_eq!(max_dates_arg("2.9"), Some(2));
-        assert_eq!(max_dates_arg("0"), Some(0));
+        assert_eq!(max_dates_arg("3"), Some(3.0));
+        assert_eq!(max_dates_arg("2.9"), Some(2.9));
+        assert_eq!(max_dates_arg(" 3 "), Some(3.0));
+        assert_eq!(max_dates_arg("0"), Some(0.0));
+        assert_eq!(max_dates_arg("0.5"), Some(0.5));
         assert_eq!(max_dates_arg("abc"), None);
         assert_eq!(max_dates_arg("Infinity"), None);
-        assert_eq!(max_dates_arg("-1"), None);
+        assert_eq!(max_dates_arg("-1"), Some(-1.0));
     }
 
     #[test]

@@ -30,8 +30,9 @@ pub struct RunNightlyCliInput<'a> {
     pub persona: Option<&'a str>,
     /// `--date`: process ONE date (YYYY-MM-DD), ledger state ignored.
     pub today: Option<&'a str>,
-    /// `--max-dates`: cap dates processed this run.
-    pub max_dates: Option<usize>,
+    /// `--max-dates`: cap dates processed this run (fractional caps count — TS
+    /// keeps the raw `Number()` and only truncates at `slice(0, cap)`).
+    pub max_dates: Option<f64>,
     /// `--force`: run even if another sweep holds the in-flight marker.
     pub force: bool,
     /// `--no-compact`: skip the compaction stage.
@@ -314,7 +315,7 @@ mod tests {
         let mut err = Vec::new();
         let mut i = input(&config, &mut out, &mut err);
         i.today = Some("2026-05-09");
-        i.max_dates = Some(1);
+        i.max_dates = Some(1.0);
         i.run_stage = Some(&stage);
         i.refresh_index = Some(&refresh);
         let code = run_nightly_cli(i);
