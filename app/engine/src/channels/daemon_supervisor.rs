@@ -36,6 +36,8 @@ use crate::{config::Config, run_lock::LockConflict, turn::harness::AbortSignal};
 #[derive(Debug)]
 pub(crate) enum DaemonError {
     AlreadyRunning(LockConflict),
+    /// Nothing runnable is configured (exit 2, as TypeScript).
+    NotConfigured(String),
     Failed(String),
 }
 
@@ -54,7 +56,9 @@ impl std::fmt::Display for DaemonError {
                     conflict.path.display()
                 ),
             },
-            DaemonError::Failed(message) => f.write_str(message),
+            DaemonError::NotConfigured(message) | DaemonError::Failed(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -94,7 +98,7 @@ async fn run_with(
 ) -> Result<(), DaemonError> {
     // Plan and validate every listener before taking the lock: same order as
     // TS runRun, so a config error surfaces even while another instance runs.
-    let plan = prepare_daemon(&mut warn).map_err(DaemonError::Failed)?;
+    let plan = prepare_daemon(&mut warn)?;
     let daemon = DaemonLifecycle::acquire(lock_path).map_err(DaemonError::AlreadyRunning)?;
     if let Err(error) = after_lock(&plan) {
         return Err(DaemonError::Failed(error));
@@ -130,6 +134,18 @@ fn listener_tasks<'a>(
             .get(&persona)
             .cloned()
             .ok_or_else(|| format!("phantomchat: no config for '{persona}'"))?;
+        // One persona with no usable harness is warned about and skipped,
+        // as TS runRun's runnablePhantomchatPersonas does — it must never
+        // stop the other listeners.
+        let runner = match turn_runner(config.clone(), &persona) {
+            Ok(runner) => Arc::new(runner),
+            Err(_) => {
+                eprintln!(
+                    "warning: phantomchat persona '{persona}' has no usable harnesses — skipping"
+                );
+                continue;
+            }
+        };
         let keys = channel_keys(&dir, &channel)
             .ok_or_else(|| format!("phantomchat: persona '{persona}' has no channel identity"))?;
         let roster = group_roster(&channel);
@@ -167,7 +183,6 @@ fn listener_tasks<'a>(
             }
             .boxed_local(),
         );
-        let runner = Arc::new(turn_runner(config, &persona)?);
         // Proactive onboarding: reach out to every allowed npub not yet
         // greeted, once, in the persona's voice. Runs as its own task so a
         // slow greeting turn never delays the relay listener coming up.
@@ -372,6 +387,86 @@ mod tests {
         empty_scope(root)
     }
 
+    fn plan_config(root: &Path, chain: Vec<String>) -> Config {
+        Config {
+            default_persona: "good".into(),
+            autostart_personas: None,
+            autostart_modes: None,
+            persona_layer: None,
+            harness_idle_timeout_ms: 300_000,
+            harness_hard_timeout_ms: 3_600_000,
+            harness_soft_timeout_ms: None,
+            harness_nudge_cap: None,
+            harness_tool_timeout_ms: None,
+            harness_thinking_timeout_ms: None,
+            harness_startup_timeout_ms: 30_000,
+            personas_dir: root.join("personas"),
+            memory_db_path: root.join("memory.sqlite"),
+            config_path: root.join("config.toml"),
+            harnesses: crate::config::Harnesses {
+                chain,
+                personas: None,
+                own_bins: None,
+                instances: None,
+                claude: crate::config::ClaudeHarness {
+                    bin: "claude".into(),
+                    model: "m".into(),
+                    fallback_model: "fm".into(),
+                },
+                pi: crate::config::PiHarness::default(),
+                codex: None,
+            },
+            channels: serde_json::json!({}),
+            telegram_streaming: None,
+            prompt_cache: None,
+            tick: None,
+            chattiness: None,
+            update_channel: None,
+            vault_agent_env: None,
+            embeddings: serde_json::json!({}),
+            retrieval: None,
+            durable_facts: None,
+            voice: serde_json::json!({}),
+            jev: None,
+            p2p: None,
+        }
+    }
+
+    #[test]
+    fn a_phantomchat_persona_without_a_usable_harness_is_skipped_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("run.lock");
+        let keys = nostr::Keys::generate();
+        let mut phantomchat = Vec::new();
+        for persona in ["good", "empty"] {
+            let persona_dir = dir.path().join("personas").join(persona);
+            std::fs::create_dir_all(&persona_dir).unwrap();
+            phantomchat.push((
+                persona.to_string(),
+                persona_dir,
+                serde_json::json!({ "nsec": keys.secret_key().to_secret_hex() }),
+            ));
+        }
+        let plan = DaemonPlan {
+            default_persona: "good".into(),
+            telegram: Vec::new(),
+            phantomchat,
+            configs: std::collections::HashMap::from([
+                (
+                    "good".to_string(),
+                    plan_config(dir.path(), vec!["claude".into()]),
+                ),
+                ("empty".to_string(), plan_config(dir.path(), Vec::new())),
+            ]),
+        };
+        run_in_engine_scope(empty_scope(dir.path()), || {
+            let daemon = DaemonLifecycle::acquire(&lock).unwrap();
+            let tasks = listener_tasks(&daemon, plan, false).unwrap();
+            // The good persona's profile publish + listener, plus the facts drain.
+            assert_eq!(tasks.len(), 3);
+        });
+    }
+
     #[test]
     fn supervisor_refuses_a_second_daemon_with_a_typed_lock_conflict() {
         let dir = tempfile::tempdir().unwrap();
@@ -404,7 +499,8 @@ mod tests {
                 .unwrap_err()
         });
         let message = error.to_string();
-        assert!(message.contains("no channel listeners"), "{message}");
+        assert!(matches!(error, DaemonError::NotConfigured(_)));
+        assert!(message.starts_with("no channels configured."), "{message}");
         assert!(crate::run_lock::acquire_run_lock(&lock).is_ok());
     }
 

@@ -1,6 +1,6 @@
 //! Build interactive turns on the blocking worker that owns their memory handle.
 
-use std::{io::Write, sync::Arc};
+use std::{io::Write, path::Path, sync::Arc};
 
 use crate::{
     config::{harness_availability, Config},
@@ -8,8 +8,9 @@ use crate::{
     sandbox::host::PersonaHost,
     turn::{
         chain::build_harness_chain,
+        durable_facts::{make_durable_fact_puller, make_fact_extractor},
         harness::{AbortSignal, Harness, HarnessChunk},
-        orchestrator::{ReplyAudience, TurnInput},
+        orchestrator::{PullFactsFn, ReplyAudience, RetrieveFn, TurnInput},
         screen::{make_screener, ScreenerDeps},
     },
 };
@@ -34,6 +35,123 @@ pub(super) struct DaemonTurn<'a> {
     pub trusted: bool,
     pub tool_narration: bool,
     pub prompt_suffix: String,
+}
+
+/// The memory instincts every interactive channel turn gets — TypeScript's
+/// `makeRetriever`, `makeTurnIndexer`, `makeDurableFactPuller` and
+/// `makeFactExtractor` as `engine.ts` and PhantomChat's `server.ts` wire them
+/// (`None` means that instinct is disabled in config).
+struct TurnHooks<'a> {
+    retriever: Option<Box<RetrieveFn<'a>>>,
+    turn_indexer: Option<Box<dyn Fn()>>,
+    fact_puller: Option<Box<PullFactsFn<'a>>>,
+    fact_extractor: Option<Box<dyn Fn()>>,
+}
+
+fn build_turn_hooks<'a>(
+    config: &'a Config,
+    persona: &'a str,
+    conversation: &'a str,
+    agent_dir: &'a Path,
+    harnesses: &'a [Arc<dyn Harness>],
+    memory: &'a Arc<store::SqliteMemoryStore>,
+) -> TurnHooks<'a> {
+    let retrieval =
+        crate::memory::retrieval::retrieval_settings_from_config(config.retrieval.as_ref());
+    let turn_indexing =
+        crate::memory::turn_index::turn_indexing_from_retrieval(config.retrieval.as_ref());
+    let resolved =
+        crate::vault::resolve::host().and_then(|host| crate::memory::config::resolve(&host));
+    let index_path = crate::memory::index_path(persona);
+
+    let mut turn_indexer: Option<Box<dyn Fn()>> = None;
+    if let Some(settings) = turn_indexing {
+        let max_chars = resolved
+            .as_ref()
+            .and_then(|cfg| cfg.embeddings.document_chunk_chars())
+            .unwrap_or(crate::memory::turn_index::TURN_EMBED_FALLBACK_MAX_CHARS);
+        let embedder = resolved
+            .as_ref()
+            .and_then(|cfg| crate::memory::embed_job::ConfigEmbedder::new(&cfg.embeddings));
+        let space = embedder.as_ref().and_then(|e| e.space.clone());
+        let p = persona.to_string();
+        let c = conversation.to_string();
+        let ip = index_path.clone();
+        let store = Arc::clone(memory);
+        turn_indexer = Some(Box::new(move || {
+            let _ = crate::memory::turn_index::index_conversation_turns_if_due(
+                &crate::memory::turn_index::IndexConversationTurnsInput {
+                    persona: &p,
+                    conversation: &c,
+                    memory: store.as_ref(),
+                    settings: &settings,
+                    index_path: &ip,
+                    force: false,
+                    embedder: embedder
+                        .as_ref()
+                        .map(|e| e as &dyn crate::memory::embed_job::Embedder),
+                    space: space.as_ref(),
+                    turn_embed_max_chars: max_chars,
+                    now_ms: crate::js::now_ms() as i64,
+                },
+            );
+        }));
+    }
+
+    let mut retriever: Option<Box<RetrieveFn<'a>>> = None;
+    if retrieval.enabled {
+        let settings = retrieval.clone();
+        let embeddings = resolved
+            .as_ref()
+            .map(|c| c.embeddings.clone())
+            .unwrap_or(crate::memory::config::Embeddings::None);
+        let persona_dir = agent_dir.to_path_buf();
+        let ip = index_path.clone();
+        let conv = conversation.to_string();
+        retriever = Some(Box::new(
+            move |query: &str, _signal: Option<&AbortSignal>| {
+                crate::memory::retrieval::retrieve_context(
+                    &crate::memory::retrieval::RetrieveContextOptions {
+                        query,
+                        persona_dir: &persona_dir,
+                        index_path: &ip,
+                        embeddings: &embeddings,
+                        settings: &settings,
+                        conversation: Some(conv.as_str()),
+                        now_ms: crate::js::now_ms(),
+                    },
+                )
+            },
+        ));
+    }
+
+    let fact_puller = make_durable_fact_puller(config, persona, conversation, memory.as_ref())
+        .map(|f| Box::new(move |_s: Option<&AbortSignal>| f()) as Box<PullFactsFn<'_>>);
+    let fact_extractor = make_fact_extractor(
+        config,
+        persona,
+        conversation,
+        memory.clone() as Arc<dyn TurnStore>,
+        harnesses,
+        Some(agent_dir),
+        None,
+    );
+
+    TurnHooks {
+        retriever,
+        turn_indexer,
+        fact_puller,
+        fact_extractor,
+    }
+}
+
+/// Apply the hooks to one turn. Split out so a test pins that none of the
+/// four is ever left unset.
+fn apply_turn_hooks<'a>(turn: &mut TurnInput<'a>, hooks: &'a TurnHooks<'a>) {
+    turn.retrieve = hooks.retriever.as_deref();
+    turn.index_turns = hooks.turn_indexer.as_deref();
+    turn.pull_facts = hooks.fact_puller.as_deref();
+    turn.extract_facts = hooks.fact_extractor.as_deref();
 }
 
 impl DaemonTurnRunner {
@@ -70,6 +188,17 @@ impl DaemonTurnRunner {
         // The SQLite connection is created and consumed on this worker.
         #[allow(clippy::arc_with_non_send_sync)]
         let memory = Arc::new(store::open(&config.memory_db_path).map_err(|e| e.to_string())?);
+        // Retrieval, turn indexing and durable facts behave on a channel turn
+        // exactly as they do on TS Telegram/PhantomChat (makeRetriever,
+        // makeTurnIndexer, makeDurableFactPuller, makeFactExtractor).
+        let hooks = build_turn_hooks(
+            config,
+            &self.persona,
+            request.conversation,
+            &agent_dir,
+            &self.harnesses,
+            &memory,
+        );
         let mut turn = TurnInput::new(
             &self.persona,
             request.conversation,
@@ -101,6 +230,7 @@ impl DaemonTurnRunner {
         turn.startup_timeout_ms = Some(config.harness_startup_timeout_ms);
         let prompt_cache = config.prompt_cache_or_default();
         turn.prompt_cache = prompt_cache.enabled.then_some(prompt_cache);
+        apply_turn_hooks(&mut turn, &hooks);
         turn.session_host = Some(Arc::new(PersonaHost::new(&agent_dir)));
 
         let screener = make_screener(
@@ -134,6 +264,16 @@ impl DaemonTurnRunner {
         // The SQLite connection is created and consumed on this worker.
         #[allow(clippy::arc_with_non_send_sync)]
         let memory = Arc::new(store::open(&config.memory_db_path).map_err(|e| e.to_string())?);
+        // A reaction turn gets the same retrieval and durable-fact read as TS
+        // (engine.ts / server.ts runReactionTurn).
+        let hooks = build_turn_hooks(
+            config,
+            &self.persona,
+            conversation,
+            &agent_dir,
+            &self.harnesses,
+            &memory,
+        );
         let prompt_cache = config.prompt_cache_or_default();
         let send = |_: &str| Ok(());
         let input = ReactionTurnInput {
@@ -154,8 +294,8 @@ impl DaemonTurnRunner {
             prompt_cache: prompt_cache.enabled.then_some(prompt_cache),
             trusted: true,
             send: &send,
-            retrieve: None,
-            pull_facts: None,
+            retrieve: hooks.retriever.as_deref(),
+            pull_facts: hooks.fact_puller.as_deref(),
             signal: Some(signal.clone()),
         };
         Ok(run_reaction_turn(&input))
@@ -236,5 +376,58 @@ mod tests {
             assert_eq!(reply, ChannelReply::Silent);
         }
         assert!(!memory_db_path.exists());
+    }
+
+    #[test]
+    fn channel_turn_carries_retrieval_indexing_and_durable_fact_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_home = dir.path().join("config");
+        let host_dir = config_home.join("phantombot");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::write(
+            host_dir.join("config.toml"),
+            "default_persona = \"main\"\n[harnesses]\nchain = [\"claude\"]\n",
+        )
+        .unwrap();
+        let scope = crate::engine_scope::EngineScope {
+            config_home: config_home.display().to_string(),
+            data_home: dir.path().join("data").display().to_string(),
+            state_home: dir.path().join("state").display().to_string(),
+            log_sink: None,
+            persona: None,
+        };
+        crate::engine_scope::run_in_engine_scope(scope, || {
+            let config = crate::config::load(None).unwrap();
+            let persona_dir = config.personas_dir.join("main");
+            std::fs::create_dir_all(&persona_dir).unwrap();
+            let mut warn: Vec<u8> = Vec::new();
+            let harnesses = build_harness_chain(&config, &mut warn, Some("main"));
+            assert!(!harnesses.is_empty(), "test needs a usable harness chain");
+            #[allow(clippy::arc_with_non_send_sync)]
+            let memory = Arc::new(store::open(&config.memory_db_path).unwrap());
+            let hooks = build_turn_hooks(
+                &config,
+                "main",
+                "telegram:42",
+                &persona_dir,
+                &harnesses,
+                &memory,
+            );
+            let mut turn = TurnInput::new(
+                "main",
+                "telegram:42",
+                "hello",
+                &persona_dir,
+                dir.path(),
+                &harnesses,
+                memory.as_ref(),
+                config.harness_idle_timeout_ms,
+            );
+            apply_turn_hooks(&mut turn, &hooks);
+            assert!(turn.retrieve.is_some(), "retrieve is not wired");
+            assert!(turn.index_turns.is_some(), "index_turns is not wired");
+            assert!(turn.pull_facts.is_some(), "pull_facts is not wired");
+            assert!(turn.extract_facts.is_some(), "extract_facts is not wired");
+        });
     }
 }

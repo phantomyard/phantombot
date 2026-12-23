@@ -7,6 +7,8 @@ use std::{
 
 use serde_json::Value;
 
+use super::daemon_supervisor::DaemonError;
+
 use crate::{
     config::{
         self,
@@ -24,7 +26,7 @@ pub(crate) struct DaemonPlan {
     pub configs: HashMap<String, Config>,
 }
 
-pub(crate) fn prepare_daemon(mut warn: impl FnMut(String)) -> Result<DaemonPlan, String> {
+pub(crate) fn prepare_daemon(mut warn: impl FnMut(String)) -> Result<DaemonPlan, DaemonError> {
     let mut host = config::load(None).map_err(|error| error.to_string())?;
     if host.channels.get("telegram").is_some() || host.channels["telegramStated"] == true {
         if let Some(persona) = crate::persona_default::heal_default_persona_if_broken(
@@ -126,12 +128,26 @@ pub(crate) fn prepare_daemon(mut warn: impl FnMut(String)) -> Result<DaemonPlan,
             ));
             Vec::new()
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(DaemonError::NotConfigured(error)),
     };
     if telegram.is_empty() && phantomchat.is_empty() {
-        return Err("no channel listeners could start; check the channel configuration".into());
+        let any_telegram = host.channels.get("telegram").is_some()
+            || host.channels["telegramStated"] == true
+            || host
+                .channels
+                .get("telegramPersonas")
+                .and_then(Value::as_object)
+                .is_some_and(|p| !p.is_empty());
+        return Err(DaemonError::NotConfigured(
+            if any_telegram {
+                "no telegram listeners could be started — check the warnings above."
+            } else {
+                "no channels configured. Run `phantombot telegram` and/or `phantombot phantomchat` to set one up."
+            }
+            .into(),
+        ));
     }
-    guard_harnesses(&host, &configs, &telegram, &mut warn)?;
+    guard_harnesses(&host, &configs, &telegram, &mut warn).map_err(DaemonError::NotConfigured)?;
     Ok(DaemonPlan {
         default_persona: host.default_persona.clone(),
         telegram,
