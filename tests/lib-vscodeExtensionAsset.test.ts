@@ -42,6 +42,24 @@ const EXT_PKG = JSON.parse(
   readFileSync(join(REPO_ROOT, "editors", "vscode", "package.json"), "utf8"),
 ) as { name: string; version: string; publisher: string };
 
+const RUST_ASSET = readFileSync(
+  join(REPO_ROOT, "app", "engine", "src", "acp_vscode_asset.rs"),
+  "utf8",
+);
+const RUST_B64 = readFileSync(
+  join(REPO_ROOT, "app", "engine", "src", "acp_vscode_asset.b64"),
+  "utf8",
+);
+
+function rustConst(name: string): string {
+  const match = RUST_ASSET.match(
+    new RegExp(`pub const ${name}: &str = "([^"]*)";`),
+  );
+  const value = match?.[1];
+  if (value === undefined) throw new Error(`missing Rust constant ${name}`);
+  return value;
+}
+
 describe("embedded vscode .vsix asset", () => {
   test("embedded version matches editors/vscode/package.json", () => {
     expect(VSCODE_EXTENSION_VERSION).toBe(EXT_PKG.version);
@@ -63,6 +81,16 @@ describe("embedded vscode .vsix asset", () => {
     expect(bytes[1]).toBe(0x4b);
     expect(bytes[2]).toBe(0x03);
     expect(bytes[3]).toBe(0x04);
+  });
+
+  test("rust mirror matches the generated TS asset", () => {
+    // genVscodeVsix.ts emits both sides in one run; this pins that the
+    // checked-in mirrors cannot drift apart.
+    expect(rustConst("VSCODE_EXTENSION_ID")).toBe(VSCODE_EXTENSION_ID);
+    expect(rustConst("VSCODE_EXTENSION_VERSION")).toBe(VSCODE_EXTENSION_VERSION);
+    expect(rustConst("VSCODE_VSIX_FILENAME")).toBe(VSCODE_VSIX_FILENAME);
+    expect(RUST_ASSET).toContain('include_str!("acp_vscode_asset.b64")');
+    expect(RUST_B64).toBe(VSCODE_VSIX_BASE64);
   });
 
   test("zip carries the manifest and the bundled extension.js", () => {
