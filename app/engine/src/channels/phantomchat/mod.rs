@@ -2,6 +2,7 @@
 //! from these pure protocol operations; importing this module opens no store.
 pub mod control_link;
 pub mod crypto;
+pub mod envelope;
 pub mod group_control;
 pub mod group_requests;
 pub mod ingress;
