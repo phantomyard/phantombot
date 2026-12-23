@@ -219,6 +219,8 @@ This fire of scheduled task #${taskId} is bound to PhantomChat group
 member. Write it as the group's update card — a 1-2 line plain-text summary,
 then one \`\`\`openui card. Never put an "@" in it: an @ wakes that phantom.
 Do not call \`phantombot notify\` for this report; the runtime delivers it.
+If this fire changed nothing worth reporting, end with exactly SILENT as your
+final text: nothing is posted.
 When the work is finished, cancel the loop: \`pbot_task {action:"cancel",
 id:${taskId}}\`.`;
 }
