@@ -10,6 +10,7 @@
 //! frames stay reproducible.
 
 pub mod actions;
+pub mod app;
 pub mod ask;
 pub mod brain_flow;
 pub mod brain_test;
