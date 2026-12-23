@@ -103,7 +103,9 @@ pub mod notify;
 pub mod p2p;
 pub mod p2p_frame;
 pub mod paths;
+pub mod pbot_env;
 pub mod pbot_host;
+pub mod pbot_pi_extension;
 pub mod pbot_tools;
 pub mod persisted_counters;
 pub mod persona;
@@ -220,4 +222,5 @@ mod tests {
         assert!(!route_matches(None, "memory"));
     }
 }
+pub mod mcp_catalog;
 pub mod mcp_proxy;

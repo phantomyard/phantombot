@@ -60,10 +60,15 @@ pub fn eq_str(v: Option<&Value>, s: &str) -> bool {
     matches!(v, Some(Value::String(x)) if x == s)
 }
 
+/// ECMAScript `\s`: Unicode white space except U+0085 (NEL), plus U+FEFF.
+pub fn is_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
 /// `String.prototype.trim`: ECMAScript white space and line terminators.
 /// Not Rust's `trim`, which also strips U+0085 and keeps U+FEFF.
 pub fn trim(s: &str) -> &str {
-    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}')
+    s.trim_matches(is_space)
 }
 
 /// `process.env.X?.trim() || undefined`.
