@@ -215,6 +215,16 @@ pub struct HarnessModelInfo {
 /// The chunk stream `invoke` returns; consumed until `Done` or `Error`.
 pub type ChunkStream = Box<dyn Iterator<Item = HarnessChunk> + Send>;
 
+/// A turn that never started; the next harness in the chain takes over.
+pub fn refused(error: impl Into<String>) -> ChunkStream {
+    let error = HarnessError {
+        error: error.into(),
+        recoverable: true,
+        ..Default::default()
+    };
+    Box::new(std::iter::once(HarnessChunk::Error(error)))
+}
+
 /// `Harness`.
 pub trait Harness: Send + Sync {
     /// Stable identifier (the chain id).

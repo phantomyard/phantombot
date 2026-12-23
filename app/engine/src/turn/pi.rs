@@ -6,14 +6,9 @@
 //! harness in the chain it must swallow whatever context the primary was
 //! chewing. There is deliberately NO maxPayloadBytes.
 //!
-//! Ported in R3: the pure half (`parse_pi_event`, `pi_tool_boundary`,
-//! `pi_activity`, `routing_models_for_child`, `with_max_old_space_size`,
-//! `provider_env_var`), the host-mode `invoke` (argv, env, runner wiring) and
-//! `build_args`. The NATIVE engine (embedded pi command, native agent dir,
-//! auth-store strip, custom-provider models.json, jev router, coder-swap
-//! ladder) waits on the embedded-pi + config-loader modules (R4/R6); a native
-//! invoke returns a recoverable error chunk until then.
+//! The `native` engine is [`super::pi_native`].
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,8 +18,9 @@ use crate::config::PiRouting;
 use crate::js;
 use crate::turn::argv_files::{create_harness_temp_dir, HarnessTempDir};
 use crate::turn::env;
+use crate::turn::fallback::describe_invoke_throw;
 use crate::turn::harness::{
-    ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
+    refused, ChunkStream, Harness, HarnessChunk, HarnessModelInfo, HarnessRequest,
     ParseEventResult, ReasoningCapture, ToolsMode,
 };
 use crate::turn::killer::HarnessActivity;
@@ -34,6 +30,7 @@ use crate::turn::runner::{
     run_harness_process, HarnessProcessSpec, ReasoningReplayOverrides, ToolBoundary,
 };
 use crate::turn::tool_note::{build_tool_call, ToolCallDetail};
+use crate::vault::spawn_env::harness_spawn_env;
 
 pub const EXPECTED_PI_HEAP_MB: u64 = 2_048;
 pub use crate::config::pi_routing::{
@@ -113,68 +110,6 @@ pub struct PiHarnessConfig {
     pub reasoning_replay: Option<ReasoningReplayOverrides>,
 }
 
-/// The per-attempt argv inputs (`PiHarness.buildArgs`).
-pub struct PiBuildArgsInput<'a> {
-    /// The spilled system-prompt file (`--system-prompt <file>`).
-    pub system_prompt_file: &'a str,
-    /// `@<payload file>` (always a temp file: pi reads it from argv).
-    pub payload_arg: &'a str,
-    /// This attempt's model (the coding swap, or the primary).
-    pub model: Option<&'a str>,
-    pub provider: Option<&'a str>,
-    pub tools_mode: Option<&'a ToolsMode>,
-    /// Native-mode relayed key, when one resolved.
-    pub pi_api_key: Option<&'a str>,
-    /// The provider's native key env var (None ⇒ legacy `--api-key` argv).
-    pub native_key_env: Option<&'a str>,
-    pub security_session: bool,
-    /// Managed capability-routing extension dir (native only).
-    pub extension: Option<&'a str>,
-}
-
-/// Build the pi argv for ONE attempt. Everything except `--model` is
-/// model-independent and rebuilt identically per attempt.
-pub fn build_args(input: PiBuildArgsInput<'_>) -> Vec<String> {
-    let PiBuildArgsInput {
-        system_prompt_file,
-        payload_arg,
-        model,
-        provider,
-        tools_mode,
-        pi_api_key,
-        native_key_env,
-        security_session,
-        extension,
-    } = input;
-    let mut argv = base_args(system_prompt_file);
-    if security_session {
-        push_security_flags(&mut argv);
-    }
-    if let Some(ext) = extension {
-        argv.push("--extension".into());
-        argv.push(ext.to_string());
-    }
-    if let Some(p) = provider {
-        argv.push("--provider".into());
-        argv.push(p.to_string());
-    }
-    if let Some(m) = model {
-        argv.push("--model".into());
-        argv.push(m.to_string());
-    }
-    if matches!(tools_mode, Some(ToolsMode::None)) {
-        argv.push("--no-tools".into());
-    }
-    if let Some(key) = pi_api_key {
-        if native_key_env.is_none() {
-            argv.push("--api-key".into());
-            argv.push(key.to_string());
-        }
-    }
-    argv.push(payload_arg.to_string());
-    argv
-}
-
 /// `baseArgs` up to and including `--no-session` (+ the security flags).
 fn base_args(system_prompt_file: &str) -> Vec<String> {
     let args: Vec<String> = vec![
@@ -206,26 +141,6 @@ pub fn with_max_old_space_size(node_options: Option<&str>, max_old_space_mb: u64
         Some(inherited) => format!("{inherited} {cap}"),
         None => cap,
     }
-}
-
-/// `routingModelsForChild`: the delegate-model subset the capability-routing
-/// extension consumes (no coding model).
-pub fn routing_models_for_child(routing: Option<&PiRouting>) -> Map<String, Value> {
-    let mut out = Map::new();
-    let Some(r) = routing else {
-        return out;
-    };
-    if let Some(primary) = r.primary_model.as_deref().map(str::trim) {
-        if !primary.is_empty() {
-            out.insert("primaryModel".into(), Value::String(primary.to_string()));
-        }
-    }
-    if let Some(image) = r.image_model.as_deref().map(str::trim) {
-        if !image.is_empty() {
-            out.insert("imageModel".into(), Value::String(image.to_string()));
-        }
-    }
-    out
 }
 
 fn str_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -515,19 +430,6 @@ impl PiHarness {
             && !matches!(req.tools_mode, Some(ToolsMode::None))
             && !req.mcp_none
     }
-
-    /// The argv prefix to spawn: the embedded engine, or the host binary.
-    fn command(&self) -> Vec<String> {
-        match self.mode() {
-            PiMode::Native => match &self.config.command {
-                Some(cmd) => cmd.clone(),
-                // The embedded pi engine lands with R4/R6; callers in native
-                // mode get a recoverable error chunk until then.
-                None => Vec::new(),
-            },
-            PiMode::Host => vec![self.config.bin.clone()],
-        }
-    }
 }
 
 impl Harness for PiHarness {
@@ -589,103 +491,55 @@ impl Harness for PiHarness {
         }
     }
 
-    fn invoke(&self, raw_req: HarnessRequest) -> ChunkStream {
-        if self.mode() == PiMode::Native {
-            // Native mode needs the embedded-pi command + native agent dir +
-            // auth-store strip + custom-provider models.json (R4/R6). Refuse
-            // loudly as a recoverable error so the chain can fall through.
-            let chunks = vec![HarnessChunk::Error(HarnessError {
-                error: "pi.invoke native engine is not ported yet (embedded pi lands with R4/R6)"
-                    .into(),
-                recoverable: true,
-                ..Default::default()
-            })];
-            return Box::new(chunks.into_iter());
+    fn invoke(&self, req: HarnessRequest) -> ChunkStream {
+        match self.mode() {
+            PiMode::Native => super::pi_native::invoke(self, req),
+            PiMode::Host => self
+                .invoke_host(req)
+                .unwrap_or_else(|why| refused(describe_invoke_throw(self.id(), &why))),
         }
+    }
+}
 
-        // Host mode: no routing, no relayed key.
-        let req = raw_req;
-        let pbot_tools = false;
+impl PiHarness {
+    /// The owner's own `pi`: no routing and never phantombot's key.
+    fn invoke_host(&self, req: HarnessRequest) -> Result<ChunkStream, String> {
+        let spawn = harness_spawn_env(req.persona.as_deref())?;
         let payload = render_payload(&req);
-        let total_bytes = req.system_prompt.len() + payload.len();
-
-        let temp: Option<HarnessTempDir> =
-            match create_harness_temp_dir(req.tmp_base_dir.as_deref()) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    let chunks = vec![HarnessChunk::Error(HarnessError {
-                        error: format!("pi.invoke could not create temp dir: {e}"),
-                        recoverable: true,
-                        ..Default::default()
-                    })];
-                    return Box::new(chunks.into_iter());
-                }
-            };
-        let temp_ref = temp.as_ref().expect("temp dir present");
-        let system_prompt_arg = match temp_ref.file("system-prompt.md", &req.system_prompt) {
-            Ok(p) => p.to_string_lossy().into_owned(),
-            Err(e) => {
-                drop(temp);
-                let chunks = vec![HarnessChunk::Error(HarnessError {
-                    error: format!("pi.invoke could not spill the system prompt: {e}"),
-                    recoverable: true,
-                    ..Default::default()
-                })];
-                return Box::new(chunks.into_iter());
-            }
+        let payload_bytes = req.system_prompt.len() + payload.len();
+        let temp = create_harness_temp_dir(req.tmp_base_dir.as_deref())
+            .map_err(|e| format!("could not create temp dir: {e}"))?;
+        let spill = |name: &str, body: &str| {
+            temp.file(name, body)
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|e| format!("could not spill {name}: {e}"))
         };
-        let payload_arg = match temp_ref.file("payload.md", &payload) {
-            Ok(p) => format!("@{}", p.to_string_lossy()),
-            Err(e) => {
-                drop(temp);
-                let chunks = vec![HarnessChunk::Error(HarnessError {
-                    error: format!("pi.invoke could not spill the payload: {e}"),
-                    recoverable: true,
-                    ..Default::default()
-                })];
-                return Box::new(chunks.into_iter());
-            }
-        };
-
+        let mut argv = vec![self.config.bin.clone()];
+        argv.extend(base_args(&spill("system-prompt.md", &req.system_prompt)?));
         let security_session = req.security_session.is_some();
-        let mut args = base_args(&system_prompt_arg);
         if security_session {
-            push_security_flags(&mut args);
+            push_security_flags(&mut argv);
         }
         if matches!(req.tools_mode, Some(ToolsMode::None)) {
-            args.push("--no-tools".into());
+            argv.push("--no-tools".into());
         }
-        args.push(payload_arg);
+        argv.push(format!("@{}", spill("payload.md", &payload)?));
 
-        // Env: daemon env + persona scoping (the vault layer lands with the
-        // Rust config loader / R6). Host mode never gets phantombot's key.
-        let base = env::process_env();
-        let scratch = req
-            .scratch_dir
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let mut child_env = env::with_persona_env(
-            &base,
-            req.persona.as_deref(),
-            req.conversation.as_deref(),
-            req.turn_id.as_deref(),
-            scratch.as_deref(),
-            req.trusted,
-        );
-        if pbot_tools {
-            child_env.insert(ENV_PBOT_TOOLS.into(), "1".into());
-        } else {
-            child_env.remove(ENV_PBOT_TOOLS);
-        }
+        let mut child_env = env::turn_env(&spawn.for_agent(req.persona.as_deref())?, &req);
+        child_env.remove(ENV_PBOT_TOOLS);
         if let Some(max_mb) = self.config.max_old_space_mb {
             let next =
                 with_max_old_space_size(child_env.get("NODE_OPTIONS").map(String::as_str), max_mb);
             child_env.insert("NODE_OPTIONS".into(), next);
         }
-        child_env.insert(ENV_PI_PROVIDER.into(), String::new());
-        child_env.insert(ENV_PI_API_KEY.into(), String::new());
-        child_env.insert(ENV_PI_KEY_ENV.into(), String::new());
-        child_env.insert(ENV_PHANTOMBOT_PI_COMMAND.into(), String::new());
+        for name in [
+            ENV_PI_PROVIDER,
+            ENV_PI_API_KEY,
+            ENV_PI_KEY_ENV,
+            ENV_PHANTOMBOT_PI_COMMAND,
+        ] {
+            child_env.insert(name.into(), String::new());
+        }
         child_env.remove(ENV_SECURITY_SESSION);
         if let Some(session) = &req.security_session {
             child_env.insert(ENV_SECURITY_SESSION.into(), session.to_string());
@@ -696,70 +550,83 @@ impl Harness for PiHarness {
                 tmp_base.to_string_lossy().into_owned(),
             );
         }
-
-        // A sandboxed turn starts pi from a runtime-owned directory.
-        let cwd: Option<PathBuf> = if security_session {
-            Some(if cfg!(windows) {
-                PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
-                    .join("System32")
-            } else {
-                PathBuf::from("/")
-            })
+        let cwd = if security_session {
+            Some(neutral_dir())
         } else {
             req.working_dir.clone()
         };
-
-        let mut argv = self.command();
-        argv.extend(args);
-        let proc: Arc<dyn crate::turn::runner::HarnessProcess> =
-            match spawn_in_new_session(&argv, cwd.as_deref(), &child_env) {
-                Ok(p) => Arc::new(p),
-                Err(e) => {
-                    drop(temp);
-                    let chunks = vec![HarnessChunk::Error(HarnessError {
-                        error: format!("pi.invoke spawn failed: {e}"),
-                        recoverable: true,
-                        ..Default::default()
-                    })];
-                    return Box::new(chunks.into_iter());
-                }
-            };
-
-        let harness_id = self.id().to_string();
-        let spec = HarnessProcessSpec {
-            proc,
+        let inner = run(Run {
+            argv,
+            cwd,
+            env: &child_env,
             req,
-            harness_id: harness_id.clone(),
-            // Pi delivers its payload via argv (stdin ignored).
-            stdin_payload: None,
-            parse_event: Box::new(parse_pi_event),
-            tool_boundary: Some(Box::new(pi_tool_boundary)),
-            reasoning_replay: Some(self.config.reasoning_replay.unwrap_or_default()),
-            activity: Box::new(pi_activity),
-            build_done_meta: Box::new(move |_, _| {
-                let mut meta = Map::new();
-                meta.insert("harnessId".into(), Value::String(harness_id.clone()));
-                meta.insert("payloadBytes".into(), Value::Number(total_bytes.into()));
-                meta
-            }),
-            progress_note_limit: None,
-            on_non_json_line: None,
-            on_stderr_line: None,
-            flush_tail: false,
-            // pi derives completion from turn_end (the `done` marker above).
-            require_completion: true,
-            tool_timeout_ms: None,
-            early_error: None,
-        };
-        let inner = run_harness_process(spec);
-        Box::new(CleanupStream { inner, _temp: temp })
+            harness_id: self.id().to_string(),
+            payload_bytes,
+            replay: self.config.reasoning_replay,
+        });
+        Ok(Box::new(CleanupStream { inner, _temp: temp }))
     }
+}
+
+/// Where a sandboxed turn starts: a directory the runtime owns, never the
+/// workspace.
+pub(super) fn neutral_dir() -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+            .join("System32")
+    } else {
+        PathBuf::from("/")
+    }
+}
+
+/// One child process that speaks pi's `--mode json`.
+pub(super) struct Run<'a> {
+    pub argv: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub env: &'a BTreeMap<String, String>,
+    pub req: HarnessRequest,
+    pub harness_id: String,
+    pub payload_bytes: usize,
+    pub replay: Option<ReasoningReplayOverrides>,
+}
+
+pub(super) fn run(run: Run<'_>) -> ChunkStream {
+    let proc = match spawn_in_new_session(&run.argv, run.cwd.as_deref(), run.env) {
+        Ok(p) => Arc::new(p),
+        Err(e) => return refused(format!("pi.invoke spawn failed: {e}")),
+    };
+    let (harness_id, payload_bytes) = (run.harness_id.clone(), run.payload_bytes);
+    run_harness_process(HarnessProcessSpec {
+        proc,
+        req: run.req,
+        harness_id: run.harness_id,
+        // The payload travels in a file (stdin ignored).
+        stdin_payload: None,
+        parse_event: Box::new(parse_pi_event),
+        tool_boundary: Some(Box::new(pi_tool_boundary)),
+        reasoning_replay: Some(run.replay.unwrap_or_default()),
+        activity: Box::new(pi_activity),
+        build_done_meta: Box::new(move |_, _| {
+            let mut meta = Map::new();
+            meta.insert("harnessId".into(), Value::String(harness_id.clone()));
+            meta.insert("payloadBytes".into(), Value::Number(payload_bytes.into()));
+            meta
+        }),
+        progress_note_limit: None,
+        on_non_json_line: None,
+        on_stderr_line: None,
+        flush_tail: false,
+        // Completion comes from turn_end (the `done` marker above).
+        require_completion: true,
+        tool_timeout_ms: None,
+        early_error: None,
+    })
 }
 
 /// Drops the spilled-prompt temp dir once the chunk stream ends or is dropped.
 struct CleanupStream {
     inner: ChunkStream,
-    _temp: Option<HarnessTempDir>,
+    _temp: HarnessTempDir,
 }
 
 impl Iterator for CleanupStream {
@@ -1158,23 +1025,6 @@ mod tests {
     }
 
     #[test]
-    fn routing_models_for_child_drops_blank_and_coding() {
-        let r = PiRouting {
-            provider: Some("openrouter".into()),
-            base_url: None,
-            primary_model: Some("  p  ".into()),
-            image_model: Some("".into()),
-            coding_model: Some("c".into()),
-            use_local_config: None,
-        };
-        let m = routing_models_for_child(Some(&r));
-        assert_eq!(m.get("primaryModel"), Some(&json!("p")));
-        assert!(m.get("imageModel").is_none());
-        assert!(m.get("codingModel").is_none());
-        assert!(routing_models_for_child(None).is_empty());
-    }
-
-    #[test]
     fn provider_env_var_lookup() {
         assert_eq!(provider_env_var("openrouter"), Some("OPENROUTER_API_KEY"));
         assert_eq!(
@@ -1183,71 +1033,6 @@ mod tests {
         );
         assert_eq!(provider_env_var("phantomops"), Some("PHANTOOPS_API_KEY"));
         assert_eq!(provider_env_var("nope"), None);
-    }
-
-    #[test]
-    fn build_args_order_matches_ts() {
-        let args = build_args(PiBuildArgsInput {
-            system_prompt_file: "/tmp/sp.md",
-            payload_arg: "@/tmp/payload.md",
-            model: Some("m1"),
-            provider: Some("openrouter"),
-            tools_mode: None,
-            pi_api_key: None,
-            native_key_env: None,
-            security_session: false,
-            extension: None,
-        });
-        assert_eq!(
-            args,
-            vec![
-                "--print",
-                "--mode",
-                "json",
-                "--system-prompt",
-                "/tmp/sp.md",
-                "--offline",
-                "--no-session",
-                "--provider",
-                "openrouter",
-                "--model",
-                "m1",
-                "@/tmp/payload.md"
-            ]
-        );
-    }
-
-    #[test]
-    fn build_args_tools_none_and_legacy_api_key() {
-        let args = build_args(PiBuildArgsInput {
-            system_prompt_file: "/tmp/sp.md",
-            payload_arg: "@/tmp/p.md",
-            model: None,
-            provider: Some("weird"),
-            tools_mode: Some(&ToolsMode::None),
-            pi_api_key: Some("sk-x"),
-            native_key_env: None,
-            security_session: false,
-            extension: Some("/ext"),
-        });
-        let joined = args.join(" ");
-        assert!(joined
-            .contains("--extension /ext --provider weird --no-tools --api-key sk-x @/tmp/p.md"));
-        assert!(!joined.contains("--model"));
-
-        // A catalog provider's key travels via env, never argv.
-        let args = build_args(PiBuildArgsInput {
-            system_prompt_file: "/tmp/sp.md",
-            payload_arg: "@/tmp/p.md",
-            model: None,
-            provider: Some("openrouter"),
-            tools_mode: None,
-            pi_api_key: Some("sk-x"),
-            native_key_env: Some("OPENROUTER_API_KEY"),
-            security_session: false,
-            extension: None,
-        });
-        assert!(!args.iter().any(|a| a == "--api-key"));
     }
 
     #[test]
@@ -1321,21 +1106,5 @@ mod tests {
             render_payload(&req),
             "<previous_response>\na\n</previous_response>\n\nhi"
         );
-    }
-
-    #[test]
-    fn native_invoke_refuses_with_recoverable_error() {
-        let h = PiHarness::new(PiHarnessConfig {
-            mode: Some(PiMode::Native),
-            ..Default::default()
-        });
-        let chunks: Vec<HarnessChunk> = h.invoke(HarnessRequest::default()).collect();
-        match &chunks[..] {
-            [HarnessChunk::Error(e)] => {
-                assert!(e.recoverable);
-                assert!(e.error.contains("native engine is not ported yet"));
-            }
-            other => panic!("expected one error chunk, got {other:?}"),
-        }
     }
 }

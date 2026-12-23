@@ -10,6 +10,7 @@ pub(crate) mod bootstrap;
 mod exec;
 pub(crate) mod identity;
 pub(crate) mod resolve;
+pub mod spawn_env;
 pub(crate) mod store;
 pub mod tracking;
 

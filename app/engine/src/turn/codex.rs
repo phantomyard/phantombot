@@ -7,15 +7,15 @@
 //! connectors stay available. The tool-less threat judge swaps in `--sandbox
 //! read-only` and `--ignore-user-config`.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use crate::turn::env;
+use crate::turn::fallback::describe_invoke_throw;
 use crate::turn::harness::{
-    ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
+    refused, ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
     ParseEventResult, ReasoningCapture, ToolsMode,
 };
 use crate::turn::killer::HarnessActivity;
@@ -25,6 +25,7 @@ use crate::turn::runner::{
     run_harness_process, HarnessProcessSpec, ReasoningReplayOverrides, ToolBoundary,
 };
 use crate::turn::tool_note::build_tool_call;
+use crate::vault::spawn_env::harness_spawn_env;
 
 /// `CodexHarnessConfig`.
 #[derive(Debug, Clone)]
@@ -460,21 +461,12 @@ impl Harness for CodexHarness {
         let req: HarnessRequest = raw_req;
         let args = self.build_args(req.tools_mode.as_ref(), &mcp);
 
-        // Env: daemon env + persona scoping (vault spawn env lands with the
-        // Rust config loader / R6).
-        let base: BTreeMap<String, String> = env::process_env();
-        let scratch = req
-            .scratch_dir
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let child_env = env::with_persona_env(
-            &base,
-            req.persona.as_deref(),
-            req.conversation.as_deref(),
-            req.turn_id.as_deref(),
-            scratch.as_deref(),
-            req.trusted,
-        );
+        let spawn = harness_spawn_env(req.persona.as_deref());
+        let base = match spawn.and_then(|s| s.for_agent(req.persona.as_deref())) {
+            Ok(base) => base,
+            Err(e) => return refused(describe_invoke_throw(self.id(), &e)),
+        };
+        let child_env = env::turn_env(&base, &req);
 
         let cwd: Option<PathBuf> = req.working_dir.clone();
         let mut argv: Vec<String> = Vec::with_capacity(args.len() + 1);

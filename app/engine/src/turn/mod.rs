@@ -39,6 +39,7 @@ pub mod orchestrator;
 pub mod payload;
 pub mod pi;
 pub mod pi_auth_store;
+mod pi_native;
 pub mod proc;
 pub mod prompt_cache;
 pub mod prompt_safe;

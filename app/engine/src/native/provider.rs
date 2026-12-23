@@ -17,7 +17,10 @@ use rig_core::providers::gemini::GeminiConfig;
 use rig_core::providers::openai::wire as openai;
 
 use super::http::Client;
-use crate::config::pi_custom_provider::{custom_provider_spec, resolve_custom_provider_base_url};
+use crate::config::pi_custom_provider::{
+    custom_provider_spec, resolve_custom_provider_base_url, PHANTOOPS_AUTO_MODEL,
+    PHANTOOPS_PROVIDER,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
@@ -73,6 +76,36 @@ fn fireworks(model: &str) -> Wire {
     } else {
         Wire::Anthropic
     }
+}
+
+/// The model of a provider configured without one: pi's own defaults.
+pub fn default_model(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "ant-ling" => "Ling-3.1-flash",
+        "anthropic" => "claude-opus-5-5",
+        "openai" => "gpt-6.2-sol",
+        "nvidia" => "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "deepseek" => "deepseek-v4-pro",
+        "google" => "gemini-4-argon",
+        "openrouter" => "moonshotai/kimi-k2.7-code",
+        "vercel-ai-gateway" => "zai/glm-5.3",
+        "xai" => "grok-4.7",
+        "groq" => "openai/gpt-oss-120b",
+        "cerebras" => "gpt-oss-120b",
+        "zai" | "zai-coding-cn" => "glm-5.3",
+        "mistral" => "mistral-medium-latest",
+        "minimax" | "minimax-cn" => "MiniMax-M3",
+        "huggingface" => "moonshotai/Kimi-K2.7-Code",
+        "fireworks" => "accounts/fireworks/models/kimi-k3",
+        "together" => "moonshotai/Kimi-K3",
+        "opencode" | "opencode-go" => "kimi-k3.1-pro",
+        "kimi-coding" => "kimi-for-coding",
+        "cloudflare-workers-ai" => "@cf/zai-org/glm-5.3",
+        "cloudflare-ai-gateway" => "workers-ai/@cf/zai-org/glm-5.3",
+        p if p.starts_with("xiaomi") => "mimo-v2.6-pro",
+        PHANTOOPS_PROVIDER => PHANTOOPS_AUTO_MODEL,
+        _ => return None,
+    })
 }
 
 /// `route(provider, model)`. `custom_base` is the operator's own endpoint, for

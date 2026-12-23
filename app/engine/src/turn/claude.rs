@@ -14,8 +14,9 @@ use serde_json::{Map, Value};
 use crate::turn::argv_files::{argv_needs_temp_files, create_harness_temp_dir, HarnessTempDir};
 use crate::turn::body_guard::claude_body_guard_hook_entry_json;
 use crate::turn::env::{self, ENV_SECURITY_SESSION};
+use crate::turn::fallback::describe_invoke_throw;
 use crate::turn::harness::{
-    ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
+    refused, ChunkStream, Harness, HarnessChunk, HarnessError, HarnessModelInfo, HarnessRequest,
     ParseEventResult, ReasoningCapture, ToolsMode,
 };
 use crate::turn::killer::HarnessActivity;
@@ -25,6 +26,7 @@ use crate::turn::runner::{
     run_harness_process, HarnessProcessSpec, ReasoningReplayOverrides, ToolBoundary,
 };
 use crate::turn::tool_note::build_tool_call;
+use crate::vault::spawn_env::harness_spawn_env;
 
 /// `ClaudeHarnessConfig` (src/harnesses/claude.ts).
 #[derive(Debug, Clone)]
@@ -766,30 +768,21 @@ impl Harness for ClaudeHarness {
             },
         );
 
-        // Env: bounded turns get only the non-secret allow-list (GHSA-w7w8);
-        // normal turns get the daemon's env (the persona vault layer lands
-        // with the Rust config loader). Never leak ANTHROPIC_*/CLAUDE_CODE_*
-        // auth vars: claude reads its own OAuth credentials file.
-        let base = env::process_env();
+        // A bounded turn never loads the vault: it gets the non-secret
+        // allow-list (GHSA-w7w8). Never leak ANTHROPIC_*/CLAUDE_CODE_* auth
+        // vars: claude reads its own OAuth credentials file.
         let spawn_env = if bounded {
-            bounded_claude_env(&base)
+            bounded_claude_env(&env::process_env())
         } else {
-            base
+            let spawn = harness_spawn_env(req.persona.as_deref());
+            match spawn.and_then(|s| s.for_agent(req.persona.as_deref())) {
+                Ok(base) => base,
+                Err(e) => return refused(describe_invoke_throw(self.id(), &e)),
+            }
         };
         let mut filtered = filter_auth_env(&spawn_env);
         filtered.insert("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into());
-        let scratch = req
-            .scratch_dir
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let mut child_env = env::with_persona_env(
-            &filtered,
-            req.persona.as_deref(),
-            req.conversation.as_deref(),
-            req.turn_id.as_deref(),
-            scratch.as_deref(),
-            req.trusted,
-        );
+        let mut child_env = env::turn_env(&filtered, &req);
         child_env.remove(ENV_SECURITY_SESSION);
         if let Some(session) = &req.security_session {
             child_env.insert(ENV_SECURITY_SESSION.into(), session.to_string());

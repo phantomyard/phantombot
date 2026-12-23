@@ -60,7 +60,9 @@ pub(super) fn run(host: &resolve::Host) {
         migrate(&legacy, &host.personas_dir, &host.default_persona);
     }
     let launch = host.env_persona.as_deref().unwrap_or(&host.default_persona);
-    let Some(values) = read_all(&host.personas_dir.join(launch), &resolve::config_path()) else {
+    let Some(Read { values, .. }) =
+        read_all(&host.personas_dir.join(launch), &resolve::config_path())
+    else {
         return;
     };
     let mut injected = INJECTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -310,10 +312,26 @@ fn warn_present(path: &Path, imported: bool) {
 
 // ─── readAllVaultValues ────────────────────────────────────────────────────
 
-/// The launch vault's values, `None` without a persona directory or a vault
+/// What [`read_all`] found.
+pub(super) struct Read {
+    pub values: Vec<(String, String)>,
+    /// The names whose rows do not decrypt.
+    pub bad: Vec<String>,
+}
+
+/// True the first time `key` is asked about: a vault is read before every
+/// spawn, and says what is wrong with it once.
+pub(super) fn first_time(key: &str) -> bool {
+    static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    SEEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key.to_string())
+}
+
+/// A persona's vault values, `None` without a persona directory or a vault
 /// that opens. Retired mirrors and routing names are withheld; a mirror whose
 /// setting config.toml states is deleted, the rest are kept and named.
-fn read_all(persona_dir: &Path, host_config: &Path) -> Option<Vec<(String, String)>> {
+pub(super) fn read_all(persona_dir: &Path, host_config: &Path) -> Option<Read> {
     if !persona_dir.exists() {
         return None;
     }
@@ -342,8 +360,11 @@ fn read_all(persona_dir: &Path, host_config: &Path) -> Option<Vec<(String, Strin
             }
         }
     }
-    warn_mirrors(&superseded, &orphaned);
-    if !routing.is_empty() {
+    let dir = persona_dir.display();
+    if first_time(&format!("mirrors\0{dir}\0{superseded:?}\0{orphaned:?}")) {
+        warn_mirrors(&superseded, &orphaned);
+    }
+    if !routing.is_empty() && first_time(&format!("routing\0{dir}\0{routing:?}")) {
         log::warn(
             &format!(
                 "vault: ignoring {} in this phantom's vault — a vault cannot choose which phantom a process is (that comes from --persona, the environment phantombot was started in, or the configured default). The row is kept but never loaded.",
@@ -355,7 +376,7 @@ fn read_all(persona_dir: &Path, host_config: &Path) -> Option<Vec<(String, Strin
             ],
         );
     }
-    if !bad.is_empty() {
+    if !bad.is_empty() && first_time(&format!("bad\0{bad:?}")) {
         log::warn(
             &format!(
                 "vault: {} undecryptable key{} ({}) — skipped; other secrets loaded normally",
@@ -366,7 +387,7 @@ fn read_all(persona_dir: &Path, host_config: &Path) -> Option<Vec<(String, Strin
             &[("count", json!(bad.len())), ("keys", json!(bad))],
         );
     }
-    Some(values)
+    Some(Read { values, bad })
 }
 
 fn warn_mirrors(superseded: &[(String, String, String)], orphaned: &[String]) {
@@ -550,7 +571,7 @@ mod tests {
             mirror_setting("PHANTOMBOT_HARNESS_CHAIN", &dir, &host),
             Some(("harnesses.chain".into(), "claude,pi".into()))
         );
-        let values = read_all(&dir, &host).unwrap();
+        let values = read_all(&dir, &host).unwrap().values;
         assert_eq!(values, [("KEEP".to_string(), "k".to_string())]);
         assert_eq!(
             resolve::open(&dir).unwrap().list().unwrap(),
