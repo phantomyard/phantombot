@@ -1,25 +1,29 @@
 //! `phantombot mcp` (src/cli/mcp.ts, R7): the MCP server management tree.
 //!
-//! `help`, `add`, `list`, `describe`, `status`, `search`, `call` and `remove`
-//! run natively on the ported registry, discovery, OAuth-client parser, vault
-//! and the live MCP transport host ([`crate::mcp_transport`]). The OAuth login
-//! flow (`login`) and the stdio proxy server (`proxy`) still hand over to the
-//! TypeScript engine. Behind `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
+//! `help`, `add`, `list`, `login`, `describe`, `status`, `search`, `call` and
+//! `remove` run natively on the ported registry, discovery, OAuth-client parser,
+//! vault, the live MCP transport host ([`crate::mcp_transport`]) and the SDK's
+//! OAuth `auth()` engine ([`crate::mcp_oauth_engine`]). The stdio proxy server
+//! (`proxy`) still hands over to the TypeScript engine. Behind
+//! `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
 
 use std::path::PathBuf;
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
-use crate::mcp_auth_provider;
+use crate::mcp_auth_provider::{self, static_client_vault_key};
 use crate::mcp_discovery::{self, DiscoverySuggestion, SuggestedAuth};
 use crate::mcp_help::MCP_HELP;
 use crate::mcp_hub::McpHub;
+use crate::mcp_login::{self, BeginLoginOptions, LoginResult, WaitingInfo};
 use crate::mcp_oauth_client::{self, ParsedOAuthClient};
+use crate::mcp_oauth_engine::{LiveLoopbackHost, LiveOAuthAuthEngine, ReqwestOAuthHttp};
 use crate::mcp_registry::{self, EnvVars, McpAuth, McpRegistry, McpServerEntry, McpTransport};
 use crate::mcp_transport::{LiveMcpConnector, LiveMcpTransportHost};
 use crate::version;
 
-/// A run the native side declines (`login` needs the SDK's OAuth engine,
-/// `proxy` the SDK's stdio server): the TypeScript engine answers that one.
+/// A run the native side declines (the stdio proxy server (`proxy`), and a
+/// vault Rust cannot open hands over too): the TypeScript engine answers
+/// that one.
 const HAND_OVER: i32 = i32::MIN;
 
 fn hand_over(_a: &Parsed) -> i32 {
@@ -147,6 +151,204 @@ fn remove_run(p: &Parsed) -> i32 {
         println!("  purged vault secrets: {}", keys.join(", "));
     }
     0
+}
+
+// ─── login ────────────────────────────────────────────────────────────────────
+
+/// How long `mcp login` keeps the loopback listener open awaiting the browser
+/// redirect when the user doesn't pass `--wait` (`DEFAULT_LOGIN_WAIT_MS`).
+const DEFAULT_LOGIN_WAIT_MS: u64 = 180_000;
+
+/// JavaScript `Number(text)` — trimmed, `""` is 0, anything unparseable is NaN.
+fn js_number(text: &str) -> f64 {
+    let t = crate::js::trim(text);
+    if t.is_empty() {
+        return 0.0;
+    }
+    match t {
+        "Infinity" | "+Infinity" => f64::INFINITY,
+        "-Infinity" => f64::NEG_INFINITY,
+        _ => t.parse::<f64>().unwrap_or(f64::NAN),
+    }
+}
+
+/// `waitMs: args.wait ? Number(args.wait) : undefined`. `wait` is declared
+/// `{ type: "string" }`, so citty leaves an empty value as `""` (falsy) but
+/// keeps every numeric value as its string: `--wait 0` reaches the flow as
+/// the string `"0"` → `Number("0") = 0` → `waitMs = 0`, which is nullish in
+/// `input.waitMs ?? DEFAULT_LOGIN_WAIT_MS` and therefore opts out. Only an
+/// absent/empty value falls back to the 180 s default. A non-finite or
+/// negative number waits 0 — the manual `--code` path (`setTimeout(NaN)`
+/// fires at once in TypeScript, which lands on the same pending hand-back).
+fn wait_ms_arg(p: &Parsed) -> Option<u64> {
+    let text = p.truthy_text("wait")?;
+    let n = js_number(&text);
+    Some(if n.is_finite() && n > 0.0 {
+        n.floor() as u64
+    } else {
+        0
+    })
+}
+
+/// `Math.round(waitMs / 1000)` for the waiting banner.
+fn wait_seconds_display(wait_ms: u64) -> u64 {
+    (wait_ms as f64 / 1000.0 + 0.5).floor() as u64
+}
+
+/// What `runLoginCli` writes on success: the authorized line, or the pending
+/// block naming the manual `--code` command.
+enum LoginCliOutcome {
+    Authorized,
+    Pending { redirect_url: String },
+}
+
+/// The OAuth flow itself, over the live engine (vault-backed provider + the
+/// SDK's `auth()` port) and the real loopback listener. `Err` is the message
+/// the CLI prints before exiting 1.
+fn run_login_flow(
+    id: &str,
+    entry: &McpServerEntry,
+    vault: &mut crate::vault::store::Vault,
+    code: Option<&str>,
+    redirect_url: Option<&str>,
+    wait_ms: u64,
+) -> Result<LoginCliOutcome, String> {
+    if let Some(code) = code {
+        let mut engine = LiveOAuthAuthEngine::new(vault, ReqwestOAuthHttp::default());
+        mcp_login::complete_login(
+            id,
+            entry,
+            &mut engine,
+            code,
+            redirect_url.unwrap_or_default(),
+        )?;
+        return Ok(LoginCliOutcome::Authorized);
+    }
+    let mut engine = LiveOAuthAuthEngine::new(vault, ReqwestOAuthHttp::default());
+    let mut loopback = LiveLoopbackHost;
+    let mut on_url = |url: &str| {
+        println!("Open this URL and approve:\n  {url}");
+    };
+    let mut on_waiting = |info: &WaitingInfo| {
+        println!(
+            "Waiting up to {}s for you to approve in the browser…",
+            wait_seconds_display(info.wait_ms)
+        );
+        println!(
+            "If the browser is on another machine and can't reach this host, copy the '?code='"
+        );
+        println!("value from the redirect URL and run:");
+        println!(
+            "  phantombot mcp login {id} --code <CODE> --redirect-url {}",
+            info.redirect_url
+        );
+    };
+    let begun = mcp_login::begin_login(
+        id,
+        entry,
+        &mut engine,
+        &mut loopback,
+        BeginLoginOptions {
+            wait_for_redirect_ms: wait_ms,
+            on_url: Some(&mut on_url),
+            on_waiting: Some(&mut on_waiting),
+        },
+    )?;
+    match begun {
+        LoginResult::Authorized => Ok(LoginCliOutcome::Authorized),
+        LoginResult::Pending { redirect_url, .. } => Ok(LoginCliOutcome::Pending { redirect_url }),
+    }
+}
+
+/// `runMcpLogin`: the OAuth login flow for an oauth-auth server — begin it
+/// (holding the loopback listener open for the browser redirect), or complete
+/// a manual `--code` login — and the skip-DCR hint when dynamic client
+/// registration is refused.
+fn login_run(p: &Parsed) -> i32 {
+    let id = p.text("id").unwrap_or_default();
+    let (persona, dir) = match resolve_persona_dir(p) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let registry = match mcp_registry::load_registry(&dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let Some(entry) = registry.mcp_servers.get(&id).cloned() else {
+        eprintln!("no such MCP server: '{id}'");
+        return 1;
+    };
+    let code = p.truthy_text("code");
+    let redirect_url = p.truthy_text("redirect-url");
+    if code.is_some() && redirect_url.is_none() {
+        eprintln!(
+            "completing a login with --code also needs --redirect-url (the one printed when the flow began)."
+        );
+        return 2;
+    }
+    // `openPersonaVault(dir)`: a vault Rust cannot open hands the whole command
+    // over to TypeScript.
+    let Some(mut vault) = crate::vault::resolve::host().and_then(|h| h.target(Some(&persona)))
+    else {
+        return HAND_OVER;
+    };
+    let wait_ms = wait_ms_arg(p).unwrap_or(DEFAULT_LOGIN_WAIT_MS);
+    match run_login_flow(
+        &id,
+        &entry,
+        &mut vault,
+        code.as_deref(),
+        redirect_url.as_deref(),
+        wait_ms,
+    ) {
+        Ok(LoginCliOutcome::Authorized) => {
+            println!("'{id}' authorized.");
+            0
+        }
+        Ok(LoginCliOutcome::Pending { redirect_url }) => {
+            // The TS writes a leading "\nNo redirect received yet. …".
+            println!();
+            println!(
+                "No redirect received yet. Copy the '?code=' value from the redirect and run:"
+            );
+            println!("  phantombot mcp login {id} --code <CODE> --redirect-url {redirect_url}");
+            0
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            // Google (and some others) reject RFC 7591 DCR. When that is the
+            // failure and no pre-registered client is stored yet, point the
+            // agent at the skip-DCR path rather than leaving a dead end.
+            if message
+                .to_lowercase()
+                .contains("dynamic client registration")
+            {
+                if let McpAuth::OAuth { token_ref, .. } = &entry.auth {
+                    if vault
+                        .get(&static_client_vault_key(token_ref))
+                        .ok()
+                        .flatten()
+                        .and_then(|r| r.ok())
+                        .is_none()
+                    {
+                        eprintln!();
+                        eprintln!("This server needs a pre-registered OAuth client. Have the user create one in the");
+                        eprintln!("provider's console (e.g. Google Cloud Console → Credentials → OAuth client ID →");
+                        eprintln!("Download JSON), then attach it and retry:");
+                        eprintln!("  phantombot mcp add {id} --http --url <url> --oauth --client-file <credentials.json>");
+                        eprintln!("  phantombot mcp login {id}");
+                    }
+                }
+            }
+            1
+        }
+    }
 }
 
 /// `defaultEnvVaultKey`: `MCP_<norm(id)>_<norm(var)>`, upper-cased and
@@ -1019,7 +1221,7 @@ const LOGIN: CommandDef = CommandDef {
     description: "Run the OAuth login flow for an oauth-auth server.",
     args: LOGIN_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(login_run),
 };
 
 const REMOVE: CommandDef = CommandDef {
@@ -1150,22 +1352,21 @@ mod tests {
     }
 
     #[test]
-    fn hub_backed_commands_run_natively_and_login_and_proxy_hand_over() {
+    fn every_subcommand_is_native_and_only_proxy_hands_over() {
         let is_fn = |slot: Option<fn(&Parsed) -> i32>, want: fn(&Parsed) -> i32| {
             slot.is_some_and(|f| std::ptr::fn_addr_eq(f, want))
         };
         assert!(is_fn(HELP.run, help_run));
         assert!(is_fn(ADD.run, add_run));
         assert!(is_fn(LIST.run, list_run));
+        assert!(is_fn(LOGIN.run, login_run));
         assert!(is_fn(REMOVE.run, remove_run));
         assert!(is_fn(DESCRIBE.run, describe_run));
         assert!(is_fn(STATUS.run, status_run));
         assert!(is_fn(SEARCH.run, search_run));
         assert!(is_fn(CALL.run, call_run));
-        // The SDK's OAuth engine and stdio server are still TypeScript's.
-        for c in [LOGIN, PROXY] {
-            assert!(is_fn(c.run, hand_over));
-        }
+        // The stdio proxy server is still TypeScript's.
+        assert!(is_fn(PROXY.run, hand_over));
     }
 
     #[test]
@@ -1179,6 +1380,44 @@ mod tests {
             Some("expected a JSON object")
         );
         assert!(parse_call_args(Some("{oops")).is_err());
+    }
+
+    #[test]
+    fn the_wait_flag_is_read_as_a_js_number_and_waits_zero_when_unusable() {
+        fn parsed(extra: &[&str]) -> Parsed {
+            let mut argv: Vec<String> = vec!["srv".to_string()];
+            argv.extend(extra.iter().map(|s| s.to_string()));
+            cli::parse_args(&argv, LOGIN_ARGS).expect("valid mcp login argv")
+        }
+        // Absent and the empty value (`--wait` as a bare flag) are the only
+        // "no wait flag" cases: the 180 s default. `--wait 0` / `0.0` is the
+        // string `"0"` in TypeScript (citty keeps string options as strings),
+        // truthy, and `Number("0") = 0` opts straight out of the wait. `-5`
+        // and a NaN value wait 0 too (a non-positive/NaN waitMs returns
+        // pending at once).
+        assert_eq!(wait_ms_arg(&parsed(&[])), None);
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", ""])), None);
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", "0"])), Some(0));
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", "0.0"])), Some(0));
+        assert_eq!(wait_ms_arg(&parsed(&["--wait=-5"])), Some(0));
+        // A bare `--wait` followed by a dash-leading token is a boolean flag in
+        // the parser (mri reads `-5` as a short flag), so the string option
+        // arrives as the empty string, i.e. absent.
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", "-5"])), None);
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", "2000"])), Some(2000));
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", " 1500 "])), Some(1500));
+        assert_eq!(wait_ms_arg(&parsed(&["--wait=2500"])), Some(2500));
+        assert_eq!(wait_ms_arg(&parsed(&["--wait=1.9"])), Some(1));
+        // Number("abc") is NaN: the manual path rather than a NaN banner.
+        assert_eq!(wait_ms_arg(&parsed(&["--wait", "abc"])), Some(0));
+        assert_eq!(js_number(""), 0.0);
+        assert_eq!(js_number(" 12 "), 12.0);
+        assert!(js_number("abc").is_nan());
+        assert_eq!(js_number("-Infinity"), f64::NEG_INFINITY);
+        // The banner rounds like Math.round(waitMs / 1000).
+        assert_eq!(wait_seconds_display(180_000), 180);
+        assert_eq!(wait_seconds_display(1_500), 2);
+        assert_eq!(wait_seconds_display(1_499), 1);
     }
 
     fn parsed(argv: &[&str]) -> Parsed {
