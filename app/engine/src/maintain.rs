@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
+use crate::mac_signing::{fix_signing, FixSigningOptions, ProcessCommandRunner};
 use crate::persona_backfill::PersonaBackfillResult;
 use crate::version;
 
@@ -82,7 +83,7 @@ const FIX_SIGNING: CommandDef = CommandDef {
         "macOS: install a stable signing identity so permissions stop re-prompting after updates.",
     args: &[],
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(fix_signing_run),
 };
 
 const BACKFILL_IDENTITY: CommandDef = CommandDef {
@@ -183,6 +184,90 @@ fn summary_line(dry_run: bool, changed: usize, unchanged: usize) -> String {
         "{}backfill: {changed} persona(s) {} updated, {unchanged} already complete",
         if dry_run { "[dry-run] " } else { "" },
         if dry_run { "would be" } else { "" },
+    )
+}
+
+/// `FixSigningResult` slice `runFixSigning` prints (`{ ok, message }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FixSigningOutcome {
+    pub ok: bool,
+    pub message: String,
+}
+
+/// `runFixSigning` (src/cli/fix-signing.ts) with its test seams: the platform
+/// string, the binary path and the signing step are injected so tests drive
+/// every branch without a Mac. `apply` returns `None` when the vault cannot be
+/// opened, which hands the action over to TypeScript.
+fn run_fix_signing(
+    proc_platform: &str,
+    bin_path: &str,
+    apply: &mut dyn FnMut(&str) -> Option<FixSigningOutcome>,
+    out: &mut dyn FnMut(&str),
+    err: &mut dyn FnMut(&str),
+) -> i32 {
+    if proc_platform != "darwin" {
+        out("fix-signing is macOS-only — there's no TCC permission nagging to fix on this platform. Nothing to do.\n");
+        return 0;
+    }
+    if !crate::binary_identity::is_phantombot_binary(bin_path) {
+        err("fix-signing must run against the installed phantombot binary, not 'bun src/index.ts'. Install a release binary first.\n");
+        return 1;
+    }
+    out("Setting up a stable code-signing identity for phantombot…\n");
+    let Some(result) = apply(bin_path) else {
+        return HAND_OVER;
+    };
+    if result.ok {
+        out(&format!("✅ {}\n", result.message));
+        return 0;
+    }
+    err(&format!(
+        "⚠️  {}\nNothing was broken — you can retry with 'phantombot fix-signing'. If it keeps failing, the fallback is Full Disk Access in System Settings → Privacy & Security (you'll just be re-prompted after each update).\n",
+        result.message
+    ));
+    1
+}
+
+/// The production signing step: open the target persona's vault (the same
+/// `resolvePersona` order as `resolveVaultPersonaDir`) and run the idempotent
+/// `fix_signing` against the current binary.
+fn apply_fix_signing(bin_path: &str) -> Option<FixSigningOutcome> {
+    let host = crate::vault::resolve::host()?;
+    let mut vault = host.target(None)?;
+    let mut runner = ProcessCommandRunner;
+    let result = fix_signing(FixSigningOptions {
+        runner: &mut runner,
+        vault: &mut vault,
+        bin_path: std::path::PathBuf::from(bin_path),
+        home: None,
+        timeout_ms: None,
+    });
+    Some(FixSigningOutcome {
+        ok: result.ok,
+        message: result.message,
+    })
+}
+
+fn fix_signing_run(_p: &Parsed) -> i32 {
+    // `process.platform` is "darwin" where Rust's `cfg(target_os)` says
+    // "macos"; expose the Node name so the shared seam reads the same.
+    let proc_platform = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
+    let bin_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_default();
+    let mut out = |s: &str| print!("{s}");
+    let mut err = |s: &str| eprint!("{s}");
+    run_fix_signing(
+        proc_platform,
+        &bin_path,
+        &mut apply_fix_signing,
+        &mut out,
+        &mut err,
     )
 }
 
@@ -330,5 +415,112 @@ mod tests {
         // A dry-run plan never touches disk.
         assert!(!dir.join("IDENTITY.md").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn run_with(
+        platform: &str,
+        bin: &str,
+        outcome: Option<FixSigningOutcome>,
+    ) -> (i32, String, String, Vec<String>) {
+        let mut seen: Vec<String> = Vec::new();
+        let mut apply = |bp: &str| {
+            seen.push(bp.to_string());
+            outcome.clone()
+        };
+        let mut out = String::new();
+        let mut err = String::new();
+        let code = run_fix_signing(
+            platform,
+            bin,
+            &mut apply,
+            &mut |s| out.push_str(s),
+            &mut |s| err.push_str(s),
+        );
+        (code, out, err, seen)
+    }
+
+    #[test]
+    fn non_macos_is_a_friendly_noop() {
+        let (code, out, err, seen) = run_with("linux", "/usr/bin/phantombot", None);
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            "fix-signing is macOS-only — there's no TCC permission nagging to fix on this platform. Nothing to do.\n"
+        );
+        assert!(err.is_empty());
+        assert!(seen.is_empty(), "never signs off macOS");
+    }
+
+    #[test]
+    fn a_dev_run_binary_is_refused() {
+        let bin = "/usr/local/bin/bun";
+        let (code, out, err, seen) = run_with(
+            "darwin",
+            bin,
+            Some(FixSigningOutcome {
+                ok: true,
+                message: "never reached".into(),
+            }),
+        );
+        assert_eq!(code, 1);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "fix-signing must run against the installed phantombot binary, not 'bun src/index.ts'. Install a release binary first.\n"
+        );
+        assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn success_prints_the_tick_and_exits_zero() {
+        let bin = "/usr/local/bin/phantombot";
+        let (code, out, err, seen) = run_with(
+            "darwin",
+            bin,
+            Some(FixSigningOutcome {
+                ok: true,
+                message: "signed with phantombot-codesign".into(),
+            }),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            "Setting up a stable code-signing identity for phantombot…\n✅ signed with phantombot-codesign\n"
+        );
+        assert!(err.is_empty());
+        assert_eq!(seen, vec![bin.to_string()]);
+    }
+
+    #[test]
+    fn failure_prints_the_warning_and_fallback() {
+        let (code, out, err, _seen) = run_with(
+            "darwin",
+            "/opt/phantombot",
+            Some(FixSigningOutcome {
+                ok: false,
+                message: "codesign failed — restored the binary".into(),
+            }),
+        );
+        assert_eq!(code, 1);
+        assert_eq!(
+            out,
+            "Setting up a stable code-signing identity for phantombot…\n"
+        );
+        assert_eq!(
+            err,
+            "⚠️  codesign failed — restored the binary\nNothing was broken — you can retry with 'phantombot fix-signing'. If it keeps failing, the fallback is Full Disk Access in System Settings → Privacy & Security (you'll just be re-prompted after each update).\n"
+        );
+    }
+
+    #[test]
+    fn an_unopenable_vault_hands_over_to_typescript() {
+        let (code, out, err, seen) = run_with("darwin", "/opt/phantombot", None);
+        assert_eq!(code, HAND_OVER);
+        assert_eq!(
+            out,
+            "Setting up a stable code-signing identity for phantombot…\n"
+        );
+        assert!(err.is_empty());
+        assert_eq!(seen, vec!["/opt/phantombot".to_string()]);
     }
 }
