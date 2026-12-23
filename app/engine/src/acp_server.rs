@@ -67,7 +67,8 @@ use crate::acp_turn_bridge::{
 };
 use crate::channels::backlog::{ConversationBacklog, FlushReason};
 use crate::channels::commands::{
-    handle_slash_command, run_after_send, ActiveTurnHandle, SlashCommandContext,
+    compute_status_baseline, format_status, handle_slash_command, run_after_send, ActiveTurnHandle,
+    SlashCommandContext, StatusBaseline,
 };
 use crate::config::Config;
 use crate::memory::api::{Role, TurnStore};
@@ -327,6 +328,9 @@ struct Engine<'a> {
     log: Arc<LogSink>,
     backlog: Arc<Mutex<ConversationBacklog>>,
     active_turns: Arc<Mutex<HashMap<String, SharedTurn>>>,
+    /// The `/status` half that stays fixed while a turn runs, published before
+    /// each turn so the reader can answer a mid-turn `/status` out of band.
+    status_baseline: Arc<Mutex<Option<StatusBaseline>>>,
     pending_holds: HashMap<String, Vec<HoldNotice>>,
     relay: HoldThreadRelay,
     hold_relay_poll_ms: u64,
@@ -571,6 +575,11 @@ impl<'a> Engine<'a> {
         // Holds that landed while this session was idle open this reply.
         self.flush_holds(&session.session_id);
 
+        // Publish the `/status` baseline the reader answers a MID-TURN `/status`
+        // from: the serving thread is busy for the whole turn, and TS answers
+        // it out of band with the live active-turn snapshot.
+        self.publish_status_baseline(&session);
+
         let mut sink = ServerSink {
             wire: self.wire.clone(),
             session_id: session.session_id.clone(),
@@ -648,6 +657,40 @@ impl<'a> Engine<'a> {
         self.wire
             .send(&json_rpc_result(id, json!({ "stopReason": stop_reason })));
         Ok(())
+    }
+
+    /// Gather and publish the static half of `/status` (chain, models, probes,
+    /// history measure, roster) into the slot the reader thread reads.
+    fn publish_status_baseline(&mut self, session: &AcpSession) {
+        let mut ctx = SlashCommandContext {
+            chat_id: session.session_id.clone(),
+            persona: session.persona.clone(),
+            principal_authenticated: true,
+            conversation: session.conversation.clone(),
+            memory: self.memory.store(),
+            harnesses: &mut self.harnesses,
+            started_at: self.started_at,
+            active_turn: None,
+            config: Some(&mut self.config),
+            running_personas: None,
+            lifecycle_accounts: None,
+            service_control: None,
+            bot_username: None,
+            flush_backlog: None,
+            create_telegram_transport: None,
+            pending_lifecycle_path: None,
+            phantomchat_npub: None,
+            embedded: false,
+            update_deps: None,
+            status_probes: None,
+            pi_models_runner: None,
+            restart: None,
+        };
+        if let Ok(baseline) = compute_status_baseline(&mut ctx) {
+            if let Ok(mut slot) = self.status_baseline.lock() {
+                *slot = Some(baseline);
+            }
+        }
     }
 
     /// Clear the session's active turn — but ONLY if it is still the one this
@@ -932,10 +975,12 @@ fn link_abort(shutdown: AbortSignal, target: AbortSignal, done: Arc<AtomicBool>)
 
 // ── the reader thread ──────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn reader_loop(
     mut input: Box<dyn BufRead + Send>,
     tx: Sender<Incoming>,
     active_turns: Arc<Mutex<HashMap<String, SharedTurn>>>,
+    status_baseline: Arc<Mutex<Option<StatusBaseline>>>,
     backlog: Arc<Mutex<ConversationBacklog>>,
     wire: Arc<Wire>,
     log: Arc<LogSink>,
@@ -1049,6 +1094,29 @@ fn reader_loop(
                             _ => {}
                         }
                     }
+                    // `/status` never needs the serving thread: answer it here,
+                    // from the baseline published before the turn, so a mid-turn
+                    // `/status` reports `active: yes` immediately instead of
+                    // blocking behind the turn (TS runs commands out of band).
+                    if name.as_deref() == Some("/status") {
+                        if let Some(turn) = snapshot.as_ref() {
+                            let baseline =
+                                status_baseline.lock().ok().and_then(|slot| slot.clone());
+                            if let Some(baseline) = baseline {
+                                let reply = format_status(
+                                    &baseline,
+                                    Some((turn.start_time, turn.last_progress_note.as_deref())),
+                                    crate::js::now_ms(),
+                                );
+                                wire.send(&agent_message_chunk(&session_id, &reply));
+                                wire.send(&json_rpc_result(
+                                    id,
+                                    json!({ "stopReason": "end_turn" }),
+                                ));
+                                continue;
+                            }
+                        }
+                    }
                     let active_turn = match name.as_deref() {
                         Some("/stop") | Some("/reset") => snapshot,
                         _ => None,
@@ -1113,7 +1181,10 @@ pub fn run_acp_server(options: AcpServerOptions) -> i32 {
 
     let mut config = match options.config {
         Some(c) => c,
-        None => match crate::config::load::load(options.persona.as_deref()) {
+        // TS `server.ts` does `await loadConfig()` with NO argument, so only the
+        // DEFAULT persona's config.toml layer applies — even when `--persona`
+        // names another one. Kept verbatim: `load(None)`.
+        None => match crate::config::load::load(None) {
             Ok(c) => c,
             Err(e) => {
                 log.write(&format!("phantombot acp: {e}\n"));
@@ -1234,6 +1305,7 @@ pub fn run_acp_server(options: AcpServerOptions) -> i32 {
 
     let active_turns: Arc<Mutex<HashMap<String, SharedTurn>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let status_baseline: Arc<Mutex<Option<StatusBaseline>>> = Arc::new(Mutex::new(None));
     let backlog: Arc<Mutex<ConversationBacklog>> = Arc::new(Mutex::new(ConversationBacklog::new()));
     let hold_relay_poll_ms = options
         .hold_relay_poll_ms
@@ -1242,13 +1314,23 @@ pub fn run_acp_server(options: AcpServerOptions) -> i32 {
     let (tx, rx) = mpsc::channel::<Incoming>();
     let reader = {
         let active_turns = active_turns.clone();
+        let status_baseline = status_baseline.clone();
         let backlog = backlog.clone();
         let wire = wire.clone();
         let log = log.clone();
         let signal = options.signal.clone();
         let input = options.input;
         thread::spawn(move || {
-            reader_loop(input, tx, active_turns, backlog, wire, log, signal);
+            reader_loop(
+                input,
+                tx,
+                active_turns,
+                status_baseline,
+                backlog,
+                wire,
+                log,
+                signal,
+            );
         })
     };
 
@@ -1265,6 +1347,7 @@ pub fn run_acp_server(options: AcpServerOptions) -> i32 {
         log,
         backlog,
         active_turns,
+        status_baseline,
         pending_holds: HashMap::new(),
         relay: HoldThreadRelay::new(Some(&agent_dir_str), None, None),
         hold_relay_poll_ms,
@@ -2367,6 +2450,66 @@ mod tests {
             "{}",
             out.message_chunks()
         );
+        assert_eq!(harness.count(), 1);
+    }
+
+    #[test]
+    fn a_mid_turn_status_answers_out_of_band_with_the_running_turn() {
+        let fx = Fx::new();
+        let harness = BlockingHarness::new();
+        let (tx, rx) = mpsc::channel::<String>();
+        let out = CapturingOut::new();
+        let err = CapturingErr::new();
+        let db = fx.config.memory_db_path.clone();
+        let cfg = fx.config.clone();
+        let state_path = fx.state_path.clone();
+        let h2 = harness.clone();
+        let code = thread::scope(|s| {
+            let out_in = out.clone();
+            let err_in = err.clone();
+            let handle = s.spawn(move || {
+                let memory = open_memory(&db).unwrap();
+                run_acp_server(AcpServerOptions {
+                    persona: None,
+                    config: Some(cfg),
+                    memory: Some(&memory),
+                    harnesses: Some(vec![h2 as Arc<dyn Harness>]),
+                    input: Box::new(ChannelReader::new(rx)),
+                    output: Box::new(out_in),
+                    log_err: Box::new(err_in),
+                    hold_relay_poll_ms: Some(20),
+                    signal: None,
+                    screen: None,
+                    state_path: Some(state_path),
+                })
+            });
+            send(
+                &tx,
+                json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/home/dev/statusme"}}),
+            );
+            wait_until(|| out.by_id(1).is_some());
+            let sid = out.by_id(1).unwrap()["result"]["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            send(&tx, prompt_line(2, &sid, "go build it"));
+            wait_until(|| harness.count() >= 1);
+            send(&tx, prompt_line(3, &sid, "/status"));
+            wait_until(|| out.by_id(3).is_some());
+            // It answered BEFORE the turn resolved — out of band, not queued
+            // behind the running prompt.
+            assert!(out.by_id(2).is_none(), "the turn was still running");
+            drop(tx);
+            handle.join().unwrap()
+        });
+        assert_eq!(code, 0);
+        assert_eq!(
+            out.by_id(3).unwrap()["result"]["stopReason"],
+            json!("end_turn")
+        );
+        let chunks = out.message_chunks();
+        assert!(chunks.contains("phantom: phantom"), "{chunks}");
+        assert!(chunks.contains("active:  yes ("), "{chunks}");
         assert_eq!(harness.count(), 1);
     }
 
