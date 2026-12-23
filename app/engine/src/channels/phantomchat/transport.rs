@@ -287,7 +287,16 @@ impl RelayTransport {
         };
         let keys = super::channel_keys(persona_dir, &config).ok_or(Error::InvalidRequest)?;
         let relays = super::channel_relays(&config);
-        Self::start(keys, relays.clone(), relays, now_seconds).map(Some)
+        let mut transport = Self::start(keys, relays.clone(), relays, now_seconds)?;
+        // A v2 wrap is signed by a throwaway key, so only peers whose key is
+        // already derived can be read (`warmSymmetricKeyCache`).
+        for npub in config["allowed_npubs"].as_array().into_iter().flatten() {
+            let peer = npub.as_str().and_then(crate::persona::decode_npub_to_hex);
+            if let Some(peer) = peer.and_then(|hex| PublicKey::from_hex(&hex).ok()) {
+                let _ = transport.ingress.warm_peer(&peer);
+            }
+        }
+        Ok(Some(transport))
     }
 
     pub fn start(
@@ -688,6 +697,7 @@ impl RelayTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nostr::nips::nip19::ToBech32;
 
     #[test]
     fn configured_start_distinguishes_absent_and_invalid_configuration() {
@@ -711,6 +721,48 @@ mod tests {
             RelayTransport::start_configured(dir.path(), 0),
             Err(Error::Io)
         ));
+    }
+
+    #[test]
+    fn a_configured_principal_can_send_v2_direct_messages() {
+        use super::super::crypto::V2Context;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (own, principal) = (Keys::generate(), Keys::generate());
+        let config = serde_json::json!({
+            "nsec": own.secret_key().to_secret_hex(),
+            "relays": ["ws://127.0.0.1:1"],
+            "allowed_npubs": [principal.public_key().to_bech32().unwrap()],
+        });
+        std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+        let (event, _) = V2Context::new(principal)
+            .wrap(&own.public_key(), "hello", None, 1_700_000_000_000)
+            .unwrap();
+        let incoming = Incoming::Event {
+            subscription: INBOX_SUBSCRIPTION.into(),
+            event: Box::new(event),
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut transport = RelayTransport::start_configured(dir.path(), 0)
+                    .unwrap()
+                    .unwrap();
+                let mut seen = Vec::new();
+                transport
+                    .ingest(incoming, true, async |inbound| {
+                        if let Inbound::Message { rumor, .. } = inbound {
+                            seen.push(rumor.content);
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                transport.close().await;
+                assert_eq!(seen, ["hello"]);
+            });
     }
 
     #[test]

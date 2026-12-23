@@ -629,6 +629,7 @@ async fn publish_reply(
         if effective.is_aborted() {
             break;
         }
+        outbound.make_room().await;
         outbound
             .publish_guarded(event, effective.clone())
             .await
@@ -659,9 +660,9 @@ async fn publish_dm(
     if effective.is_aborted() {
         return Ok(());
     }
+    let mut outbound = outbound.lock().await;
+    outbound.make_room().await;
     outbound
-        .lock()
-        .await
         .publish_guarded(event, effective)
         .await
         .map(|_| ())

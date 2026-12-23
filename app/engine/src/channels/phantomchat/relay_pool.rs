@@ -311,6 +311,15 @@ impl OutboundRelayPool {
         Ok(reports)
     }
 
+    /// For a sender that lives as long as the daemon: clears finished jobs, and
+    /// waits for one when the pool is full of running ones.
+    pub async fn make_room(&mut self) {
+        while self.jobs.try_join_next().is_some() {}
+        while self.jobs.len() >= MAX_INFLIGHT {
+            self.jobs.join_next().await;
+        }
+    }
+
     /// Drain completed results regularly; the bounded queue counts completed
     /// jobs too so reports cannot accumulate silently on a long-lived server.
     pub fn take_completed(&mut self) -> Result<Vec<DeliveryReport>, Error> {

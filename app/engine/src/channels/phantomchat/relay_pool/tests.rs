@@ -632,3 +632,16 @@ fn effective_shutdown_suppresses_reply_retry_after_relay_authentication() {
     });
     worker.join().unwrap();
 }
+
+#[test]
+fn a_long_lived_sender_never_fills_the_pool() {
+    runtime().block_on(async {
+        let mut pool =
+            OutboundRelayPool::new(vec!["ws://127.0.0.1:1".into()], keys(), timing()).unwrap();
+        // Finished jobs are cleared, and a burst waits instead of failing.
+        for sent in 0..2 * MAX_INFLIGHT + 1 {
+            pool.make_room().await;
+            assert_eq!(pool.publish(event()).await, Ok(false), "send {sent}");
+        }
+    });
+}
