@@ -3,18 +3,20 @@
  * PhantomChat group command tree — `add`, `remove`, `rename`, `post`.
  * Expectations: group.expected.json, recorded from the TypeScript engine.
  *
- * Only the citty tree (help output, the `--help`/`-h` resolution, the
- * positional `member`/`title`/`message` usage errors and the usage path's
- * colour probe) is part of this suite: the action itself — talking to the
- * principal's PhantomChat app, posting through the Nostr transport — stays
- * on the TypeScript engine until its backend is ported, so a valid invocation
- * hands over and is not a case here.
+ * Covers the citty tree (help output, the `--help`/`-h` resolution, the
+ * positional `member`/`title`/`message` usage errors, the usage path's colour
+ * probe) and every refusal the actions make before they open a relay. The
+ * relay traffic itself is covered by unit tests on both sides
+ * (tests/phantomchat-groupRequests.test.ts, app/engine/src/group.rs).
  */
 
 import type { Suite } from "./runner.ts";
 
 /** Plain output everywhere: consola colors on Windows by default. */
 const PLAIN = { NO_COLOR: "1" };
+const GROUP = "ab".repeat(48);
+/** A group turn whose tier nobody vouched for. */
+const UNTRUSTED = { ...PLAIN, PHANTOMBOT_CONVERSATION: `phantomchat:group:${GROUP}` };
 
 export const groupSuite: Suite = {
   area: "group",
@@ -58,6 +60,38 @@ export const groupSuite: Suite = {
       steps: [
         { env: { FORCE_COLOR: "1" }, args: () => ["group", "--help"], color: true },
         { env: { FORCE_COLOR: "1" }, args: () => ["group", "add", "--help"], color: true },
+      ],
+    },
+    {
+      name: "an untrusted turn may not change or post into a group",
+      steps: [
+        { env: UNTRUSTED, args: () => ["group", "add", "Kai"] },
+        { env: UNTRUSTED, args: () => ["group", "remove", "Kai"] },
+        { env: UNTRUSTED, args: () => ["group", "rename", "Q4 VAT"] },
+        { env: UNTRUSTED, args: () => ["group", "post", "hi"] },
+      ],
+    },
+    {
+      name: "a group command needs a group",
+      steps: [
+        { env: PLAIN, args: () => ["group", "add", "Kai"] },
+        { env: PLAIN, args: () => ["group", "post", "hi"] },
+        { env: PLAIN, args: () => ["group", "rename", "x", "--group", "room"] },
+      ],
+    },
+    {
+      name: "a request is validated before it is sent",
+      steps: [
+        { env: PLAIN, args: () => ["group", "add", " @ ", "--group", GROUP] },
+        { env: PLAIN, args: () => ["group", "rename", "\u202e \u200b", "--group", GROUP] },
+        { env: PLAIN, args: () => ["group", "post", "  ", "--group", GROUP] },
+      ],
+    },
+    {
+      name: "a persona without a PhantomChat channel has no group",
+      steps: [
+        { env: PLAIN, args: () => ["group", "remove", "Kai", "--group", GROUP, "--persona", "ana"] },
+        { env: PLAIN, args: () => ["group", "post", "hi", "--group", GROUP, "--persona", "ana"] },
       ],
     },
   ],

@@ -160,7 +160,7 @@ fn remove_run(p: &Parsed) -> i32 {
 const DEFAULT_LOGIN_WAIT_MS: u64 = 180_000;
 
 /// JavaScript `Number(text)` — trimmed, `""` is 0, anything unparseable is NaN.
-fn js_number(text: &str) -> f64 {
+pub(crate) fn js_number(text: &str) -> f64 {
     let t = crate::js::trim(text);
     if t.is_empty() {
         return 0.0;

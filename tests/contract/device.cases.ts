@@ -3,18 +3,19 @@
  * PhantomChat local-tools command tree (`device list`, `device call`).
  * Expectations: device.expected.json, recorded from the TypeScript engine.
  *
- * Only the citty tree (help output, the `--help`/`-h` resolution, the
- * required positional/flag usage errors and the usage path's colour probe) is
- * part of this suite: the actions themselves — discovering the principal's
- * PCs and running a tool through the PhantomChat app — stay on the TypeScript
- * engine until the transport is ported, so a valid invocation hands over and
- * is not a case here.
+ * Covers the citty tree (help output, the `--help`/`-h` resolution, the
+ * required positional/flag usage errors, the usage path's colour probe) and
+ * every refusal the actions make before they open a relay. The relay traffic
+ * itself is covered by unit tests on both sides
+ * (tests/phantomchat-localTools.test.ts, app/engine/src/device.rs).
  */
 
 import type { Suite } from "./runner.ts";
 
 /** Plain output everywhere: consola colors on Windows by default. */
 const PLAIN = { NO_COLOR: "1" };
+/** A harness turn whose tier nobody vouched for. */
+const UNTRUSTED = { ...PLAIN, PHANTOMBOT_TURN_ID: "t-1" };
 
 export const deviceSuite: Suite = {
   area: "device",
@@ -57,6 +58,29 @@ export const deviceSuite: Suite = {
       steps: [
         { env: { FORCE_COLOR: "1" }, args: () => ["device", "--help"], color: true },
         { env: { FORCE_COLOR: "1" }, args: () => ["device", "call", "--help"], color: true },
+      ],
+    },
+    {
+      name: "an untrusted turn may not use the principal's PC",
+      steps: [
+        { env: UNTRUSTED, args: () => ["device", "list"] },
+        { env: UNTRUSTED, args: () => ["device", "call", "pc", "bash", "--args", "{}"] },
+      ],
+    },
+    {
+      name: "call checks its JSON and timeout before anything else",
+      steps: [
+        { env: UNTRUSTED, args: () => ["device", "call", "pc", "bash", "--args", "{nope"] },
+        { env: UNTRUSTED, args: () => ["device", "call", "pc", "bash", "--args", "{}", "--timeout", "0"] },
+        { env: UNTRUSTED, args: () => ["device", "call", "pc", "bash", "--args", "{}", "--timeout", "601"] },
+        { env: UNTRUSTED, args: () => ["device", "call", "pc", "bash", "--args", "{}", "--timeout", "soon"] },
+      ],
+    },
+    {
+      name: "a persona without a PhantomChat channel has no device",
+      steps: [
+        { env: PLAIN, args: () => ["device", "list", "--persona", "ana"] },
+        { env: { ...PLAIN, PHANTOMBOT_PERSONA: "kai" }, args: () => ["device", "call", "pc", "bash", "--args", "{}"] },
       ],
     },
   ],
