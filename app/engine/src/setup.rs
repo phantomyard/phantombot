@@ -2,19 +2,23 @@
 //! {telegram,phantomchat,harness,nightly,init}.ts, R7): the channel-setup,
 //! harness-chain and nightly command trees.
 //!
-//! `nightly` runs natively ([`nightly_run`] → `crate::nightly_cli`). Only the
-//! help, usage errors and parser are ported for the other four; their actions
-//! (the Telegram and Nostr channel wizards, the harness probe and the setup
-//! wizard) stay on the TypeScript engine until their backends are ported, so
-//! their run handlers hand over. Behind `PHANTOMYARD_CONTRACT_ROUTE=setup`
-//! until R9.
+//! `nightly`, `telegram` and `phantomchat` run natively
+//! ([`crate::nightly_cli`], [`crate::telegram_cli`],
+//! [`crate::phantomchat_cli`]). Only the help, usage errors and parser are
+//! ported for `harness` and `init`, so their run handlers hand over. Behind
+//! `PHANTOMYARD_CONTRACT_ROUTE=setup` until R9.
 
+use std::io::Write;
+
+use crate::channels::relays_source::fetch_canonical_relays;
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
+use crate::cli_prompt::LinePrompter;
+use crate::config::Config;
+use crate::telegram_api::{telegram_get_me, ReqwestGetMeFetch};
 use crate::version;
 
-/// A run the native side declines (the channel wizards, harness probe,
-/// nightly sweep and setup wizard are not ported yet): the TypeScript engine
-/// answers that one.
+/// A run the native side declines (the harness probe and the setup wizard are
+/// not ported yet): the TypeScript engine answers that one.
 const HAND_OVER: i32 = i32::MIN;
 
 fn hand_over(_a: &Parsed) -> i32 {
@@ -157,13 +161,80 @@ const NIGHTLY_ARGS: &[ArgDef] = &[
     },
 ];
 
+fn load_config(persona: Option<&str>) -> Result<Config, String> {
+    crate::config::load(persona).map_err(|e| e.to_string())
+}
+
+/// `phantombot telegram`: the wizard over stdin/stdout, the live `getMe`
+/// ([`crate::telegram_cli`]).
+fn telegram_run(a: &Parsed) -> i32 {
+    let persona = a.truthy_text("persona");
+    let stdin = std::io::stdin();
+    crate::telegram_cli::run_telegram(crate::telegram_cli::RunTelegramInput {
+        persona: persona.as_deref(),
+        load_config: &mut load_config,
+        state_path: &crate::state::state_path(),
+        prompter: &mut LinePrompter::new(stdin.lock(), std::io::stdout()),
+        err: &mut std::io::stderr(),
+        validate_token: &mut |token| telegram_get_me(token, &ReqwestGetMeFetch, None),
+        service: &mut *crate::services::platform::default_service_control(),
+    })
+}
+
+/// `phantombot phantomchat`: the guide, the scripted `--list` / `--allow`, or
+/// the wizard ([`crate::phantomchat_cli`]).
+fn phantomchat_run(a: &Parsed) -> i32 {
+    use crate::phantomchat_cli::{
+        run_phantomchat, run_scripted, RunPhantomchatInput, ScriptedInput,
+    };
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    if a.truthy("guide") {
+        let _ = out.write_all(crate::channels::prompts::PHANTOMCHAT_GUIDE.as_bytes());
+        return 0;
+    }
+    let config = match load_config(None) {
+        Ok(config) => config,
+        Err(e) => {
+            let _ = writeln!(err, "phantomchat: {e}");
+            return 1;
+        }
+    };
+    let persona = a.truthy_text("persona");
+    let allow = a.text("allow");
+    if a.truthy("list") || allow.is_some() {
+        return run_scripted(
+            ScriptedInput {
+                list: a.truthy("list"),
+                allow: allow.as_deref(),
+                persona: persona.as_deref(),
+                json: a.truthy("json"),
+                config: &config,
+                fetch_relays: &mut fetch_canonical_relays,
+            },
+            &mut out,
+            &mut err,
+        );
+    }
+    let stdin = std::io::stdin();
+    run_phantomchat(RunPhantomchatInput {
+        persona: persona.as_deref(),
+        config: &config,
+        state_path: &crate::state::state_path(),
+        prompter: &mut LinePrompter::new(stdin.lock(), out),
+        err: &mut err,
+        fetch_relays: &mut fetch_canonical_relays,
+        service: &mut *crate::services::platform::default_service_control(),
+    })
+}
+
 const TELEGRAM: CommandDef = CommandDef {
     name: "telegram",
     description:
         "Configure the Telegram channel: bot token and owner allowlist. Validates before saving.",
     args: TELEGRAM_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(telegram_run),
 };
 
 const PHANTOMCHAT: CommandDef = CommandDef {
@@ -172,7 +243,7 @@ const PHANTOMCHAT: CommandDef = CommandDef {
         "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory.",
     args: PHANTOMCHAT_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(phantomchat_run),
 };
 
 const HARNESS: CommandDef = CommandDef {
@@ -321,7 +392,7 @@ mod tests {
 
     #[test]
     fn nightly_installs_its_own_run_handler() {
-        // The other four trees still hand over through `hand_over`; nightly
+        // `harness` and `init` still hand over through `hand_over`; nightly
         // runs natively here, so its tree carries a real handler.
         assert!(NIGHTLY.run.is_some());
         assert_eq!(NIGHTLY.name, "nightly");
