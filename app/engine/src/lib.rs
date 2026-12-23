@@ -96,6 +96,7 @@ pub mod mcp_hub;
 pub mod mcp_login;
 pub mod mcp_loopback;
 pub mod mcp_oauth_client;
+pub mod mcp_oauth_engine;
 pub mod mcp_registry;
 pub mod mcp_transport;
 pub mod memdb;
