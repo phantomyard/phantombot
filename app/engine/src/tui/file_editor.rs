@@ -796,7 +796,10 @@ mod tests {
             &canvas,
             &[
                 (2, " Zx"),
-                (33, " ▸   ✓ Save & exit"),
+                (
+                    33,
+                    " ▸   ✓ Save & exit                                                                               ↵",
+                ),
                 (34, "     ✗ Discard changes"),
                 (35, "     ← Cancel"),
                 (36, " save failed: EACCES: permission denied"),
