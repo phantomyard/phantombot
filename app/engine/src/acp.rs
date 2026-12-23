@@ -1,20 +1,128 @@
 //! `phantombot acp` (src/cli/acp.ts, R7): the ACP (Agent Client Protocol)
 //! command tree (`acp` + `acp install zed|jetbrains|vscode|opencode`).
 //!
-//! Only the help, usage errors and parser are ported here; the actions
-//! themselves (the stdio ACP server, the editor integrations) stay on the
-//! TypeScript engine until their backends are ported, so every run handler
-//! hands over. Behind `PHANTOMYARD_CONTRACT_ROUTE=acp` until R9.
+//! The four `acp install <editor>` handlers run natively here against the
+//! ported backends (`acp_install` for Zed/JetBrains, `acp_install_vscode` for
+//! VS Code, `acp_install_opencode` for OpenCode). The bare `acp` stdio server
+//! (src/connectors/acp/server.ts, the JSON-RPC loop) is not ported yet, so that
+//! one run handler still hands over. Behind `PHANTOMYARD_CONTRACT_ROUTE=acp`
+//! until R9.
 
+use crate::acp_install::{
+    install_jetbrains, install_zed, InstallJetbrainsOptions, InstallZedOptions,
+};
+use crate::acp_install_opencode::{
+    install_opencode, persona_model_names, print_opencode_install, InstallOpencodeOptions,
+};
+use crate::acp_install_vscode::{install_vscode, InstallVscodeOptions, VscodeInstallAction};
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::version;
 
-/// A run the native side declines (the ACP server and editor installers are
-/// not ported yet): the TypeScript engine answers that one.
+/// A run the native side declines (the ACP stdio server is not ported yet):
+/// the TypeScript engine answers that one.
 const HAND_OVER: i32 = i32::MIN;
 
 fn hand_over(_a: &Parsed) -> i32 {
     HAND_OVER
+}
+
+/// The phantombot binary the editor should spawn (TS `process.execPath`).
+fn binary_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// `acp install zed`: write the Zed settings registration, exit with its code.
+fn install_zed_run(_a: &Parsed) -> i32 {
+    match install_zed(InstallZedOptions {
+        settings_path: None,
+        binary_path: binary_path(),
+        out: None,
+        err: None,
+    }) {
+        Ok(result) => result.code,
+        Err(e) => {
+            eprintln!("phantombot acp install zed: {e}");
+            1
+        }
+    }
+}
+
+/// `acp install jetbrains`: write the JetBrains acp.json registration.
+fn install_jetbrains_run(_a: &Parsed) -> i32 {
+    match install_jetbrains(InstallJetbrainsOptions {
+        config_path: None,
+        binary_path: binary_path(),
+        out: None,
+        err: None,
+    }) {
+        Ok(result) => result.code,
+        Err(e) => {
+            eprintln!("phantombot acp install jetbrains: {e}");
+            1
+        }
+    }
+}
+
+/// `acp install vscode`: install the bundled extension via the `code` CLI.
+/// `--force` defaults to true (`--no-force` keeps the version gate).
+fn install_vscode_run(a: &Parsed) -> i32 {
+    let force = force_from(a);
+    let result = install_vscode(InstallVscodeOptions {
+        force,
+        ..Default::default()
+    });
+    let mut out = crate::acp_install::StdoutSink;
+    let mut err = crate::acp_install::StderrSink;
+    {
+        use crate::acp_install::WriteSink;
+        let sink: &mut dyn WriteSink = if result.code == 0 { &mut out } else { &mut err };
+        sink.write(&format!(
+            "phantombot acp install vscode: {}\n",
+            result.message
+        ));
+        // VS Code loads extensions at startup, so a fresh install sits on disk
+        // doing nothing until the window reloads.
+        if matches!(
+            result.action,
+            VscodeInstallAction::Installed
+                | VscodeInstallAction::Updated
+                | VscodeInstallAction::Reinstalled
+        ) {
+            sink.write(
+                "  restart VS Code (or run \u{201c}Developer: Reload Window\u{201d}) to load it.\n",
+            );
+        }
+    }
+    result.code
+}
+
+/// TS `args.force !== false`: only an explicit `--no-force` turns it off.
+fn force_from(a: &Parsed) -> bool {
+    !a.is_false_flag("force")
+}
+
+/// `acp install opencode`: register phantombot as an OpenCode model provider.
+fn install_opencode_run(a: &Parsed) -> i32 {
+    let personas_dir = crate::config::load::resolve_personas_dir_sync();
+    let only = a.truthy_text("persona");
+    // Pass every persona: install_opencode filters so a typo can name the real
+    // choices instead of reporting `available: none`.
+    let personas = persona_model_names(&personas_dir);
+    let result = install_opencode(InstallOpencodeOptions {
+        binary_path: &binary_path(),
+        personas: Some(&personas),
+        requested_persona: only.as_deref(),
+        config_path: None,
+        module_path: None,
+        repair: None,
+        deps: None,
+    });
+    let out = crate::acp_install_opencode::StdoutSink;
+    let err = crate::acp_install_opencode::StderrSink;
+    print_opencode_install(&result, &out, &err);
+    result.code
 }
 
 const ZED: CommandDef = CommandDef {
@@ -23,7 +131,7 @@ const ZED: CommandDef = CommandDef {
         "Register phantombot as an ACP agent in Zed's settings.json (JSONC-safe merge, backs up the original).",
     args: &[],
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(install_zed_run),
 };
 
 const JETBRAINS: CommandDef = CommandDef {
@@ -32,7 +140,7 @@ const JETBRAINS: CommandDef = CommandDef {
         "Register phantombot as an ACP agent for JetBrains IDEs (Rider, IntelliJ, WebStorm, …) in ~/.jetbrains/acp.json (JSON-safe merge, backs up the original).",
     args: &[],
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(install_jetbrains_run),
 };
 
 const VSCODE_ARGS: &[ArgDef] = &[ArgDef {
@@ -51,7 +159,7 @@ const VSCODE: CommandDef = CommandDef {
         "Install phantombot's first-party VS Code extension (bundled .vsix) via the `code` CLI — idempotent + version-aware. Forces a reinstall by default so an orphaned/ghosted install self-heals; pass --no-force to keep the version gate. Skips cleanly if VS Code isn't installed.",
     args: VSCODE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(install_vscode_run),
 };
 
 const OPENCODE_ARGS: &[ArgDef] = &[ArgDef {
@@ -70,7 +178,7 @@ const OPENCODE: CommandDef = CommandDef {
         "Register phantombot as a model in OpenCode (CLI + Desktop) by writing providers.phantombot into opencode.json — one model per local persona. JSONC-safe merge, backs up the original. Works while the phantombot service is down.",
     args: OPENCODE_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(install_opencode_run),
 };
 
 const INSTALL_SUBCOMMANDS: &[CommandDef] = &[ZED, JETBRAINS, VSCODE, OPENCODE];
@@ -133,5 +241,27 @@ mod tests {
         assert_eq!(INSTALL.name, "install");
         assert_eq!(INSTALL.subcommands.len(), 4);
         assert_eq!(VSCODE_ARGS[0].default, Some("true"));
+    }
+
+    #[test]
+    fn vscode_force_defaults_true_and_no_force_turns_it_off() {
+        let bare = cli::parse_args(&[], VSCODE_ARGS).unwrap();
+        assert!(force_from(&bare));
+        let explicit = cli::parse_args(&["--force".to_string()], VSCODE_ARGS).unwrap();
+        assert!(force_from(&explicit));
+        let off = cli::parse_args(&["--no-force".to_string()], VSCODE_ARGS).unwrap();
+        assert!(!force_from(&off));
+    }
+
+    #[test]
+    fn every_install_subcommand_runs_natively() {
+        // The four editor installers are ported; only the bare stdio server
+        // hand-over remains.
+        let hand: fn(&Parsed) -> i32 = hand_over;
+        for cmd in INSTALL_SUBCOMMANDS {
+            let run = cmd.run.expect("install subcommand has a run handler");
+            assert!(!std::ptr::fn_addr_eq(run, hand), "{}", cmd.name);
+        }
+        assert!(std::ptr::fn_addr_eq(ACP.run.unwrap(), hand));
     }
 }
