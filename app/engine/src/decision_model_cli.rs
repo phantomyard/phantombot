@@ -130,36 +130,27 @@ pub fn set_persona_secret(
         _ => config.default_persona.clone(),
     };
     let dir = persona_dir(config, &target);
-    let Some(vault) = crate::vault::resolve::open(&dir) else {
-        let message = format!("no vault at {}", dir.join("vault.sqlite").display());
-        crate::log::warn(
-            "vault: wizard write failed",
-            &[
-                ("name", serde_json::Value::String(name.to_string())),
-                ("error", serde_json::Value::String(message.clone())),
-            ],
-        );
-        return SetSecretResult {
-            ok: false,
-            persona: Some(target),
-            error: Some(message),
-        };
+    let written = crate::vault::resolve::open_or_create(&dir).and_then(|vault| {
+        vault.set(name, value).map_err(|e| e.to_string())?;
+        Ok(vault)
+    });
+    let vault = match written {
+        Ok(vault) => vault,
+        Err(message) => {
+            crate::log::warn(
+                "vault: wizard write failed",
+                &[
+                    ("name", serde_json::Value::String(name.to_string())),
+                    ("error", serde_json::Value::String(message.clone())),
+                ],
+            );
+            return SetSecretResult {
+                ok: false,
+                persona: Some(target),
+                error: Some(message),
+            };
+        }
     };
-    if let Err(e) = vault.set(name, value) {
-        let message = e.to_string();
-        crate::log::warn(
-            "vault: wizard write failed",
-            &[
-                ("name", serde_json::Value::String(name.to_string())),
-                ("error", serde_json::Value::String(message.clone())),
-            ],
-        );
-        return SetSecretResult {
-            ok: false,
-            persona: Some(target),
-            error: Some(message),
-        };
-    }
     let read_back = vault.get(name).ok().flatten().and_then(|r| r.ok());
     if read_back.as_deref() != Some(value) {
         // Name only — never the value.

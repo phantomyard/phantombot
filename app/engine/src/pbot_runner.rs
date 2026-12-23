@@ -156,7 +156,7 @@ impl ActionBackend for NativeBackend {
     }
 
     fn memory_search(&mut self, input: &SearchInput) -> Option<i32> {
-        crate::memory::run_search(input, true)
+        crate::memory::search_action(input)
     }
 
     fn memory_capture(&mut self, input: &Capture) -> Option<i32> {

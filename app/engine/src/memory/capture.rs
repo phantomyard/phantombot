@@ -1,11 +1,8 @@
 //! `phantombot memory capture` (src/cli/memory.ts `runMemoryCapture`), ported
 //! for R1 (#861) behind `PHANTOMYARD_CONTRACT_ROUTE=memory`.
 //!
-//! Taken: `memory capture "<text>" --tag <tag> [--tag <tag> ...]` with
-//! `--persona` and `--conversation`. Everything else goes to the TypeScript
-//! engine: `--help`, a missing `--tag`, an unknown flag, a flag-like or
-//! numeric-looking positional, a sandboxed session (which forwards to its
-//! broker), and any state the config/loader would warn about or rewrite
+//! A sandboxed session forwards the capture to its broker. `None` is left for
+//! host and config states the shared resolver does not take
 //! ([`super::config`], [`crate::vault::resolve`]).
 //!
 //! One row, whatever the tag count: [`write_journal_entry`] files the journal
@@ -17,14 +14,17 @@ use std::io::Write;
 use std::path::Path;
 use std::time::SystemTime;
 
+use serde_json::json;
+
 use super::api::{AppendJournal, JournalSource, TurnStore};
 use super::config::{SearchConfig, DEFAULT_GEMINI_MAX_CHUNK_CHARS};
 use super::embed_job::{run_embed_job, ConfigEmbedder, RunEmbedJobInput};
 use super::heartbeat::tag_to_drawer;
 use super::journal_ingest::write_journal_entry;
 use super::store;
-use crate::vault::resolve;
-use crate::vault::{err, out, plain_value};
+use crate::cli::{show_thrown, Parsed};
+use crate::sandbox::sandbox_cli::forward_own_session;
+use crate::vault::{err, out, resolve};
 
 /// `RunCaptureInput`: the typed request, whichever front door it came from.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,41 +35,35 @@ pub struct Capture {
     pub conversation: Option<String>,
 }
 
-/// `memory capture <text> --tag <tag>...` (without the leading `memory`).
-/// `None` = a form the TypeScript parser keeps, or state Rust does not take.
-pub fn run(rest: &[String]) -> Option<i32> {
-    // forwardToSandboxSession: a sandboxed turn's capture goes to its broker.
-    if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
-        return None;
+/// `memory capture <text> --tag <tag>...`. citty collapses repeated `--tag`
+/// into a list; a single one stays a string.
+pub(super) fn run(p: &Parsed) -> Option<i32> {
+    capture(&input(p))
+}
+
+fn input(p: &Parsed) -> Capture {
+    Capture {
+        text: p.text("text").unwrap_or_default(),
+        tags: p.texts("tag"),
+        persona: p.truthy_text("persona"),
+        conversation: p.truthy_text("conversation"),
     }
-    capture(&parse(rest)?)
 }
 
 /// `runMemoryCapture` on typed arguments (the `pbot_memory` tool's entry).
+/// `None` = a host or config state Rust does not take.
 pub(crate) fn capture(a: &Capture) -> Option<i32> {
-    if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
-        return None;
+    let operation = json!({ "kind": "memory-capture", "text": a.text, "tags": a.tags });
+    if let Some(code) = forward_own_session(&operation) {
+        return Some(code);
     }
     let host = resolve::host()?;
     let cfg = super::config::resolve(&host)?;
 
-    // resolvePersonaDir: --persona, then PHANTOMBOT_PERSONA, then the default.
-    let persona = a
-        .persona
-        .clone()
-        .or_else(|| host.env_persona.clone())
-        .unwrap_or_else(|| host.default_persona.clone());
-    if !resolve::plain_name(&persona) {
-        return None;
-    }
-    let dir = host.personas_dir.join(&persona);
-    if !dir.is_dir() {
-        err(&format!(
-            "persona '{persona}' not found at {}\n",
-            dir.display()
-        ));
-        return Some(2);
-    }
+    let (persona, dir) = match super::target(&host, a.persona.as_deref()) {
+        Ok(t) => t,
+        Err(code) => return Some(code),
+    };
 
     let text = crate::js::trim(&a.text).to_string();
     if text.is_empty() {
@@ -123,12 +117,15 @@ pub(crate) fn capture(a: &Capture) -> Option<i32> {
     }
 
     // Record the capture so the nudge counter and `doctor` can see it.
-    let store = store::open(&cfg.memory_db).ok()?;
-    if store
-        .append_capture(&persona, &conversation, &tags)
-        .is_err()
-    {
-        return None;
+    let logged = store::open(&cfg.memory_db)
+        .map_err(|e| e.to_string())
+        .and_then(|st| {
+            st.append_capture(&persona, &conversation, &tags)
+                .map_err(|e| e.to_string())
+        });
+    if let Err(e) = logged {
+        show_thrown(&e);
+        return Some(1);
     }
 
     index_after_capture(&cfg, &persona, &dir);
@@ -222,87 +219,24 @@ fn index_after_capture(cfg: &SearchConfig, persona: &str, dir: &Path) {
     }
 }
 
-/// The plain form only: one positional (the text), repeatable `--tag`, and
-/// single `--persona` / `--conversation`. Anything a shell or the TypeScript
-/// parser would read differently answers `None`.
-fn parse(rest: &[String]) -> Option<Capture> {
-    let mut text: Option<String> = None;
-    let mut tags: Vec<String> = Vec::new();
-    let mut persona: Option<String> = None;
-    let mut conv: Option<String> = None;
-    let mut i = 0;
-    while i < rest.len() {
-        let arg = rest[i].as_str();
-        if let Some(flag) = arg.strip_prefix("--") {
-            let (name, inline) = match flag.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (flag, None),
-            };
-            let single = matches!(name, "persona" | "conversation");
-            if !matches!(name, "tag" | "persona" | "conversation") {
-                return None;
-            }
-            if single
-                && (persona.is_some() && name == "persona"
-                    || conv.is_some() && name == "conversation")
-            {
-                return None;
-            }
-            let value = match inline {
-                Some(v) => v,
-                None => {
-                    i += 1;
-                    rest.get(i).map(String::as_str)?
-                }
-            };
-            // An empty `--tag` is TypeScript's "at least one --tag is
-            // required" refusal, not a form change.
-            let empty_tag = name == "tag" && value.is_empty();
-            if !empty_tag && !plain_value(value) {
-                return None;
-            }
-            match name {
-                "tag" => tags.push(value.to_string()),
-                "persona" => persona = Some(value.to_string()),
-                _ => conv = Some(value.to_string()),
-            }
-        } else {
-            if text.is_some() || !plain_value(arg) {
-                return None;
-            }
-            text = Some(arg.to_string());
-        }
-        i += 1;
-    }
-    let text = text?;
-    if tags.is_empty() {
-        // citty's own "required" error is TypeScript's to print.
-        return None;
-    }
-    Some(Capture {
-        text,
-        tags,
-        persona,
-        conversation: conv,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn a(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+    /// What the CLI makes of `memory capture <argv>`.
+    fn cli(argv: &[&str]) -> Result<Capture, String> {
+        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        crate::cli::parse_args(&argv, super::super::CAPTURE_ARGS).map(|p| input(&p))
     }
 
     #[test]
-    fn plain_forms_parse() {
-        let c = parse(&a(&["hello", "--tag", "decision", "--tag=lesson"])).unwrap();
+    fn the_cli_reads_its_arguments_as_typescript_does() {
+        let c = cli(&["hello", "--tag", "decision", "--tag=lesson"]).unwrap();
         assert_eq!(c.text, "hello");
         assert_eq!(c.tags, vec!["decision", "lesson"]);
-        assert!(c.persona.is_none());
+        assert!(c.persona.is_none() && c.conversation.is_none());
 
-        let c = parse(&a(&[
+        let c = cli(&[
             "  spaced  ",
             "--tag",
             "norm",
@@ -310,37 +244,18 @@ mod tests {
             "kai",
             "--conversation",
             "tick:1",
-        ]))
+        ])
         .unwrap();
         assert_eq!(c.text, "  spaced  ");
         assert_eq!(c.persona.as_deref(), Some("kai"));
         assert_eq!(c.conversation.as_deref(), Some("tick:1"));
-    }
 
-    #[test]
-    fn other_forms_go_to_the_engine() {
-        for args in [
-            vec!["--help"],
-            vec!["hello"],
-            vec!["hello", "--tag"],
-            vec!["hello", "--tag", "decision", "--tag"],
-            vec!["hello", "--tag", "decision", "extra"],
-            vec![
-                "hello",
-                "--tag",
-                "decision",
-                "--persona",
-                "kai",
-                "--persona",
-                "kai",
-            ],
-            vec!["hello", "--tag", "decision", "--unknown", "x"],
-            vec!["-leading", "--tag", "decision"],
-            vec!["007", "--tag", "decision"],
-            vec!["hello", "--", "--tag", "decision"],
-        ] {
-            assert!(parse(&a(&args)).is_none(), "{args:?}");
-        }
+        // An extra positional is ignored; an empty flag counts as not given.
+        let c = cli(&["a", "b", "--tag", "decision", "--persona", ""]).unwrap();
+        assert_eq!((c.text.as_str(), c.persona), ("a", None));
+
+        assert!(cli(&["hello"]).is_err(), "--tag is required");
+        assert!(cli(&["--tag", "decision"]).is_err(), "text is required");
     }
 
     #[test]

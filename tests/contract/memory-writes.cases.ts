@@ -10,9 +10,6 @@
  * snapshot normalises dates and ISO timestamps: what is under test is that one
  * tagged journal row per capture, its `capture_log` entry, the persona it
  * belongs to, the conversation key, and the open-day index publish.
- *
- * `fallback` cases are the forms Rust hands to TypeScript on purpose: `--help`,
- * a missing `--tag`, an extra or numeric-looking positional.
  */
 
 import { Database } from "bun:sqlite";
@@ -225,7 +222,6 @@ export const memoryWritesSuite: Suite = {
     },
     {
       name: "forms Rust hands to TypeScript: help, a missing tag, extra or odd positionals",
-      fallback: true,
       setup: (c) => prime(c),
       steps: [
         { args: () => ["memory", "capture", "--help"], env: {} },

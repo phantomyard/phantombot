@@ -23,11 +23,10 @@
  * (the default, no embeddings), plain BM25 (expansion off), and hybrid BM25 +
  * vectors against a local mock embedder (mockEmbed.ts).
  *
- * `fallback` cases are the ones Rust hands to TypeScript on purpose: an index
- * that a refresh would change (an edited note, a new drawer row, an unstamped
- * file, none at all), a failed query embedding, a missing persona, a config
- * key TypeScript warns about. They run against TypeScript and every packaged
- * app (proving the hand-over), not the bare Rust engine.
+ * The last group changes the index (an edited note, a new drawer row, an
+ * unstamped file, none at all) or reports a problem. Under the contract gate
+ * the bare Rust engine answers those too; ungated, a packaged app still hands
+ * them to TypeScript until R9.
  */
 
 import { Database } from "bun:sqlite";
@@ -335,10 +334,9 @@ export const memorySuite: Suite = {
       teardown: stopMock,
       steps: [S("rustacean gateway", "--limit", "3")],
     },
-    // ---- handed to TypeScript -------------------------------------------
+    // ---- an index to refresh, and problems to report --------------------
     {
       name: "an edited note: TypeScript refreshes, then the index is fresh again",
-      fallback: true,
       setup: (c) => {
         seed(c);
         c.write(join(pdir(c, "phantom"), "kb", "runbooks"), "restart.md", okf({ type: "runbook", title: "Restart" }, "Restart steps, now with a zeppelin."));
@@ -349,7 +347,6 @@ export const memorySuite: Suite = {
     },
     {
       name: "a new note and a deleted one",
-      fallback: true,
       setup: (c) => {
         seed(c);
         c.write(join(pdir(c, "phantom"), "kb"), "new.md", "a brand new zeppelin note\n");
@@ -359,7 +356,6 @@ export const memorySuite: Suite = {
     },
     {
       name: "a drawer row filed after the last index",
-      fallback: true,
       setup: (c) => {
         seed(c);
         seedDrawers(c, "phantom", [["aaaa000000000004", "norms", "Zeppelins are routine here.", "active"]]);
@@ -368,7 +364,6 @@ export const memorySuite: Suite = {
     },
     {
       name: "an index without the version stamp is stamped by TypeScript",
-      fallback: true,
       setup: (c) => {
         seed(c);
         const db = new Database(indexPath(c, "phantom"));
@@ -379,7 +374,6 @@ export const memorySuite: Suite = {
     },
     {
       name: "a persona with no index yet",
-      fallback: true,
       setup: (c) => {
         seed(c);
         c.write(join(pdir(c, "kai"), "kb"), "kai.md", "kai rustacean note\n");
@@ -388,20 +382,17 @@ export const memorySuite: Suite = {
     },
     {
       name: "a failed query embedding is TypeScript's to report",
-      fallback: true,
       setup: (c) => seedHybrid(c, "/fail/v1"),
       teardown: stopMock,
       steps: [S("rustacean gateway", "--limit", "2")],
     },
     {
       name: "a config.toml key that loses to the environment is warned about",
-      fallback: true,
       setup: (c) => seed(c, '[embeddings]\nprovider = "none"\n[embeddings.gemini]\napi_key = "from-toml"\n'),
       steps: [{ ...S("rustacean", "--limit", "1"), env: { PHANTOMBOT_GEMINI_API_KEY: "from-env" } }],
     },
     {
       name: "a persona that does not exist",
-      fallback: true,
       setup: (c) => seed(c),
       steps: [S("rustacean", "--persona", "ghost")],
     },

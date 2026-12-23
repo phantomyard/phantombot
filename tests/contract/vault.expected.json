@@ -537,7 +537,7 @@
       "legacy": []
     }
   },
-  "a fresh home: TypeScript creates the identity and the vault": {
+  "a fresh home: the identity and the vault are created on first use": {
     "steps": [
       {
         "exit": 0,
@@ -564,7 +564,7 @@
       "legacy": []
     }
   },
-  "a persona whose nsec is only in phantomchat.json is migrated by TypeScript": {
+  "a persona whose nsec is only in phantomchat.json has it copied to identity.json": {
     "steps": [
       {
         "exit": 0,

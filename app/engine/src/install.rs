@@ -847,8 +847,7 @@ fn default_save_vault_windows_password(persona: &str, password: &str) -> Result<
     if !crate::vault::resolve::plain_name(persona) {
         return Err(format!("invalid persona name: {persona}"));
     }
-    let vault = crate::vault::resolve::open(&host.personas_dir.join(persona))
-        .ok_or_else(|| format!("no vault exists for persona {persona} yet"))?;
+    let vault = crate::vault::resolve::open_or_create(&host.personas_dir.join(persona))?;
     vault
         .set(WINDOWS_PASSWORD_VAULT_KEY, password)
         .map_err(|e| e.to_string())

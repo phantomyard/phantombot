@@ -33,6 +33,20 @@ pub fn forward_to_sandbox_session(
     })
 }
 
+/// [`forward_to_sandbox_session`] for this process's own session, printing
+/// through [`crate::vault::out`] / [`crate::vault::err`] so a tool call
+/// captures it like any other command output.
+pub(crate) fn forward_own_session(operation: &Value) -> Option<i32> {
+    let env: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = forward_to_sandbox_session(operation, &mut out, &mut err, &env)?;
+    crate::vault::out(&String::from_utf8_lossy(&out));
+    crate::vault::err(&String::from_utf8_lossy(&err));
+    Some(code)
+}
+
 pub fn forward_to_sandbox_session_with(
     operation: &Value,
     out: &mut dyn Write,

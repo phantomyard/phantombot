@@ -8,9 +8,11 @@
 //! the command then resolves its own persona from. The command then opens the
 //! TARGET persona's vault, creating it (and the identity) if needed.
 //!
-//! Rust does none of those writes. [`resolve`] answers `None` (the command
-//! goes to TypeScript) whenever the bootstrap or the open could change
-//! anything or would answer differently:
+//! Of those writes Rust does one: a missing identity.json or vault.sqlite is
+//! created ([`open_or_create`]), for the launch persona when its directory
+//! exists and for the target persona always. [`host`] answers `None` (the
+//! command goes to TypeScript) whenever the bootstrap or the open could
+//! change anything else or would answer differently:
 //!
 //! - an engine-scope marker or test-isolation root is set;
 //! - a host location env var is set but empty, or not UTF-8;
@@ -20,12 +22,13 @@
 //!   import, or at least its warning, would run;
 //! - a persona name is empty, padded, `.`/`..` or holds a path separator;
 //! - the launch persona's directory exists and its identity or vault is
-//!   missing or unreadable, or the vault holds a row TypeScript would warn
+//!   present but unreadable, or the vault holds a row TypeScript would warn
 //!   about, evict or withhold (undecryptable, retired mirror, routing name),
 //!   or one whose injection would change how the command resolves (a
 //!   `PHANTOMBOT_*`, `XDG_*`, home or temp variable not already set);
-//! - the target persona's identity.json or vault.sqlite is missing or
-//!   unreadable.
+//! - the target persona's identity.json or vault.sqlite is present but
+//!   unreadable, or missing inside a sandboxed session (which cannot see the
+//!   persona folder, so "missing" proves nothing there).
 //!
 //! What TypeScript's bootstrap also does and Rust leaves out: the persona tmp
 //! and scratch sweeps (age-gated housekeeping that every other command, the
@@ -144,7 +147,8 @@ pub struct Host {
 
 impl Host {
     /// The target vault for `--persona` (`resolvePersona`: flag, then
-    /// `PHANTOMBOT_PERSONA`, then the default), when Rust may open it as-is.
+    /// `PHANTOMBOT_PERSONA`, then the default), created on first use
+    /// as `openPersonaVault` does.
     pub fn target(&self, explicit_persona: Option<&str>) -> Option<store::Vault> {
         let target = explicit_persona
             .or(self.env_persona.as_deref())
@@ -152,7 +156,7 @@ impl Host {
         if !plain_name(target) {
             return None;
         }
-        open(&self.personas_dir.join(target))
+        open_or_create(&self.personas_dir.join(target)).ok()
     }
 }
 
@@ -269,6 +273,24 @@ fn exists_or_unknown(p: &Path) -> bool {
     }
 }
 
+/// `openPersonaVault`: the persona's vault, with identity.json and
+/// vault.sqlite created if missing. An identity that is there but unreadable
+/// is an error and stays as it is.
+pub(crate) fn open_or_create(persona_dir: &Path) -> Result<store::Vault, String> {
+    let sandboxed = std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some();
+    open_or_create_unless(sandboxed, persona_dir)
+}
+
+fn open_or_create_unless(sandboxed: bool, persona_dir: &Path) -> Result<store::Vault, String> {
+    if sandboxed {
+        return open(persona_dir)
+            .ok_or_else(|| "the persona's vault is not readable from this session".to_string());
+    }
+    let secret = identity::get_or_create(persona_dir)?;
+    store::Vault::open_or_create(persona_dir, &secret).map_err(|e| e.to_string())
+}
+
+/// The vault when identity.json and vault.sqlite both exist; creates neither.
 pub(crate) fn open(persona_dir: &Path) -> Option<store::Vault> {
     let secret = identity::read_secret(persona_dir)?;
     if !store::vault_path(persona_dir).is_file() {
@@ -281,7 +303,7 @@ pub(crate) fn open(persona_dir: &Path) -> Option<store::Vault> {
 /// values that cannot affect the command; `None` when it would write, warn,
 /// or could not be judged.
 fn launch_vault_is_inert(dir: &Path) -> Option<bool> {
-    let vault = open(dir)?;
+    let vault = open_or_create(dir).ok()?;
     for name in vault.list().ok()? {
         if is_config_owned_mirror(&name) || is_routing_name(&name) {
             return Some(false);
@@ -308,6 +330,42 @@ mod tests {
         assert!(!is_config_owned_mirror("GITHUB_TOKEN"));
         assert!(is_routing_name("PHANTOMBOT_PERSONA"));
         assert!(!is_routing_name("PHANTOMBOT_PERSONA_KAI"));
+    }
+
+    #[test]
+    fn a_first_use_creates_the_vault_and_a_reopen_reads_it_back() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("fresh");
+        assert!(open(&dir).is_none());
+        assert!(!dir.exists(), "a read never provisions a persona");
+        let vault = open_or_create_unless(false, &dir).unwrap();
+        vault.set("API_KEY", "v1").unwrap();
+        drop(vault);
+        let again = open(&dir).unwrap();
+        assert_eq!(again.get("API_KEY").unwrap().unwrap().unwrap(), "v1");
+        drop(again);
+        let same = open_or_create_unless(false, &dir).unwrap();
+        assert_eq!(same.list().unwrap(), ["API_KEY"]);
+    }
+
+    #[test]
+    fn a_sandboxed_session_never_creates_an_identity() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("hidden");
+        assert!(open_or_create_unless(true, &dir).is_err());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn an_unreadable_identity_opens_nothing_and_keeps_the_vault() {
+        let t = tempfile::tempdir().unwrap();
+        open_or_create_unless(false, t.path()).unwrap();
+        let id = t.path().join(identity::IDENTITY_FILE);
+        std::fs::write(&id, "{ cut off").unwrap();
+        let before = std::fs::read(store::vault_path(t.path())).unwrap();
+        assert!(open_or_create_unless(false, t.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&id).unwrap(), "{ cut off");
+        assert_eq!(std::fs::read(store::vault_path(t.path())).unwrap(), before);
     }
 
     #[test]

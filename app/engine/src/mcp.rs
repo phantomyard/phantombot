@@ -3,8 +3,8 @@
 //! `help`, `add`, `list`, `login`, `describe`, `status`, `search`, `call` and
 //! `remove` run natively on the ported registry, discovery, OAuth-client parser,
 //! vault, the live MCP transport host ([`crate::mcp_transport`]) and the SDK's
-//! OAuth `auth()` engine ([`crate::mcp_oauth_engine`]). The stdio proxy server
-//! (`proxy`) still hands over to the TypeScript engine. Behind
+//! OAuth `auth()` engine ([`crate::mcp_oauth_engine`]). `proxy` serves the
+//! shared tool catalog ([`crate::pbot_catalog`]) on stdio. Behind
 //! `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
 
 use std::path::PathBuf;
@@ -22,14 +22,9 @@ use crate::mcp_transport::{LiveMcpConnector, LiveMcpTransportHost};
 use crate::vault::{err, out};
 use crate::version;
 
-/// A run the native side declines (the stdio proxy server (`proxy`), and a
-/// vault Rust cannot open hands over too): the TypeScript engine answers
-/// that one.
+/// A run the native side declines (a vault Rust cannot open): the TypeScript
+/// engine answers that one.
 const HAND_OVER: i32 = i32::MIN;
-
-fn hand_over(_a: &Parsed) -> i32 {
-    HAND_OVER
-}
 
 /// `resolvePersonaDir` (src/cli/mcp.ts): load the host config, resolve the
 /// persona (flag, then `PHANTOMBOT_PERSONA`, then the default), join its dir.
@@ -1154,6 +1149,31 @@ const REMOVE_ARGS: &[ArgDef] = &[
 ];
 
 const LIST_ARGS: &[ArgDef] = &[PERSONA_ARG];
+/// `runMcpProxy`: serve the shared tool catalog on stdio until the harness
+/// closes the pipe. Persona and conversation come from the env the harness
+/// spawned us with; `--persona` wins.
+fn proxy_run(p: &Parsed) -> i32 {
+    let env: std::collections::BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let catalog = crate::pbot_catalog::host_catalog(&env, p.truthy_text("persona").as_deref());
+    let mut host = crate::mcp_proxy_stdio::StdioProxyHost::new(
+        std::io::BufReader::new(std::io::stdin()),
+        std::io::stdout(),
+    );
+    let served = crate::mcp_proxy::run_proxy_stdio(
+        crate::mcp_proxy_stdio::CatalogProxy::new(catalog),
+        &mut host,
+    );
+    match served {
+        Ok(()) => 0,
+        Err(e) => {
+            cli::show_thrown(&e);
+            1
+        }
+    }
+}
+
 const PROXY_ARGS: &[ArgDef] = &[PERSONA_ARG];
 
 const HELP: CommandDef = CommandDef {
@@ -1234,7 +1254,7 @@ const PROXY: CommandDef = CommandDef {
     description: "Run the aggregated loopback MCP proxy on stdio (used by MCP-native harnesses).",
     args: PROXY_ARGS,
     subcommands: &[],
-    run: Some(hand_over),
+    run: Some(proxy_run),
 };
 
 const MCP: CommandDef = CommandDef {
@@ -1349,7 +1369,7 @@ mod tests {
     }
 
     #[test]
-    fn every_subcommand_is_native_and_only_proxy_hands_over() {
+    fn every_subcommand_is_native() {
         let is_fn = |slot: Option<fn(&Parsed) -> i32>, want: fn(&Parsed) -> i32| {
             slot.is_some_and(|f| std::ptr::fn_addr_eq(f, want))
         };
@@ -1362,8 +1382,7 @@ mod tests {
         assert!(is_fn(STATUS.run, status_run));
         assert!(is_fn(SEARCH.run, search_run));
         assert!(is_fn(CALL.run, call_run));
-        // The stdio proxy server is still TypeScript's.
-        assert!(is_fn(PROXY.run, hand_over));
+        assert!(is_fn(PROXY.run, proxy_run));
     }
 
     #[test]

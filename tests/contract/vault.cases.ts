@@ -14,9 +14,8 @@
  * tree kill).
  *
  * `fallback` cases are the ones the Rust side hands to TypeScript on purpose
- * (app/engine/src/vault/resolve.rs): a fresh persona whose identity and vault
- * TypeScript creates, the legacy plaintext import, a retired mirror the
- * bootstrap evicts, an undecryptable row, a config that will not parse. They
+ * (app/engine/src/vault/resolve.rs): the legacy plaintext import, a retired
+ * mirror the bootstrap evicts, an undecryptable row, a config that will not parse. They
  * run against TypeScript and every packaged app (which proves the hand-over is
  * clean) but not the bare Rust engine.
  */
@@ -341,18 +340,16 @@ export const vaultSuite: Suite = {
         { env: { FORCE_COLOR: "1" }, args: () => ["vault", "get", "--help"] },
       ],
     },
-    // ── handed to TypeScript on purpose ──────────────────────────────────
     {
-      name: "a fresh home: TypeScript creates the identity and the vault",
-      fallback: true,
+      name: "a fresh home: the identity and the vault are created on first use",
       steps: [{ args: () => ["vault", "list"] }, { args: () => ["vault", "set", "FIRST", "1"] }, { args: () => ["vault", "list"] }],
     },
     {
-      name: "a persona whose nsec is only in phantomchat.json is migrated by TypeScript",
-      fallback: true,
+      name: "a persona whose nsec is only in phantomchat.json has it copied to identity.json",
       setup: (c) => seedIdentity(c, "phantom", "phantomchat.json"),
       steps: [{ args: () => ["vault", "list"] }, { args: () => ["vault", "list"] }],
     },
+    // ── handed to TypeScript on purpose ──────────────────────────────────
     {
       name: "a legacy plaintext ~/.env is imported by TypeScript first",
       fallback: true,

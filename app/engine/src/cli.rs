@@ -228,6 +228,16 @@ impl Parsed {
         self.raw(name).map(Value::js_string)
     }
 
+    /// `Array.isArray(args.x) ? args.x.map(String) : [String(args.x)]`; empty
+    /// when the argument is undefined.
+    pub fn texts(&self, name: &str) -> Vec<String> {
+        match self.raw(name) {
+            None => vec![],
+            Some(Value::List(list)) => list.iter().map(Value::js_string).collect(),
+            Some(v) => vec![v.js_string()],
+        }
+    }
+
     /// `args.x ? String(args.x) : undefined`.
     pub fn truthy_text(&self, name: &str) -> Option<String> {
         if self.truthy(name) {

@@ -498,7 +498,7 @@ fn warned_shadowed_embedding_keys() -> &'static Mutex<BTreeSet<String>> {
     WARNED.get_or_init(|| Mutex::new(BTreeSet::new()))
 }
 
-fn warn_shadowed_embedding_key(env_name: &str, from_vault: bool) {
+pub(crate) fn warn_shadowed_embedding_key(env_name: &str, from_vault: bool) {
     let mut guard = warned_shadowed_embedding_keys()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
