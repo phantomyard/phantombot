@@ -426,10 +426,6 @@ mod tests {
         Rc::new(ChatMessage::new(ChatRole::User, text, at_local(h, m)))
     }
 
-    fn assistant(text: &str, h: u32, m: u32) -> Rc<ChatMessage> {
-        Rc::new(ChatMessage::new(ChatRole::Assistant, text, at_local(h, m)))
-    }
-
     /// `Chat.tsx`'s `formatDuration`: `…` while running, else the elapsed ms.
     fn format_duration(ms: Option<f64>) -> String {
         match ms {
