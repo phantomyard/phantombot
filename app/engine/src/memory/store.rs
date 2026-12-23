@@ -297,6 +297,35 @@ impl SqliteMemoryStore {
         Ok(())
     }
 
+    /// `recentTurnsForConversationDisplay`: the newest `n` turns of one
+    /// conversation after its reset watermark, oldest first, FULL rows — the
+    /// chat screen seeds its transcript from them and keeps the clock each
+    /// turn actually happened at (`createdAt`), not 0.
+    pub fn recent_turns_for_conversation_display(
+        &self,
+        persona: &str,
+        conversation: &str,
+        n: usize,
+    ) -> Result<Vec<Turn>> {
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT {TURN_COLS} FROM (
+               SELECT id, persona, conversation, role, text, created_at,
+                      embeddable, source, origin
+               FROM turns
+               WHERE persona = ? AND conversation = ?
+                 AND id > COALESCE((SELECT reset_turn_id FROM conversation_reset
+                                    WHERE persona = ? AND conversation = ?), 0)
+               ORDER BY created_at DESC, id DESC
+               LIMIT ?
+             ) ORDER BY created_at ASC, id ASC"
+        ))?;
+        let rows = st.query_map(
+            params![persona, conversation, persona, conversation, i64_of(n)],
+            turn_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// `durableFactCursor`.
     pub fn durable_fact_cursor(&self, persona: &str, conversation: &str) -> Result<i64> {
         Ok(cursor(&self.db, persona, conversation)?)

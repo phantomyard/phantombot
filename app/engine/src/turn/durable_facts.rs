@@ -595,7 +595,7 @@ pub fn make_fact_extractor(
     config: &Config,
     persona: &str,
     conversation: &str,
-    memory: Box<dyn TurnStore>,
+    memory: Arc<dyn TurnStore>,
     harnesses: &[Arc<dyn Harness>],
     working_dir: Option<&Path>,
     window_size: Option<usize>,
@@ -1239,11 +1239,13 @@ mod tests {
             None
         )
         .is_none());
+        #[allow(clippy::arc_with_non_send_sync)]
+        let shared = Arc::new(s);
         assert!(make_fact_extractor(
             &test_config_with_durable(false),
             "p",
             "c",
-            Box::new(s),
+            shared,
             &empty_chain,
             None,
             None
