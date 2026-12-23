@@ -284,6 +284,76 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
     canvas
 }
 
+/// The dashboard's cursor, as `Dashboard.tsx` keeps it (`useState(0)`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DashboardState {
+    pub cursor: i64,
+}
+
+/// The key class this screen's `useInput` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DashboardKey {
+    Escape,
+    UpArrow,
+    DownArrow,
+    Return,
+    /// A printable chunk (Ink's `char` argument).
+    Char(String),
+    Other,
+}
+
+/// What a keypress asks the caller to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DashboardAction {
+    Back,
+    Chat(String),
+    Configure(String),
+    New,
+    System,
+    Doctor(String),
+    Remove(String),
+}
+
+/// The persona row the cursor sits on; `None` on an empty host.
+fn current_persona(personas: &[PersonaSnapshot], cursor: i64) -> Option<&PersonaSnapshot> {
+    usize::try_from(cursor).ok().and_then(|i| personas.get(i))
+}
+
+/// Apply one keypress exactly as `Dashboard.tsx`'s `useInput` does.
+pub fn apply_key(
+    state: &mut DashboardState,
+    personas: &[PersonaSnapshot],
+    key: DashboardKey,
+) -> Option<DashboardAction> {
+    match key {
+        DashboardKey::Escape => Some(DashboardAction::Back),
+        DashboardKey::UpArrow => {
+            state.cursor = (state.cursor - 1).max(0);
+            None
+        }
+        DashboardKey::DownArrow => {
+            // `Math.min(personas.length - 1, c + 1)` — on an empty host a
+            // down press lands on -1, as in the TS screen.
+            state.cursor = (personas.len() as i64 - 1).min(state.cursor + 1);
+            None
+        }
+        DashboardKey::Return => {
+            current_persona(personas, state.cursor).map(|p| DashboardAction::Chat(p.name.clone()))
+        }
+        DashboardKey::Char(text) if text == "c" => current_persona(personas, state.cursor)
+            .map(|p| DashboardAction::Configure(p.name.clone())),
+        DashboardKey::Char(text) if text == "n" => Some(DashboardAction::New),
+        DashboardKey::Char(text) if text == "S" => Some(DashboardAction::System),
+        DashboardKey::Char(text) if text == "d" => {
+            current_persona(personas, state.cursor).map(|p| DashboardAction::Doctor(p.name.clone()))
+        }
+        DashboardKey::Char(text) if text == "x" => {
+            current_persona(personas, state.cursor).map(|p| DashboardAction::Remove(p.name.clone()))
+        }
+        DashboardKey::Char(_) | DashboardKey::Other => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +386,122 @@ mod tests {
             personas_dir: format!("{root}/data/phantombot/personas"),
             personas: vec![persona("alice", true), persona("bob", false)],
         }
+    }
+
+    #[test]
+    fn arrow_keys_walk_the_persona_rows_and_clamp_at_the_edges() {
+        let host = fixture_host("/tmp/pb-tui-AAAAAA");
+        let mut state = DashboardState::default();
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::UpArrow),
+            None
+        );
+        assert_eq!(state.cursor, 0);
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::DownArrow),
+            None
+        );
+        assert_eq!(state.cursor, 1);
+        // `Math.min(personas.length - 1, c + 1)` holds on the last row.
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::DownArrow),
+            None
+        );
+        assert_eq!(state.cursor, 1);
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::UpArrow),
+            None
+        );
+        assert_eq!(state.cursor, 0);
+    }
+
+    #[test]
+    fn down_on_an_empty_host_lands_on_minus_one_like_the_ts_screen() {
+        let mut state = DashboardState::default();
+        assert_eq!(apply_key(&mut state, &[], DashboardKey::DownArrow), None);
+        assert_eq!(state.cursor, -1);
+        // No row under the cursor: the row-bound keys do nothing.
+        assert_eq!(apply_key(&mut state, &[], DashboardKey::Return), None);
+        assert_eq!(
+            apply_key(&mut state, &[], DashboardKey::Char("c".to_string())),
+            None
+        );
+    }
+
+    #[test]
+    fn esc_leaves_and_the_footer_keys_act_on_the_cursor_row() {
+        let host = fixture_host("/tmp/pb-tui-AAAAAA");
+        let mut state = DashboardState::default();
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::Escape),
+            Some(DashboardAction::Back)
+        );
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::Return),
+            Some(DashboardAction::Chat("alice".to_string()))
+        );
+        assert_eq!(
+            apply_key(
+                &mut state,
+                &host.personas,
+                DashboardKey::Char("c".to_string())
+            ),
+            Some(DashboardAction::Configure("alice".to_string()))
+        );
+        assert_eq!(
+            apply_key(
+                &mut state,
+                &host.personas,
+                DashboardKey::Char("d".to_string())
+            ),
+            Some(DashboardAction::Doctor("alice".to_string()))
+        );
+        assert_eq!(
+            apply_key(
+                &mut state,
+                &host.personas,
+                DashboardKey::Char("x".to_string())
+            ),
+            Some(DashboardAction::Remove("alice".to_string()))
+        );
+        assert_eq!(
+            apply_key(
+                &mut state,
+                &host.personas,
+                DashboardKey::Char("n".to_string())
+            ),
+            Some(DashboardAction::New)
+        );
+        assert_eq!(
+            apply_key(
+                &mut state,
+                &host.personas,
+                DashboardKey::Char("S".to_string())
+            ),
+            Some(DashboardAction::System)
+        );
+        // After a move the keys follow the cursor to the next row.
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::DownArrow),
+            None
+        );
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::Return),
+            Some(DashboardAction::Chat("bob".to_string()))
+        );
+        // Anything else is ignored.
+        assert_eq!(
+            apply_key(
+                &mut state,
+                &host.personas,
+                DashboardKey::Char("s".to_string())
+            ),
+            None
+        );
+        assert_eq!(
+            apply_key(&mut state, &host.personas, DashboardKey::Other),
+            None
+        );
     }
 
     #[test]

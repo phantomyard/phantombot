@@ -1118,6 +1118,48 @@ pub fn render_doctor(view: &DoctorView, cols: usize, rows: usize, offset: usize)
     canvas
 }
 
+/// The scroll offset `Doctor.tsx` keeps (`useState(0)`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DoctorState {
+    pub offset: usize,
+}
+
+/// The key class this screen's `useInput` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoctorKey {
+    Escape,
+    LeftArrow,
+    UpArrow,
+    DownArrow,
+    /// A printable chunk (Ink's `char` argument).
+    Char(String),
+    Other,
+}
+
+/// What a keypress asks the caller to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoctorAction {
+    Back,
+    Rerun,
+}
+
+/// Apply one keypress exactly as `Doctor.tsx`'s `useInput` does.
+pub fn apply_key(state: &mut DoctorState, key: DoctorKey) -> Option<DoctorAction> {
+    match key {
+        DoctorKey::Escape | DoctorKey::LeftArrow => Some(DoctorAction::Back),
+        DoctorKey::Char(text) if text == "a" => Some(DoctorAction::Rerun),
+        DoctorKey::DownArrow => {
+            state.offset += 1;
+            None
+        }
+        DoctorKey::UpArrow => {
+            state.offset = state.offset.saturating_sub(1);
+            None
+        }
+        DoctorKey::Char(_) | DoctorKey::Other => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1356,5 +1398,35 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("provider is set but unusable"));
+    }
+    #[test]
+    fn keys_match_the_doctor_use_input() {
+        let mut state = DoctorState::default();
+        assert_eq!(
+            apply_key(&mut state, DoctorKey::Escape),
+            Some(DoctorAction::Back)
+        );
+        assert_eq!(
+            apply_key(&mut state, DoctorKey::LeftArrow),
+            Some(DoctorAction::Back)
+        );
+        assert_eq!(
+            apply_key(&mut state, DoctorKey::Char("a".to_string())),
+            Some(DoctorAction::Rerun)
+        );
+        assert_eq!(apply_key(&mut state, DoctorKey::DownArrow), None);
+        assert_eq!(state.offset, 1);
+        assert_eq!(apply_key(&mut state, DoctorKey::DownArrow), None);
+        assert_eq!(state.offset, 2);
+        assert_eq!(apply_key(&mut state, DoctorKey::UpArrow), None);
+        assert_eq!(state.offset, 1);
+        assert_eq!(apply_key(&mut state, DoctorKey::UpArrow), None);
+        assert_eq!(apply_key(&mut state, DoctorKey::UpArrow), None);
+        assert_eq!(state.offset, 0);
+        assert_eq!(
+            apply_key(&mut state, DoctorKey::Char("A".to_string())),
+            None
+        );
+        assert_eq!(apply_key(&mut state, DoctorKey::Other), None);
     }
 }
