@@ -19,9 +19,13 @@ use std::sync::OnceLock;
 #[cfg(not(any(target_os = "linux", windows)))]
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
-/// `isProcessAlive`: signal 0 succeeds, or fails only for permission.
+/// `isProcessAlive`: signal 0 succeeds, or fails only for permission. Zero and
+/// below name a process group, never one process.
 #[cfg(unix)]
 pub fn is_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
     // SAFETY: kill with signal 0 only checks; it sends nothing.
     if unsafe { libc::kill(pid, 0) } == 0 {
         return true;

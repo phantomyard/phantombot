@@ -20,8 +20,8 @@
 
 use super::{bootstrap, identity, store};
 use crate::paths;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// The retired config.toml mirrors and the `[harnesses]` setting each became
 /// (`CONFIG_OWNED_ENV_MIRROR_HOMES`).
@@ -125,16 +125,26 @@ fn toml_string(t: &toml::Table, key: &str) -> Option<String> {
     t.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-static FAILURE: Mutex<Option<String>> = Mutex::new(None);
+thread_local! {
+    /// Per thread: a command runs on one, and a long-lived process answers
+    /// for several at once.
+    static FAILURE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
 
 /// Records why the command cannot go on.
-pub(super) fn fail(why: String) {
-    *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+pub(crate) fn fail(why: String) {
+    FAILURE.set(Some(why));
+}
+
+/// [`fail`] for a command handler: the exit code that means "could not go on".
+pub(crate) fn stopped(why: impl std::fmt::Display) -> i32 {
+    fail(why.to_string());
+    i32::MIN
 }
 
 /// The recorded reason, once.
 pub(crate) fn take_failure() -> Option<String> {
-    FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take()
+    FAILURE.take()
 }
 
 pub(crate) fn plain_name(name: &str) -> bool {
@@ -158,15 +168,11 @@ pub(crate) fn check_name(name: &str) -> Option<()> {
     None
 }
 
-/// The host paths, personas and config layers a command resolves from.
+/// The host paths and personas a command resolves from.
 pub struct Host {
     pub(crate) personas_dir: PathBuf,
     pub(crate) default_persona: String,
     pub(crate) env_persona: Option<String>,
-    /// The host config.toml, parsed (empty when missing).
-    pub(crate) global: toml::Table,
-    /// The default persona's own config.toml layer, parsed (empty when missing).
-    pub(crate) default_layer: toml::Table,
 }
 
 impl Host {
@@ -228,14 +234,13 @@ fn resolve() -> Result<Host, String> {
             return Err(bad_name(name));
         }
     }
-    // loadConfig also reads the default persona's own layer.
-    let default_layer = read_toml(&personas_dir.join(&default_persona).join("config.toml"))?;
+    // loadConfig also reads the default persona's own layer, so a broken one
+    // stops every command.
+    read_toml(&personas_dir.join(&default_persona).join("config.toml"))?;
     Ok(Host {
         personas_dir,
         default_persona,
         env_persona,
-        global,
-        default_layer,
     })
 }
 

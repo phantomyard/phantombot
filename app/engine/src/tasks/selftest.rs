@@ -6,8 +6,7 @@
 //!
 //! Order matches the TypeScript: resolve the persona (rows only ever go to a
 //! persona that exists), open the store for a write, insert, then print the
-//! four lines a caller needs to watch it fire. A `formatLocal` Rust cannot
-//! print is TypeScript's, so it is checked BEFORE the row is written.
+//! four lines a caller needs to watch it fire.
 
 use crate::localtime::format_local;
 use crate::memory::config;
@@ -19,15 +18,12 @@ pub fn run(rest: &[String]) -> Option<i32> {
 
     // --- resolveTaskPersona(config, input.persona, err, { requireDir: true })
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let persona = match a.value("persona") {
         Some(p) => {
             let dir = host.personas_dir.join(p);
             resolve::check_name(p)?;
             if !dir.is_dir() {
-                if dir.exists() {
-                    return None; // existsSync true for a file: TS decides
-                }
                 err(&format!("no persona '{p}' at {}\n", dir.display()));
                 return Some(2);
             }
@@ -40,9 +36,6 @@ pub fn run(rest: &[String]) -> Option<i32> {
     };
     let dir = host.personas_dir.join(&persona);
     if !dir.is_dir() {
-        if dir.exists() {
-            return None;
-        }
         err(&format!(
             "default persona '{persona}' does not exist at {} — pass --persona or run 'phantombot persona switch'\n",
             dir.display()

@@ -553,8 +553,8 @@ use crate::cli::{show_thrown, Parsed};
 use crate::vault::{out, resolve};
 
 fn open_config() -> Option<SearchConfig> {
-    let host = resolve::host()?;
-    config::resolve(&host)
+    resolve::host()?;
+    config::resolve()
 }
 
 fn kb(bytes: u64) -> f64 {

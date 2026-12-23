@@ -21,30 +21,18 @@ use super::journal_ingest;
 use super::store::{self, SqliteMemoryStore};
 use crate::cli::{Parsed, RawStr};
 use crate::vault::out;
+use crate::vault::resolve::stopped;
 
 const HAND_OVER: i32 = i32::MIN;
 
-/// `Number(s)` for the CLI's `--limit` / `--offset`: trimmed empty = 0,
-/// anything `Number` would not read as finite gives `None`.
-fn js_number(s: &str) -> Option<f64> {
-    let t = s.trim();
-    if t.is_empty() {
-        return Some(0.0);
-    }
-    let n: f64 = t.parse().ok()?;
-    n.is_finite().then_some(n)
-}
-
-/// A positive integer option (`Number.isFinite(n) && n > 0 ? Math.floor(n)`).
-fn positive_int(p: &Parsed, name: &str) -> Result<Option<usize>, ()> {
-    match p.str_value(name) {
-        RawStr::Absent => Ok(None),
-        RawStr::Str(s) => {
-            let n = js_number(s).ok_or(())?;
-            Ok((n > 0.0).then(|| n.floor() as usize))
-        }
-        RawStr::Other => Err(()),
-    }
+/// A positive integer option (`Number.isFinite(n) && n > 0 ? Math.floor(n)`);
+/// anything else is no option at all.
+fn positive_int(p: &Parsed, name: &str) -> Option<usize> {
+    let RawStr::Str(s) = p.str_value(name) else {
+        return None;
+    };
+    let n = crate::log_rotate::js_number_str(s);
+    (n.is_finite() && n > 0.0).then(|| n.floor() as usize)
 }
 
 /// The literal `-` stdio sentinel. The CLI's value reader takes anything
@@ -67,8 +55,9 @@ fn literal_dash(p: &Parsed, flag: &str) -> bool {
 }
 
 /// `stdioSentinel(flag, v)`: the flag's string value, with the bare `-`
-/// recovered from raw argv. `Err` = a shape TypeScript has to answer.
-fn stdio_sentinel(p: &Parsed, flag: &str) -> Result<Option<String>, ()> {
+/// recovered from raw argv.
+fn stdio_sentinel(p: &Parsed, flag: &str) -> Result<Option<String>, String> {
+    let missing = || Err(format!("--{flag} needs a path, or - for stdio"));
     let dash = literal_dash(p, flag);
     match p.str_value(flag) {
         RawStr::Absent => Ok(None),
@@ -77,7 +66,7 @@ fn stdio_sentinel(p: &Parsed, flag: &str) -> Result<Option<String>, ()> {
             if dash {
                 Ok(Some("-".to_string()))
             } else {
-                Err(())
+                missing()
             }
         }
         RawStr::Str(s) => Ok(Some(s.to_string())),
@@ -85,7 +74,7 @@ fn stdio_sentinel(p: &Parsed, flag: &str) -> Result<Option<String>, ()> {
             if dash {
                 Ok(Some("-".to_string()))
             } else {
-                Err(())
+                missing()
             }
         }
     }
@@ -301,7 +290,7 @@ pub fn run(p: &Parsed) -> i32 {
     let file_arg = match p.str_value("file") {
         RawStr::Absent => None,
         RawStr::Str(s) => Some(s.to_string()),
-        RawStr::Other => return HAND_OVER,
+        RawStr::Other => return stopped("--file takes one value"),
     };
     if file_arg.is_some() && kind_arg.is_none() {
         out("--file needs --kind (which drawer the entry belongs in)\n");
@@ -309,11 +298,11 @@ pub fn run(p: &Parsed) -> i32 {
     }
     let export_arg = match stdio_sentinel(p, "export") {
         Ok(v) => v,
-        Err(_) => return HAND_OVER,
+        Err(e) => return stopped(e),
     };
     let import_arg = match stdio_sentinel(p, "import") {
         Ok(v) => v,
-        Err(_) => return HAND_OVER,
+        Err(e) => return stopped(e),
     };
     if import_arg.as_deref() == Some("-") && kind_arg.is_none() {
         out(
@@ -322,15 +311,12 @@ pub fn run(p: &Parsed) -> i32 {
         );
         return 1;
     }
-    let (limit, offset) = match (positive_int(p, "limit"), positive_int(p, "offset")) {
-        (Ok(l), Ok(o)) => (l, o),
-        _ => return HAND_OVER,
-    };
+    let (limit, offset) = (positive_int(p, "limit"), positive_int(p, "offset"));
     let json = p.truthy("json");
 
     let st = match store::open(&cfg.memory_db) {
         Ok(s) => s,
-        Err(_) => return HAND_OVER,
+        Err(e) => return stopped(e),
     };
 
     if let Some(content) = file_arg {
@@ -346,7 +332,7 @@ pub fn run(p: &Parsed) -> i32 {
         });
         let outcome = match r {
             Ok(o) => o,
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         out(&format!(
             "filed {} {}\n",
@@ -360,12 +346,12 @@ pub fn run(p: &Parsed) -> i32 {
     let discharge = match p.str_value("discharge") {
         RawStr::Absent => None,
         RawStr::Str(s) => Some(s.to_string()),
-        RawStr::Other => return HAND_OVER,
+        RawStr::Other => return stopped("--discharge takes one value"),
     };
     let expire = match p.str_value("expire") {
         RawStr::Absent => None,
         RawStr::Str(s) => Some(s.to_string()),
-        RawStr::Other => return HAND_OVER,
+        RawStr::Other => return stopped("--expire takes one value"),
     };
     if discharge.is_some() || expire.is_some() {
         if discharge.is_some() && expire.is_some() {
@@ -384,7 +370,7 @@ pub fn run(p: &Parsed) -> i32 {
         } else {
             match st.drawer_get(&id) {
                 Ok(e) => e,
-                Err(_) => return HAND_OVER,
+                Err(e) => return stopped(e),
             }
         };
         let Some(entry) =
@@ -400,8 +386,8 @@ pub fn run(p: &Parsed) -> i32 {
             ));
             return if entry.status == status { 0 } else { 1 };
         }
-        if st.drawer_set_status(&id, status).is_err() {
-            return HAND_OVER;
+        if let Err(e) = st.drawer_set_status(&id, status) {
+            return stopped(e);
         }
         out(&format!("{} commitment {id}\n", status.as_str()));
         publish_drawer_index(&st, &persona);
@@ -416,18 +402,18 @@ pub fn run(p: &Parsed) -> i32 {
         for kind in &kinds {
             let trip = match drawer_export::verify_drawer_round_trip(&st, &persona, *kind, &opts) {
                 Ok(t) => t,
-                Err(_) => return HAND_OVER,
+                Err(e) => return stopped(e),
             };
             if target == "-" {
                 out(&trip.markdown);
                 continue;
             }
-            if std::fs::create_dir_all(&target).is_err() {
-                return HAND_OVER;
+            if let Err(e) = std::fs::create_dir_all(&target) {
+                return stopped(e);
             }
             let dest = Path::new(&target).join(format!("{}.md", kind.as_str()));
-            if std::fs::write(&dest, &trip.markdown).is_err() {
-                return HAND_OVER;
+            if let Err(e) = std::fs::write(&dest, &trip.markdown) {
+                return stopped(e);
             }
             out(&format!(
                 "{}: {}\n",
@@ -455,14 +441,14 @@ pub fn run(p: &Parsed) -> i32 {
             };
             let text = if src == "-" {
                 let mut buf = Vec::new();
-                if std::io::stdin().read_to_end(&mut buf).is_err() {
-                    return HAND_OVER;
+                if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
+                    return stopped(e);
                 }
                 Some(String::from_utf8_lossy(&buf).into_owned())
             } else if Path::new(&abs).exists() {
                 match std::fs::read(&abs) {
                     Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
-                    Err(_) => return HAND_OVER,
+                    Err(e) => return stopped(e),
                 }
             } else {
                 None
@@ -479,7 +465,7 @@ pub fn run(p: &Parsed) -> i32 {
                 &drawer_import::ImportOptions::default(),
             ) {
                 Ok(r) => r,
-                Err(_) => return HAND_OVER,
+                Err(e) => return stopped(e),
             };
             out(&format!(
                 "{}: {}\n",
@@ -543,7 +529,7 @@ pub fn run(p: &Parsed) -> i32 {
             SystemTime::now(),
         ) {
             Ok(r) => r,
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         for r in &results {
             out(&format!("{}\n", drawer_retire::describe_retirement(r)));
@@ -564,7 +550,7 @@ pub fn run(p: &Parsed) -> i32 {
             SystemTime::now(),
         ) {
             Ok(r) => r,
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         if !json {
             for r in &result.ingested {
@@ -601,7 +587,7 @@ pub fn run(p: &Parsed) -> i32 {
     for kind in &kinds {
         let ranked = match st.drawer_ranked(&persona, *kind, None, now) {
             Ok(r) => r,
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         let start = offset.unwrap_or(0).min(ranked.len());
         let end = match limit {
@@ -614,7 +600,7 @@ pub fn run(p: &Parsed) -> i32 {
             .collect();
         let total = match st.drawer_list(&persona, Some(*kind)) {
             Ok(l) => l.len(),
-            Err(_) => return HAND_OVER,
+            Err(e) => return stopped(e),
         };
         payload.push(DrawerBlock {
             kind: *kind,
@@ -704,14 +690,6 @@ mod tests {
         assert_eq!(one_line("a  \n  b"), "a b");
         assert_eq!(one_line("a b\n\tc"), "a b c");
         assert_eq!(one_line("keep  inner  spaces"), "keep  inner  spaces");
-    }
-
-    #[test]
-    fn js_number_reads_what_number_reads() {
-        assert_eq!(js_number(" 12 "), Some(12.0));
-        assert_eq!(js_number(""), Some(0.0));
-        assert_eq!(js_number("abc"), None);
-        assert_eq!(js_number("1.5"), Some(1.5));
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! `lib/audio.ts` — the TTS half (R7 notify): `voiceForDirection`,
-//! `voiceApiKey`, `ttsSupport` and `synthesize` with the ElevenLabs and
-//! OpenAI-compatible providers. STT (`transcribe`) rides the channel ports.
+//! `lib/audio.ts`: speech out (`ttsSupport`, `synthesize`) and speech in
+//! (`sttSupport`, `transcribe`) over the ElevenLabs and OpenAI-compatible
+//! providers, with `voiceForDirection` and `voiceApiKey` under both.
 //!
 //! `Config.voice` is the TS-shaped JSON the R1 loader builds (camelCase keys),
 //! so this reads it as a `serde_json::Value` exactly like `config.voice.*`.
@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use crate::config::Config;
+use crate::telegram_send::{multipart_bytes, BOUNDARY};
 use crate::version::VERSION;
 use crate::voice::{
     is_unsupported_speech_format_error, normalize_open_ai_compatible_base_url, ELEVENLABS_KEY_ENV,
@@ -69,8 +70,25 @@ impl AudioHttpResponse {
     }
 }
 
-/// `fetchImpl` for a JSON POST. `Err` = the fetch itself threw (network).
+/// The form an STT provider takes: the note plus one text field, the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioForm {
+    pub audio: Vec<u8>,
+    pub mime: String,
+    pub model_field: &'static str,
+    pub model: String,
+}
+
+/// `fetchImpl` for a POST. `Err` = the fetch itself threw (network).
 pub trait AudioHttp {
+    fn post_form(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        form: &AudioForm,
+        timeout: Duration,
+    ) -> Result<AudioHttpResponse, String>;
+
     fn post_json(
         &self,
         url: &str,
@@ -83,12 +101,13 @@ pub trait AudioHttp {
 /// The real fetcher: reqwest on a current-thread runtime.
 pub struct ReqwestAudioHttp;
 
-impl AudioHttp for ReqwestAudioHttp {
-    fn post_json(
+impl ReqwestAudioHttp {
+    fn post(
         &self,
         url: &str,
         headers: &[(&str, String)],
-        body: &Value,
+        content_type: &str,
+        payload: Vec<u8>,
         timeout: Duration,
     ) -> Result<AudioHttpResponse, String> {
         crate::telegram_send::ensure_crypto_provider();
@@ -96,7 +115,6 @@ impl AudioHttp for ReqwestAudioHttp {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
         rt.block_on(async {
             let client = reqwest::Client::builder()
                 .timeout(timeout)
@@ -105,7 +123,7 @@ impl AudioHttp for ReqwestAudioHttp {
                 .map_err(|e| e.to_string())?;
             let mut req = client
                 .post(url)
-                .header("content-type", "application/json")
+                .header("content-type", content_type)
                 .body(payload);
             for (k, v) in headers {
                 req = req.header(*k, v.as_str());
@@ -124,6 +142,37 @@ impl AudioHttp for ReqwestAudioHttp {
                 body,
             })
         })
+    }
+}
+
+impl AudioHttp for ReqwestAudioHttp {
+    fn post_form(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        form: &AudioForm,
+        timeout: Duration,
+    ) -> Result<AudioHttpResponse, String> {
+        let body = multipart_bytes(
+            &[(form.model_field.to_string(), form.model.clone())],
+            "file",
+            "voice.ogg",
+            &form.mime,
+            &form.audio,
+        );
+        let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
+        self.post(url, headers, &content_type, body, timeout)
+    }
+
+    fn post_json(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<AudioHttpResponse, String> {
+        let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+        self.post(url, headers, "application/json", payload, timeout)
     }
 }
 
@@ -199,9 +248,24 @@ fn voice_api_key(config: &Config, voice: &Value, secret: SecretLookup<'_>) -> Op
     }
 }
 
+/// The key [`transcribe`] will ask for.
+pub fn stt_api_key(config: &Config, secret: SecretLookup<'_>) -> Option<String> {
+    let voice = voice_for_direction(&config.voice, "stt");
+    voice_api_key(config, &voice, secret)
+}
+
 /// `ttsSupport(config)`.
 pub fn tts_support(config: &Config, secret: SecretLookup<'_>) -> AudioSupport {
-    let voice = voice_for_direction(&config.voice, "tts");
+    support(config, "tts", secret)
+}
+
+/// `sttSupport(config)`.
+pub fn stt_support(config: &Config, secret: SecretLookup<'_>) -> AudioSupport {
+    support(config, "stt", secret)
+}
+
+fn support(config: &Config, direction: &str, secret: SecretLookup<'_>) -> AudioSupport {
+    let voice = voice_for_direction(&config.voice, direction);
     let provider = provider_of(&voice);
     if provider == "none" {
         return AudioSupport::ProviderNone { provider };
@@ -261,6 +325,104 @@ pub fn synthesize(
                 .into(),
         ),
         _ => Err("TTS provider is 'none'".into()),
+    }
+}
+
+/// Why a voice note has no transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranscribeError {
+    /// `{ ok: false, error }`: the provider was asked and gave no transcript.
+    Failed(String),
+    /// `transcribe` threw: a success status with a body that is not an object.
+    Threw(String),
+}
+
+/// `transcribe(config, audio, mime, fetchImpl)`.
+pub fn transcribe(
+    config: &Config,
+    audio: Vec<u8>,
+    mime: &str,
+    http: &dyn AudioHttp,
+    secret: SecretLookup<'_>,
+) -> Result<String, TranscribeError> {
+    let failed = |e: &str| Err(TranscribeError::Failed(e.to_string()));
+    let voice = voice_for_direction(&config.voice, "stt");
+    let p = provider_of(&voice);
+    let key = voice_api_key(config, &voice, secret).filter(|k| !k.is_empty());
+    let (url, header, model_field, model, label, missing) = match p.as_str() {
+        "elevenlabs" => {
+            let Some(key) = key else {
+                return failed("no ElevenLabs API key in the persona vault");
+            };
+            let model = voice.get("stt").and_then(|s| str_at(s, "model"));
+            (
+                "https://api.elevenlabs.io/v1/speech-to-text".to_string(),
+                ("xi-api-key", key),
+                "model_id",
+                model.unwrap_or("scribe_v1"),
+                "elevenlabs scribe HTTP",
+                "no transcript text in scribe response",
+            )
+        }
+        "openai-compatible" => {
+            let Some(key) = key else {
+                return failed("no OpenAI-compatible API key in the persona vault");
+            };
+            let cfg = voice.get("openaiCompatible").unwrap_or(&Value::Null);
+            let base = normalize_open_ai_compatible_base_url(str_at(cfg, "baseUrl").unwrap_or(""));
+            (
+                format!("{base}/audio/transcriptions"),
+                ("authorization", format!("Bearer {key}")),
+                "model",
+                str_at(cfg, "sttModel").unwrap_or(""),
+                "OpenAI-compatible STT endpoint/model unavailable (HTTP",
+                "no transcript text in whisper response",
+            )
+        }
+        "azure_edge" => return failed(
+            "Azure Edge TTS was removed — run `phantombot voice` and choose ElevenLabs or OpenAI Compatible",
+        ),
+        _ => return failed(&format!(
+            "STT not supported for provider '{p}' — configure ElevenLabs or OpenAI Compatible to accept voice messages"
+        )),
+    };
+    let form = AudioForm {
+        audio,
+        mime: blob_type(mime),
+        model_field,
+        model: model.to_string(),
+    };
+    let timeout = Duration::from_millis(AUDIO_FETCH_TIMEOUT_MS);
+    let res = http
+        .post_form(&url, &[header], &form, timeout)
+        .map_err(|e| TranscribeError::Failed(format!("network: {e}")))?;
+    if !res.ok() {
+        let close = if model_field == "model" { ")" } else { "" };
+        return failed(&format!(
+            "{label} {}{close}: {}",
+            res.status,
+            utf16_prefix(&body_text(&res), 200)
+        ));
+    }
+    let body: Value = serde_json::from_str(body_text(&res).trim_start_matches('\u{FEFF}'))
+        .map_err(|e| TranscribeError::Threw(e.to_string()))?;
+    if body.is_null() {
+        return Err(TranscribeError::Threw("response body is null".into()));
+    }
+    match str_at(&body, "text") {
+        Some(text) => Ok(text.to_string()),
+        None => failed(missing),
+    }
+}
+
+/// `new Blob([audio], { type: mime || "audio/ogg" }).type` as a form part
+/// carries it. The sender names the type, so one that is not plain printable
+/// ASCII is dropped, as `Blob` does: it cannot add a header line to the form.
+fn blob_type(mime: &str) -> String {
+    match mime {
+        "" => "audio/ogg".into(),
+        m if m.bytes().all(|b| (0x20..=0x7e).contains(&b)) => m.to_ascii_lowercase(),
+        _ => "application/octet-stream".into(),
     }
 }
 
@@ -542,6 +704,21 @@ mod tests {
     }
 
     impl AudioHttp for FakeHttp {
+        fn post_form(
+            &self,
+            url: &str,
+            headers: &[(&str, String)],
+            form: &AudioForm,
+            timeout: Duration,
+        ) -> Result<AudioHttpResponse, String> {
+            let body = json!({
+                form.model_field: form.model,
+                "mime": form.mime,
+                "audio": String::from_utf8_lossy(&form.audio),
+            });
+            self.post_json(url, headers, &body, timeout)
+        }
+
         fn post_json(
             &self,
             url: &str,
@@ -818,5 +995,104 @@ mod tests {
         assert!(synthesize(&c, "x", &http, &key)
             .unwrap_err()
             .starts_with("Azure Edge TTS was removed"));
+    }
+
+    #[test]
+    fn stt_support_follows_the_stt_direction() {
+        let split = config_with_voice(json!({
+            "provider": "none",
+            "tts": { "enabled": false },
+            "stt": { "enabled": true, "provider": "elevenlabs", "keyEnv": "STT_KEY" }
+        }));
+        assert_eq!(stt_support(&split, &key), AudioSupport::Ok);
+        assert!(!tts_support(&split, &key).is_ok());
+        assert_eq!(
+            stt_support(&split, &no_key),
+            AudioSupport::KeyMissing {
+                provider: "elevenlabs".into(),
+                env_var: "STT_KEY".into()
+            }
+        );
+        for provider in ["none", "azure_edge"] {
+            let c = config_with_voice(json!({ "provider": provider }));
+            assert!(!stt_support(&c, &key).is_ok());
+        }
+    }
+
+    #[test]
+    fn openai_transcription_uses_its_own_model() {
+        let c = config_with_voice(openai("https://stt.example/v1/", "tts-a"));
+        let http = FakeHttp::new(vec![reply(200, None, br#"{"text":"hello world"}"#)]);
+        let text = transcribe(&c, b"OGG".to_vec(), "Audio/OGG", &http, &key);
+        assert_eq!(text, Ok("hello world".into()));
+        let calls = http.calls.borrow();
+        assert_eq!(calls[0].0, "https://stt.example/v1/audio/transcriptions");
+        assert_eq!(calls[0].1[0].1, "Bearer key-for-OC_KEY");
+        assert_eq!(
+            calls[0].2,
+            json!({ "model": "s", "mime": "audio/ogg", "audio": "OGG" })
+        );
+    }
+
+    #[test]
+    fn scribe_defaults_its_model_unless_the_stt_block_names_one() {
+        let named = json!({ "stt": { "enabled": true, "provider": "elevenlabs", "model": "v2" } });
+        for (voice, model) in [(eleven(), "scribe_v1"), (named, "v2")] {
+            let http = FakeHttp::new(vec![reply(200, None, br#"{"text":"hi"}"#)]);
+            let c = config_with_voice(voice);
+            assert_eq!(transcribe(&c, Vec::new(), "", &http, &key), Ok("hi".into()));
+            let calls = http.calls.borrow();
+            assert_eq!(calls[0].0, "https://api.elevenlabs.io/v1/speech-to-text");
+            assert_eq!(calls[0].1[0].0, "xi-api-key");
+            assert_eq!(calls[0].2["model_id"], model);
+            assert_eq!(calls[0].2["mime"], "audio/ogg");
+        }
+    }
+
+    #[test]
+    fn transcription_failures_match_typescript() {
+        let ask = |voice: Value, answer: Result<AudioHttpResponse, String>| {
+            let http = FakeHttp::new(vec![answer]);
+            transcribe(&config_with_voice(voice), Vec::new(), "", &http, &key).unwrap_err()
+        };
+        let failed = |e: &str| TranscribeError::Failed(e.into());
+        let oc = || openai("https://stt.example/v1", "t");
+        assert_eq!(
+            ask(oc(), reply(401, None, b"bad")),
+            failed("OpenAI-compatible STT endpoint/model unavailable (HTTP 401): bad")
+        );
+        assert_eq!(
+            ask(eleven(), reply(500, None, b"boom")),
+            failed("elevenlabs scribe HTTP 500: boom")
+        );
+        assert_eq!(ask(oc(), Err("dns".into())), failed("network: dns"));
+        assert_eq!(
+            ask(oc(), reply(200, None, b"{}")),
+            failed("no transcript text in whisper response")
+        );
+        assert!(matches!(
+            ask(oc(), reply(200, None, b"<html>")),
+            TranscribeError::Threw(_)
+        ));
+        assert!(matches!(
+            ask(json!({ "provider": "azure_edge" }), Err(String::new())),
+            TranscribeError::Failed(e) if e.starts_with("Azure Edge TTS was removed")
+        ));
+        assert!(matches!(
+            ask(json!({ "provider": "none" }), Err(String::new())),
+            TranscribeError::Failed(e) if e.starts_with("STT not supported for provider 'none'")
+        ));
+    }
+
+    #[test]
+    fn a_hostile_mime_cannot_reach_the_form_headers() {
+        assert_eq!(
+            blob_type("audio/ogg\r\nX-Evil: 1"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            blob_type("audio/ogg; codecs=opus"),
+            "audio/ogg; codecs=opus"
+        );
     }
 }

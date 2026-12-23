@@ -183,6 +183,21 @@ export const judgeSuite: Suite = {
       ],
     },
     {
+      name: "a persona with its own config.toml files its ruling like any other",
+      setup: (c) => {
+        prime(c);
+        c.write(
+          join(dataDir(c), "personas", "lena"),
+          "config.toml",
+          'memory_db = "/nowhere/else.sqlite"\n[embeddings]\nprovider = "none"\n',
+        );
+      },
+      steps: [
+        { args: () => ["judge", "rule", "allow", "hook-a", "--persona", "lena"] },
+        { env: { PHANTOMBOT_PERSONA: "lena" }, args: () => ["judge", "rule", "deny", "hook-a"] },
+      ],
+    },
+    {
       name: "unknown flags are accepted and --flag=value forms parse",
       setup: prime,
       steps: [{ args: () => ["judge", "rule", "allow", "hook-a", "--note=one line", "--bogus"] }],
