@@ -22,7 +22,7 @@ use super::{
     daemon_facts,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat,
-    daemon_phantomchat_intake::{BotProfiles, Intake},
+    daemon_phantomchat_intake::{BotProfiles, HoldNotices, Intake},
     daemon_plan::{prepare_daemon, DaemonPlan},
     daemon_telegram,
     daemon_turn::DaemonTurnRunner,
@@ -424,6 +424,7 @@ pub(super) fn phantomchat_tasks<'a>(
                 catchup: daemon_phantomchat::Catchup::default(),
                 card_caps: Default::default(),
                 activity_caps: Default::default(),
+                hold: HoldNotices::new(dir.to_str()),
             };
             daemon_phantomchat::listen(
                 daemon,

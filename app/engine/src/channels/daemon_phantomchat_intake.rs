@@ -23,6 +23,7 @@ use crate::{
         store,
     },
     turn::harness::AbortSignal,
+    turn::hold_relay::{group_hold_line, hold_count, HoldThreadRelay},
 };
 
 use super::{
@@ -501,11 +502,84 @@ impl BotProfiles {
     }
 }
 
-fn group_members(rumor: &Rumor) -> impl Iterator<Item = String> + '_ {
+pub(super) fn group_members(rumor: &Rumor) -> impl Iterator<Item = String> + '_ {
     rumor.tags.iter().filter_map(|tag| match tag.as_slice() {
         [kind, key, ..] if kind == "p" => Some(key.to_lowercase()),
         _ => None,
     })
+}
+
+/// A group the owner was active in lately, as the rumor listed its members
+/// plus the sender (`holdGroups`, server.ts:974-975).
+pub(super) struct HoldGroup {
+    pub group_id: String,
+    pub members: Vec<String>,
+}
+
+/// Open groups for hold notices (#768): who the owner was active with, and
+/// the shared notice cursor (`holdRelay` / `holdGroups`, server.ts:974-975).
+pub(super) struct HoldNotices {
+    relay: StdMutex<HoldThreadRelay>,
+    groups: StdMutex<HashMap<String, HoldGroup>>,
+}
+
+impl Default for HoldNotices {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl HoldNotices {
+    pub fn new(persona_dir: Option<&str>) -> Self {
+        Self {
+            relay: StdMutex::new(HoldThreadRelay::new(persona_dir, None, None)),
+            groups: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    /// The owner was active in this group: it stays an open thread for hold
+    /// notices for an hour, addressed by the group and its member set.
+    pub fn touch(&self, conversation: &str, group: &str, members: Vec<String>) {
+        self.groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                conversation.to_owned(),
+                HoldGroup {
+                    group_id: group.to_owned(),
+                    members,
+                },
+            );
+        self.relay
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .touch(conversation, None);
+    }
+
+    /// Each open group due the notices since the last poll, with the one line
+    /// it gets: a count, never what was held. A thread without a group is
+    /// skipped, and the cursor still advances.
+    pub fn due(&self) -> Vec<(HoldGroup, String)> {
+        let due = self
+            .relay
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .due(None);
+        let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        due.into_iter()
+            .filter_map(|(thread, notices)| {
+                groups.get(&thread).map(|group| {
+                    (
+                        HoldGroup {
+                            group_id: group.group_id.clone(),
+                            members: group.members.clone(),
+                        },
+                        group_hold_line(hold_count(&notices)),
+                    )
+                })
+            })
+            .collect()
+    }
 }
 
 struct PersonaVault(crate::vault::store::Vault);
@@ -558,6 +632,8 @@ pub(super) struct Intake<'a> {
     /// (`cardCaps` / `activityCaps`, server.ts:403-405).
     pub card_caps: StdMutex<CardCapabilityTracker>,
     pub activity_caps: StdMutex<CardCapabilityTracker>,
+    /// Open groups for hold notices (#768), keyed by conversationId.
+    pub hold: HoldNotices,
 }
 
 #[cfg(test)]
@@ -590,6 +666,7 @@ impl<'a> Intake<'a> {
             catchup: Catchup::default(),
             card_caps: StdMutex::default(),
             activity_caps: StdMutex::default(),
+            hold: HoldNotices::default(),
         }
     }
 }
