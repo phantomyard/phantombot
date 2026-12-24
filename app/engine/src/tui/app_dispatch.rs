@@ -26,7 +26,7 @@ use super::ask::{self, AskState};
 use super::brain_test::{self, BrainTestResult, BrainTestState};
 use super::chat::{self, ChatKeyState};
 use super::choose::{self, ChooseRequest};
-use super::configure::{self, ConfigureAction, ConfigureState};
+use super::configure::{self, ConfigureAction, ConfigureSnapshot, ConfigureState};
 use super::confirm::{self, ConfirmState};
 use super::create_persona::{CreatePersona, CreatePersonaAnswers, CreatePersonaEffect};
 use super::dashboard::{self, DashboardState, PersonaSnapshot};
@@ -192,10 +192,11 @@ pub struct DispatchEnv<'a> {
     pub mcp_servers: &'a [McpServerRow],
     /// What the System screen's `useInput` reads from the render scope.
     pub system: SystemScope<'a>,
-    /// `host.personas.length > 1` — the Configure Default row's gate.
-    pub can_set_default: bool,
-    /// `!process.env.PHANTOMBOT_PERSONA?.trim()` — the Release row's gate.
-    pub can_set_release: bool,
+    /// The Configure screen's snapshot: its `can_set_default` /
+    /// `can_set_release` fields are the Default and Release rows' gates, read
+    /// from the same values the rows render with. `None` while the snapshot
+    /// has not loaded.
+    pub configure: Option<&'a ConfigureSnapshot>,
     /// `inboxDir(conversation)` — where a dropped image is stashed.
     pub inbox: &'a str,
     /// Terminal rows — the file editor's text window is derived from it.
@@ -576,12 +577,7 @@ fn dispatch_configure(
     decoded: &DecodedInput,
 ) -> HostCommand {
     let key = app_keys::configure(decoded);
-    match configure::apply_key(
-        &mut states.configure,
-        env.can_set_default,
-        env.can_set_release,
-        key,
-    ) {
+    match configure::apply_key(&mut states.configure, env.configure, key) {
         Some(ConfigureAction::Back) => {
             router.back();
             HostCommand::None
@@ -815,6 +811,25 @@ mod tests {
         mcp_servers: Vec<McpServerRow>,
         types: Vec<String>,
         sys_personas: Vec<String>,
+        configure: Option<ConfigureSnapshot>,
+    }
+
+    /// The Configure screen's snapshot with the two row gates as given.
+    fn configure_snapshot(can_set_default: bool, can_set_release: bool) -> ConfigureSnapshot {
+        ConfigureSnapshot {
+            name: "robbie".to_string(),
+            is_default: true,
+            autostart: true,
+            autostart_mode: Some("login".to_string()),
+            complete: true,
+            release_channel: "stable".to_string(),
+            can_set_default,
+            can_set_release,
+            identity_missing: false,
+            brain_configured: true,
+            resolved_harness: None,
+            mcp_servers: Some(0),
+        }
     }
 
     impl Env {
@@ -857,6 +872,7 @@ mod tests {
                 }],
                 types: vec!["all".to_string(), "error".to_string()],
                 sys_personas: vec!["all".to_string(), "robbie".to_string()],
+                configure: Some(configure_snapshot(true, true)),
             }
         }
 
@@ -872,8 +888,7 @@ mod tests {
                     personas: &self.sys_personas,
                     source_count: 2,
                 },
-                can_set_default: true,
-                can_set_release: true,
+                configure: self.configure.as_ref(),
                 inbox: "/tmp/inbox",
                 rows: 40,
             }
@@ -1360,30 +1375,43 @@ mod tests {
 
     #[test]
     fn configure_rows_gate_default_and_release_and_open_their_flow() {
-        let bag = Env::new();
-        let mut env = bag.env();
+        let mut bag = Env::new();
         let mut r = router();
         let mut states = ScreenStates::default();
         r.go(Screen::Persona);
 
-        // The Default row is inert while the host is single-phantom.
-        env.can_set_default = false;
+        // The Default row is inert while the host is single-phantom: the
+        // gate comes off the snapshot the screen is painted from.
+        bag.configure = Some(configure_snapshot(false, true));
+        {
+            let env = bag.env();
+            dispatch(&mut r, &mut states, &env, &d("\u{1b}[B"));
+            assert_eq!(
+                dispatch(&mut r, &mut states, &env, &d("\r")),
+                HostCommand::None
+            );
+
+            // Walk to Channels (row 5) and ↵ opens the flow.
+            for _ in 0..4 {
+                dispatch(&mut r, &mut states, &env, &d("\u{1b}[B"));
+            }
+            assert_eq!(
+                dispatch(&mut r, &mut states, &env, &d("\r")),
+                HostCommand::Configure(ConfigureAction::ChangeChannels)
+            );
+        }
+        assert_eq!(r.screen(), Screen::Persona);
+
+        // No snapshot loaded yet: the gated rows are not pressable.
+        bag.configure = None;
+        let env = bag.env();
+        r.go(Screen::Persona);
+        states.configure = Default::default();
         dispatch(&mut r, &mut states, &env, &d("\u{1b}[B"));
         assert_eq!(
             dispatch(&mut r, &mut states, &env, &d("\r")),
             HostCommand::None
         );
-
-        // Walk to Channels (row 5) with the gate on and ↵ opens the flow.
-        env.can_set_default = true;
-        for _ in 0..4 {
-            dispatch(&mut r, &mut states, &env, &d("\u{1b}[B"));
-        }
-        assert_eq!(
-            dispatch(&mut r, &mut states, &env, &d("\r")),
-            HostCommand::Configure(ConfigureAction::ChangeChannels)
-        );
-        assert_eq!(r.screen(), Screen::Persona);
     }
 
     #[test]

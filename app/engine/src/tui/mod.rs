@@ -19,6 +19,7 @@ pub mod app_mcp;
 pub mod app_questions;
 pub mod app_render;
 pub mod app_settings;
+pub mod app_shell;
 pub mod ask;
 pub mod boot;
 pub mod brain_flow;
