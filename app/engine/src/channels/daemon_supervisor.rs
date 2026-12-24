@@ -11,6 +11,7 @@ use std::{
 };
 
 use futures_util::{stream::FuturesUnordered, FutureExt};
+use nostr::nips::nip19::ToBech32;
 use tokio::{
     sync::{mpsc, Mutex},
     time::Instant,
@@ -20,6 +21,7 @@ use super::{
     daemon_facts,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat,
+    daemon_phantomchat_intake::{BotProfiles, HoldNotices, Intake},
     daemon_plan::{prepare_daemon, DaemonPlan},
     daemon_telegram,
     daemon_turn::DaemonTurnRunner,
@@ -27,6 +29,7 @@ use super::{
         channel_keys, channel_relays,
         crypto::V2Context,
         group_roster,
+        relay_catchup::RelayCatchUp,
         relay_pool::{OutboundRelayPool, ReadbackTiming},
         transport::TransportStep,
     },
@@ -197,7 +200,7 @@ fn listener_tasks<'a>(
                 }
             }
         }
-        let outbound = Mutex::new(outbound);
+        let outbound = Arc::new(Mutex::new(outbound));
         let recent = Mutex::new(super::reactions::RecentOutbound::new());
         // Register/refresh this persona's public profile (NIP-01 kind 0) so the
         // PWA shows a real name and a bot badge, exactly like TS run: published
@@ -286,6 +289,8 @@ fn listener_tasks<'a>(
         let self_name = persona.clone();
         let own_hex = keys.public_key().to_hex();
         let v2 = V2Context::new(keys.clone());
+        let own_npub = keys.public_key().to_bech32().ok();
+        let profile_lookup = RelayCatchUp::new(channel_relays(&channel), keys.clone()).ok();
         // A first-use trust commit republishes the profile so the PWA learns
         // the principal that just locked the persona.
         let trust_relays = channel_relays(&channel);
@@ -305,8 +310,59 @@ fn listener_tasks<'a>(
                 publish_profile(&relays, keys, &content).await
             }
         };
+        // Voice-model control from the app (`voiceModels`): authenticated,
+        // encrypted, never an LLM turn. A `set` updates this runner's `voice`
+        // block for the next turn without a restart.
+        let voice_runner = runner.clone();
+        let voice_persona = persona.clone();
+        let voice_allowed = super::phantomchat_greet::string_list(&channel, "allowed_npubs");
+        let voice_outbound = outbound.clone();
+        let voice_shutdown = daemon.shutdown_signal();
+        let (voice_handler, voice_worker) = super::voice_models::voice_models(
+            voice_persona.clone(),
+            &voice_allowed,
+            keys.clone(),
+            Arc::new(super::voice_models::LiveVoiceModelsHost {
+                persona: voice_persona,
+            }),
+            move |voice: serde_json::Value| voice_runner.apply_voice(voice),
+            move |event: nostr::Event| {
+                let outbound = voice_outbound.clone();
+                let signal = voice_shutdown.clone();
+                async move {
+                    let mut pool = outbound.lock().await;
+                    pool.make_room().await;
+                    let _ = pool.publish_guarded(event, signal).await;
+                }
+            },
+        );
+        let voice = daemon_phantomchat::VoiceControl {
+            handler: voice_handler,
+            worker: Box::pin(voice_worker),
+        };
         tasks.push(
             async move {
+                let catchup = daemon_phantomchat::Catchup::default();
+                let intake = Intake {
+                    daemon,
+                    runner: runner.clone(),
+                    persona_dir: &dir,
+                    v2: &v2,
+                    outbound: &outbound,
+                    recent: &recent,
+                    bots: Arc::new(BotProfiles::new(&own_hex, &roster.siblings, profile_lookup)),
+                    turns: Arc::default(),
+                    speech: Default::default(),
+                    own_handoffs: Default::default(),
+                    unmatched: Default::default(),
+                    self_name: &self_name,
+                    other_names: &roster.names,
+                    npub: own_npub,
+                    catchup: catchup.clone(),
+                    card_caps: Default::default(),
+                    activity_caps: Default::default(),
+                    hold: HoldNotices::new(dir.to_str()),
+                };
                 daemon_phantomchat::listen(
                     daemon,
                     &dir,
@@ -318,17 +374,13 @@ fn listener_tasks<'a>(
                     &roster.siblings,
                     &self_name,
                     &roster.names,
+                    Some(voice),
+                    Some(runner.clone() as Arc<dyn daemon_phantomchat::InboundLedger>),
+                    &intake,
                     |message, signal| {
-                        let runner = runner.clone();
-                        let dir = &dir;
-                        let v2 = &v2;
-                        let outbound = &outbound;
-                        let recent = &recent;
+                        let intake = &intake;
                         async move {
-                            daemon_phantomchat::run_live_message(
-                                daemon, runner, dir, v2, outbound, recent, &message, signal,
-                            )
-                            .await
+                            daemon_phantomchat::run_live_message(intake, &message, signal).await
                         }
                     },
                     |reaction| {
@@ -344,6 +396,13 @@ fn listener_tasks<'a>(
                         }
                     },
                     on_first_principal,
+                    {
+                        let purge_runner = runner.clone();
+                        move |sender: String, ids: Vec<String>| {
+                            purge_runner.purge_deleted_messages(&sender, &ids);
+                            std::future::ready(Ok::<(), String>(()))
+                        }
+                    },
                     async |step| {
                         if let TransportStep::Read {
                             relay,

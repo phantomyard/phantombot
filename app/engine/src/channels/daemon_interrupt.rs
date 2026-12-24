@@ -93,6 +93,13 @@ impl ActiveTurns {
         inner.backlog.enqueue(conversation)
     }
 
+    /// Queue a message that must not interrupt: one for a teammate, a phantom's
+    /// message, replayed history, or the rest of an arrival whose first message
+    /// already did.
+    pub fn queue_message(&self, conversation: &str) -> u64 {
+        self.inner().backlog.enqueue(conversation)
+    }
+
     /// Called when a queued message starts. False means an interrupt or
     /// `/stop` superseded it while it waited, so it must not run.
     pub fn claim(&self, conversation: &str, epoch: u64) -> bool {

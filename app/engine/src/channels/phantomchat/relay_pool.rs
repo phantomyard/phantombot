@@ -389,14 +389,32 @@ impl OutboundRelayPool {
         self.send(event, effective, Some(resend)).await
     }
 
+    /// Send something only worth having now, like a typing tick: nobody waits
+    /// for it, and it is dropped when the pool is busy with real messages.
+    pub fn cast(&mut self, event: Event, effective: AbortSignal) -> Result<(), Error> {
+        while self.jobs.try_join_next().is_some() {}
+        self.begin(event, effective, None).map(drop)
+    }
+
     async fn send(
         &mut self,
         event: Event,
         effective: AbortSignal,
         resend: Option<Resend>,
     ) -> Result<bool, Error> {
+        Ok(self.begin(event, effective, resend)?.await)
+    }
+
+    /// Start the fan-out. What is returned resolves on the first ACK; the
+    /// relays get the event whether or not anyone waits for that.
+    fn begin(
+        &mut self,
+        event: Event,
+        effective: AbortSignal,
+        resend: Option<Resend>,
+    ) -> Result<BoxFuture<'static, bool>, Error> {
         if effective.is_aborted() {
-            return Ok(false);
+            return Ok(async { false }.boxed());
         }
         if self.closed {
             return Err(Error::Closed);
@@ -421,7 +439,7 @@ impl OutboundRelayPool {
         .boxed()
         .shared();
         if targets.is_empty() {
-            return Ok(direct.await);
+            return Ok(direct.boxed());
         }
         let (ack_tx, mut ack_rx) = mpsc::channel(targets.len());
         let receipt = direct.clone();
@@ -447,7 +465,7 @@ impl OutboundRelayPool {
             false
         };
         // `direct` first: its frame leaves on the first poll, whoever wins.
-        Ok(either(direct, relays).await)
+        Ok(either(direct, relays).boxed())
     }
 
     /// Offer from the fixed-rate inbound poll, never from publish. This starts

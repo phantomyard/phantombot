@@ -73,6 +73,14 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// `hasOpenUiCap(rumor.tags)` over the rumor's own tag list: the capability a
+/// sending app advertises on the INNER (encrypted) kind-14 rumor.
+pub fn has_open_ui_cap_tags(tags: &[Vec<String>]) -> bool {
+    tags.iter().any(|t| {
+        t.first().map(String::as_str) == Some("caps") && t.iter().skip(1).any(|v| v == OPENUI_CAP)
+    })
+}
+
 /// Does this rumor say the sending app can draw v1 cards?
 ///
 /// `tags` is the rumor's tag list as JSON (an array of arrays); anything that is
@@ -324,6 +332,16 @@ pub fn extract_card_action(text: &str) -> (String, Option<CardAction>) {
     let raw = String::from_utf8_lossy(&base64_decode(&m.body)).into_owned();
     let action = parse_card_action_json(&raw);
     (rest, action)
+}
+
+/// The readable words of a message: the text before any card-action marker
+/// line (`channel.ts:702` strips the marker before anything else reads the
+/// text, so commands, the coalescer and handoffs never see the app's plumbing).
+pub fn strip_card_action(text: &str) -> &str {
+    match find_action_marker(text) {
+        Some(m) => trim_end(&text[..m.start]),
+        None => text,
+    }
 }
 
 /// A parsed JSON value that keeps object key order — JavaScript object

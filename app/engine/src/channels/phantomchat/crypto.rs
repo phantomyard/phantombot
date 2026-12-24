@@ -133,6 +133,54 @@ fn signed(
     event.sign_with_keys(keys).map_err(|_| Error::InvalidEvent)
 }
 
+/// `sendTyping` / `sendRecording`: who is told, and in which group. Relays pass
+/// it on without storing it, so it is signed but not encrypted.
+pub fn typing_event(
+    keys: &Keys,
+    group_id: Option<&str>,
+    readers: &[PublicKey],
+    marker: &str,
+    now_ms: u64,
+) -> Result<Event> {
+    let tags = reader_tags(group_id, readers);
+    signed(keys, 20001, marker.into(), tags, now_ms)
+}
+
+/// `sendActivity`: the activity bubble's state, readable by one person.
+pub fn activity_event(
+    keys: &Keys,
+    group_id: Option<&str>,
+    reader: &PublicKey,
+    payload: &str,
+    now_ms: u64,
+) -> Result<Event> {
+    let content = nip44::encrypt(keys.secret_key(), reader, payload, nip44::Version::V2)
+        .map_err(|_| Error::Encryption)?;
+    let kind = crate::channels::activity::NOSTR_KIND_ACTIVITY as u16;
+    signed(
+        keys,
+        kind,
+        content,
+        reader_tags(group_id, &[*reader]),
+        now_ms,
+    )
+}
+
+fn reader_tags(group_id: Option<&str>, readers: &[PublicKey]) -> Vec<Vec<String>> {
+    let group = group_id.map(|id| vec!["group".into(), id.into()]);
+    let readers = readers.iter().map(|key| vec!["p".into(), key.to_hex()]);
+    group.into_iter().chain(readers).collect()
+}
+
+/// The permission slip a Blossom server wants with an upload (NIP-24242).
+pub fn upload_authorization(keys: &Keys, sha256_hex: &str, valid_secs: u64) -> Result<Event> {
+    let now_ms = crate::js::now_ms() as u64;
+    let expires = (now_ms / 1000 + valid_secs).to_string();
+    let tags = [["t", "upload"], ["x", sha256_hex], ["expiration", &expires]];
+    let tags = tags.map(|tag| tag.map(str::to_owned).to_vec()).to_vec();
+    signed(keys, 24242, "Upload voice note".into(), tags, now_ms)
+}
+
 pub fn create_seal(
     rumor: &Rumor,
     sender: &Keys,
