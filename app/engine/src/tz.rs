@@ -255,7 +255,7 @@ impl Zone {
     pub fn parse(b: &[u8]) -> Option<Zone> {
         let (ver, c1, len) = header(b, 0)?;
         // v2/v3/v4 files carry a second, 64-bit block; use it when present.
-        let (base, c, wide) = if matches!(ver, b'2' | b'3' | b'4' | b'5') {
+        let (base, c, wide) = if matches!(ver, b'2'..=b'5') {
             let (_v, c, _len) = header(b, len)?;
             (len + 44, c, true)
         } else {
