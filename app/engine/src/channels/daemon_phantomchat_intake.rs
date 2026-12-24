@@ -43,6 +43,7 @@ use super::{
         CoalescerMedia, CoalescerMessage, MediaCaptionCoalescer, MediaCaptionCoalescerOptions,
         MediaCaptionDispatchOptions,
     },
+    openui::CardCapabilityTracker,
     phantomchat::{
         crypto::{self, Rumor, V2Context},
         envelope::{parse_envelope, Envelope, MediaKind},
@@ -553,6 +554,10 @@ pub(super) struct Intake<'a> {
     /// Per-conversation catch-up buffers, shared with every turn: a waking
     /// message takes its preamble at turn start.
     pub catchup: Catchup,
+    /// What each sender's app can draw, by their latest message
+    /// (`cardCaps` / `activityCaps`, server.ts:403-405).
+    pub card_caps: StdMutex<CardCapabilityTracker>,
+    pub activity_caps: StdMutex<CardCapabilityTracker>,
 }
 
 #[cfg(test)]
@@ -583,6 +588,8 @@ impl<'a> Intake<'a> {
             other_names: &[],
             npub: None,
             catchup: Catchup::default(),
+            card_caps: StdMutex::default(),
+            activity_caps: StdMutex::default(),
         }
     }
 }

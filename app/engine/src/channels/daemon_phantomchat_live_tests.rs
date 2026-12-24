@@ -1,7 +1,7 @@
 use super::*;
 use crate::audio::{AudioForm, AudioHttpResponse};
 use crate::channels::daemon_lifecycle::DaemonLifecycle;
-use crate::channels::daemon_phantomchat::run_live_message;
+use crate::channels::daemon_phantomchat::{record_app_caps, run_live_message};
 use crate::channels::daemon_phantomchat_intake::tests::{run, text as message_json, Relay};
 use crate::channels::phantomchat::blossom_upload::tests::{open, Servers};
 use crate::channels::phantomchat::relay_catchup::RelayCatchUp;
@@ -112,6 +112,10 @@ struct Ask {
     signal: AbortSignal,
     apps: Option<ReaderApps>,
     uploads: &'static str,
+    /// Capability tokens the sender's app advertises on its rumor; `Some(&[])`
+    /// is a message that advertised none, `None` records no capability
+    /// message at all.
+    caps: Option<&'static [&'static str]>,
 }
 
 const DIRECT: Option<bool> = None;
@@ -124,6 +128,7 @@ fn ask(group: Option<bool>) -> Ask {
         signal: AbortSignal::new(),
         apps: None,
         uploads: "one",
+        caps: None,
     }
 }
 
@@ -193,6 +198,13 @@ impl Bench {
             tags.push(vec!["group".into(), "room".into()]);
             tags.extend(people.map(|hex| vec!["p".into(), hex]));
         }
+        if let Some(caps) = ask.caps {
+            if !caps.is_empty() {
+                let mut tag = vec!["caps".to_string()];
+                tag.extend(caps.iter().map(|cap| (*cap).to_string()));
+                tags.push(tag);
+            }
+        }
         let content = message_json("m", "hi");
         let message = AdmittedMessage {
             rumor: crate::channels::phantomchat::crypto::create_rumor(sender, content, tags, 1)
@@ -208,6 +220,9 @@ impl Bench {
             absorbed_ids: Vec::new(),
             also_waiting: String::new(),
         };
+        if ask.caps.is_some() {
+            record_app_caps(&intake, &message);
+        }
         let conversation = message.conversation();
         let (_, turn) = intake.turns.start_turn(&conversation);
         let signal = AbortSignal::any([turn, ask.signal]);
@@ -280,6 +295,10 @@ impl Bench {
 
     fn request(&self) -> HarnessRequest {
         self.model.requests.lock().unwrap()[0].clone()
+    }
+
+    fn last_request(&self) -> HarnessRequest {
+        self.model.requests.lock().unwrap().last().unwrap().clone()
     }
 }
 
@@ -485,6 +504,72 @@ fn a_stopped_turn_says_nothing_more_but_clears_its_dots() {
         .await;
         assert!(b.texts(&b.andrew).is_empty());
         assert_eq!(b.dots().last().unwrap(), "stop");
+    });
+}
+
+#[test]
+fn the_card_and_activity_gates_follow_the_humans_latest_caps_message() {
+    bench(checks_then_answers, |b| async move {
+        b.set_team(&[&b.kai, &b.andrew, &b.lena]);
+        b.answer(Ask {
+            caps: Some(&["openui:1", "activity:1"]),
+            ..ask(FROM_ANDREW)
+        })
+        .await;
+        let prompt = b.last_request().system_prompt;
+        assert!(prompt.contains(PHANTOMCHAT_CARDS_INSTRUCTION), "{prompt}");
+        assert!(
+            prompt.contains(crate::channels::activity::ACTIVITY_INSTRUCTION),
+            "{prompt}"
+        );
+        assert!(!b.events(20002).is_empty());
+
+        // The same person's next message advertises nothing: both gates
+        // close, and no activity bubble goes out.
+        let before = b.events(20002).len();
+        b.answer(Ask {
+            caps: Some(&[]),
+            ..ask(FROM_ANDREW)
+        })
+        .await;
+        let prompt = b.last_request().system_prompt;
+        assert!(!prompt.contains(PHANTOMCHAT_CARDS_INSTRUCTION), "{prompt}");
+        assert!(
+            !prompt.contains(crate::channels::activity::ACTIVITY_INSTRUCTION),
+            "{prompt}"
+        );
+        assert_eq!(b.events(20002).len(), before);
+    });
+}
+
+fn card_reply(_: &HarnessRequest) -> Vec<HarnessChunk> {
+    vec![done("Two PRs.\n```openui\nroot = Card(\"PRs\", [])\n```\n")]
+}
+
+#[test]
+fn a_phantomchats_card_is_drawn_only_when_the_readers_app_can_draw_it() {
+    bench(card_reply, |b| async move {
+        b.set_team(&[&b.kai, &b.andrew, &b.lena]);
+        b.answer(Ask {
+            caps: Some(&["openui:1"]),
+            ..ask(FROM_ANDREW)
+        })
+        .await;
+        assert!(
+            b.texts(&b.andrew).join("\n").contains("```openui"),
+            "{:?}",
+            b.texts(&b.andrew)
+        );
+
+        let before = b.texts(&b.andrew).len();
+        b.answer(Ask {
+            caps: Some(&[]),
+            ..ask(FROM_ANDREW)
+        })
+        .await;
+        let texts = b.texts(&b.andrew);
+        let second: Vec<&str> = texts[before..].iter().map(String::as_str).collect();
+        assert_eq!(second, ["Two PRs."], "{texts:?}");
     });
 }
 

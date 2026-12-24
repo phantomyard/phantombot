@@ -22,6 +22,7 @@ use crate::memory::ledger::LedgerKind;
 use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 
 use super::{
+    activity,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat_intake::{
         is_command_for_us, secret_request, BotProfiles, CaptionHold, Intake, Queued, SecretMessage,
@@ -35,11 +36,12 @@ use super::{
         self, GroupContextInput, GroupMember, MemberKind, RETITLE_FIRST_TURN, RETITLE_LAST_TURN,
     },
     group_state::{self, GroupStateStore},
+    openui,
     phantomchat::{
         blossom_upload::VoiceNote,
         crypto::{self, Rumor, V2Context},
         envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind},
-        group_control::{addressed_members, in_any_roster, load_membership},
+        group_control::{addressed_members, in_any_roster, load_membership, rumor_instant},
         group_notice,
         ingress::Inbound,
         local_tools::is_local_tools_rumor,
@@ -407,6 +409,9 @@ where
             |hex| intake.bots.name(hex),
             |group| intake.take_own_handoffs(group),
             async |message| {
+                // Every admitted message updates what its sender's app can
+                // draw, before any history/queue decision (server.ts:3045).
+                record_app_caps(intake, &message);
                 // Shutdown may close the turn queue before the receiver exits.
                 let _ = sender.send(Arrival::Message(message));
                 Ok(())
@@ -1292,6 +1297,69 @@ async fn prepare_attachment(
     }
 }
 
+/// Record what a sender's app can draw, at the message's own instant
+/// (`cardCaps.record` / `activityCaps.record`, server.ts:3045-3056), so the
+/// card and activity gates read every human reader's LATEST message here.
+pub(super) fn record_app_caps(intake: &Intake<'_>, message: &AdmittedMessage) {
+    let conversation = message.conversation();
+    let sender = message.rumor.pubkey.to_lowercase();
+    let at = rumor_instant(&message.rumor) as f64;
+    let cards = openui::has_open_ui_cap_tags(&message.rumor.tags);
+    let activity = activity::has_activity_cap(&message.rumor.tags);
+    intake
+        .card_caps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record(&conversation, &sender, cards, at);
+    intake
+        .activity_caps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record(&conversation, &sender, activity, at);
+}
+
+/// Every human in this conversation: the sender, and in a group every member
+/// we know of, minus bots and ourselves (TS `humanReaders`, server.ts:1747).
+fn human_readers(intake: &Intake<'_>, message: &AdmittedMessage) -> Vec<String> {
+    let own = intake.v2.keys().public_key().to_hex();
+    let mut humans: Vec<String> = vec![message.rumor.pubkey.to_lowercase()];
+    if group_id(&message.rumor).is_some() {
+        for key in
+            reply_recipients(intake.persona_dir, intake.v2, &message.rumor).unwrap_or_default()
+        {
+            let hex = key.to_hex();
+            if !humans.iter().any(|h| h.eq_ignore_ascii_case(&hex)) {
+                humans.push(hex);
+            }
+        }
+    }
+    humans.retain(|hex| !hex.eq_ignore_ascii_case(&own) && !intake.bots.is_bot(hex));
+    humans
+}
+
+/// The card and activity gates for this turn's human readers (TS
+/// `cardsAllowed` / `activityOn`, server.ts:1730-1757): every human reader's
+/// LATEST message in the conversation must have advertised the capability.
+/// The worker still gates both on a trusted, text, human-woken turn.
+fn turn_reader_apps(
+    intake: &Intake<'_>,
+    conversation: &str,
+    message: &AdmittedMessage,
+) -> ReaderApps {
+    let humans = human_readers(intake, message);
+    let cards = intake
+        .card_caps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .all_can(conversation, &humans);
+    let activity = intake
+        .activity_caps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .all_can(conversation, &humans);
+    ReaderApps { cards, activity }
+}
+
 /// Run an addressed live message. Replay and quiet messages belong to the
 /// context path.
 pub(super) async fn run_live_message(
@@ -1433,6 +1501,14 @@ pub(super) async fn run_live_message(
                 }
                 None => return Ok(()),
             };
+        // A card button press / form submit: show the model the structured
+        // values alongside the readable text (server.ts:1591). Same tier as
+        // the sender typing it.
+        let (text, card_action) = openui::extract_card_action(&text);
+        let text = match &card_action {
+            Some(action) => openui::render_card_action_message(&text, action),
+            None => text,
+        };
         let conversation = conversation.clone();
         // Note where the message's own text block lands before the turn runs
         // (hash only), so a later delete-for-everyone can redact it: TS
@@ -1465,13 +1541,17 @@ pub(super) async fn run_live_message(
             speaker.as_deref(),
             message.tier == SenderTier::Relay,
         );
+        // THE CARD and ACTIVITY GATES (openui.ts, activity.ts): a trusted
+        // text turn is told about cards/the bubble only when every human
+        // reader's latest message here said its app can draw them. The
+        // worker still ANDs this with trusted, voice and woken-by-phantom.
+        let apps = turn_reader_apps(intake, &conversation, message);
         let turn_input = ChatTurn {
             conversation,
             prompt,
             detail,
             audience,
-            // Off until the apps' capability tags are read.
-            apps: ReaderApps::default(),
+            apps,
         };
         answer(intake, message, turn_input, turn).await
     }
@@ -1978,11 +2058,11 @@ async fn take_group_detail(intake: &Intake<'_>, message: &AdmittedMessage) -> Op
     ))
 }
 
-/// `sendTextReply`'s team-group check (`server.ts:2377-2387`): an @name in
-/// the reply that matches no member is reported in the group at once. Only a
-/// team group (another phantom on the roster) is checked, as `holdFinal()`
-/// does. Best effort: a lookup or publish failure is logged, never failing
-/// the reply.
+/// `sendTextReply`'s held-reply check (`server.ts:2377-2387`): an @name in
+/// the reply that matches no member is reported in the group at once. The
+/// caller only runs this for a held reply (`holdFinal`: the activity bubble
+/// is on, or a team group with another phantom). Best effort: a lookup or
+/// publish failure is logged, never failing the reply.
 pub(super) async fn publish_unmatched_notice(
     intake: &Intake<'_>,
     inbound: &Rumor,
@@ -1996,17 +2076,29 @@ pub(super) async fn publish_unmatched_notice(
     let Some(group) = group_id(inbound) else {
         return;
     };
-    let Ok(Some(GroupRecipients {
-        member_hexes,
-        recipients,
-    })) = group_recipients(persona_dir, v2, group)
-    else {
-        return;
-    };
     let Some(channel) = super::phantomchat::load_channel_config(persona_dir) else {
         return;
     };
     let own_hex = v2.keys().public_key().to_hex();
+    // `teamMembers(conversationId) ?? []`: only a group a principal put
+    // together has a roster to describe.
+    let member_hexes: Vec<String> = load_membership(persona_dir, group)
+        .ok()
+        .flatten()
+        .filter(|membership| !membership.left)
+        .and_then(|membership| membership.roster)
+        .unwrap_or_default();
+    // `recipientsFor(msg)`: the group as we know it now, plus the sender (a
+    // group message wraps everyone else).
+    let mut recipients = reply_recipients(persona_dir, v2, inbound).unwrap_or_default();
+    if let Ok(sender) = PublicKey::from_hex(&inbound.pubkey) {
+        if !sender.to_hex().eq_ignore_ascii_case(&own_hex) && !recipients.contains(&sender) {
+            recipients.push(sender);
+        }
+    }
+    if recipients.is_empty() {
+        return;
+    }
     intake.bots.resolve(member_hexes.iter().cloned()).await;
     let members =
         group_notice::members_from_profiles(&channel, &own_hex, self_name, &member_hexes, |hex| {
@@ -2030,8 +2122,7 @@ pub(super) async fn publish_unmatched_notice(
     .await;
 }
 
-/// Publish the notice for @names in `text` that match nobody. Only a team
-/// group (another phantom on the roster) is checked, as TS `holdFinal()` does.
+/// Publish the notice for @names in `text` that match nobody, to the group.
 #[allow(clippy::too_many_arguments)]
 async fn announce_unmatched_mentions(
     v2: &V2Context,
@@ -2043,12 +2134,6 @@ async fn announce_unmatched_mentions(
     text: &str,
     effective: AbortSignal,
 ) {
-    if !members
-        .iter()
-        .any(|member| member.kind == MemberKind::Phantom)
-    {
-        return;
-    }
     let Some((vain, notice)) = group_notice::reply_notice(text, members) else {
         return;
     };
@@ -2103,6 +2188,102 @@ pub(super) async fn publish_dm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The card and activity gates: a group needs EVERY human member's latest
+    /// message to advertise the capability; bots and ourselves never count.
+    #[test]
+    fn the_card_gate_needs_every_human_member_to_advertise_it() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, owner, guest, bot) = (
+                    nostr::Keys::generate(),
+                    nostr::Keys::generate(),
+                    nostr::Keys::generate(),
+                    nostr::Keys::generate(),
+                );
+                let hex = |keys: &nostr::Keys| keys.public_key().to_hex();
+                let (relay, _) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let outbound = Mutex::new(
+                    OutboundRelayPool::new(vec![relay], own.clone(), ReadbackTiming::default())
+                        .unwrap(),
+                );
+                let recent = Mutex::new(RecentOutbound::new());
+                let daemon = DaemonLifecycle::acquire(&dir.path().join("run.lock")).unwrap();
+                let runner = Arc::new(DaemonTurnRunner::for_tests(no_stt_config(), "kai"));
+                let v2 = V2Context::new(own.clone());
+                let bots = Arc::new(BotProfiles::new(
+                    &hex(&own),
+                    &HashSet::from([bot.public_key()]),
+                    None,
+                ));
+                let intake = Intake {
+                    bots,
+                    ..Intake::for_tests(&daemon, runner, dir.path(), &v2, &outbound, &recent)
+                };
+                let conversation = "phantomchat:group:room";
+                let group_tags = |caps: bool| {
+                    let mut tags = vec![
+                        vec!["group".to_string(), "room".to_string()],
+                        vec!["p".to_string(), hex(&own)],
+                        vec!["p".to_string(), hex(&owner)],
+                        vec!["p".to_string(), hex(&guest)],
+                        vec!["p".to_string(), hex(&bot)],
+                    ];
+                    if caps {
+                        tags.push(vec![
+                            "caps".to_string(),
+                            "openui:1".to_string(),
+                            "activity:1".to_string(),
+                        ]);
+                    }
+                    tags
+                };
+                let message = |from: &nostr::Keys, caps: bool| AdmittedMessage {
+                    rumor: crypto::create_rumor(from, "@Kai hi", group_tags(caps), 1).unwrap(),
+                    live: true,
+                    group_delivery: Some(LiveGroupDelivery::Wake {
+                        woken_by_phantom: false,
+                    }),
+                    tier: SenderTier::Principal,
+                    sender_label: None,
+                    allowed: false,
+                    context_sources: Vec::new(),
+                    absorbed_ids: Vec::new(),
+                    also_waiting: String::new(),
+                };
+                // The people this turn would be shown to: the two humans only.
+                let owner_says = message(&owner, true);
+                record_app_caps(&intake, &owner_says);
+                assert_eq!(
+                    human_readers(&intake, &owner_says),
+                    vec![hex(&owner), hex(&guest)]
+                );
+                // The guest has not advertised anything yet.
+                let apps = turn_reader_apps(&intake, conversation, &owner_says);
+                assert!(!apps.cards);
+                assert!(!apps.activity);
+                // A guest message that also advertises nothing keeps it shut.
+                let guest_plain = message(&guest, false);
+                record_app_caps(&intake, &guest_plain);
+                assert!(!turn_reader_apps(&intake, conversation, &guest_plain).cards);
+                // Once the guest's latest message advertises both, the gate
+                // opens (the bot member's silence does not close it).
+                let guest_caps = message(&guest, true);
+                record_app_caps(&intake, &guest_caps);
+                let apps = turn_reader_apps(&intake, conversation, &guest_caps);
+                assert!(apps.cards);
+                assert!(apps.activity);
+                // A later message that advertises nothing closes it again.
+                record_app_caps(&intake, &message(&owner, false));
+                assert!(!turn_reader_apps(&intake, conversation, &owner_says).cards);
+            });
+    }
 
     /// A stub relay that serves its kind-0 profiles on the first REQ and then
     /// goes away, so the next lookup would be refused.

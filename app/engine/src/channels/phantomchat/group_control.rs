@@ -275,7 +275,7 @@ fn membership(content: &str, group_id: &str) -> Option<Membership> {
 
 /// `rumorInstant`: when it was written, in ms, from its `ms` tag when that is
 /// usable.
-fn rumor_instant(rumor: &Rumor) -> u64 {
+pub(crate) fn rumor_instant(rumor: &Rumor) -> u64 {
     let slot = rumor
         .tags
         .iter()

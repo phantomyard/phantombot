@@ -422,6 +422,8 @@ pub(super) fn phantomchat_tasks<'a>(
                 other_names: &roster.names,
                 npub: own_npub,
                 catchup: daemon_phantomchat::Catchup::default(),
+                card_caps: Default::default(),
+                activity_caps: Default::default(),
             };
             daemon_phantomchat::listen(
                 daemon,
