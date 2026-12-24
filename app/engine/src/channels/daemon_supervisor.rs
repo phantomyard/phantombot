@@ -5,13 +5,14 @@
 //! both channels and their in-flight turns before releasing it.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
 
-use futures_util::{stream::FuturesUnordered, FutureExt};
+use futures_util::{future::LocalBoxFuture, stream::FuturesUnordered, FutureExt};
 use nostr::nips::nip19::ToBech32;
+use serde_json::Value;
 use tokio::{
     sync::{mpsc, Mutex},
     time::Instant,
@@ -33,7 +34,9 @@ use super::{
         relay_pool::{OutboundRelayPool, ReadbackTiming},
         transport::TransportStep,
     },
-    phantomchat_profile::{allowed_principal_hexes, channel_profile_content, publish_profile},
+    phantomchat_profile::{
+        allowed_principal_hexes, channel_profile_content, display_name, publish_profile,
+    },
 };
 use crate::{config::Config, log, p2p, run_lock::LockConflict, turn::harness::AbortSignal};
 
@@ -122,10 +125,8 @@ fn listener_tasks<'a>(
     daemon: &'a DaemonLifecycle,
     plan: DaemonPlan,
     one_shot: bool,
-) -> Result<FuturesUnordered<futures_util::future::LocalBoxFuture<'a, Result<(), String>>>, String>
-{
-    let tasks: FuturesUnordered<futures_util::future::LocalBoxFuture<'a, Result<(), String>>> =
-        FuturesUnordered::new();
+) -> Result<ListenerTasks<'a>, String> {
+    let tasks = ListenerTasks::new();
     for listener in plan.telegram {
         let config = plan
             .configs
@@ -157,269 +158,18 @@ fn listener_tasks<'a>(
                 continue;
             }
         };
-        let keys = channel_keys(&dir, &channel)
-            .ok_or_else(|| format!("phantomchat: persona '{persona}' has no channel identity"))?;
-        let roster = group_roster(&channel);
-        let mut outbound = OutboundRelayPool::new(
-            channel_relays(&channel),
-            keys.clone(),
-            ReadbackTiming::default(),
-        )
-        .map_err(|error| format!("phantomchat: relay pool for '{persona}': {error:?}"))?;
-        // The direct way to each peer's app, next to the relays: without it the
-        // chat still works.
-        let (mut link, mut direct) = (None, None);
-        let (enabled, stun_servers) = p2p::resolved_p2p(config.p2p.as_ref());
-        if enabled {
-            let (wraps, arriving) = mpsc::channel(DIRECT_WRAPS);
-            // Refusing a wrap sends no receipt, so its sender counts on the relays.
-            let deliver = move |wrap| wraps.try_send((wrap, Instant::now())).is_ok();
-            let relays = channel_relays(&channel);
-            match p2p::node::start(&persona, keys.clone(), &relays, stun_servers, deliver) {
-                Ok((to_node, node)) => {
-                    println!("  [p2p:{persona}] WebRTC node up (relay fallback active)");
-                    outbound.set_direct(to_node.clone());
-                    (link, direct) = (Some(to_node), Some(arriving));
-                    tasks.push(
-                        async move {
-                            tokio::select! {
-                                _ = daemon.wait_for_shutdown() => {}
-                                _ = node => {}
-                            }
-                            Ok(())
-                        }
-                        .boxed_local(),
-                    );
-                }
-                Err(error) => {
-                    log::warn(
-                        &format!("p2p[{persona}]: node failed to start"),
-                        &[("error", error.into())],
-                    );
-                    eprintln!("warning: p2p node failed to start — chat still works over relays");
-                }
-            }
-        }
-        let outbound = Arc::new(Mutex::new(outbound));
-        let recent = Mutex::new(super::reactions::RecentOutbound::new());
-        // Register/refresh this persona's public profile (NIP-01 kind 0) so the
-        // PWA shows a real name and a bot badge, exactly like TS run: published
-        // detached so a relay hiccup never delays the listener coming up.
-        let bot_hex = keys.public_key().to_hex();
-        let principals = allowed_principal_hexes(&channel);
-        let update_channel = config
-            .update_channel
-            .clone()
-            .unwrap_or_else(|| crate::update::notify::DEFAULT_UPDATE_CHANNEL.to_owned());
-        let profile_content =
-            channel_profile_content(&persona, &bot_hex, &update_channel, &principals);
-        let profile_relays = channel_relays(&channel);
-        let profile_keys = keys.clone();
-        let profile_persona = persona.clone();
-        tasks.push(
-            async move {
-                if let Err(error) =
-                    publish_profile(&profile_relays, profile_keys, &profile_content).await
-                {
-                    eprintln!("phantomchat[{profile_persona}]: profile publish failed: {error}");
-                }
-                Ok(())
-            }
-            .boxed_local(),
-        );
-        // Proactive onboarding: reach out to every allowed npub not yet
-        // greeted, once, in the persona's voice. Runs as its own task so a
-        // slow greeting turn never delays the relay listener coming up.
-        let greet_allowed = super::phantomchat_greet::string_list(&channel, "allowed_npubs");
-        let greet_done = super::phantomchat_greet::string_list(&channel, "greeted");
-        if !super::phantomchat_greet::pending_npubs(&greet_allowed, &greet_done).is_empty() {
-            let greet_runner = runner.clone();
-            let greet_keys = keys.clone();
-            let greet_relays = channel_relays(&channel);
-            let greet_dir = dir.clone();
-            let greet_persona = persona.clone();
-            let greet_shutdown = daemon.shutdown_signal();
-            tasks.push(
-                async move {
-                    let spawned = daemon
-                        .workers
-                        .lock()
-                        .await
-                        .spawn(AbortSignal::new(), move |signal| {
-                            greet_runner.resolve_greeting(&signal)
-                        });
-                    let Some((effective, greeting)) = spawned else {
-                        return Ok(());
-                    };
-                    let Ok(greeting) = greeting.await else {
-                        return Ok(());
-                    };
-                    if effective.is_aborted() || greet_shutdown.is_aborted() {
-                        return Ok(());
-                    }
-                    let mut out = std::io::stdout();
-                    let mut err = std::io::stderr();
-                    let outcome = super::phantomchat_greet::greet_pending_npubs(
-                        &greet_persona,
-                        &greet_dir,
-                        greet_keys,
-                        &greet_relays,
-                        link,
-                        &greet_allowed,
-                        &greet_done,
-                        &greeting,
-                        effective,
-                        Some(&mut out),
-                        Some(&mut err),
-                    )
-                    .await;
-                    if !outcome.failed.is_empty() {
-                        eprintln!(
-                            "phantomchat[{}]: {:?} greeting(s) left pending for the next start",
-                            greet_persona,
-                            outcome.failed.len()
-                        );
-                    }
-                    Ok(())
-                }
-                .boxed_local(),
-            );
-        }
-        let now_seconds = unix_seconds();
-        let self_name = persona.clone();
-        let own_hex = keys.public_key().to_hex();
-        let v2 = V2Context::new(keys.clone());
-        let own_npub = keys.public_key().to_bech32().ok();
-        let profile_lookup = RelayCatchUp::new(channel_relays(&channel), keys.clone()).ok();
-        // A first-use trust commit republishes the profile so the PWA learns
-        // the principal that just locked the persona.
-        let trust_relays = channel_relays(&channel);
-        let trust_keys = keys.clone();
-        let trust_persona = persona.clone();
-        let trust_update_channel = update_channel.clone();
-        let on_first_principal = move |principal_hex: String| {
-            let relays = trust_relays.clone();
-            let keys = trust_keys.clone();
-            let persona = trust_persona.clone();
-            let update_channel = trust_update_channel.clone();
-            async move {
-                let bot_hex = keys.public_key().to_hex();
-                let principals = [principal_hex];
-                let content =
-                    channel_profile_content(&persona, &bot_hex, &update_channel, &principals);
-                publish_profile(&relays, keys, &content).await
-            }
-        };
-        // Voice-model control from the app (`voiceModels`): authenticated,
-        // encrypted, never an LLM turn. A `set` updates this runner's `voice`
-        // block for the next turn without a restart.
-        let voice_runner = runner.clone();
-        let voice_persona = persona.clone();
-        let voice_allowed = super::phantomchat_greet::string_list(&channel, "allowed_npubs");
-        let voice_outbound = outbound.clone();
-        let voice_shutdown = daemon.shutdown_signal();
-        let (voice_handler, voice_worker) = super::voice_models::voice_models(
-            voice_persona.clone(),
-            &voice_allowed,
-            keys.clone(),
-            Arc::new(super::voice_models::LiveVoiceModelsHost {
-                persona: voice_persona,
-            }),
-            move |voice: serde_json::Value| voice_runner.apply_voice(voice),
-            move |event: nostr::Event| {
-                let outbound = voice_outbound.clone();
-                let signal = voice_shutdown.clone();
-                async move {
-                    let mut pool = outbound.lock().await;
-                    pool.make_room().await;
-                    let _ = pool.publish_guarded(event, signal).await;
-                }
+        phantomchat_tasks(
+            daemon,
+            PhantomchatStart {
+                name: display_name(&persona),
+                persona,
+                dir,
+                channel,
+                config,
+                runner,
             },
-        );
-        let voice = daemon_phantomchat::VoiceControl {
-            handler: voice_handler,
-            worker: Box::pin(voice_worker),
-        };
-        tasks.push(
-            async move {
-                let catchup = daemon_phantomchat::Catchup::default();
-                let intake = Intake {
-                    daemon,
-                    runner: runner.clone(),
-                    persona_dir: &dir,
-                    v2: &v2,
-                    outbound: &outbound,
-                    recent: &recent,
-                    bots: Arc::new(BotProfiles::new(&own_hex, &roster.siblings, profile_lookup)),
-                    turns: Arc::default(),
-                    speech: Default::default(),
-                    own_handoffs: Default::default(),
-                    unmatched: Default::default(),
-                    self_name: &self_name,
-                    other_names: &roster.names,
-                    npub: own_npub,
-                    catchup: catchup.clone(),
-                    card_caps: Default::default(),
-                    activity_caps: Default::default(),
-                    hold: HoldNotices::new(dir.to_str()),
-                };
-                daemon_phantomchat::listen(
-                    daemon,
-                    &dir,
-                    &v2,
-                    &channel,
-                    now_seconds,
-                    &own_hex,
-                    direct,
-                    &roster.siblings,
-                    &self_name,
-                    &roster.names,
-                    Some(voice),
-                    Some(runner.clone() as Arc<dyn daemon_phantomchat::InboundLedger>),
-                    &intake,
-                    |message, signal| {
-                        let intake = &intake;
-                        async move {
-                            daemon_phantomchat::run_live_message(intake, &message, signal).await
-                        }
-                    },
-                    |reaction| {
-                        let runner = runner.clone();
-                        let v2 = &v2;
-                        let outbound = &outbound;
-                        let recent = &recent;
-                        async move {
-                            daemon_phantomchat::run_reaction(
-                                daemon, runner, v2, outbound, recent, reaction,
-                            )
-                            .await
-                        }
-                    },
-                    on_first_principal,
-                    {
-                        let purge_runner = runner.clone();
-                        move |sender: String, ids: Vec<String>| {
-                            purge_runner.purge_deleted_messages(&sender, &ids);
-                            std::future::ready(Ok::<(), String>(()))
-                        }
-                    },
-                    async |step| {
-                        if let TransportStep::Read {
-                            relay,
-                            result: Err(error),
-                        } = step
-                        {
-                            eprintln!(
-                                "phantomchat[{self_name}]: relay read failed: {relay}: {error:?}"
-                            );
-                        }
-                    },
-                )
-                .await
-                .map_err(|error| format!("phantomchat[{self_name}]: {error:?}"))
-            }
-            .boxed_local(),
-        );
+            &tasks,
+        )?;
     }
     let host = plan
         .configs
@@ -438,6 +188,302 @@ fn listener_tasks<'a>(
         .boxed_local(),
     );
     Ok(tasks)
+}
+
+/// One persona's PhantomChat channel to start.
+pub(super) struct PhantomchatStart {
+    pub persona: String,
+    /// The name in the published profile.
+    pub name: String,
+    pub dir: PathBuf,
+    /// `phantomchat.json`, as this start uses it.
+    pub channel: Value,
+    pub config: Config,
+    pub runner: Arc<DaemonTurnRunner>,
+}
+
+pub(super) type ListenerTasks<'a> = FuturesUnordered<LocalBoxFuture<'a, Result<(), String>>>;
+
+/// Add everything one persona's PhantomChat channel runs on. A channel inside
+/// an application gets no greeting and no P2P node: the application already
+/// knows its principal and talks over relays.
+pub(super) fn phantomchat_tasks<'a>(
+    daemon: &'a DaemonLifecycle,
+    start: PhantomchatStart,
+    tasks: &ListenerTasks<'a>,
+) -> Result<(), String> {
+    let PhantomchatStart {
+        persona,
+        name,
+        dir,
+        channel,
+        config,
+        runner,
+    } = start;
+    let hosted = daemon.is_hosted();
+    let keys = channel_keys(&dir, &channel)
+        .ok_or_else(|| format!("phantomchat: persona '{persona}' has no channel identity"))?;
+    let roster = group_roster(&channel);
+    let mut outbound = OutboundRelayPool::new(
+        channel_relays(&channel),
+        keys.clone(),
+        ReadbackTiming::default(),
+    )
+    .map_err(|error| format!("phantomchat: relay pool for '{persona}': {error:?}"))?;
+    // The direct way to each peer's app, next to the relays: without it the
+    // chat still works.
+    let (mut link, mut direct) = (None, None);
+    let (enabled, stun_servers) = p2p::resolved_p2p(config.p2p.as_ref());
+    if enabled && !hosted {
+        let (wraps, arriving) = mpsc::channel(DIRECT_WRAPS);
+        // Refusing a wrap sends no receipt, so its sender counts on the relays.
+        let deliver = move |wrap| wraps.try_send((wrap, Instant::now())).is_ok();
+        let relays = channel_relays(&channel);
+        match p2p::node::start(&persona, keys.clone(), &relays, stun_servers, deliver) {
+            Ok((to_node, node)) => {
+                println!("  [p2p:{persona}] WebRTC node up (relay fallback active)");
+                outbound.set_direct(to_node.clone());
+                (link, direct) = (Some(to_node), Some(arriving));
+                tasks.push(
+                    async move {
+                        tokio::select! {
+                            _ = daemon.wait_for_shutdown() => {}
+                            _ = node => {}
+                        }
+                        Ok(())
+                    }
+                    .boxed_local(),
+                );
+            }
+            Err(error) => {
+                log::warn(
+                    &format!("p2p[{persona}]: node failed to start"),
+                    &[("error", error.into())],
+                );
+                eprintln!("warning: p2p node failed to start — chat still works over relays");
+            }
+        }
+    }
+    let outbound = Arc::new(Mutex::new(outbound));
+    let recent = Mutex::new(super::reactions::RecentOutbound::new());
+    // Register/refresh this persona's public profile (NIP-01 kind 0) so the
+    // PWA shows a real name and a bot badge, exactly like TS run: published
+    // detached so a relay hiccup never delays the listener coming up.
+    let bot_hex = keys.public_key().to_hex();
+    let principals = allowed_principal_hexes(&channel);
+    let update_channel = config
+        .update_channel
+        .clone()
+        .unwrap_or_else(|| crate::update::notify::DEFAULT_UPDATE_CHANNEL.to_owned());
+    let profile_content =
+        channel_profile_content(&name, hosted, &bot_hex, &update_channel, &principals);
+    let profile_relays = channel_relays(&channel);
+    let profile_keys = keys.clone();
+    let profile_persona = persona.clone();
+    tasks.push(
+        async move {
+            if let Err(error) =
+                publish_profile(&profile_relays, profile_keys, &profile_content).await
+            {
+                eprintln!("phantomchat[{profile_persona}]: profile publish failed: {error}");
+            }
+            Ok(())
+        }
+        .boxed_local(),
+    );
+    // Proactive onboarding: reach out to every allowed npub not yet
+    // greeted, once, in the persona's voice. Runs as its own task so a
+    // slow greeting turn never delays the relay listener coming up.
+    let greet_allowed = super::phantomchat_greet::string_list(&channel, "allowed_npubs");
+    let greet_done = super::phantomchat_greet::string_list(&channel, "greeted");
+    if !hosted && !super::phantomchat_greet::pending_npubs(&greet_allowed, &greet_done).is_empty() {
+        let greet_runner = runner.clone();
+        let greet_keys = keys.clone();
+        let greet_relays = channel_relays(&channel);
+        let greet_dir = dir.clone();
+        let greet_persona = persona.clone();
+        let greet_shutdown = daemon.shutdown_signal();
+        tasks.push(
+            async move {
+                let spawned = daemon
+                    .workers
+                    .lock()
+                    .await
+                    .spawn(AbortSignal::new(), move |signal| {
+                        greet_runner.resolve_greeting(&signal)
+                    });
+                let Some((effective, greeting)) = spawned else {
+                    return Ok(());
+                };
+                let Ok(greeting) = greeting.await else {
+                    return Ok(());
+                };
+                if effective.is_aborted() || greet_shutdown.is_aborted() {
+                    return Ok(());
+                }
+                let mut out = std::io::stdout();
+                let mut err = std::io::stderr();
+                let outcome = super::phantomchat_greet::greet_pending_npubs(
+                    &greet_persona,
+                    &greet_dir,
+                    greet_keys,
+                    &greet_relays,
+                    link,
+                    &greet_allowed,
+                    &greet_done,
+                    &greeting,
+                    effective,
+                    Some(&mut out),
+                    Some(&mut err),
+                )
+                .await;
+                if !outcome.failed.is_empty() {
+                    eprintln!(
+                        "phantomchat[{}]: {:?} greeting(s) left pending for the next start",
+                        greet_persona,
+                        outcome.failed.len()
+                    );
+                }
+                Ok(())
+            }
+            .boxed_local(),
+        );
+    }
+    let now_seconds = unix_seconds();
+    let self_name = persona.clone();
+    let own_hex = keys.public_key().to_hex();
+    let v2 = V2Context::new(keys.clone());
+    let own_npub = keys.public_key().to_bech32().ok();
+    let profile_lookup = RelayCatchUp::new(channel_relays(&channel), keys.clone()).ok();
+    // A first-use trust commit republishes the profile so the PWA learns
+    // the principal that just locked the persona.
+    let trust_relays = channel_relays(&channel);
+    let trust_keys = keys.clone();
+    let trust_name = name;
+    let trust_update_channel = update_channel.clone();
+    let on_first_principal = move |principal_hex: String| {
+        let relays = trust_relays.clone();
+        let keys = trust_keys.clone();
+        let name = trust_name.clone();
+        let update_channel = trust_update_channel.clone();
+        async move {
+            let bot_hex = keys.public_key().to_hex();
+            let principals = [principal_hex];
+            let content =
+                channel_profile_content(&name, hosted, &bot_hex, &update_channel, &principals);
+            publish_profile(&relays, keys, &content).await
+        }
+    };
+    // Voice-model control from the app (`voiceModels`): authenticated,
+    // encrypted, never an LLM turn. A `set` updates this runner's `voice`
+    // block for the next turn without a restart.
+    let voice_runner = runner.clone();
+    let voice_persona = persona.clone();
+    let voice_allowed = super::phantomchat_greet::string_list(&channel, "allowed_npubs");
+    let voice_outbound = outbound.clone();
+    let voice_shutdown = daemon.shutdown_signal();
+    let (voice_handler, voice_worker) = super::voice_models::voice_models(
+        voice_persona.clone(),
+        &voice_allowed,
+        keys.clone(),
+        Arc::new(super::voice_models::LiveVoiceModelsHost {
+            persona: voice_persona,
+        }),
+        move |voice: serde_json::Value| voice_runner.apply_voice(voice),
+        move |event: nostr::Event| {
+            let outbound = voice_outbound.clone();
+            let signal = voice_shutdown.clone();
+            async move {
+                let mut pool = outbound.lock().await;
+                pool.make_room().await;
+                let _ = pool.publish_guarded(event, signal).await;
+            }
+        },
+    );
+    let voice = daemon_phantomchat::VoiceControl {
+        handler: voice_handler,
+        worker: Box::pin(voice_worker),
+    };
+    tasks.push(
+        async move {
+            let intake = Intake {
+                daemon,
+                runner: runner.clone(),
+                persona_dir: &dir,
+                v2: &v2,
+                outbound: &outbound,
+                recent: &recent,
+                bots: Arc::new(BotProfiles::new(&own_hex, &roster.siblings, profile_lookup)),
+                turns: Arc::default(),
+                speech: Default::default(),
+                own_handoffs: Default::default(),
+                unmatched: Default::default(),
+                self_name: &self_name,
+                other_names: &roster.names,
+                npub: own_npub,
+                catchup: daemon_phantomchat::Catchup::default(),
+                card_caps: Default::default(),
+                activity_caps: Default::default(),
+                hold: HoldNotices::new(dir.to_str()),
+            };
+            daemon_phantomchat::listen(
+                daemon,
+                &dir,
+                &v2,
+                &channel,
+                now_seconds,
+                &own_hex,
+                direct,
+                &roster.siblings,
+                &self_name,
+                &roster.names,
+                Some(voice),
+                Some(runner.clone() as Arc<dyn daemon_phantomchat::InboundLedger>),
+                &intake,
+                |message, signal| {
+                    let intake = &intake;
+                    async move {
+                        daemon_phantomchat::run_live_message(intake, &message, signal).await
+                    }
+                },
+                |reaction| {
+                    let runner = runner.clone();
+                    let v2 = &v2;
+                    let outbound = &outbound;
+                    let recent = &recent;
+                    async move {
+                        daemon_phantomchat::run_reaction(
+                            daemon, runner, v2, outbound, recent, reaction,
+                        )
+                        .await
+                    }
+                },
+                on_first_principal,
+                {
+                    let purge_runner = runner.clone();
+                    move |sender: String, ids: Vec<String>| {
+                        purge_runner.purge_deleted_messages(&sender, &ids);
+                        std::future::ready(Ok::<(), String>(()))
+                    }
+                },
+                async |step| {
+                    if let TransportStep::Read {
+                        relay,
+                        result: Err(error),
+                    } = step
+                    {
+                        eprintln!(
+                            "phantomchat[{self_name}]: relay read failed: {relay}: {error:?}"
+                        );
+                    }
+                },
+            )
+            .await
+            .map_err(|error| format!("phantomchat[{self_name}]: {error:?}"))
+        }
+        .boxed_local(),
+    );
+    Ok(())
 }
 
 fn turn_runner(config: Config, persona: &str) -> Result<DaemonTurnRunner, String> {

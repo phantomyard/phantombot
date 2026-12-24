@@ -27,6 +27,7 @@ use std::{
     time::Duration,
 };
 
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 
@@ -309,16 +310,27 @@ pub type DirectWraps = mpsc::Receiver<(Event, Instant)>;
 impl RelayTransport {
     /// Open the receive transport for a configured persona. `v2` is shared with
     /// its sender: whoever the persona writes to can be read from then on.
+    #[cfg(test)]
     pub fn start_configured(
         persona_dir: &Path,
         v2: V2Context,
         now_seconds: u64,
     ) -> Result<Option<Self>, Error> {
-        let Some(config) = super::read_channel_config(persona_dir)? else {
-            return Ok(None);
-        };
-        let keys = super::channel_keys(persona_dir, &config).ok_or(Error::InvalidRequest)?;
-        let relays = super::channel_relays(&config);
+        super::read_channel_config(persona_dir)?
+            .map(|config| Self::start_from(persona_dir, &config, v2, now_seconds))
+            .transpose()
+    }
+
+    /// `config` is the channel's settings as this start uses them: a host may
+    /// have replaced the relays of `phantomchat.json`.
+    fn start_from(
+        persona_dir: &Path,
+        config: &Value,
+        v2: V2Context,
+        now_seconds: u64,
+    ) -> Result<Self, Error> {
+        let keys = super::channel_keys(persona_dir, config).ok_or(Error::InvalidRequest)?;
+        let relays = super::channel_relays(config);
         let mut transport = Self::start(keys, relays.clone(), relays, now_seconds)?;
         transport.ingress.share_keys(v2);
         // A v2 wrap is signed by a throwaway key, so only peers whose key is
@@ -329,7 +341,7 @@ impl RelayTransport {
                 let _ = transport.ingress.warm_peer(&peer);
             }
         }
-        Ok(Some(transport))
+        Ok(transport)
     }
 
     pub fn start(
@@ -587,6 +599,7 @@ impl RelayTransport {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::channels) async fn run_configured_channel(
         persona_dir: &Path,
+        config: &Value,
         v2: V2Context,
         now_seconds: u64,
         direct: Option<DirectWraps>,
@@ -600,9 +613,7 @@ impl RelayTransport {
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
     ) -> Result<(), Error> {
-        let Some(mut transport) = Self::start_configured(persona_dir, v2, now_seconds)? else {
-            return Ok(());
-        };
+        let mut transport = Self::start_from(persona_dir, config, v2, now_seconds)?;
         transport.direct = direct;
         let own_public_key = transport.ingress.recipient_key();
         let canonical_own_key = own_public_key.to_hex();
@@ -1297,6 +1308,7 @@ mod tests {
                 let mut failed_wake = false;
                 let mut admission_checks = 0;
                 let configured_names = ["Lena".into()];
+                let config = super::super::read_channel_config(dir.path()).unwrap().unwrap();
                 let bots = BotProfiles::new(
                     &recipient.public_key().to_hex(),
                     &siblings,
@@ -1304,6 +1316,7 @@ mod tests {
                 );
                 let run = RelayTransport::run_configured_channel(
                     dir.path(),
+                    &config,
                     V2Context::new(recipient.clone()),
                     0,
                     None,

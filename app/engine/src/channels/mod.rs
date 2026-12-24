@@ -9,6 +9,7 @@ pub mod file_encrypt;
 pub mod group_catchup;
 pub mod group_context;
 pub mod group_state;
+pub mod hosted;
 pub mod indicator;
 pub mod live_reply;
 pub mod media_caption_coalescer;

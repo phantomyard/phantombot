@@ -37,7 +37,7 @@ use std::{
     time::Duration,
 };
 
-use phantomyard_engine::engine::dispatch::HostEvent;
+use phantomyard_engine::{channels::hosted, engine::dispatch::HostEvent};
 use serde_json::{json, Value};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -117,8 +117,7 @@ fn ensure_host(app: &AppHandle) -> HostClient {
                 root: state.data_dir.join("phantombot"),
                 data: state.data_dir.clone(),
                 app_key: keystore::app_key(),
-                // No channel until the daemon's listener can run for the app.
-                listen: None,
+                listen: Some(Arc::new(hosted::listen)),
                 on_event: Arc::new(move |event| {
                     let payload = match event {
                         HostEvent::Turn { turn_id, data } => {

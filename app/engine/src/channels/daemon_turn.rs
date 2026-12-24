@@ -79,7 +79,7 @@ impl PostDelivery {
     }
 
     pub(crate) fn spawn(self) -> std::thread::JoinHandle<()> {
-        std::thread::spawn(self.0)
+        std::thread::spawn(crate::engine_scope::inherit_scope(self.0))
     }
 }
 
@@ -217,12 +217,21 @@ impl DaemonTurnRunner {
         if harnesses.is_empty() {
             return Err(format!("persona '{persona}' has no usable harnesses"));
         }
-        Ok(Self {
+        Ok(Self::with_harnesses(config, persona, harnesses))
+    }
+
+    /// With a chain the host already built.
+    pub(super) fn with_harnesses(
+        config: Config,
+        persona: String,
+        harnesses: Vec<Arc<dyn Harness>>,
+    ) -> Self {
+        Self {
             config: Mutex::new(config),
             persona,
             harnesses: Mutex::new(harnesses),
             started_at: crate::js::now_ms(),
-        })
+        }
     }
 
     #[cfg(test)]
