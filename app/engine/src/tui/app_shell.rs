@@ -1,0 +1,919 @@
+//! The App host live loop (`src/tui/App.tsx` — the hooks around the screen
+//! switch), R8b.
+//!
+//! The R8b app layer is a set of pure decision modules: the router
+//! ([`super::app`]), the key dispatch ([`super::app_dispatch`]), the render
+//! switch (`super::app_render`), the background effects
+//! ([`super::app_effects`]). This module is the one that makes them BEAT: a
+//! terminal app is an event loop, and the loop owns the mutable app state —
+//! the router, the screens' [`ScreenStates`], the effects — and turns each
+//! event into the [`Step`]s the driver performs.
+//!
+//! What the loop does that is NOT dispatch:
+//!
+//! 1. **Chunking.** A stdin read is not a keystroke: [`InputParser`] holds an
+//!    incomplete escape sequence back and an event becomes one
+//!    [`DecodedInput`](super::keypress::DecodedInput) each, in the order Ink's
+//!    `useInput` delivers them. A lone `ESC` is flushed on the NEXT
+//!    MACROTASK (Ink's `setImmediate`), which is why it is a timer here: due
+//!    at once, and the driver fires timers before it reads input (step 2).
+//! 2. **The drop-run settle window** (`Chat.tsx` #729): a run of typed text is
+//!    judged as a dropped-image path list only once the input has been quiet
+//!    for [`DROP_SETTLE_MS`]. Every plain-text chunk restarts the window, and
+//!    a screen change drops it (`useEffect` cleanup). Like `Chat.tsx`'s
+//!    `typeText`, which wraps `settleDropRun` in `setImmediate`, the settle is
+//!    DEFERRED one loop turn: the tick that first sees the window due only
+//!    arms it, so a chunk already waiting to be read joins the run instead of
+//!    being split.
+//! 3. **The UI clocks** (`Spinner.tsx`): the 80 ms spinner frame and the
+//!    250 ms elapsed-seconds tick, ticking only while something is actually
+//!    running (a chat turn, a brain-test probe) and on the screen showing it.
+//! 4. **The chat viewport's ref writes.** `pageRef`/`promptWidthRef` are
+//!    written during render and read by the key handler, and `view.offset` is
+//!    written back after every render (the clamp that keeps PgDn moving from
+//!    the row the user is looking at after Home pinned the scroll to
+//!    `MAX_SAFE_INTEGER`). Both are [`Shell::after_render`].
+//!
+//! The driver owns the I/O — stdin, the terminal, the clock, the jobs — and
+//! walks the loop in this order, every iteration:
+//!
+//! 1. `now = clock()`;
+//! 2. `shell.tick(env, now, turn.busy_since)` — timers run BEFORE input, as
+//!    Node runs its timers phase ahead of poll — and
+//!    `session.runner_mut().flush_timers(now)` (the held tool steps); the
+//!    drop-run settle is exempt by one tick (see 2 above), so the poll that
+//!    follows still catches a chunk that landed on the deadline;
+//! 3. if stdin has a chunk, `shell.feed(env, chunk, now, turn.busy_since)`;
+//! 4. perform the returned [`Step`]s in order, then paint the frame from
+//!    `super::app_render::render` and hand the metrics to
+//!    [`Shell::after_render`];
+//! 5. otherwise block on stdin until input or `shell.next_deadline()`.
+//!
+//! Deliberately pure: no terminal, no fs, no threads, no clock — `now_ms` is
+//! passed in, so every rule is pinned by a test without a terminal.
+
+use super::app::{Router, RouterOptions, Screen, View};
+use super::app_dispatch::{self, DispatchEnv, HostCommand, ScreenStates};
+use super::app_effects::{AppEffects, Job};
+use super::brain_test::{self, BrainTestStage, BrainTestState};
+use super::chat;
+use super::image_drop::DROP_SETTLE_MS;
+use super::keypress::{self, InputParser};
+use super::slash;
+
+/// The spinner frame cadence (`SPINNER_INTERVAL_MS` in `Spinner.tsx`).
+pub const SPINNER_INTERVAL_MS: u64 = 80;
+/// The elapsed-seconds cadence (`useElapsedSeconds` in `Spinner.tsx`).
+pub const ELAPSED_INTERVAL_MS: u64 = 250;
+
+/// One thing the driver performs, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A screen callback that needs the host: the flows, the fs writes and
+    /// the background jobs (`HostCommand` in [`super::app_dispatch`]).
+    Host(HostCommand),
+    /// Repaint the frame. The loop paints after every event that may have
+    /// changed what is on screen — whether or not a host command came out of
+    /// it (typing, a cursor move, a timer that advanced a clock).
+    Render,
+    /// Leave the loop (`^q`, or a `Quit` answer on a question screen).
+    Quit,
+}
+
+/// What a chat Send (or the `--prompt` seed) becomes: a command-shaped line
+/// goes to the slash dispatcher, anything else to a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Send {
+    /// `runCommand(text)` — phantombot itself answers (the session's
+    /// `command`), never the model.
+    Command(String),
+    /// `submit(text)` — a turn, with the box's `[attached: …]` lines.
+    Prompt(String),
+}
+
+/// `commandName(text) !== undefined` in `Chat.tsx`'s `sendBox`: a
+/// command-shaped line is answered here, anything else (including a path or
+/// a regex — see [`super::slash::command_name`]) reaches the phantom.
+pub fn route_send(text: &str, attached: String) -> Send {
+    match slash::command_name(text) {
+        Some(_) => Send::Command(text.to_string()),
+        None => Send::Prompt(attached),
+    }
+}
+
+/// What a render produced, handed back into the key state before the next
+/// key: `pageRef`/`promptWidthRef` are written DURING render in the TS, and
+/// `view.offset` is written back after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderSync {
+    /// `pageRef` — the transcript rows the frame drew.
+    pub page: i64,
+    /// `promptWidthRef` — the width the prompt box wrapped to.
+    pub prompt_width: usize,
+    /// `view.offset` — the transcript window's clamped offset, when the chat
+    /// screen is what was painted.
+    pub chat_offset: Option<i64>,
+}
+
+/// The App's live state: the router, the screens' own state, the background
+/// effects, and the timers the loop keeps.
+#[derive(Debug)]
+pub struct Shell {
+    pub router: Router,
+    pub states: ScreenStates,
+    pub effects: AppEffects,
+    parser: InputParser,
+    /// When the pending escape sequence is flushed (Ink's next macrotask:
+    /// due the moment it was scheduled).
+    escape_at: Option<u64>,
+    /// When the open drop run's quiet window ends.
+    drop_settle_at: Option<u64>,
+    /// A due settle already saw one tick: the next one judges the run
+    /// (`setImmediate` in `Chat.tsx`'s `typeText`).
+    drop_settle_deferred: bool,
+    /// The run's text as of the last check, so a new chunk restarts the
+    /// quiet window and an unchanged run keeps it.
+    drop_run_text: Option<String>,
+    /// The next spinner frame / elapsed-seconds tick.
+    spinner_at: Option<u64>,
+    elapsed_at: Option<u64>,
+    spinner_tick: usize,
+    /// The last `busy_since` / session the viewport was synced to: a new
+    /// turn or a switched session snaps the chat back to the live end.
+    last_turn_since: Option<u64>,
+    last_session: Option<String>,
+}
+
+impl Shell {
+    /// The loop starts where the router starts (`Router::new(opts)`).
+    pub fn new(options: RouterOptions) -> Self {
+        Shell {
+            router: Router::new(options),
+            states: ScreenStates::default(),
+            effects: AppEffects::new(),
+            parser: InputParser::new(),
+            escape_at: None,
+            drop_settle_at: None,
+            drop_settle_deferred: false,
+            drop_run_text: None,
+            spinner_at: None,
+            elapsed_at: None,
+            spinner_tick: 0,
+            last_turn_since: None,
+            last_session: None,
+        }
+    }
+
+    /// Feed one raw stdin chunk: every input event it produced is dispatched
+    /// in order, and the loop answers with the steps the driver performs.
+    ///
+    /// `turn_since` is the session's `TurnState::busy_since` (`None` while
+    /// no turn is running) — the clock the spinner and the viewport reset
+    /// read.
+    pub fn feed(
+        &mut self,
+        env: &DispatchEnv<'_>,
+        chunk: &str,
+        now_ms: u64,
+        turn_since: Option<u64>,
+    ) -> Vec<Step> {
+        let events = self.parser.push(chunk);
+        let mut steps = Vec::new();
+        let mut applied = false;
+        for event in &events {
+            applied |= self.apply_event(env, event, &mut steps);
+            if matches!(steps.last(), Some(Step::Quit)) {
+                return steps;
+            }
+        }
+        if applied {
+            push_render(&mut steps);
+        }
+        // Ink flushes a pending escape on the next macrotask: due at once,
+        // but only once whatever input is already waiting has been read.
+        self.escape_at = self.parser.has_pending_escape().then_some(now_ms);
+        self.sync_state(env, now_ms, turn_since, &mut steps);
+        steps
+    }
+
+    /// Fire every timer that is due at `now_ms`. Called BEFORE input (the
+    /// timers phase runs ahead of poll), and again whenever the driver wakes
+    /// on `next_deadline`.
+    pub fn tick(
+        &mut self,
+        env: &DispatchEnv<'_>,
+        now_ms: u64,
+        turn_since: Option<u64>,
+    ) -> Vec<Step> {
+        let mut steps = Vec::new();
+
+        // 1. Ink's pending escape flush: a lone ESC becomes the escape key.
+        if self.escape_at.is_some_and(|at| at <= now_ms) {
+            self.escape_at = None;
+            if let Some(event) = self.parser.flush_pending_escape() {
+                if self.apply_event(env, &event, &mut steps)
+                    && !matches!(steps.last(), Some(Step::Quit))
+                {
+                    push_render(&mut steps);
+                }
+            }
+        }
+
+        // 2. `DROP_SETTLE_MS` of quiet: judge the typed run as a dropped
+        //    image path list (`settleDropRun` in `Chat.tsx`). The settle is
+        //    wrapped in `setImmediate` there, so the tick that first sees the
+        //    window due only arms it — the next tick judges, and a chunk fed
+        //    in between restarted the window already.
+        if self.drop_settle_at.is_some_and(|at| at <= now_ms) {
+            if !self.drop_settle_deferred {
+                self.drop_settle_deferred = true;
+            } else {
+                self.drop_settle_at = None;
+                self.drop_settle_deferred = false;
+                if chat::settle_drop_run(&mut self.states.chat, env.inbox) {
+                    push_render(&mut steps);
+                }
+                self.drop_run_text = None;
+            }
+        }
+
+        // 3. The spinner frame (80 ms) and the elapsed-seconds tick (250 ms).
+        if self.spinner_at.is_some_and(|at| at <= now_ms) {
+            self.spinner_tick += 1;
+            self.spinner_at = Some(now_ms + SPINNER_INTERVAL_MS);
+            push_render(&mut steps);
+        }
+        if self.elapsed_at.is_some_and(|at| at <= now_ms) {
+            self.elapsed_at = Some(now_ms + ELAPSED_INTERVAL_MS);
+            push_render(&mut steps);
+        }
+
+        self.sync_state(env, now_ms, turn_since, &mut steps);
+        steps
+    }
+
+    /// Re-read what the host knows without any input — call it after a job
+    /// result, a session open, or a turn starting/ending, so the clocks arm
+    /// (or stop) and a new turn snaps the viewport back.
+    pub fn sync(
+        &mut self,
+        env: &DispatchEnv<'_>,
+        now_ms: u64,
+        turn_since: Option<u64>,
+    ) -> Vec<Step> {
+        let mut steps = Vec::new();
+        self.sync_state(env, now_ms, turn_since, &mut steps);
+        steps
+    }
+
+    /// The earliest moment the loop has something to do of its own. The
+    /// driver blocks on stdin until either input arrives or this passes.
+    pub fn next_deadline(&self) -> Option<u64> {
+        [
+            self.escape_at,
+            self.drop_settle_at,
+            self.spinner_at,
+            self.elapsed_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// The spinner glyph for the frame just painted (`useSpinnerFrame`).
+    pub fn spinner_frame(&self) -> &'static str {
+        brain_test::spinner_frame(self.spinner_tick)
+    }
+
+    /// Write a render's ref values back into the key state, before the next
+    /// key: `pageRef`/`promptWidthRef` on every render, and `view.offset` when
+    /// it is not what `scroll` holds — the clamp that a following PgDn
+    /// depends on. Returns a `Render` step when the offset moved, as
+    /// `setScroll` re-renders in React.
+    pub fn after_render(&mut self, sync: RenderSync) -> Vec<Step> {
+        self.states.chat.page = sync.page;
+        self.states.chat.prompt_width = sync.prompt_width;
+        if let Some(offset) = sync.chat_offset {
+            if offset != self.states.chat.scroll {
+                self.states.chat.scroll = offset;
+                return vec![Step::Render];
+            }
+        }
+        Vec::new()
+    }
+
+    /// `runCommand`'s first line: a command snaps the viewport back to the
+    /// live end before its answer lands.
+    pub fn command_started(&mut self) -> Vec<Step> {
+        if self.states.chat.scroll == 0 {
+            return Vec::new();
+        }
+        self.states.chat.scroll = 0;
+        self.states.chat.goal = None;
+        vec![Step::Render]
+    }
+
+    /// `effects.sync(...)`: the background jobs whose dependencies moved.
+    /// The driver starts them; unchanged inputs return no jobs.
+    pub fn sync_effects(&mut self) -> Vec<Job> {
+        let screen = self.router.screen();
+        let persona = self.router.persona_name().to_string();
+        let chat_armed = self.router.should_open_session();
+        self.effects.sync(screen, &persona, chat_armed)
+    }
+
+    // -----------------------------------------------------------------------
+    // Internals
+    // -----------------------------------------------------------------------
+
+    /// Whether the router's persona resolves against the host's list — the
+    /// `persona` in `App.tsx`, which the view precedence reads.
+    fn persona_present(&self, env: &DispatchEnv<'_>) -> bool {
+        app_dispatch::selected_persona(env.personas, self.router.persona_name()).is_some()
+    }
+
+    fn view(&self, env: &DispatchEnv<'_>) -> View {
+        self.router.view(self.persona_present(env))
+    }
+
+    /// Dispatch one input event through the router, the overlay/screen key
+    /// tables and the screen states. Returns whether an event was applied.
+    fn apply_event(&mut self, env: &DispatchEnv<'_>, event: &str, steps: &mut Vec<Step>) -> bool {
+        // `exitOnCtrlC: false` at mount: ^c is the chat's `abortTurn("stop")`
+        // and the `^q`-only quit, never a process exit from the renderer.
+        let Some(decoded) = keypress::decode_input(event, false) else {
+            return false;
+        };
+        let command = app_dispatch::dispatch(&mut self.router, &mut self.states, env, &decoded);
+        match command {
+            HostCommand::None => {}
+            HostCommand::Quit => steps.push(Step::Quit),
+            command => steps.push(Step::Host(command)),
+        }
+        true
+    }
+
+    /// Everything that must be true after ANY event (input, timer, job
+    /// result): the viewport resets, the drop-run window, the clocks.
+    fn sync_state(
+        &mut self,
+        env: &DispatchEnv<'_>,
+        now_ms: u64,
+        turn_since: Option<u64>,
+        steps: &mut Vec<Step>,
+    ) {
+        // A new turn (`useEffect([busySince])`) or a switched session
+        // (`useEffect([transcript])`) snaps the viewport back to the live
+        // end: the reply just asked for must not arrive off screen.
+        let session = self.router.session_persona().map(|s| s.to_string());
+        let session_changed = session != self.last_session;
+        self.last_session = session;
+        let turn_changed = turn_since != self.last_turn_since;
+        let turn_started = turn_changed && turn_since.is_some();
+        self.last_turn_since = turn_since;
+        if (session_changed || turn_started) && self.states.chat.scroll != 0 {
+            self.states.chat.scroll = 0;
+            self.states.chat.goal = None;
+            push_render(steps);
+        }
+        // A parked brain test is a fresh screen (`key={seq}` remounts it):
+        // its overlay state is created here as `app_dispatch::sync_overlays`
+        // creates it on a key, so a probe already in flight arms the spinner
+        // without waiting for one.
+        if self.router.brain_test().is_none() {
+            self.states.overlay.brain_test = None;
+        } else if self.states.overlay.brain_test.is_none() {
+            self.states.overlay.brain_test = Some(BrainTestState::testing());
+        }
+        self.sync_drop_run(env, now_ms);
+        self.sync_clocks(env, now_ms, turn_since);
+    }
+
+    /// The drop-run quiet window: armed by every plain-text chunk on the
+    /// chat screen, restarted by the next one, and dropped (with the run)
+    /// when the screen goes.
+    fn sync_drop_run(&mut self, env: &DispatchEnv<'_>, now_ms: u64) {
+        let on_chat = self.view(env) == View::Screen(Screen::Chat);
+        if !on_chat {
+            // A run still open when the screen goes is dropped with it: no
+            // timer left behind, and nothing copied into the inbox for a
+            // box that is gone.
+            if self.states.chat.drop_run.take().is_some() {
+                self.drop_settle_at = None;
+                self.drop_run_text = None;
+            }
+            self.drop_settle_at = None;
+            self.drop_settle_deferred = false;
+            self.drop_run_text = None;
+            return;
+        }
+        let text = self
+            .states
+            .chat
+            .drop_run
+            .as_ref()
+            .map(|run| run.text.clone());
+        match text.as_deref() {
+            Some(text) if self.drop_run_text.as_deref() != Some(text) => {
+                // A new chunk — or the extension of a run — restarts the
+                // window: the end of a drop comes from time, never from the
+                // bytes.
+                self.drop_settle_at = Some(now_ms + DROP_SETTLE_MS);
+                self.drop_settle_deferred = false;
+            }
+            Some(_) => {}
+            None => {
+                self.drop_settle_at = None;
+                self.drop_settle_deferred = false;
+            }
+        }
+        self.drop_run_text = text;
+    }
+
+    /// Arm, keep or clear the spinner and elapsed clocks from what is on
+    /// screen: the chat's activity line while its turn runs, and the brain
+    /// test's spinner while its probe is in flight.
+    fn sync_clocks(&mut self, env: &DispatchEnv<'_>, now_ms: u64, turn_since: Option<u64>) {
+        let view = self.view(env);
+        let chat_busy = view == View::Screen(Screen::Chat) && turn_since.is_some();
+        let brain_testing = view == View::BrainTest
+            && matches!(
+                self.states.overlay.brain_test.as_ref().map(|s| &s.stage),
+                Some(BrainTestStage::Testing)
+            );
+        if chat_busy || brain_testing {
+            if self.spinner_at.is_none() {
+                self.spinner_at = Some(now_ms + SPINNER_INTERVAL_MS);
+            }
+        } else {
+            self.spinner_at = None;
+            // `useSpinnerFrame(false)` starts the next run from frame 0.
+            self.spinner_tick = 0;
+        }
+        if chat_busy {
+            if self.elapsed_at.is_none() {
+                self.elapsed_at = Some(now_ms + ELAPSED_INTERVAL_MS);
+            }
+        } else {
+            self.elapsed_at = None;
+        }
+    }
+}
+
+/// Ask for a repaint, never twice in a row: several events in one chunk
+/// coalesce into one paint, as React batches them in one macrotask.
+fn push_render(steps: &mut Vec<Step>) {
+    if !matches!(steps.last(), Some(Step::Render)) {
+        steps.push(Step::Render);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::app::StartScreen;
+    use crate::tui::app_dispatch::DispatchEnv;
+    use crate::tui::app_dispatch::SystemScope;
+    use crate::tui::brain_test::BrainTestRequest;
+    use crate::tui::dashboard::PersonaSnapshot;
+    use crate::tui::keys::KeyRow;
+    use crate::tui::mcp::McpServerRow;
+
+    const T0: u64 = 1_000;
+
+    struct Env {
+        personas: Vec<PersonaSnapshot>,
+        keys_rows: Vec<KeyRow>,
+        mcp_servers: Vec<McpServerRow>,
+        types: Vec<String>,
+        sys_personas: Vec<String>,
+    }
+
+    impl Env {
+        fn new() -> Self {
+            Env {
+                personas: vec![
+                    PersonaSnapshot {
+                        name: "robbie".to_string(),
+                        is_default: true,
+                        autostart: true,
+                        complete: true,
+                        brain: Some("claude".to_string()),
+                        channels: vec!["cli only".to_string()],
+                        memory_db_bytes: Some(1024),
+                    },
+                    PersonaSnapshot {
+                        name: "alice".to_string(),
+                        is_default: false,
+                        autostart: false,
+                        complete: true,
+                        brain: Some("claude".to_string()),
+                        channels: Vec::new(),
+                        memory_db_bytes: None,
+                    },
+                ],
+                keys_rows: Vec::new(),
+                mcp_servers: Vec::new(),
+                types: vec!["all".to_string()],
+                sys_personas: vec!["all".to_string()],
+            }
+        }
+
+        fn env(&self) -> DispatchEnv<'_> {
+            DispatchEnv {
+                personas: &self.personas,
+                keys_rows: &self.keys_rows,
+                mcp_servers: &self.mcp_servers,
+                system: SystemScope {
+                    body_rows: 10,
+                    filtered_len: 0,
+                    types: &self.types,
+                    personas: &self.sys_personas,
+                    source_count: 1,
+                },
+                configure: None,
+                inbox: "/tmp/inbox",
+                rows: 40,
+            }
+        }
+    }
+
+    /// A shell opened on the chat screen with a session already open. The
+    /// first sync records the session the viewport is bound to — the host
+    /// does this right after the session opens, before any key arrives.
+    fn shell(env: &DispatchEnv<'_>) -> Shell {
+        let mut shell = Shell::new(RouterOptions {
+            start_persona: Some("robbie".to_string()),
+            default_persona: "robbie".to_string(),
+            ..Default::default()
+        });
+        shell.router.set_session("robbie");
+        shell.sync(env, T0, None);
+        shell
+    }
+
+    #[test]
+    fn typing_lands_in_the_chat_box_and_asks_for_one_render() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        let steps = sh.feed(&env, "hi", T0, None);
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.states.chat.input.text, "hi");
+    }
+
+    #[test]
+    fn several_events_in_one_chunk_coalesce_into_one_render() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // A fast typist's batched Enter: the text and the return in one read.
+        let steps = sh.feed(&env, "hi\r", T0, None);
+        assert_eq!(
+            steps,
+            vec![
+                Step::Host(HostCommand::ChatSend {
+                    text: "hi".to_string(),
+                    attached: "hi".to_string(),
+                }),
+                Step::Render,
+            ]
+        );
+    }
+
+    #[test]
+    fn ctrl_q_quits_without_a_render() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // ^q is 0x11; the router's global handler turns it into Quit.
+        let steps = sh.feed(&env, "\u{11}", T0, None);
+        assert_eq!(steps, vec![Step::Quit]);
+    }
+
+    #[test]
+    fn a_lone_escape_is_flushed_on_the_next_tick() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // ^s opens the dashboard; a lone ESC sits pending, due at once.
+        sh.feed(&env, "\u{13}", T0, None);
+        assert_eq!(sh.router.screen(), Screen::Dashboard);
+        let steps = sh.feed(&env, "\u{1b}", T0 + 5, None);
+        assert!(steps.is_empty(), "a pending escape dispatches nothing yet");
+        assert_eq!(sh.next_deadline(), Some(T0 + 5));
+        let steps = sh.tick(&env, T0 + 5, None);
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.router.screen(), Screen::Chat);
+    }
+
+    #[test]
+    fn a_split_sequence_joins_across_reads_when_input_is_read_first() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // A CSI split across two reads: no flush happened in between, so the
+        // parser joins the halves into one arrow key.
+        assert!(sh.feed(&env, "\u{1b}[", T0, None).is_empty());
+        assert_eq!(sh.next_deadline(), Some(T0));
+        let steps = sh.feed(&env, "A", T0 + 1, None);
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.states.chat.scroll, 1, "the joined arrow scrolled");
+    }
+
+    #[test]
+    fn a_timer_only_fires_when_no_input_is_waiting() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // A lone ESC scheduled a flush at T0; the next chunk arrives first
+        // and joins it instead of being split into escape + 'A'.
+        sh.feed(&env, "\u{1b}", T0, None);
+        sh.feed(&env, "[A", T0, None);
+        assert_eq!(sh.states.chat.scroll, 1);
+        assert_eq!(sh.next_deadline(), None, "nothing left pending");
+    }
+
+    #[test]
+    fn the_drop_run_restarts_its_quiet_window_on_every_chunk() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // A dropped path arrives over two reads: the window starts at the
+        // first chunk and moves on the second.
+        sh.feed(&env, "/tmp/a", T0, None);
+        assert_eq!(sh.next_deadline(), Some(T0 + DROP_SETTLE_MS));
+        sh.feed(&env, "bc", T0 + 40, None);
+        assert_eq!(sh.next_deadline(), Some(T0 + 40 + DROP_SETTLE_MS));
+        // Not due yet: nothing happens, the run is still open.
+        assert!(sh.tick(&env, T0 + 40 + DROP_SETTLE_MS - 1, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_some());
+        // Due: the first tick only arms the deferred settle (setImmediate).
+        let due = T0 + 40 + DROP_SETTLE_MS;
+        assert!(sh.tick(&env, due, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_some());
+        assert_eq!(sh.next_deadline(), Some(due));
+        // The next tick judges and clears it (not a path, so the box stays).
+        let steps = sh.tick(&env, due, None);
+        assert!(steps.is_empty(), "not an image path, nothing to paint");
+        assert!(sh.states.chat.drop_run.is_none());
+        assert_eq!(sh.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_chunk_landing_at_the_deadline_joins_the_run() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // The drop stalls: a chunk is already waiting when the window comes
+        // due. The due tick only arms the settle, so the chunk is read and
+        // extends the run instead of being split into a second one.
+        sh.feed(&env, "/tmp/a", T0, None);
+        let due = T0 + DROP_SETTLE_MS;
+        assert!(sh.tick(&env, due, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_some(), "not judged yet");
+        sh.feed(&env, "bc", due, None);
+        assert_eq!(
+            sh.states.chat.drop_run.as_ref().map(|r| r.text.as_str()),
+            Some("/tmp/abc"),
+            "the late chunk joined the run"
+        );
+        assert_eq!(sh.next_deadline(), Some(due + DROP_SETTLE_MS));
+        // The extended window settles at its own deadline (+ one tick).
+        assert!(sh.tick(&env, due + DROP_SETTLE_MS, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_some());
+        assert!(sh.tick(&env, due + DROP_SETTLE_MS, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_none());
+        assert_eq!(sh.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_plain_key_settles_the_run_before_it_acts() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.feed(&env, "abc", T0, None);
+        assert_eq!(sh.next_deadline(), Some(T0 + DROP_SETTLE_MS));
+        let steps = sh.feed(&env, "\r", T0 + 10, None);
+        assert_eq!(
+            steps,
+            vec![
+                Step::Host(HostCommand::ChatSend {
+                    text: "abc".to_string(),
+                    attached: "abc".to_string(),
+                }),
+                Step::Render,
+            ]
+        );
+        assert_eq!(sh.next_deadline(), None, "the run settled with the key");
+    }
+
+    #[test]
+    fn the_open_drop_run_dies_with_the_screen() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.feed(&env, "abcd", T0, None);
+        assert!(sh.next_deadline().is_some());
+        // ^s leaves chat for the dashboard: no timer, no run left behind.
+        sh.feed(&env, "\u{13}", T0 + 5, None);
+        assert_eq!(sh.router.screen(), Screen::Dashboard);
+        assert!(sh.states.chat.drop_run.is_none());
+        assert!(sh.next_deadline().is_none());
+    }
+
+    #[test]
+    fn the_spinner_ticks_every_80ms_while_a_chat_turn_runs() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // Idle: no clocks.
+        assert!(sh.sync(&env, T0, None).is_empty());
+        assert_eq!(sh.next_deadline(), None);
+        // A turn started: the spinner arms at 80 ms and the elapsed clock at
+        // 250 ms.
+        assert!(sh.sync(&env, T0, Some(T0)).is_empty());
+        assert_eq!(sh.next_deadline(), Some(T0 + SPINNER_INTERVAL_MS));
+        assert_eq!(sh.spinner_frame(), "⠋");
+        let steps = sh.tick(&env, T0 + SPINNER_INTERVAL_MS, Some(T0));
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.spinner_frame(), "⠙");
+        assert_eq!(sh.next_deadline(), Some(T0 + 2 * SPINNER_INTERVAL_MS));
+        // The turn ended before the next frame: the clocks stop.
+        assert!(sh.sync(&env, T0 + 100, None).is_empty());
+        assert_eq!(sh.next_deadline(), None);
+        assert_eq!(sh.spinner_frame(), "⠋", "the next run starts at frame 0");
+    }
+
+    #[test]
+    fn the_elapsed_clock_ticks_at_250ms_beside_the_spinner() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.sync(&env, T0, Some(T0));
+        // Advance the spinner to 240 ms, then the 250 ms elapsed tick lands.
+        sh.tick(&env, T0 + 80, Some(T0));
+        sh.tick(&env, T0 + 160, Some(T0));
+        sh.tick(&env, T0 + 240, Some(T0));
+        assert_eq!(sh.next_deadline(), Some(T0 + 250));
+        let steps = sh.tick(&env, T0 + 250, Some(T0));
+        assert_eq!(steps, vec![Step::Render]);
+        // The elapsed clock re-arms 250 ms on, the spinner stays at 80.
+        assert_eq!(sh.next_deadline(), Some(T0 + 320));
+    }
+
+    #[test]
+    fn a_brain_test_probe_in_flight_ticks_the_spinner() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.router
+            .park_brain_test(BrainTestRequest::new("robbie", "claude"));
+        assert_eq!(sh.router.view(true), View::BrainTest);
+        sh.sync(&env, T0, None);
+        // Only the spinner runs: no elapsed clock on the brain test screen.
+        assert_eq!(sh.next_deadline(), Some(T0 + SPINNER_INTERVAL_MS));
+        sh.tick(&env, T0 + SPINNER_INTERVAL_MS, None);
+        assert_eq!(sh.next_deadline(), Some(T0 + 2 * SPINNER_INTERVAL_MS));
+    }
+
+    #[test]
+    fn a_new_turn_snaps_the_chat_viewport_back_to_the_live_end() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.sync(&env, T0, None);
+        sh.states.chat.scroll = 12;
+        // The same idle reading does not move the viewport.
+        assert!(sh.sync(&env, T0, None).is_empty());
+        assert_eq!(sh.states.chat.scroll, 12);
+        // A turn starts: back to the live end, repaint.
+        assert_eq!(sh.sync(&env, T0 + 1, Some(T0 + 1)), vec![Step::Render]);
+        assert_eq!(sh.states.chat.scroll, 0);
+        // A second turn is a new timestamp and snaps a second time.
+        sh.states.chat.scroll = 4;
+        assert_eq!(sh.sync(&env, T0 + 2, Some(T0 + 2)), vec![Step::Render]);
+        assert_eq!(sh.states.chat.scroll, 0);
+    }
+
+    #[test]
+    fn a_session_switch_snaps_the_chat_viewport_back_to_the_live_end() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.sync(&env, T0, None);
+        sh.states.chat.scroll = 9;
+        sh.router.set_session("alice");
+        assert_eq!(sh.sync(&env, T0 + 1, None), vec![Step::Render]);
+        assert_eq!(sh.states.chat.scroll, 0);
+    }
+
+    #[test]
+    fn home_pins_the_scroll_and_the_render_writes_the_clamp_back() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // Home sets the scroll to MAX_SAFE_INTEGER; the next render clamps it
+        // to the top of the transcript and the loop writes that back, or the
+        // following PgDn has nothing to move.
+        let steps = sh.feed(&env, "\u{1b}[H", T0, None);
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.states.chat.scroll, 9_007_199_254_740_991);
+        let steps = sh.after_render(RenderSync {
+            page: 30,
+            prompt_width: 96,
+            chat_offset: Some(42),
+        });
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.states.chat.scroll, 42);
+        // A second render at the same offset has nothing to fix.
+        assert!(sh
+            .after_render(RenderSync {
+                page: 30,
+                prompt_width: 96,
+                chat_offset: Some(42),
+            })
+            .is_empty());
+    }
+
+    #[test]
+    fn page_and_prompt_width_are_written_before_the_next_key() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.after_render(RenderSync {
+            page: 30,
+            prompt_width: 96,
+            chat_offset: None,
+        });
+        assert_eq!(sh.states.chat.page, 30);
+        assert_eq!(sh.states.chat.prompt_width, 96);
+        // PgUp moves by `page - 1` (the row the marker takes), not the
+        // default page of 10.
+        sh.feed(&env, "\u{1b}[5~", T0, None);
+        assert_eq!(sh.states.chat.scroll, 29);
+    }
+
+    #[test]
+    fn a_command_snaps_the_viewport_back_to_the_live_end() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.feed(&env, "\u{1b}[A\u{1b}[A", T0, None);
+        assert_eq!(sh.states.chat.scroll, 2);
+        assert_eq!(sh.command_started(), vec![Step::Render]);
+        assert_eq!(sh.states.chat.scroll, 0);
+        // Already live: nothing to paint.
+        assert!(sh.command_started().is_empty());
+    }
+
+    #[test]
+    fn a_command_shaped_send_goes_to_the_dispatcher_and_anything_else_to_a_turn() {
+        assert_eq!(
+            route_send("/status", "/status".to_string()),
+            Send::Command("/status".to_string())
+        );
+        // Command-shaped but unknown: still the dispatcher's (it answers
+        // "unknown command" instead of handing the line to the model).
+        assert_eq!(
+            route_send("/wat", "/wat".to_string()),
+            Send::Command("/wat".to_string())
+        );
+        // A path is not a command: the attached text is what is submitted.
+        assert_eq!(
+            route_send(
+                "look at /etc/hosts",
+                "look at /etc/hosts\n[attached: /tmp/inbox/a.png]".to_string()
+            ),
+            Send::Prompt("look at /etc/hosts\n[attached: /tmp/inbox/a.png]".to_string())
+        );
+    }
+
+    #[test]
+    fn the_configuring_screen_still_opens_its_flow_through_the_loop() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // ^s → Dashboard → ↓ to Configure is router work; check the loop's
+        // host command path on a known row instead: Chat → ^s → dashboard.
+        sh.feed(&env, "\u{13}", T0, None);
+        assert_eq!(sh.router.screen(), Screen::Dashboard);
+        let steps = sh.feed(&env, "\u{1b}", T0 + 1, None);
+        assert!(steps.is_empty());
+        let steps = sh.tick(&env, T0 + 1, None);
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.router.screen(), Screen::Chat);
+        // A boot that lands on Configure keeps StartScreen in the contract.
+        let mut sh = Shell::new(RouterOptions {
+            start_persona: Some("robbie".to_string()),
+            start_screen: Some(StartScreen::Configure),
+            default_persona: "robbie".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(sh.router.screen(), Screen::Persona);
+        assert!(sh.feed(&env, "\u{1b}", T0, None).is_empty());
+        let steps = sh.tick(&env, T0, None);
+        assert_eq!(steps, vec![Step::Render]);
+        assert_eq!(sh.router.screen(), Screen::Chat);
+    }
+}

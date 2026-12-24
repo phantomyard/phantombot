@@ -84,7 +84,7 @@ impl TelegramTurns {
         let secret = |config: &Config, name: &str| (self.secret)(config, name);
         let overrides = Overrides::new(persona, &conversation);
         let modality =
-            ReplyModality::new(input_is_voice, audio::tts_support(config, &secret).is_ok());
+            ReplyModality::new(input_is_voice, audio::tts_support(&config, &secret).is_ok());
         let voice = modality.begin(&overrides)?;
         let narration =
             resolve_narration_enabled(persona, &conversation, config.chattiness.unwrap_or(true))
@@ -146,7 +146,7 @@ impl TelegramTurns {
             ChannelReply::Recovered(text) => FinalReply::Recovered(text),
         };
         let voice = modality.settle(&overrides, live.requested_mode(), live.text_sent())?;
-        let speak = |text: &str| audio::synthesize(config, text, &*self.audio, &secret);
+        let speak = |text: &str| audio::synthesize(&config, text, &*self.audio, &secret);
         let delivered = live.deliver(reply, voice.then_some(&speak));
         log::info(
             "telegram: complete",
@@ -176,9 +176,10 @@ impl TelegramTurns {
         }
         if let Some(voice) = &message.voice {
             let (bot, signal, file) = (self.bot.clone(), signal.clone(), voice.file_id.clone());
+            let config = self.runner.config();
             message.text = transcribe_voice_note(
                 "telegram",
-                self.runner.config(),
+                &config,
                 self.runner.persona(),
                 move || bot.download(&signal, &file),
                 self.audio.clone(),

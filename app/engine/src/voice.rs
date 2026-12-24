@@ -988,7 +988,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(VOICE_PROBE_TIMEOUT_MS);
 
 /// The live seam for a check made of several requests: 20 seconds for all of
 /// them together (`timeoutSignal(20_000)`).
-pub struct DeadlineVoiceHttp(Instant);
+pub struct DeadlineVoiceHttp(pub Instant);
 
 impl DeadlineVoiceHttp {
     #[allow(clippy::new_without_default)]

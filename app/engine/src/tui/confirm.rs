@@ -10,9 +10,10 @@
 //! shortcut. The golden `app/tui-frames/remove-confirm.txt` (100x40) is the
 //! contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Color, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
+use super::markdown;
 use super::theme::*;
 
 /// The longest prefix of `s` whose UTF-16 length is at most `units` — JS
@@ -206,6 +207,7 @@ pub fn render_confirm(
     let spec = FrameSpec {
         title: &["confirm"],
         status: request.danger.then(|| "irreversible".to_string()),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -213,13 +215,19 @@ pub fn render_confirm(
     let width = body.width;
     let mut y = body.top;
 
-    canvas.put(left, y, &request.title);
+    // `<Text bold color={danger ? theme.warn : undefined}>{title}</Text>`
+    let title_style = if request.danger {
+        warn_style().bold()
+    } else {
+        Style::new().bold()
+    };
+    canvas.put_styled(left, y, &request.title, title_style);
     y += 1;
 
     if let Some(summary) = &request.consequence.summary {
         // marginTop 1
         y += 1;
-        canvas.put(left, y, summary);
+        canvas.put_styled(left, y, summary, accent_style());
         y += 1;
     }
 
@@ -230,7 +238,7 @@ pub fn render_confirm(
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &line);
+            canvas.put_styled(left, y, &line, dim_style());
             y += 1;
         }
     }
@@ -238,13 +246,23 @@ pub fn render_confirm(
     // notes: restarts first, then longRunning — each its own row, no margin.
     if request.consequence.restarts {
         if y < body.bottom {
-            canvas.put(left, y, "The service restarts as part of this.");
+            canvas.put_styled(
+                left,
+                y,
+                "The service restarts as part of this.",
+                dim_style(),
+            );
         }
         y += 1;
     }
     if request.consequence.long_running {
         if y < body.bottom {
-            canvas.put(left, y, "This takes a while; progress is shown as it runs.");
+            canvas.put_styled(
+                left,
+                y,
+                "This takes a while; progress is shown as it runs.",
+                dim_style(),
+            );
         }
         y += 1;
     }
@@ -252,14 +270,27 @@ pub fn render_confirm(
     if let Some(name) = &request.confirm_name {
         // marginTop 1
         y += 1;
-        let mut line = String::new();
-        line.push_str("type ");
-        line.push_str(name);
-        line.push_str(" to confirm: ");
-        line.push_str(&state.typed);
-        line.push('▌');
         if y < body.bottom {
-            canvas.put(left, y, &line);
+            // `<Text color={theme.warn}>type </Text><Text bold color={theme.warn}>{name}</Text>`
+            // `<Text color={theme.warn}> to confirm: </Text><Text bold>{typed}</Text>`
+            // `<Text bold color={confirmed ? theme.ok : theme.accent}>▌</Text>`
+            let confirmed = state.confirmed(request);
+            let warn = warn_style();
+            let mut x = left;
+            canvas.put_styled(x, y, "type ", warn);
+            x += markdown::text_width("type ");
+            canvas.put_styled(x, y, name, warn.bold());
+            x += markdown::text_width(name);
+            canvas.put_styled(x, y, " to confirm: ", warn);
+            x += markdown::text_width(" to confirm: ");
+            canvas.put_styled(x, y, &state.typed, Style::new().bold());
+            x += markdown::text_width(&state.typed);
+            let caret = if confirmed {
+                ok_style().bold()
+            } else {
+                accent_style().bold()
+            };
+            canvas.put_styled(x, y, "▌", caret);
         }
         y += 1;
     }
@@ -271,8 +302,19 @@ pub fn render_confirm(
         if y >= body.bottom {
             break;
         }
-        canvas.put(left, y, if i == at { GLYPH_SELECTED } else { " " });
-        canvas.put(left + 2, y, label);
+        let selected = i == at;
+        canvas.put_styled(
+            left,
+            y,
+            if selected { GLYPH_SELECTED } else { " " },
+            selectable_pointer_style(selected),
+        );
+        canvas.put_styled(left + 2, y, label, row_label_style(selected));
+        if selected {
+            // `Selectable` fills the whole row box — pointer, its margin, the
+            // label and the box's paddingRight — with `blackBright`.
+            canvas.paint_bg(left, y, markdown::text_width(label) + 3, Color::BlackBright);
+        }
         y += 1;
     }
 
@@ -335,6 +377,49 @@ store (pi-native/personas/bob) is removed so a persona re-created under this nam
                 "row {y} differs from the recorded remove-confirm frame"
             );
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_danger_confirm() {
+        let req = remove_bob_request();
+        let state = ConfirmState::for_request(&req);
+        let canvas = render_confirm(&req, &state, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        // `<Text bold color={danger ? theme.warn : undefined}>` title.
+        assert!(ansi.contains("\x1b[0;1;33mRemove bob from this host?"));
+        // Summary in `theme.accent`, detail and notes in `theme.dim`.
+        assert!(ansi.contains("\x1b[0;36mbob's directory moves"));
+        assert!(ansi.contains("\x1b[0;90mThe phantom goes quiet"));
+        assert!(ansi.contains("\x1b[0;90mThe service restarts as part of this."));
+        // The selected "No" row: accent bold pointer on the `Selectable`
+        // blackBright fill, label bold whiteBright; "Yes" is plain white.
+        let no = canvas.ansi_line(15);
+        assert!(no.contains("\x1b[0;1;36;100m▸"));
+        assert!(no.contains("\x1b[0;1;97;100mNo, leave it as it is"));
+        assert!(canvas.ansi_line(14).contains("\x1b[0;37mYes, apply it"));
+        // No escape ever changes a character the golden holds.
+        for y in 0..40 {
+            assert_eq!(
+                crate::tui::canvas::strip_ansi(&canvas.ansi_line(y)).trim_end(),
+                canvas.line(y),
+                "row {y} changed text under the ANSI frame"
+            );
+        }
+    }
+
+    #[test]
+    fn the_typed_gate_line_is_warn_with_a_bold_caret_that_turns_ok() {
+        let req = remove_bob_request();
+        let mut state = ConfirmState::for_request(&req);
+        for c in "bob".chars() {
+            apply_key(&mut state, &req, ConfirmKey::Char(c));
+        }
+        let row = render_confirm(&req, &state, VERSION, 100, 40);
+        let row = row.ansi_line(12);
+        assert!(row.contains("\x1b[0;33mtype \x1b[0;1;33mbob\x1b[0;33m to confirm: \x1b[0;1mbob"));
+        assert!(row.starts_with(" \x1b[0;33mtype"));
+        // The gate is met, so the caret is `theme.ok` green.
+        assert!(row.ends_with("\x1b[0;1;32m▌\x1b[0m"));
     }
 
     #[test]

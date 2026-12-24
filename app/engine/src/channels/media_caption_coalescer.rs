@@ -270,6 +270,11 @@ impl MediaCaptionCoalescer {
         }
     }
 
+    /// When the next hold expires, for the owner's timer.
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        self.held.iter().map(|held| held.deadline_ms).min()
+    }
+
     /// Dispatch every hold whose window has expired at `now_ms`, oldest first.
     /// The owner calls this from its timer tick (the port of the `setTimeout`).
     pub fn release_due(&mut self, now_ms: u64) {

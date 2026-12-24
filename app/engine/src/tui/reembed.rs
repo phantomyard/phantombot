@@ -125,34 +125,44 @@ pub fn render_reembed(
     let spec = FrameSpec {
         title: &["re-embedding"],
         status: Some(space.to_string()),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, footer_row.saturating_add(2), &spec, version);
     let left = body.left;
 
-    // The bar: filled and empty runs, then the counter.
+    // The bar: `theme.accent` filled run, `theme.dim` empty run, plain counter.
     let (filled, empty) = bar_cells(state.done, state.total, BAR_CELLS);
-    let bar = format!(
-        "{}{}   {} / {}",
-        "█".repeat(filled),
-        "░".repeat(empty),
-        human_count(Some(state.done)),
-        human_count(Some(state.total))
-    );
-    canvas.put(left, bar_y, &bar);
-
+    canvas.put_styled(left, bar_y, &"█".repeat(filled), accent_style());
+    canvas.put_styled(left + filled, bar_y, &"░".repeat(empty), dim_style());
     canvas.put(
+        left + filled + empty,
+        bar_y,
+        &format!(
+            "   {} / {}",
+            human_count(Some(state.done)),
+            human_count(Some(state.total))
+        ),
+    );
+
+    canvas.put_styled(
         left,
         elapsed_y,
         &elapsed_line(elapsed_ms, state.done, state.total, state.errors),
+        dim_style(),
     );
-    canvas.put(left, path_y, &truncate_ellipsis(&state.path, width));
+    canvas.put_styled(
+        left,
+        path_y,
+        &truncate_ellipsis(&state.path, width),
+        dim_style(),
+    );
     for (i, line) in note_lines.iter().enumerate() {
-        canvas.put(left, note_y + i, line);
+        canvas.put_styled(left, note_y + i, line, dim_style());
     }
     if let Some((error_y, lines)) = error_lines {
         for (i, line) in lines.iter().enumerate() {
-            canvas.put(left, error_y + i, line);
+            canvas.put_styled(left, error_y + i, line, bad_style());
         }
     }
     canvas
@@ -286,6 +296,36 @@ mod tests {
             ],
         );
         assert_eq!(canvas.line(5).chars().count(), 99);
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_reembed_job() {
+        let canvas = render_reembed(SPACE, &mid(), 161_000.0, VERSION, 100, 40);
+        // Filled bar cells are accent, the remaining cells dim, the counter
+        // plain.
+        let bar = canvas.ansi_line(2);
+        assert!(bar.contains("\x1b[0;36m█████████\x1b[0;90m░░░░░░░░░"));
+        assert!(bar.contains("\x1b[0m   1,234 / 5,678"));
+        // Elapsed/eta/errors, the path and the keep note are dim.
+        assert!(canvas
+            .ansi_line(4)
+            .contains("\x1b[0;90melapsed 2m 41s · eta 9m 40s · 2 errors"));
+        assert!(canvas
+            .ansi_line(5)
+            .contains("\x1b[0;90m/home/u/.local/share/phantombot/memory-index/alice.sqlite"));
+        assert!(canvas
+            .ansi_line(7)
+            .contains("\x1b[0;90mOld vectors are kept until this finishes"));
+        // The error row is bad (red); the footer keeps its bar palette.
+        let errored = ReembedState {
+            error: Some("openai API key rejected (401)".to_string()),
+            ..mid()
+        };
+        let canvas = render_reembed(SPACE, &errored, 161_000.0, VERSION, 100, 40);
+        assert!(canvas
+            .ansi_line(9)
+            .contains("\x1b[0;31mopenai API key rejected (401)"));
+        assert!(canvas.ansi_line(11).contains("\x1b[0;30;100m"));
     }
 
     #[test]

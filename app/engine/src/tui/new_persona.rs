@@ -106,6 +106,7 @@ pub fn render_new_persona(
     let spec = FrameSpec {
         title: &["phantombot", "new"],
         status: None,
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

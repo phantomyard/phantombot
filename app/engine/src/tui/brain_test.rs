@@ -11,8 +11,9 @@
 //! full-height box (100x40, write replayed through the VT). The frame is the
 //! contract: same text at the same rows, same keys.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
+use super::markdown;
 use super::theme::*;
 
 /// Footer badge for "continue" (`badge.continue` in `src/tui/theme.ts`).
@@ -311,42 +312,118 @@ const FOOTER_DONE: [FooterKey; 3] = [
 const OPTIONS_SUCCESS: [&str; 2] = ["Yes, apply configuration", "No, discard and keep previous"];
 const OPTIONS_FAILURE: [&str; 2] = ["Yes, retry setup & test", "No, back to Configure"];
 
+/// One styled run on a result-box row.
+type BoxRun = (String, Style);
+
+/// Write `runs` left to right from `(x, y)`, each in its own style.
+fn put_runs(canvas: &mut Canvas, x: usize, y: usize, runs: &[(&str, Style)]) {
+    let mut x = x;
+    for (text, style) in runs {
+        canvas.put_styled(x, y, text, *style);
+        x += text.chars().count();
+    }
+}
+
+/// Paint styled `runs` wrapped like Ink's Text at `width`, starting on row
+/// `y` and stopping before `bottom`; returns the next free row.
+///
+/// The wrap is [`wrap_text`] over the plain text; each output line is mapped
+/// back to the run styles of the characters it carries (a carried space
+/// keeps its style, a dropped break space is skipped).
+fn put_wrapped_runs(
+    canvas: &mut Canvas,
+    left: usize,
+    mut y: usize,
+    bottom: usize,
+    width: usize,
+    runs: &[(&str, Style)],
+) -> usize {
+    let plain: String = runs.iter().map(|(t, _)| *t).collect();
+    let mut styles: Vec<Style> = Vec::new();
+    for (text, style) in runs {
+        styles.extend(std::iter::repeat_n(*style, text.chars().count()));
+    }
+    let chars: Vec<char> = plain.chars().collect();
+    let lines = wrap_text(&plain, width);
+    let mut pos = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        if y < bottom {
+            for (x, (j, c)) in (left..).zip(line.chars().enumerate()) {
+                let style = styles.get(pos + j).copied().unwrap_or_default();
+                canvas.put_styled(x, y, &c.to_string(), style);
+            }
+        }
+        pos += line.chars().count();
+        if i + 1 < lines.len() && !lines[i + 1].starts_with(' ') && chars.get(pos) == Some(&' ') {
+            pos += 1;
+        }
+        y += 1;
+    }
+    y
+}
+
 /// Draw the rounded result box at `(left, y)`; returns the row below it.
 ///
-/// `ExampleBox`-style geometry: round border, `paddingX 2`, `alignSelf
-/// flex-start` so the box is as wide as its widest row, growing to the body
-/// width when a failure detail wraps (the Text wraps at the box's max content
-/// width, so the box then spans the body).
+/// `ExampleBox`-style geometry: round border in `border`, `paddingX 2`,
+/// `alignSelf flex-start` so the box is as wide as its widest row, growing to
+/// the body width when a failure detail wraps (the Text wraps at the box's
+/// max content width, so the box then spans the body).
 fn draw_result_box(
     canvas: &mut Canvas,
     left: usize,
     mut y: usize,
     width: usize,
-    rows: &[String],
+    border: Style,
+    rows: &[Vec<BoxRun>],
 ) -> usize {
+    let plain_row =
+        |row: &Vec<BoxRun>| -> String { row.iter().map(|(t, _)| t.as_str()).collect::<String>() };
     let content_area = rows
         .iter()
-        .map(|r| r.chars().count())
+        .map(|r| plain_row(r).chars().count())
         .max()
         .unwrap_or(0)
         .min(width.saturating_sub(6));
     let box_width = content_area + 6;
     let bar: String = std::iter::repeat_n('─', box_width - 2).collect();
 
-    canvas.put(left, y, &format!("╭{bar}╮"));
+    canvas.put_styled(left, y, &format!("╭{bar}╮"), border);
     y += 1;
     for row in rows {
-        let pad = content_area.saturating_sub(row.chars().count());
-        canvas.put(left, y, &format!("│  {row}{}  │", " ".repeat(pad)));
+        canvas.put_styled(left, y, "│", border);
+        let mut x = left + 3; // border cell + paddingX 2
+        for (text, style) in row {
+            canvas.put_styled(x, y, text, *style);
+            x += text.chars().count();
+        }
+        canvas.put_styled(left + box_width - 1, y, "│", border);
         y += 1;
     }
-    canvas.put(left, y, &format!("╰{bar}╯"));
+    canvas.put_styled(left, y, &format!("╰{bar}╯"), border);
     y + 1
 }
 
-fn draw_option(canvas: &mut Canvas, left: usize, y: usize, selected: bool, label: &str) {
-    canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
-    canvas.put(left + 2, y, label);
+/// One `Selectable` option row: styled pointer, `label_style` on the label,
+/// and the `blackBright` fill under the whole row (pointer + label + its
+/// `paddingRight 1`) when selected.
+fn draw_option(
+    canvas: &mut Canvas,
+    left: usize,
+    y: usize,
+    selected: bool,
+    label: &str,
+    label_style: Style,
+) {
+    canvas.put_styled(
+        left,
+        y,
+        if selected { GLYPH_SELECTED } else { " " },
+        selectable_pointer_style(selected),
+    );
+    canvas.put_styled(left + 2, y, label, label_style);
+    if selected {
+        canvas.paint_bg(left, y, markdown::text_width(label) + 3, COLOR_ROW);
+    }
 }
 
 /// Render the brain-test screen into a fresh `cols` x `rows` canvas.
@@ -374,6 +451,13 @@ pub fn render_brain_test(
     let spec = FrameSpec {
         title: &title_refs,
         status: Some(stage.status().to_string()),
+        // `BrainTest.tsx`: green on a pass, red on a failure, the dim bar
+        // while the probe is still in flight.
+        status_color: match stage {
+            BrainTestStage::Success { .. } => Some(COLOR_OK),
+            BrainTestStage::Failure { .. } => Some(COLOR_BAD),
+            BrainTestStage::Testing => None,
+        },
         footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -381,34 +465,54 @@ pub fn render_brain_test(
     let width = body.width;
     let mut y = body.top;
 
-    // Headline + description block, marginBottom 1.
-    let headline = format!(
-        "Testing model configuration for {} ({})",
-        request.persona, request.harness
+    // Headline + description block, marginBottom 1. The headline is bold
+    // with the persona in `theme.accent`; the description is `theme.dim`.
+    y = put_wrapped_runs(
+        &mut canvas,
+        left,
+        y,
+        body.bottom,
+        width,
+        &[
+            ("Testing model configuration for ", Style::new().bold()),
+            (&request.persona, accent_style().bold()),
+            (" (", Style::new().bold()),
+            (&request.harness, Style::new().bold()),
+            (")", Style::new().bold()),
+        ],
     );
-    for line in wrap_text(&headline, width) {
-        if y < body.bottom {
-            canvas.put(left, y, &line);
-        }
-        y += 1;
-    }
     let description = request
         .description
         .as_deref()
         .unwrap_or(DEFAULT_DESCRIPTION);
     for line in wrap_text(description, width) {
         if y < body.bottom {
-            canvas.put(left, y, &line);
+            canvas.put_styled(left, y, &line, dim_style());
         }
         y += 1;
     }
     y += 1; // marginBottom 1
 
-    // Result box rows.
-    let mut box_rows: Vec<String> = vec![match stage {
-        BrainTestStage::Testing => format!("{spinner} Test in progress...."),
-        BrainTestStage::Success { .. } => format!("{GLYPH_OK} Test succeeded"),
-        BrainTestStage::Failure { .. } => format!("{GLYPH_BAD} Test failed"),
+    // Result box: border colour follows the stage (`theme.accent` testing,
+    // `theme.ok` passed, `theme.bad` failed).
+    let border = match stage {
+        BrainTestStage::Testing => accent_style(),
+        BrainTestStage::Success { .. } => ok_style(),
+        BrainTestStage::Failure { .. } => bad_style(),
+    };
+    let mut box_rows: Vec<Vec<BoxRun>> = vec![match stage {
+        BrainTestStage::Testing => vec![
+            (format!("{spinner} "), accent_style()),
+            ("Test in progress....".to_string(), Style::new().bold()),
+        ],
+        BrainTestStage::Success { .. } => vec![
+            (format!("{GLYPH_OK} "), ok_style().bold()),
+            ("Test succeeded".to_string(), ok_style().bold()),
+        ],
+        BrainTestStage::Failure { .. } => vec![
+            (format!("{GLYPH_BAD} "), bad_style().bold()),
+            ("Test failed".to_string(), bad_style().bold()),
+        ],
     }];
     match stage {
         BrainTestStage::Success { detail } if !detail.is_empty() => {
@@ -421,21 +525,26 @@ pub fn render_brain_test(
             } else {
                 detail.clone()
             };
-            box_rows.push(format!("  Response: {shown}"));
+            box_rows.push(vec![
+                ("  ".to_string(), Style::new()),
+                ("Response: ".to_string(), dim_style()),
+                (shown, accent_style().italic()),
+            ]);
         }
         BrainTestStage::Failure { detail } if !detail.is_empty() => {
             // Text wrap="wrap": wraps inside the body at the widest the box
-            // may grow (body width minus padding + borders + paddingLeft 2).
+            // may grow (body width minus padding + borders + paddingLeft 2),
+            // in `theme.warn`.
             let detail_width = width.saturating_sub(8).max(1);
             for raw in detail.split('\n') {
                 for line in wrap_text(raw, detail_width) {
-                    box_rows.push(format!("  {line}"));
+                    box_rows.push(vec![("  ".to_string(), Style::new()), (line, warn_style())]);
                 }
             }
         }
         _ => {}
     }
-    let after_box = draw_result_box(&mut canvas, left, y, width, &box_rows);
+    let after_box = draw_result_box(&mut canvas, left, y, width, border, &box_rows);
 
     // The box has marginBottom 1 and the block below marginTop 1.
     y = after_box + 2;
@@ -443,32 +552,77 @@ pub fn render_brain_test(
     match stage {
         BrainTestStage::Testing => {
             if y < body.bottom {
-                canvas.put(left, y, "Awaiting response from model provider…");
+                canvas.put_styled(
+                    left,
+                    y,
+                    "Awaiting response from model provider…",
+                    dim_style(),
+                );
             }
         }
         BrainTestStage::Success { .. } => {
             if y < body.bottom {
-                canvas.put(left, y, "Test successful, apply? (Y/n)");
+                put_runs(
+                    &mut canvas,
+                    left,
+                    y,
+                    &[
+                        ("Test successful, apply? ", Style::new().bold()),
+                        ("(Y/n)", accent_style().bold()),
+                    ],
+                );
             }
             y += 2;
             for (i, label) in OPTIONS_SUCCESS.iter().enumerate() {
                 if y >= body.bottom {
                     break;
                 }
-                draw_option(&mut canvas, left, y, state.selected_option == i, label);
+                let selected = state.selected_option == i;
+                let label_style = if i == 0 {
+                    if selected {
+                        Style::new().bold()
+                    } else {
+                        Style::new()
+                    }
+                } else if selected {
+                    Style::new()
+                } else {
+                    dim_style()
+                };
+                draw_option(&mut canvas, left, y, selected, label, label_style);
                 y += 1;
             }
         }
         BrainTestStage::Failure { .. } => {
             if y < body.bottom {
-                canvas.put(left, y, "Test failed, retry? (Y/n)");
+                put_runs(
+                    &mut canvas,
+                    left,
+                    y,
+                    &[
+                        ("Test failed, retry? ", bad_style().bold()),
+                        ("(Y/n)", accent_style().bold()),
+                    ],
+                );
             }
             y += 2;
             for (i, label) in OPTIONS_FAILURE.iter().enumerate() {
                 if y >= body.bottom {
                     break;
                 }
-                draw_option(&mut canvas, left, y, state.selected_option == i, label);
+                let selected = state.selected_option == i;
+                let label_style = if i == 0 {
+                    if selected {
+                        Style::new().bold()
+                    } else {
+                        Style::new()
+                    }
+                } else if selected {
+                    Style::new()
+                } else {
+                    dim_style()
+                };
+                draw_option(&mut canvas, left, y, selected, label, label_style);
                 y += 1;
             }
         }
@@ -545,6 +699,40 @@ mod tests {
                 (38, " ⇅ ↑↓ Select → ↵ Confirm ← esc Back"),
             ],
         );
+    }
+
+    #[test]
+    fn the_status_colour_reports_the_probe_outcome() {
+        let req = request("batman", "pi");
+        // In flight the status keeps the dim bar treatment (black 30 on the
+        // grey fill); a pass turns it green, a failure red.
+        let testing = render_brain_test(&req, &BrainTestState::testing(), "⠋", VERSION, COLS, ROWS);
+        let line = testing.ansi_line(0);
+        assert!(line.contains(" testing...\x1b[0m") || line.contains(" testing..."));
+        assert!(!line.contains("\x1b[0;32;100m"));
+        assert!(!line.contains("\x1b[0;31;100m"));
+        let passed = render_brain_test(
+            &req,
+            &BrainTestState::probe_result(true, "I am ready to help."),
+            "⠋",
+            VERSION,
+            COLS,
+            ROWS,
+        );
+        assert!(passed
+            .ansi_line(0)
+            .contains("\x1b[0;32;100m passed\x1b[0;30;100m "));
+        let failed = render_brain_test(
+            &req,
+            &BrainTestState::probe_error("boom"),
+            "⠋",
+            VERSION,
+            COLS,
+            ROWS,
+        );
+        assert!(failed
+            .ansi_line(0)
+            .contains("\x1b[0;31;100m failed\x1b[0;30;100m "));
     }
 
     #[test]
@@ -788,5 +976,114 @@ mod tests {
         assert_eq!(spinner_frame(1), "⠙");
         assert_eq!(spinner_frame(10), "⠋");
         assert_eq!(spinner_frame(11), "⠙");
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_testing_screen() {
+        let req = request("batman", "pi");
+        let canvas = render_brain_test(&req, &BrainTestState::testing(), "⠋", VERSION, COLS, ROWS);
+        // Headline bold with the persona accented, description dim.
+        let head = canvas.ansi_line(2);
+        assert!(
+            head.contains("\x1b[0;1mTesting model configuration for \x1b[0;1;36mbatman"),
+            "{head:?}"
+        );
+        assert!(head.contains("\x1b[0;1m (pi)"), "{head:?}");
+        let desc = canvas.ansi_line(3);
+        assert!(
+            desc.contains("\x1b[0;90mSending one turn through the harness"),
+            "{desc:?}"
+        );
+        // Accent border and spinner; the label is bold in the default colour.
+        let top = canvas.ansi_line(5);
+        assert!(top.contains("\x1b[0;36m╭"), "{top:?}");
+        let row = canvas.ansi_line(6);
+        assert!(row.contains("\x1b[0;36m⠋ "), "{row:?}");
+        assert!(row.contains("\x1b[0;1mTest in progress...."), "{row:?}");
+        // The waiting hint is dim.
+        let hint = canvas.ansi_line(10);
+        assert!(
+            hint.contains("\x1b[0;90mAwaiting response from model provider…"),
+            "{hint:?}"
+        );
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_success_screen() {
+        let req = request("batman", "pi");
+        let state = BrainTestState::probe_result(true, "I am ready to help.");
+        let canvas = render_brain_test(&req, &state, "⠋", VERSION, COLS, ROWS);
+        // Green border, green bold glyph + label on the same run.
+        let top = canvas.ansi_line(5);
+        assert!(top.contains("\x1b[0;32m╭"), "{top:?}");
+        let row = canvas.ansi_line(6);
+        assert!(row.contains("\x1b[0;1;32m✓ Test succeeded"), "{row:?}");
+        // "Response: " dim, the detail italic accent.
+        let detail = canvas.ansi_line(7);
+        assert!(detail.contains("\x1b[0;90mResponse: "), "{detail:?}");
+        assert!(
+            detail.contains("\x1b[0;3;36mI am ready to help."),
+            "{detail:?}"
+        );
+        // Prompt bold with the accent shortcut; option 0 selected: accent
+        // bold pointer, bold label, blackBright fill across pointer+label+pad.
+        let prompt = canvas.ansi_line(11);
+        assert!(
+            prompt.contains("\x1b[0;1mTest successful, apply? \x1b[0;1;36m(Y/n)"),
+            "{prompt:?}"
+        );
+        let first = canvas.ansi_line(13);
+        assert!(first.contains("\x1b[0;1;36;100m▸"), "{first:?}");
+        assert!(
+            first.contains("\x1b[0;1;100mYes, apply configuration"),
+            "{first:?}"
+        );
+        // Unselected option 1 carries the dim colour.
+        let second = canvas.ansi_line(14);
+        assert!(
+            second.contains("\x1b[0;90mNo, discard and keep previous"),
+            "{second:?}"
+        );
+
+        // Moving the selection swaps the fill to option 1, whose label has no
+        // foreground colour (only the blackBright background).
+        let mut moved = BrainTestState::probe_result(true, "I am ready to help.");
+        apply_key(&mut moved, BrainTestKey::DownArrow);
+        let canvas = render_brain_test(&req, &moved, "⠋", VERSION, COLS, ROWS);
+        let first = canvas.ansi_line(13);
+        assert!(!first.contains("100m"), "{first:?}");
+        assert!(
+            first.contains("Yes, apply configuration") && !first.contains("\x1b[0;1;100mYes"),
+            "{first:?}"
+        );
+        let second = canvas.ansi_line(14);
+        assert!(second.contains("\x1b[0;1;36;100m▸"), "{second:?}");
+        assert!(
+            second.contains("\x1b[0;100m No, discard and keep previous"),
+            "{second:?}"
+        );
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_failure_screen() {
+        let req = request("batman", "native");
+        let state = BrainTestState::probe_result(false, "boom");
+        let canvas = render_brain_test(&req, &state, "⠋", VERSION, COLS, ROWS);
+        let top = canvas.ansi_line(5);
+        assert!(top.contains("\x1b[0;31m╭"), "{top:?}");
+        let row = canvas.ansi_line(6);
+        assert!(row.contains("\x1b[0;1;31m✗ Test failed"), "{row:?}");
+        let detail = canvas.ansi_line(7);
+        assert!(detail.contains("\x1b[0;33mboom"), "{detail:?}");
+        let prompt = canvas.ansi_line(11);
+        assert!(
+            prompt.contains("\x1b[0;1;31mTest failed, retry? \x1b[0;1;36m(Y/n)"),
+            "{prompt:?}"
+        );
+        let second = canvas.ansi_line(14);
+        assert!(
+            second.contains("\x1b[0;90mNo, back to Configure"),
+            "{second:?}"
+        );
     }
 }

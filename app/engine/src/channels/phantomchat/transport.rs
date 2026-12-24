@@ -1,7 +1,10 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
     crypto::V2Context,
-    group_control::{classify, load_membership, persist_control},
+    envelope::{parse_envelope, Envelope},
+    group_control::{
+        addressed_members, classify, group_name, load_membership, note_roster, persist_control,
+    },
     inbox_filter,
     ingress::{Inbound, Ingress},
     relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
@@ -9,7 +12,11 @@ use super::{
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
     relay_session::{Error, Incoming},
 };
-use crate::channels::routing::{GroupAddressing, HandoffDecision};
+use crate::channels::{
+    daemon_phantomchat_intake::BotProfiles,
+    routing::{GroupAddressing, HandoffDecision},
+    vault_secret::parse_secret_command,
+};
 use nostr::{nips::nip19::FromBech32, Event, Keys, PublicKey, Timestamp};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -87,6 +94,20 @@ pub(in crate::channels) fn message_text(content: &str) -> Option<std::borrow::Co
             .map(Cow::Owned),
         Some(_) => None,
         None => Some(Cow::Borrowed(content)),
+    }
+}
+
+/// Whether a group rumor is something a person said there. Only that names the
+/// team: receipts, deletes and secrets are addressed to whoever they concern,
+/// not to every member. [`classify`] has already taken out control traffic.
+fn is_chat_message(rumor: &super::crypto::Rumor) -> bool {
+    match parse_envelope(&rumor.content) {
+        Envelope::Media { .. } => true,
+        Envelope::Plain(text) => {
+            !crate::js::trim(&text).is_empty() && parse_secret_command(&text).is_none()
+        }
+        Envelope::Text { content, .. } => parse_secret_command(&content).is_none(),
+        Envelope::Delete { .. } | Envelope::Ignored => false,
     }
 }
 
@@ -477,14 +498,9 @@ impl RelayTransport {
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
         let sender = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
-        let observed_members = rumor
-            .tags
+        let observed_members = addressed_members(rumor)
             .iter()
-            .filter_map(|tag| match tag.as_slice() {
-                [kind, key, ..] if kind == "p" => PublicKey::from_hex(key).ok(),
-                _ => None,
-            })
-            .chain(std::iter::once(sender))
+            .filter_map(|key| PublicKey::from_hex(key).ok())
             .collect::<Vec<_>>();
         let load_members = || {
             let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
@@ -500,21 +516,31 @@ impl RelayTransport {
                 _ => Some(observed_members.clone()),
             })
         };
-        let Some(members) = load_members()? else {
+        let Some(mut members) = load_members()? else {
             return Ok(None);
         };
         let profiles = catchup
             .profiles(
                 members
                     .iter()
+                    .chain(&observed_members)
                     .copied()
-                    .chain(std::iter::once(sender))
                     .filter(|key| *key != own_key),
             )
             .await;
         // A concurrent membership update can invalidate the profile lookup.
         if load_members()?.as_ref() != Some(&members) {
             return Ok(None);
+        }
+        let profile = profiles.get(&sender);
+        let is_phantom = siblings.contains(&sender) || profile.is_some_and(|p| p.bot);
+        if !is_phantom && is_chat_message(rumor) && configured_principal(persona_dir, &rumor.pubkey)
+        {
+            note_roster(persona_dir, group_id, rumor, &own_key.to_hex()).map_err(|_| Error::Io)?;
+            let Some(current) = load_members()? else {
+                return Ok(None);
+            };
+            members = current;
         }
         let roster = GroupRoster::from_profiles(
             self_name,
@@ -524,15 +550,28 @@ impl RelayTransport {
             siblings,
             &profiles,
         );
-        let profile = profiles.get(&sender);
-        let phantom_name = (siblings.contains(&sender) || profile.is_some_and(|p| p.bot))
-            .then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
+        let phantom_name =
+            is_phantom.then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
         let text = message_text(&rumor.content).unwrap_or_default();
         if !live {
             if phantom_name.is_none() {
                 state.replay_human_message(&text, &roster.names, self_name, roster.other_bot);
             }
             return Ok(None);
+        }
+        // A phantom may only wake a phantom of the team its principal put
+        // together. The bot flag is the sender's own claim, and answering any
+        // bot would let two of them keep each other going.
+        if phantom_name.is_some()
+            && !load_membership(persona_dir, group_id)
+                .map_err(|_| Error::Io)?
+                .is_some_and(|state| state.on_roster(&rumor.pubkey))
+        {
+            return Ok(Some(HandoffDecision {
+                wake: false,
+                pause_notice: None,
+                woken_by_phantom: false,
+            }));
         }
         Ok(Some(roster.address_live_message(
             state,
@@ -546,15 +585,17 @@ impl RelayTransport {
     /// Admit group messages for routing state, including history replay. The sink
     /// handles wake, quiet context, and pause notices using that decision.
     #[allow(clippy::too_many_arguments)]
-    pub async fn run_configured_channel(
+    pub(in crate::channels) async fn run_configured_channel(
         persona_dir: &Path,
         v2: V2Context,
         now_seconds: u64,
         direct: Option<DirectWraps>,
         shutdown: impl Future<Output = ()>,
         siblings: &HashSet<PublicKey>,
+        bots: &BotProfiles,
         self_name: &str,
         configured_names: &[String],
+        mut take_own_handoffs: impl FnMut(&str) -> u64,
         mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
@@ -574,8 +615,15 @@ impl RelayTransport {
                 persona_dir,
                 async |sender| {
                     let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
-                    Ok(!siblings.contains(&key)
-                        && profiles.profile_bot_flag(key).await != Some(true))
+                    if siblings.contains(&key) {
+                        return Ok(false);
+                    }
+                    // TS `isHuman` reads the shared five-minute profile cache
+                    // (`ensureProfiles`), never a fresh relay lookup per
+                    // message or replayed naming control.
+                    let hex = key.to_hex();
+                    bots.resolve([hex.clone()]).await;
+                    Ok(!bots.is_bot(&hex))
                 },
                 async |inbound| {
                     if let Inbound::Message { rumor, live } = &inbound {
@@ -588,17 +636,32 @@ impl RelayTransport {
                                 return sink(inbound, None).await;
                             }
                             if !admit_group(group_id, rumor).await? {
-                                return if live {
-                                    Ok(())
-                                } else {
-                                    sink(inbound, None).await
-                                };
+                                // A group member neither allow-listed nor on
+                                // the roster is not answered, but is still
+                                // overheard in a group already open (TS
+                                // `observeGroupMessage` checks `groupChats`,
+                                // which history replay fills too): observe-only,
+                                // never addressed. `observe_group` itself
+                                // refuses to open a buffer for a group that has
+                                // none, so no live group state is needed here.
+                                if live {
+                                    sink(
+                                        inbound,
+                                        Some(LiveGroupDelivery::Quiet { pause_notice: None }),
+                                    )
+                                    .await?;
+                                    return Ok(());
+                                }
+                                return sink(inbound, None).await;
                             }
                             let group_id = group_id.to_owned();
                             // Ingress can replay after a sink failure. Only consume
                             // the addressing decision once delivery succeeds.
                             let mut state =
                                 group_states.get(&group_id).cloned().unwrap_or_default();
+                            // Kept even if this message is delivered again.
+                            state.own_handoffs(take_own_handoffs(&group_id));
+                            group_states.insert(group_id.clone(), state.clone());
                             let decision = Self::address_admitted_group(
                                 &profiles,
                                 persona_dir,
@@ -645,25 +708,57 @@ impl RelayTransport {
             async |inbound| {
                 if let Inbound::Message { rumor, live } = &inbound {
                     if let Some(control) = classify(rumor, *live, rumor.pubkey == own_key) {
-                        if control.membership.is_some()
+                        let named = group_name(rumor);
+                        if (control.membership.is_some() || named.is_some())
                             && configured_principal(persona_dir, &rumor.pubkey)
                             && is_human(&rumor.pubkey).await?
                             // The relay lookup can outlast an edit to the trust list.
                             && configured_principal(persona_dir, &rumor.pubkey)
                         {
-                            persist_control(persona_dir, control, Some(&rumor.pubkey), &own_key)
+                            if control.membership.is_some() {
+                                persist_control(
+                                    persona_dir,
+                                    control,
+                                    Some(&rumor.pubkey),
+                                    &own_key,
+                                )
                                 .map_err(|_| Error::Io)?;
+                            }
+                            // A naming control states the group's name (and on
+                            // a create its class) as well as its membership.
+                            if let Some(named) = named {
+                                crate::channels::group_state::record_group_name(
+                                    persona_dir,
+                                    &named.group_id,
+                                    &named.name,
+                                    rumor.created_at as f64,
+                                    named.kind,
+                                );
+                            }
                         }
                         return Ok(());
                     }
-                    if *live {
-                        if let Some(group_id) = group_id(rumor) {
-                            if load_membership(persona_dir, group_id)
-                                .map_err(|_| Error::Io)?
-                                .is_some_and(|membership| membership.left)
-                            {
-                                return Ok(());
-                            }
+                    if let Some(group_id) = group_id(rumor) {
+                        let left = || {
+                            load_membership(persona_dir, group_id)
+                                .map(|state| state.is_some_and(|state| state.left))
+                                .map_err(|_| Error::Io)
+                        };
+                        // A person writing to us in the group after we left it
+                        // means we are back, even if the control that added us
+                        // never arrived. `note_roster` refuses an older message.
+                        if left()?
+                            && rumor.pubkey != own_key
+                            && is_chat_message(rumor)
+                            && configured_principal(persona_dir, &rumor.pubkey)
+                            && is_human(&rumor.pubkey).await?
+                            && configured_principal(persona_dir, &rumor.pubkey)
+                        {
+                            note_roster(persona_dir, group_id, rumor, &own_key)
+                                .map_err(|_| Error::Io)?;
+                        }
+                        if *live && left()? {
+                            return Ok(());
                         }
                     }
                 }
@@ -979,12 +1074,38 @@ mod tests {
     }
 
     #[test]
-    fn channel_delivers_only_admitted_group_messages_before_deletion() {
+    fn only_what_a_person_says_names_the_team() {
+        use super::super::crypto::create_rumor;
+        use serde_json::json;
+        let sender = Keys::generate();
+        let said = |content: &str| {
+            is_chat_message(&create_rumor(&sender, content, Vec::new(), 1).unwrap())
+        };
+        let media = json!({"type": "image", "content": "look", "fileMetadata": {
+            "url": "https://b.example/x", "sha256": "aa", "keyHex": "bb", "ivHex": "cc"
+        }});
+        assert!(said("hello"));
+        assert!(said(r#"{"type":"text","content":"hello"}"#));
+        assert!(said(&media.to_string()));
+        for other in [
+            " ",
+            "/secret TOKEN value",
+            r#"{"type":"text","content":"/secret TOKEN value"}"#,
+            r#"{"type":"vault-secret","content":"{}"}"#,
+            r#"{"type":"delete-notification","eventIds":["a"]}"#,
+            r#"{"type":"presence-ping"}"#,
+        ] {
+            assert!(!said(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn only_a_newer_message_from_a_person_reopens_a_deleted_group() {
         assert_membership_control_stops_delivery(false);
     }
 
     #[test]
-    fn channel_stops_delivery_after_own_removal() {
+    fn only_a_newer_message_from_a_person_reopens_a_group_we_were_removed_from() {
         assert_membership_control_stops_delivery(true);
     }
 
@@ -1033,7 +1154,7 @@ mod tests {
                     &recipient.public_key(),
                     "one more detail",
                     vec![vec!["group".into(), "room".into()]],
-                    20_019,
+                    20_016,
                 )
                 .unwrap();
                 let (events, _) = wrap_nip17(
@@ -1052,30 +1173,48 @@ mod tests {
                 let (later, _) = wrap_nip17(
                     &principal,
                     &recipient.public_key(),
-                    "message after deletion",
+                    "late message from before deletion",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_017,
+                )
+                .unwrap();
+                let (receipt, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "",
                     vec![vec!["group".into(), "room".into()]],
                     20_018,
                 )
                 .unwrap();
+                let (back, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "@Kai welcome back",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_019,
+                )
+                .unwrap();
+                let (later_receipt, _) = wrap_nip17(
+                    &principal,
+                    &recipient.public_key(),
+                    "",
+                    vec![vec!["group".into(), "room".into()]],
+                    20_020,
+                )
+                .unwrap();
                 let profile_author = principal_key.clone();
-                let peer = tokio::spawn(async move {
-                    let (socket, _) = listener.accept().await.unwrap();
-                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-                    assert!(socket.next().await.unwrap().unwrap().is_text());
-                    for frame in [
-                        json!(["EOSE", "inbox"]),
-                        json!(["EVENT", "inbox", rejected[0]]),
-                        json!(["EVENT", "inbox", quiet[0]]),
-                        json!(["EVENT", "inbox", before[0]]),
-                        json!(["EVENT", "inbox", followup[0]]),
-                        json!(["EVENT", "inbox", before[0]]),
-                        json!(["EVENT", "inbox", events[0]]),
-                        json!(["EVENT", "inbox", later[0]]),
-                    ] {
-                        socket.send(frame.to_string().into()).await.unwrap();
+                let listener = std::sync::Arc::new(listener);
+                // Profiles are answered on their own connections while the
+                // inbox stream runs; the shared sender profile is queried
+                // once and then served from the profile cache.
+                let (profiles_start, profiles_go) = tokio::sync::oneshot::channel::<()>();
+                let profile_listener = listener.clone();
+                let _profile_server = tokio::spawn(async move {
+                    if profiles_go.await.is_err() {
+                        return;
                     }
-                    for _ in 0..5 {
-                        let (profile_socket, _) = listener.accept().await.unwrap();
+                    loop {
+                        let (profile_socket, _) = profile_listener.accept().await.unwrap();
                         let mut profile_socket = tokio_tungstenite::accept_async(profile_socket)
                             .await
                             .unwrap();
@@ -1095,6 +1234,28 @@ mod tests {
                             .send(json!(["EOSE", request[1]]).to_string().into())
                             .await
                             .unwrap();
+                    }
+                });
+                let peer_listener = listener.clone();
+                let peer = tokio::spawn(async move {
+                    let (socket, _) = peer_listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(socket.next().await.unwrap().unwrap().is_text());
+                    let _ = profiles_start.send(());
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", rejected[0]]),
+                        json!(["EVENT", "inbox", quiet[0]]),
+                        json!(["EVENT", "inbox", before[0]]),
+                        json!(["EVENT", "inbox", followup[0]]),
+                        json!(["EVENT", "inbox", before[0]]),
+                        json!(["EVENT", "inbox", events[0]]),
+                        json!(["EVENT", "inbox", later[0]]),
+                        json!(["EVENT", "inbox", receipt[0]]),
+                        json!(["EVENT", "inbox", back[0]]),
+                        json!(["EVENT", "inbox", later_receipt[0]]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
                     }
                     while let Some(Ok(message)) = socket.next().await {
                         if message.is_close() {
@@ -1136,6 +1297,11 @@ mod tests {
                 let mut failed_wake = false;
                 let mut admission_checks = 0;
                 let configured_names = ["Lena".into()];
+                let bots = BotProfiles::new(
+                    &recipient.public_key().to_hex(),
+                    &siblings,
+                    RelayCatchUp::new(vec![relay.clone()], recipient.clone()).ok(),
+                );
                 let run = RelayTransport::run_configured_channel(
                     dir.path(),
                     V2Context::new(recipient.clone()),
@@ -1143,8 +1309,10 @@ mod tests {
                     None,
                     async { shutdown.await.unwrap() },
                     &siblings,
+                    &bots,
                     "Kai",
                     &configured_names,
+                    |_| 0,
                     async |group, rumor| {
                         assert_eq!(group, "room");
                         admission_checks += 1;
@@ -1152,7 +1320,9 @@ mod tests {
                             "rejected before deletion" => Ok(false),
                             "@Lena message"
                             | "one more detail"
-                            | "@Kai message before deletion" => Ok(true),
+                            | "@Kai message before deletion"
+                            | "@Kai welcome back"
+ | "" => Ok(true),
                             other => panic!("unexpected admission check for {other}"),
                         }
                     },
@@ -1161,10 +1331,12 @@ mod tests {
                             panic!("expected a live group message");
                         };
                         let expected = match rumor.content.as_str() {
-                            "@Lena message" | "one more detail" => {
+                            "rejected before deletion"
+                            | "@Lena message"
+                            | "one more detail" => {
                                 LiveGroupDelivery::Quiet { pause_notice: None }
                             }
-                            "@Kai message before deletion" => LiveGroupDelivery::Wake {
+                            "@Kai message before deletion" | "@Kai welcome back" | "" => LiveGroupDelivery::Wake {
                                 woken_by_phantom: false,
                             },
                             other => panic!("unexpected delivery for {other}"),
@@ -1199,8 +1371,22 @@ mod tests {
                             } else {
                                 result.unwrap();
                             }
-                            if reads == 8 {
-                                assert!(path.exists());
+                            let state = || -> Value {
+                                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+                            };
+                            // The control, an older message, then a receipt.
+                            if (7..=9).contains(&reads) {
+                                assert_eq!(state()["group:room"]["left"], true, "read {reads}");
+                            }
+                            if reads == 7 && remove_member {
+                                assert_eq!(
+                                    state()["group:room"]["removedAt"][&own_key],
+                                    20_017
+                                );
+                            } else if reads == 7 {
+                                assert_eq!(state()["group:room"]["deletedAt"], 20_017);
+                            }
+                            if reads == 11 {
                                 stop.take().unwrap().send(()).unwrap();
                                 std::future::pending::<()>().await;
                             }
@@ -1213,15 +1399,13 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                assert_eq!(admission_checks, 5);
-                assert_eq!(delivered, 3);
-                let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                assert_eq!(state["group:room"]["left"], true);
-                if remove_member {
-                    assert_eq!(state["group:room"]["removedAt"][own_key], 20_017);
-                } else {
-                    assert_eq!(state["group:room"]["deletedAt"], 20_017);
-                }
+                assert_eq!(admission_checks, 7);
+                assert_eq!(delivered, 6);
+                let state = load_membership(dir.path(), "room").unwrap().unwrap();
+                assert!(!state.left);
+                // The receipt that followed said nothing about the team.
+                assert_eq!(state.roster_at, Some(20_019));
+                assert!(state.on_roster(&own_key) && state.on_roster(&principal_key));
             });
     }
 

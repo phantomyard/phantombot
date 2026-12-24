@@ -7,7 +7,7 @@
 //! "did nothing". The golden frames `app/tui-frames/first-run-choose.txt` and
 //! `app/tui-frames/identity-choose.txt` (100x40) are the contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Color, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
 use super::markdown;
@@ -150,6 +150,7 @@ pub fn render_choose(
     let spec = FrameSpec {
         title: &["configure", "choose"],
         status: None,
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -157,7 +158,8 @@ pub fn render_choose(
     let width = body.width;
     let mut y = body.top;
 
-    canvas.put(left, y, &request.title);
+    // `<Text bold>{title}</Text>`
+    canvas.put_styled(left, y, &request.title, Style::new().bold());
     y += 1;
 
     if let Some(description) = &request.description {
@@ -165,7 +167,7 @@ pub fn render_choose(
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &line);
+            canvas.put_styled(left, y, &line, dim_style());
             y += 1;
         }
     }
@@ -178,20 +180,46 @@ pub fn render_choose(
             break;
         }
         let selected = i == cursor;
-        canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
+        canvas.put_styled(
+            left,
+            y,
+            if selected { GLYPH_SELECTED } else { " " },
+            selectable_pointer_style(selected),
+        );
         let mut x = left + 2;
-        canvas.put(x, y, &option.label);
+        canvas.put_styled(x, y, &option.label, row_label_style(selected));
         x += markdown::text_width(&option.label);
         if current == Some(option.value.as_str()) {
             let marker = " (current)";
-            canvas.put(x, y, marker);
+            canvas.put_styled(
+                x,
+                y,
+                marker,
+                if selected {
+                    accent_style()
+                } else {
+                    dim_style()
+                },
+            );
             x += markdown::text_width(marker);
         }
         if let Some(hint) = &option.hint {
             // Box marginLeft 1 before the parenthesised hint — one column
             // between the label (or its current marker) and the border.
-            let text = format!(" ({hint})");
-            canvas.put(x, y, &text);
+            x += 1;
+            let text = format!("({hint})");
+            canvas.put_styled(
+                x,
+                y,
+                &text,
+                if selected { white_style() } else { dim_style() },
+            );
+            x += markdown::text_width(&text);
+        }
+        if selected {
+            // `Selectable`'s `blackBright` row fill spans the pointer, its
+            // margin, the content and the box's paddingRight 1.
+            canvas.paint_bg(left, y, x - left + 1, Color::BlackBright);
         }
         y += 1;
     }
@@ -282,6 +310,54 @@ mod tests {
         let req = first_run_request();
         let canvas = render_choose(&req, req.initial_cursor(), true, true, VERSION, 100, 40);
         assert_matches_golden(canvas, "first-run-choose");
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_choices_and_the_selected_row() {
+        let req = first_run_request();
+        let canvas = render_choose(&req, req.initial_cursor(), false, false, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        // `<Text bold>{title}</Text>` and the dim description.
+        assert!(ansi.contains("\x1b[0;1mNew Persona"));
+        assert!(ansi.contains("\x1b[0;90mStart a fresh phantom, or bring an existing"));
+        // The selected row: accent bold pointer on the `Selectable` fill, the
+        // bold whiteBright label, the `(current)` marker in accent.
+        let rows: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let selected = rows
+            .iter()
+            .find(|r| r.contains("Create a new persona"))
+            .expect("the selected row is drawn");
+        assert!(selected.contains("\x1b[0;1;36;100m▸"));
+        assert!(selected.contains("\x1b[0;1;97;100mCreate a new persona"));
+        assert!(selected.contains("\x1b[0;36;100m (current)"));
+        // An unselected row is plain white with a dim hint off the fill.
+        let other = rows
+            .iter()
+            .find(|r| r.contains("Import from OpenClaw"))
+            .expect("the second row is drawn");
+        assert!(other.contains("\x1b[0;37mImport from OpenClaw"));
+        assert!(other.contains("\x1b[0;90m(an existing OpenClaw agent directory)"));
+        for y in 0..40 {
+            assert_eq!(
+                crate::tui::canvas::strip_ansi(&canvas.ansi_line(y)).trim_end(),
+                canvas.line(y),
+                "row {y} changed text under the ANSI frame"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_row_hint_is_white_not_dim() {
+        let req = first_run_request();
+        // Cursor on the Import row: its hint turns white (not dim) and the
+        // row fill spans the label, the margin and the hint.
+        let canvas = render_choose(&req, 1, false, false, VERSION, 100, 40);
+        let row = (0..40)
+            .map(|y| canvas.ansi_line(y))
+            .find(|r| r.contains("Import from OpenClaw"))
+            .expect("the selected row is drawn");
+        assert!(row.contains("\x1b[0;1;97;100mImport from OpenClaw"));
+        assert!(row.contains("\x1b[0;37;100m(an existing OpenClaw agent directory)"));
     }
 
     #[test]

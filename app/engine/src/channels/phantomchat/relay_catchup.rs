@@ -24,7 +24,7 @@ impl PullReport {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelayProfile {
     pub bot: bool,
     pub name: Option<String>,

@@ -5,9 +5,9 @@
 //! Rendered as text into a [`Canvas`]; the golden
 //! `app/tui-frames/system.txt` (100x40) is the contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_footer_text, draw_frame, rule, FooterKey, FrameSpec, FRAME_CHROME_ROWS};
-use super::layout::{pct_row, put_cell, resolve_row, truncate_ellipsis, wrap_text};
+use super::layout::{pct_row, put_cell_styled, resolve_row, truncate_ellipsis, wrap_text};
 use super::log_buffer::LogLine;
 use super::log_sources::LogSource;
 use super::log_viewport::{max_offset, nudge_offset, tail_viewport};
@@ -343,6 +343,26 @@ pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
 
 /// Render the System screen's overview tab into a fresh `cols` x `rows`
 /// canvas.
+/// `stateColor` in `System.tsx`: the state cell's colour per runtime state.
+fn state_style(state: SystemState) -> Style {
+    match state {
+        SystemState::Healthy | SystemState::Running => ok_style(),
+        SystemState::Delayed => warn_style(),
+        SystemState::Failed => bad_style(),
+        SystemState::Unavailable => dim_style(),
+    }
+}
+
+/// `LEVEL_COLOR` in `System.tsx`: the level cell's colour per log level.
+fn level_style(level: &str) -> Style {
+    match level {
+        "error" => bad_style(),
+        "warn" => warn_style(),
+        "info" => ok_style(),
+        _ => dim_style(),
+    }
+}
+
 pub fn render_system_overview(
     snapshot: &SystemSnapshot,
     version: &str,
@@ -356,6 +376,7 @@ pub fn render_system_overview(
             "sampled {}",
             short_time(Some(&snapshot.captured_at))
         )),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -364,10 +385,10 @@ pub fn render_system_overview(
     let mut y = body.top;
 
     // SERVICES heading with the cross-platform note right-aligned.
-    canvas.put(left, y, "SERVICES");
+    canvas.put_styled(left, y, "SERVICES", accent_style().bold());
     let note = "cross-platform runtime state";
     let note_len = note.chars().count();
-    canvas.put(left + width.saturating_sub(note_len), y, note);
+    canvas.put_styled(left + width.saturating_sub(note_len), y, note, dim_style());
     y += 1;
     rule(&mut canvas, &body, y);
     y += 1;
@@ -376,7 +397,7 @@ pub fn render_system_overview(
     let bases: Vec<f64> = ROW_PCTS.iter().map(|p| width as f64 * p).collect();
     let slots = resolve_row(width as f64, &bases, true);
     for (slot, label) in slots.iter().zip(HEADERS.iter()) {
-        put_cell(&mut canvas, left, y, *slot, label);
+        put_cell_styled(&mut canvas, left, y, *slot, label, dim_style());
     }
     y += 1;
     rule(&mut canvas, &body, y);
@@ -393,8 +414,21 @@ pub fn render_system_overview(
             short_time(service.next.as_deref()),
             spark(&service.history),
         ];
-        for (slot, text) in slots.iter().zip(texts.iter()) {
-            put_cell(&mut canvas, left, y, *slot, text);
+        let spark_style = if service.failures.unwrap_or(0) > 0 {
+            bad_style()
+        } else {
+            ok_style()
+        };
+        let styles = [
+            Style::new().bold(),
+            state_style(service.state),
+            dim_style(),
+            Style::new(),
+            Style::new(),
+            spark_style,
+        ];
+        for ((slot, text), style) in slots.iter().zip(texts.iter()).zip(styles.iter()) {
+            put_cell_styled(&mut canvas, left, y, *slot, text, *style);
         }
         y += 1;
     }
@@ -403,7 +437,7 @@ pub fn render_system_overview(
 
     // Footnote, wrapped at the body width.
     for line in wrap_words(NOTE, width) {
-        canvas.put(left, y, &line);
+        canvas.put_styled(left, y, &line, dim_style());
         y += 1;
     }
 
@@ -902,6 +936,7 @@ pub fn render_system_logs(
     let spec = FrameSpec {
         title: &["phantombot", "system", "logs"],
         status: Some(status),
+        status_color: None,
         footer: &[],
     };
     let mut canvas = Canvas::new(cols, rows);
@@ -918,7 +953,7 @@ pub fn render_system_logs(
     let mut y = body.top;
 
     // LOGS heading with the filter reading right-aligned.
-    canvas.put(left, y, "LOGS");
+    canvas.put_styled(left, y, "LOGS", accent_style().bold());
     let needle = if state.text.is_empty() {
         "—".to_string()
     } else {
@@ -939,7 +974,12 @@ pub fn render_system_logs(
     let filter_room = width.saturating_sub("LOGS".len() + 2).max(1);
     let filter = truncate_ellipsis(&filter, filter_room);
     let filter_len = text_width(&filter);
-    canvas.put(left + width.saturating_sub(filter_len), y, &filter);
+    canvas.put_styled(
+        left + width.saturating_sub(filter_len),
+        y,
+        &filter,
+        dim_style(),
+    );
     y += 1;
 
     // Where the bytes live, always shown (`glyph.up` leads the row). Data text
@@ -947,12 +987,12 @@ pub fn render_system_logs(
     // `wrap="truncate"` renders it.
     let location = one_row(&format!("{} {}", GLYPH_UP, source.location));
     if y < body.bottom {
-        canvas.put(left, y, &truncate_ellipsis(&location, width));
+        canvas.put_styled(left, y, &truncate_ellipsis(&location, width), dim_style());
     }
     y += 1;
     if !source.command.is_empty() && y < body.bottom {
         let command = one_row(&format!("  full stream: {}", source.command));
-        canvas.put(left, y, &truncate_ellipsis(&command, width));
+        canvas.put_styled(left, y, &truncate_ellipsis(&command, width), dim_style());
         y += 1;
     }
     if y < body.bottom {
@@ -962,7 +1002,7 @@ pub fn render_system_logs(
 
     if view.above > 0 && y < body.bottom {
         let marker = format!("▲ {} older — ↑/pgup, home for oldest", view.above);
-        canvas.put(left, y, &truncate_ellipsis(&marker, width));
+        canvas.put_styled(left, y, &truncate_ellipsis(&marker, width), dim_style());
         y += 1;
     }
 
@@ -981,7 +1021,7 @@ pub fn render_system_logs(
                 if y >= body.bottom {
                     break;
                 }
-                canvas.put(left, y, &row);
+                canvas.put_styled(left, y, &row, dim_style());
                 y += 1;
             }
         }
@@ -1006,19 +1046,21 @@ pub fn render_system_logs(
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &format!("{} ", time_of(line.at)));
-            canvas.put(
+            canvas.put_styled(left, y, &format!("{} ", time_of(line.at)), dim_style());
+            canvas.put_styled(
                 left + TIME_COLS,
                 y,
                 &truncate_ellipsis(&one_row(&line.level), LEVEL_COLS),
+                level_style(&line.level),
             );
-            canvas.put(
+            canvas.put_styled(
                 left + persona_slot.x,
                 y,
                 &truncate_ellipsis(
                     &one_row(line.persona.as_deref().unwrap_or("host")),
                     persona_slot.width,
                 ),
+                dim_style(),
             );
             canvas.put(msg_x, y, &truncate_ellipsis(&one_row(&line.msg), msg_w));
             y += 1;
@@ -1027,7 +1069,7 @@ pub fn render_system_logs(
 
     if view.below > 0 && y < body.bottom {
         let marker = format!("▼ {} newer — ↓/pgdn, end to follow live", view.below);
-        canvas.put(left, y, &truncate_ellipsis(&marker, width));
+        canvas.put_styled(left, y, &truncate_ellipsis(&marker, width), warn_style());
     }
 
     canvas
@@ -2417,5 +2459,87 @@ mod tests {
         assert_eq!(cols[62], '—');
         assert_eq!(cols[74], '—');
         assert_eq!(cols[85], '—');
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_system_overview() {
+        let canvas = render_system_overview(&fixture_snapshot(), VERSION, 100, 40);
+        // SERVICES is accent bold; the right-aligned note is dim.
+        let head = canvas.ansi_line(2);
+        assert!(head.contains("\x1b[0;1;36mSERVICES"), "{head:?}");
+        assert!(
+            head.contains("\x1b[0;90mcross-platform runtime state"),
+            "{head:?}"
+        );
+        // Column headers are dim.
+        let headers = canvas.ansi_line(4);
+        assert!(headers.contains("\x1b[0;90mprocess"), "{headers:?}");
+        assert!(headers.contains("\x1b[0;90mstate"), "{headers:?}");
+        // The failed row: bold id, red state, dim detail, green history.
+        let failed = canvas.ansi_line(6);
+        assert!(failed.contains("\x1b[0;1mdaemon"), "{failed:?}");
+        assert!(failed.contains("\x1b[0;31m⚠ failed"), "{failed:?}");
+        assert!(
+            failed.contains("\x1b[0;90mlistener service stopped"),
+            "{failed:?}"
+        );
+        assert!(failed.contains("\x1b[0;32m—"), "{failed:?}");
+        // Unavailable rows carry the dim state colour.
+        let unavailable = canvas.ansi_line(7);
+        assert!(
+            unavailable.contains("\x1b[0;90m— unavailable"),
+            "{unavailable:?}"
+        );
+        // The footnote is dim.
+        assert!(canvas
+            .ansi_line(10)
+            .contains("\x1b[0;90mUnavailable metrics never block the terminal."));
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_system_logs() {
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &fixture_lines(),
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        // LOGS is accent bold; the filter reading and the source location run
+        // dim.
+        let head = canvas.ansi_line(2);
+        assert!(head.contains("\x1b[0;1;36mLOGS"), "{head:?}");
+        assert!(
+            head.contains("\x1b[0;90mfilter: — (/ to search)"),
+            "{head:?}"
+        );
+        assert!(
+            canvas.ansi_line(3).contains("\x1b[0;90m● in-memory ring"),
+            "{:?}",
+            canvas.ansi_line(3)
+        );
+        // Log rows: dim clock and persona, level colour per LEVEL_COLOR.
+        let info = canvas.ansi_line(5);
+        assert!(info.contains("\x1b[0;90m"), "{info:?}");
+        assert!(info.contains("\x1b[0;32minfo"), "{info:?}");
+        assert!(info.contains("\x1b[0;90malice"), "{info:?}");
+        let warn = canvas.ansi_line(6);
+        assert!(warn.contains("\x1b[0;33mwarn"), "{warn:?}");
+        let error = canvas.ansi_line(7);
+        assert!(error.contains("\x1b[0;31merror"), "{error:?}");
+        // debug shares the dim style with the clock, so it joins that run.
+        let debug = canvas.ansi_line(9);
+        assert!(debug.contains(" debug"), "{debug:?}");
+        assert_eq!(level_style("debug").sgr(), "\x1b[0;90m");
+        assert_eq!(level_style("trace").sgr(), "\x1b[0;90m");
+        assert_eq!(level_style("raw").sgr(), "\x1b[0;90m");
+        assert_eq!(state_style(SystemState::Healthy).sgr(), "\x1b[0;32m");
+        assert_eq!(state_style(SystemState::Running).sgr(), "\x1b[0;32m");
+        assert_eq!(state_style(SystemState::Delayed).sgr(), "\x1b[0;33m");
+        assert_eq!(state_style(SystemState::Failed).sgr(), "\x1b[0;31m");
+        assert_eq!(state_style(SystemState::Unavailable).sgr(), "\x1b[0;90m");
     }
 }

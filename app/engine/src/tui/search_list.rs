@@ -12,7 +12,7 @@
 //! free-text row offering the trimmed query itself, so a model id can still be
 //! entered by hand. `esc` cancels to `undefined`, like every picker.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Color, Style};
 use super::choose::ChooseOption;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
@@ -221,6 +221,7 @@ pub fn render_search_list(
     let spec = FrameSpec {
         title: &["configure", "search"],
         status: Some(format!("{len}/{}", request.options.len())),
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -228,15 +229,17 @@ pub fn render_search_list(
     let width = body.width;
     let mut y = body.top;
 
-    canvas.put(left, y, &request.title);
+    // `<Text bold>{title}</Text>`
+    canvas.put_styled(left, y, &request.title, Style::new().bold());
     y += 1;
 
     if let Some(banner) = &request.banner {
+        // `<Text color={theme.accent}>{banner}</Text>`
         for line in wrap_text(banner, width) {
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &line);
+            canvas.put_styled(left, y, &line, accent_style());
             y += 1;
         }
     }
@@ -245,7 +248,7 @@ pub fn render_search_list(
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &line);
+            canvas.put_styled(left, y, &line, dim_style());
             y += 1;
         }
     }
@@ -253,7 +256,11 @@ pub fn render_search_list(
     // marginTop 1 on the search box.
     y += 1;
     if y < body.bottom {
-        canvas.put(left, y, &format!("Search: {}▊", state.query));
+        // `<Text color={theme.dim}>Search: </Text><Text bold>{query}</Text><Text color={theme.dim}>▊</Text>`
+        canvas.put_styled(left, y, "Search: ", dim_style());
+        let qx = left + markdown::text_width("Search: ");
+        canvas.put_styled(qx, y, &state.query, Style::new().bold());
+        canvas.put_styled(qx + markdown::text_width(&state.query), y, "▊", dim_style());
         y += 1;
     }
 
@@ -261,14 +268,19 @@ pub fn render_search_list(
     y += 1;
     if free_text {
         if y < body.bottom {
-            canvas.put(
-                left,
-                y,
-                &format!(
-                    "{GLYPH_SELECTED} use \"{}\" as typed — no list entry matches",
-                    state.query.trim()
-                ),
+            // `<Selectable selected><Text bold color="whiteBright">…</Text></Selectable>`
+            let text = format!(
+                "use \"{}\" as typed — no list entry matches",
+                state.query.trim()
             );
+            canvas.put_styled(left, y, GLYPH_SELECTED, selectable_pointer_style(true));
+            canvas.put_styled(
+                left + 2,
+                y,
+                &text,
+                Style::new().fg(Color::WhiteBright).bold(),
+            );
+            canvas.paint_bg(left, y, markdown::text_width(&text) + 3, Color::BlackBright);
         }
         return canvas;
     }
@@ -280,17 +292,42 @@ pub fn render_search_list(
             break;
         }
         let selected = lo as i64 + i as i64 == at;
-        canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
+        canvas.put_styled(
+            left,
+            y,
+            if selected { GLYPH_SELECTED } else { " " },
+            selectable_pointer_style(selected),
+        );
         let mut x = left + 2;
-        canvas.put(x, y, &option.label);
+        canvas.put_styled(x, y, &option.label, row_label_style(selected));
         x += markdown::text_width(&option.label);
         if current == Some(option.value.as_str()) {
             let marker = " (current)";
-            canvas.put(x, y, marker);
+            canvas.put_styled(
+                x,
+                y,
+                marker,
+                if selected {
+                    accent_style()
+                } else {
+                    dim_style()
+                },
+            );
             x += markdown::text_width(marker);
         }
         if let Some(hint) = &option.hint {
-            canvas.put(x, y, &format!(" ({hint})"));
+            x += 1;
+            let text = format!("({hint})");
+            canvas.put_styled(
+                x,
+                y,
+                &text,
+                if selected { white_style() } else { dim_style() },
+            );
+            x += markdown::text_width(&text);
+        }
+        if selected {
+            canvas.paint_bg(left, y, x - left + 1, Color::BlackBright);
         }
         y += 1;
     }
@@ -348,6 +385,72 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_search_box_and_the_selected_row() {
+        let req = short();
+        let mut state = SearchListState::for_request(&req);
+        typed(&mut state, &req, "B");
+        let canvas = render_search_list(&req, &state, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        assert!(ansi.contains("\x1b[0;1mWhich brain"));
+        // `Search: ` and the caret are dim, the query bold.
+        assert!(ansi.contains("\x1b[0;90mSearch: \x1b[0;1mB\x1b[0;90m▊"));
+        let rows: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let selected = rows
+            .iter()
+            .find(|r| r.contains("Option B"))
+            .expect("the matching row is drawn");
+        assert!(selected.contains("\x1b[0;1;36;100m▸"));
+        assert!(selected.contains("\x1b[0;1;97;100mOption B"));
+        assert!(selected.contains("\x1b[0;37;100m(the b one)"));
+        for y in 0..40 {
+            assert_eq!(
+                crate::tui::canvas::strip_ansi(&canvas.ansi_line(y)).trim_end(),
+                canvas.line(y),
+                "row {y} changed text under the ANSI frame"
+            );
+        }
+    }
+
+    #[test]
+    fn the_free_text_row_is_bold_white_bright_on_the_row_fill() {
+        let req = short();
+        let mut state = SearchListState::for_request(&req);
+        typed(&mut state, &req, "zzz");
+        let canvas = render_search_list(&req, &state, VERSION, 100, 40);
+        let row = (0..40)
+            .map(|y| canvas.ansi_line(y))
+            .find(|r| r.contains("no list entry matches"))
+            .expect("the free-text row is drawn");
+        assert!(row.contains("\x1b[0;1;36;100m▸"));
+        assert!(row.contains("\x1b[0;1;97;100muse \"zzz\" as typed"));
+    }
+
+    #[test]
+    fn a_banner_and_a_current_marker_keep_their_palette() {
+        let mut req = many();
+        req.banner = Some("No models cached yet".to_string());
+        let mut state = SearchListState::for_request(&req);
+        typed(&mut state, &req, "model-7");
+        let canvas = render_search_list(&req, &state, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        assert!(ansi.contains("\x1b[0;36mNo models cached yet"));
+        // model-7 is the initial value: the marker is accent on the selected
+        // row and dim elsewhere.
+        let rows: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let selected = rows
+            .iter()
+            .find(|r| r.contains("org/model-7"))
+            .expect("the current row is drawn");
+        assert!(selected.contains("\x1b[0;36;100m (current)"));
+        assert!(selected.contains("\x1b[0;37;100m(vision)"));
+        let other = rows
+            .iter()
+            .find(|r| r.contains("org/model-70"))
+            .expect("another row is drawn");
+        assert!(other.contains("\x1b[0;37morg/model-70"));
     }
 
     fn typed(state: &mut SearchListState, request: &SearchListRequest, text: &str) {

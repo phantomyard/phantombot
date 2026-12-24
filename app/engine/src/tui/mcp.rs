@@ -6,9 +6,9 @@
 //! [`Canvas`]; the golden `app/tui-frames/mcp-servers.txt` (100x40) is the
 //! contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
-use super::layout::{put_cell, truncate, Slot};
+use super::layout::{put_cell_styled, truncate, Slot};
 use super::system::wrap_words;
 use super::theme::*;
 
@@ -53,6 +53,15 @@ pub fn status_cell(row: &McpServerRow) -> String {
                 row.detail.as_deref().unwrap_or("unreachable")
             )
         }
+    }
+}
+
+/// `statusCell().colour`: probing and unknown are dim, ok green, bad red.
+pub fn status_style(row: &McpServerRow) -> Style {
+    match row.status {
+        McpProbeStatus::Probing | McpProbeStatus::Unknown => dim_style(),
+        McpProbeStatus::Ok => ok_style(),
+        McpProbeStatus::Bad => bad_style(),
     }
 }
 
@@ -154,6 +163,7 @@ pub fn render_mcp(
     let spec = FrameSpec {
         title: &["phantombot", persona_name, "mcp"],
         status: None,
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -170,10 +180,17 @@ pub fn render_mcp(
     let transport_slot = col(20, 10);
     let auth_slot = col(30, 10);
     let status_slot = col(40, width.saturating_sub(40));
-    put_cell(&mut canvas, left, y, server_slot, "server");
-    put_cell(&mut canvas, left, y, transport_slot, "transport");
-    put_cell(&mut canvas, left, y, auth_slot, "auth");
-    put_cell(&mut canvas, left, y, status_slot, "status");
+    put_cell_styled(&mut canvas, left, y, server_slot, "server", dim_style());
+    put_cell_styled(
+        &mut canvas,
+        left,
+        y,
+        transport_slot,
+        "transport",
+        dim_style(),
+    );
+    put_cell_styled(&mut canvas, left, y, auth_slot, "auth", dim_style());
+    put_cell_styled(&mut canvas, left, y, status_slot, "status", dim_style());
     y += 1;
     rule(&mut canvas, &body, y);
     y += 1;
@@ -190,7 +207,7 @@ pub fn render_mcp(
             if y >= detail_y {
                 break;
             }
-            canvas.put(left, y, &truncate(&line, width));
+            canvas.put_styled(left, y, &truncate(&line, width), dim_style());
             y += 1;
         }
     } else {
@@ -200,17 +217,48 @@ pub fn render_mcp(
                 break;
             }
             let selected = i as i32 == index;
-            canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
-            put_cell(&mut canvas, left, y, server_slot, &row.name);
-            put_cell(&mut canvas, left, y, transport_slot, &row.transport);
-            put_cell(
+            canvas.put_styled(
+                left,
+                y,
+                if selected { GLYPH_SELECTED } else { " " },
+                selectable_pointer_style(selected),
+            );
+            // `bold={i === index} color={i === index ? "whiteBright" : undefined}`
+            // — an unselected server name carries NO fg colour.
+            let name_style = if selected {
+                row_label_style(true)
+            } else {
+                Style::new()
+            };
+            put_cell_styled(&mut canvas, left, y, server_slot, &row.name, name_style);
+            put_cell_styled(
+                &mut canvas,
+                left,
+                y,
+                transport_slot,
+                &row.transport,
+                dim_style(),
+            );
+            put_cell_styled(
                 &mut canvas,
                 left,
                 y,
                 auth_slot,
                 row.auth.as_deref().unwrap_or("none"),
+                dim_style(),
             );
-            put_cell(&mut canvas, left, y, status_slot, &status_cell(row));
+            put_cell_styled(
+                &mut canvas,
+                left,
+                y,
+                status_slot,
+                &status_cell(row),
+                status_style(row),
+            );
+            // Selectable's `fullWidth` fill spans the row UNDER the text.
+            if selected {
+                canvas.paint_bg(left, y, width, COLOR_ROW);
+            }
             y += 1;
         }
     }
@@ -218,14 +266,15 @@ pub fn render_mcp(
     if let Some(row) = current {
         let panel_y = detail_y;
         rule(&mut canvas, &body, panel_y);
-        canvas.put(
+        canvas.put_styled(
             left,
             panel_y + 1,
             &truncate(row.target.as_deref().unwrap_or(""), width),
+            dim_style(),
         );
         if !row.secrets.is_empty() {
             let vault = format!("vault: {}", row.secrets.join(", "));
-            canvas.put(left, panel_y + 2, &truncate(&vault, width));
+            canvas.put_styled(left, panel_y + 2, &truncate(&vault, width), dim_style());
         }
     }
 
@@ -280,6 +329,57 @@ mod tests {
                 "row {y} differs from the recorded frame"
             );
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_mcp_table() {
+        let mut first = row("github", "stdio", Some("token"), McpProbeStatus::Ok);
+        first.target = Some("npx -y @modelcontextprotocol/server-github".to_string());
+        first.secrets = vec!["GITHUB_TOKEN".to_string()];
+        let servers = vec![
+            first,
+            row("docs", "http", None, McpProbeStatus::Bad),
+            row("notes", "stdio", Some("token"), McpProbeStatus::Probing),
+        ];
+        let canvas = render_mcp("alice", &servers, 0, VERSION, 100, 40);
+
+        // Column headers are dim (`theme.dim`).
+        let head = canvas.ansi_line(3);
+        assert!(head.contains("\x1b[0;90mserver"));
+        assert!(head.contains("\x1b[0;90mtransport"));
+        assert!(head.contains("\x1b[0;90mauth"));
+        assert!(head.contains("\x1b[0;90mstatus"));
+
+        // The selected row: full-width blackBright fill, accent bold pointer,
+        // bold whiteBright name, dim transport/auth, green ok status.
+        let selected = canvas.ansi_line(5);
+        assert!(selected.contains("\x1b[0;1;36;100m▸"));
+        assert!(selected.contains("\x1b[0;1;97;100mgithub"));
+        assert!(selected.contains("\x1b[0;90;100mstdio"));
+        assert!(selected.contains("\x1b[0;90;100mtoken"));
+        assert!(selected.contains("\x1b[0;32;100m✓ reachable"));
+        assert!(selected.ends_with(" \x1b[0m"));
+
+        // An unselected name carries NO fg colour (`Mcp.tsx:127`
+        // `color={i === index ? "whiteBright" : undefined}`), with the red bad
+        // status and dim transport/auth.
+        let bad = canvas.ansi_line(6);
+        assert!(bad.contains("\x1b[0m docs"));
+        assert!(!bad.contains("0;37m"));
+        assert!(bad.contains("\x1b[0;90mhttp"));
+        assert!(bad.contains("\x1b[0;90mnone"));
+        assert!(bad.contains("\x1b[0;31m✗ unreachable"));
+
+        // Unknown/probing are dim.
+        assert!(canvas.ansi_line(7).contains("\x1b[0;90mprobing…"));
+
+        // The detail panel (target + vault) is dim.
+        assert!(canvas
+            .ansi_line(35)
+            .contains("\x1b[0;90mnpx -y @modelcontextprotocol/server-github"));
+        assert!(canvas
+            .ansi_line(36)
+            .contains("\x1b[0;90mvault: GITHUB_TOKEN"));
     }
 
     #[test]

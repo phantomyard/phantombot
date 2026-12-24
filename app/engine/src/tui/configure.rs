@@ -376,6 +376,7 @@ pub fn render_configure(view: &ConfigureView, cols: usize, rows: usize) -> Canva
     let spec = FrameSpec {
         title: &["phantombot", p.name.as_str()],
         status: Some(status_line),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, view.version);
@@ -555,10 +556,14 @@ fn press_row(row: &str, can_set_default: bool, can_set_release: bool) -> Option<
 }
 
 /// Apply one keypress exactly as `PersonaDetail.tsx`'s `useInput` does.
+///
+/// The Default and Release rows' gates come off the snapshot the screen was
+/// painted from — the same values the rows render with — so the two cannot
+/// disagree about a row being greyed. `None` (the snapshot has not loaded)
+/// leaves both gates off: nothing is pressable on a screen that is not drawn.
 pub fn apply_key(
     state: &mut ConfigureState,
-    can_set_default: bool,
-    can_set_release: bool,
+    persona: Option<&ConfigureSnapshot>,
     key: ConfigureKey,
 ) -> Option<ConfigureAction> {
     match key {
@@ -573,6 +578,10 @@ pub fn apply_key(
         }
         ConfigureKey::Return => {
             let row = ROWS[state.cursor.min(ROWS.len() - 1)];
+            let (can_set_default, can_set_release) = match persona {
+                Some(p) => (p.can_set_default, p.can_set_release),
+                None => (false, false),
+            };
             press_row(row, can_set_default, can_set_release)
         }
         ConfigureKey::Other => None,
@@ -609,6 +618,16 @@ mod tests {
             brain_configured: true,
             resolved_harness: None,
             mcp_servers: Some(0),
+        }
+    }
+
+    /// The two row gates on a snapshot (`canSetDefault`/`canSetRelease` in
+    /// `App.tsx` are host readings the snapshot carries).
+    fn gates(can_set_default: bool, can_set_release: bool) -> ConfigureSnapshot {
+        ConfigureSnapshot {
+            can_set_default,
+            can_set_release,
+            ..fixture_persona()
         }
     }
 
@@ -787,21 +806,29 @@ mod tests {
     fn arrows_walk_the_rows_and_clamp_at_both_ends() {
         let mut state = ConfigureState::default();
         assert_eq!(
-            apply_key(&mut state, true, true, ConfigureKey::UpArrow),
+            apply_key(&mut state, Some(&gates(true, true)), ConfigureKey::UpArrow),
             None
         );
         assert_eq!(state.cursor, 0);
         assert_eq!(
-            apply_key(&mut state, true, true, ConfigureKey::DownArrow),
+            apply_key(
+                &mut state,
+                Some(&gates(true, true)),
+                ConfigureKey::DownArrow
+            ),
             None
         );
         assert_eq!(state.cursor, 1);
         for _ in 0..20 {
-            apply_key(&mut state, true, true, ConfigureKey::DownArrow);
+            apply_key(
+                &mut state,
+                Some(&gates(true, true)),
+                ConfigureKey::DownArrow,
+            );
         }
         assert_eq!(state.cursor, ROWS.len() - 1);
         assert_eq!(
-            apply_key(&mut state, true, true, ConfigureKey::UpArrow),
+            apply_key(&mut state, Some(&gates(true, true)), ConfigureKey::UpArrow),
             None
         );
         assert_eq!(state.cursor, ROWS.len() - 2);
@@ -811,11 +838,15 @@ mod tests {
     fn esc_and_left_leave_the_screen() {
         let mut state = ConfigureState::default();
         assert_eq!(
-            apply_key(&mut state, true, true, ConfigureKey::Escape),
+            apply_key(&mut state, Some(&gates(true, true)), ConfigureKey::Escape),
             Some(ConfigureAction::Back)
         );
         assert_eq!(
-            apply_key(&mut state, true, true, ConfigureKey::LeftArrow),
+            apply_key(
+                &mut state,
+                Some(&gates(true, true)),
+                ConfigureKey::LeftArrow
+            ),
             Some(ConfigureAction::Back)
         );
     }
@@ -826,7 +857,11 @@ mod tests {
         let mut pressed = Vec::new();
         for i in 0..ROWS.len() {
             state.cursor = i;
-            pressed.push(apply_key(&mut state, true, true, ConfigureKey::Return));
+            pressed.push(apply_key(
+                &mut state,
+                Some(&gates(true, true)),
+                ConfigureKey::Return,
+            ));
         }
         assert_eq!(
             pressed,
@@ -851,20 +886,23 @@ mod tests {
             cursor: ROWS.iter().position(|r| *r == "default").unwrap(),
         };
         assert_eq!(
-            apply_key(&mut state, false, true, ConfigureKey::Return),
+            apply_key(&mut state, Some(&gates(false, true)), ConfigureKey::Return),
             None
         );
         state.cursor = ROWS.iter().position(|r| *r == "release").unwrap();
         assert_eq!(
-            apply_key(&mut state, true, false, ConfigureKey::Return),
+            apply_key(&mut state, Some(&gates(true, false)), ConfigureKey::Return),
             None
         );
         // The rows either side still act.
         state.cursor = ROWS.iter().position(|r| *r == "channels").unwrap();
         assert_eq!(
-            apply_key(&mut state, false, false, ConfigureKey::Return),
+            apply_key(&mut state, Some(&gates(false, false)), ConfigureKey::Return),
             Some(ConfigureAction::ChangeChannels)
         );
-        assert_eq!(apply_key(&mut state, true, true, ConfigureKey::Other), None);
+        assert_eq!(
+            apply_key(&mut state, Some(&gates(true, true)), ConfigureKey::Other),
+            None
+        );
     }
 }

@@ -5,9 +5,9 @@
 //! [`Canvas`]; the golden `app/tui-frames/dashboard.txt` (100x40) is the
 //! contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec, FRAME_CHROME_ROWS};
-use super::layout::{fit_pct_row, pct_row, put_cell};
+use super::layout::{fit_pct_row, pct_row, put_cell_styled};
 use super::theme::*;
 
 /// One row of the persona table.
@@ -143,6 +143,7 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
     let spec = FrameSpec {
         title: &["phantombot", "settings"],
         status: Some(status_line(host)),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, &host.version);
@@ -151,22 +152,26 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
     let n = host.personas.len();
     let mut y = body.top;
 
-    // PHANTOMS heading + the count on the right.
-    canvas.put(left, y, "PHANTOMS");
+    // PHANTOMS heading + the count on the right: `<Text color={theme.accent}
+    // bold>` and `<Text color={theme.dim}>`.
+    canvas.put_styled(left, y, "PHANTOMS", accent_style().bold());
     let count = format!("{n} on this host");
     let count_len = count.chars().count();
-    canvas.put(left + width - count_len.min(width), y, &count);
+    canvas.put_styled(left + width - count_len.min(width), y, &count, dim_style());
     y += 1;
     rule(&mut canvas, &body, y);
     y += 1;
 
     // Column header row: lead-in 4 + the seven cells, shrinking to the body.
+    // Every label sits in a `<Cell dim>` — `theme.dim`, the lead-in box is a
+    // plain `<Text>`.
     let header_slots = pct_row(width as f64, 4.0, &ROW_PCTS);
     let labels = [
         "", "name", "status", "brain", "channels", "boot", "memory", " ",
     ];
-    for (slot, label) in header_slots.iter().zip(labels.iter()) {
-        put_cell(&mut canvas, left, y, *slot, label);
+    for (i, (slot, label)) in header_slots.iter().zip(labels.iter()).enumerate() {
+        let style = if i == 0 { Style::new() } else { dim_style() };
+        put_cell_styled(&mut canvas, left, y, *slot, label, style);
     }
     y += 1;
     rule(&mut canvas, &body, y);
@@ -183,7 +188,12 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
     if n == 0 {
         // Dashboard.tsx renders this line in place of the persona rows on a
         // fresh host (or one with every phantom archived).
-        canvas.put(left, y, "No phantoms yet — press n to make one.");
+        canvas.put_styled(
+            left,
+            y,
+            "No phantoms yet — press n to make one.",
+            dim_style(),
+        );
         y += 1;
     } else {
         for (i, p) in host
@@ -194,11 +204,19 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
             .skip(view.start)
         {
             let selected = i == cursor;
-            canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
+            // Selectable's pointer: accent + bold on the selected row, gray
+            // otherwise (`color={selected ? theme.accent : "gray"}`).
+            canvas.put_styled(
+                left,
+                y,
+                if selected { GLYPH_SELECTED } else { " " },
+                selectable_pointer_style(selected),
+            );
             let cells = fit_pct_row((width - 1) as f64, &ROW_PCTS);
             let brain = p.brain.clone().unwrap_or_else(|| "—".to_string());
+            // `Dashboard.tsx`: `${glyph.up} ready` / `${glyph.warn} setup`.
             let status = if p.complete {
-                format!("{GLYPH_OK} ready")
+                format!("{GLYPH_UP} ready")
             } else {
                 format!("{GLYPH_WARN} setup")
             };
@@ -219,8 +237,33 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
                 memory.as_str(),
                 last,
             ];
-            for (slot, text) in cells.iter().zip(texts.iter()) {
-                put_cell(&mut canvas, left + 4, y, *slot, text);
+            // Per-cell `<Text color=…>`: the name is bold accent when the row
+            // is current and plain (terminal default) otherwise; the status
+            // cell is ok/warn; brain, channels, boot and memory sit in `<Cell
+            // dim>`; the last cell is accent (`"default"` or an empty string).
+            let styles = [
+                if selected {
+                    accent_style().bold()
+                } else {
+                    Style::new()
+                },
+                if p.complete { ok_style() } else { warn_style() },
+                dim_style(),
+                dim_style(),
+                dim_style(),
+                dim_style(),
+                accent_style(),
+            ];
+            for ((slot, text), style) in cells.iter().zip(texts.iter()).zip(styles.iter()) {
+                put_cell_styled(&mut canvas, left + 4, y, *slot, text, *style);
+            }
+            // Selectable's own fill: `backgroundColor={selected ?
+            // "blackBright" : undefined}` across the row, then the selection
+            // bar's accent background over its one cell (`<Box marginRight={1}>
+            // <Text backgroundColor={selected ? theme.accent : undefined}>`).
+            if selected {
+                canvas.paint_bg(left, y, width, COLOR_ROW);
+                canvas.paint_bg(left + 2, y, 1, COLOR_ACCENT);
             }
             y += 1;
         }
@@ -239,7 +282,7 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
                 String::new()
             }
         );
-        canvas.put(left, y, &mark);
+        canvas.put_styled(left, y, &mark, dim_style());
         y += 1;
     }
     rule(&mut canvas, &body, y);
@@ -247,7 +290,7 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
 
     // HOST block, separated by one blank row.
     y += 1;
-    canvas.put(left, y, "HOST");
+    canvas.put_styled(left, y, "HOST", accent_style().bold());
     y += 1;
     let host_slots = pct_row(width as f64, 0.0, &[0.24, 0.26, 0.16, 0.34]);
     let service = match host.service_active {
@@ -267,18 +310,43 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
         "default",
         host.default_persona.as_str(),
     ];
-    for (slot, text) in host_slots.iter().skip(1).zip(row1.iter()) {
-        put_cell(&mut canvas, left, y, *slot, text);
+    // `<Cell dim>` labels; plain values; the service value coloured
+    // dim/ok/warn by its state.
+    let row_styles = [dim_style(), Style::new(), dim_style(), Style::new()];
+    for ((slot, text), style) in host_slots
+        .iter()
+        .skip(1)
+        .zip(row1.iter())
+        .zip(row_styles.iter())
+    {
+        put_cell_styled(&mut canvas, left, y, *slot, text, *style);
     }
     y += 1;
-    for (slot, text) in host_slots.iter().skip(1).zip(row2.iter()) {
-        put_cell(&mut canvas, left, y, *slot, text);
+    let service_style = match host.service_active {
+        None => dim_style(),
+        Some(true) => ok_style(),
+        Some(false) => warn_style(),
+    };
+    let row2_styles = [dim_style(), service_style, dim_style(), Style::new()];
+    for ((slot, text), style) in host_slots
+        .iter()
+        .skip(1)
+        .zip(row2.iter())
+        .zip(row2_styles.iter())
+    {
+        put_cell_styled(&mut canvas, left, y, *slot, text, *style);
     }
     y += 1;
     let dir_slots = pct_row(width as f64, 0.0, &[0.24, 0.76]);
     let dir_row = ["personas dir", host.personas_dir.as_str()];
-    for (slot, text) in dir_slots.iter().skip(1).zip(dir_row.iter()) {
-        put_cell(&mut canvas, left, y, *slot, text);
+    let dir_styles = [dim_style(), Style::new()];
+    for ((slot, text), style) in dir_slots
+        .iter()
+        .skip(1)
+        .zip(dir_row.iter())
+        .zip(dir_styles.iter())
+    {
+        put_cell_styled(&mut canvas, left, y, *slot, text, *style);
     }
 
     canvas
@@ -547,5 +615,85 @@ mod tests {
                 "row {y} differs from the recorded frame"
             );
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_keeps_the_golden_text_under_the_bar_styling() {
+        let root = "/tmp/pb-tui-AAAAAA";
+        let host = fixture_host(root);
+        let canvas = render_dashboard(&host, 100, 40, 0);
+        let want: Vec<String> = golden("dashboard")
+            .into_iter()
+            .map(|l| l.replace("<VERSION>", "0.1.0-dev").replace("<ROOT>", root))
+            .collect();
+        // The header and footer bars carry the fill and the bar palette; the
+        // text under the SGR runs is the golden, character for character.
+        let head = canvas.ansi_line(0);
+        assert!(head.contains("\x1b[0;1;34;100mphantombot"));
+        assert!(head.contains("\x1b[0;30;100m"));
+        let footer = canvas.ansi_line(38);
+        assert!(footer.contains("\x1b[0;30;100m"));
+        for y in 0..40 {
+            let plain = crate::tui::canvas::strip_ansi(&canvas.ansi_line(y));
+            assert_eq!(
+                plain.trim_end(),
+                want.get(y).cloned().unwrap_or_default().trim_end(),
+                "row {y} differs under the ANSI frame"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_dashboard_bars_and_rows() {
+        let root = "/tmp/pb-tui-AAAAAA";
+        let mut host = fixture_host(root);
+        // A ready row carries `theme.ok` and the up glyph (`${glyph.up} ready`).
+        host.personas[1].complete = true;
+        let canvas = render_dashboard(&host, 100, 40, 0);
+        let lines: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let row = |needle: &str| -> String {
+            lines
+                .iter()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("no row with {needle}"))
+                .clone()
+        };
+
+        // PHANTOMS heading: accent + bold. The count on the right: dim.
+        assert!(row("PHANTOMS").contains("\x1b[0;1;36mPHANTOMS"));
+        assert!(row("2 on this host").contains("\x1b[0;90m2 on this host"));
+        // Column header labels sit in `<Cell dim>`.
+        assert!(row("channels").contains("\x1b[0;90mname"));
+
+        // The selected row: accent+bold pointer, the accent selection bar,
+        // the blackBright row fill under the text, a bold accent name.
+        let alice = row("alice");
+        assert!(alice.contains("\x1b[0;1;36;100m▸"), "pointer: {alice}");
+        // The selection bar cell carries the accent background, not the gray
+        // one (`<Text backgroundColor={selected ? theme.accent : undefined}>`).
+        assert!(alice.contains("\x1b[0;46m "), "bar: {alice}");
+        assert!(alice.contains("\x1b[0;1;36;100malice"), "name: {alice}");
+        assert!(alice.contains("\x1b[0;33;100m⚠ setup"), "status: {alice}");
+        assert!(alice.contains("\x1b[0;90;100mclaude"), "brain: {alice}");
+        assert!(alice.contains("\x1b[0;36;100mdefault"), "default: {alice}");
+
+        // The unselected ready row: gray pointer, plain name, ok status, no
+        // row fill.
+        let bob = row("bob");
+        assert!(bob.contains("\x1b[0;90m "), "gutter: {bob}");
+        assert!(bob.contains("\x1b[0m   bob"), "name: {bob}");
+        assert!(bob.contains("\x1b[0;32m● ready"), "status: {bob}");
+        assert!(!bob.contains("100m"), "unselected row is not filled: {bob}");
+
+        // HOST block: accent+bold heading, dim labels, the service value in
+        // `theme.warn` because it is stopped, and the default value plain.
+        assert!(row("HOST").contains("\x1b[0;1;36mHOST"));
+        let service = row("service");
+        assert!(service.contains("\x1b[0;90mservice"));
+        assert!(
+            service.contains("\x1b[0;33m○ stopped"),
+            "service: {service}"
+        );
+        assert!(service.contains("\x1b[0;90mdefault"));
     }
 }

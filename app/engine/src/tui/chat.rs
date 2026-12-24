@@ -16,13 +16,14 @@ use std::rc::Rc;
 
 use std::collections::BTreeMap;
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Color, Style};
 use super::chrome::FrameVariant;
-use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
+use super::frame::{draw_frame, Body, FooterKey, FrameSpec};
 use super::image_drop;
 use super::layout::truncate_ellipsis;
 use super::markdown;
-use super::prompt_box::{self, PromptState};
+use super::markdown::{Span, Tone};
+use super::prompt_box::{self, PromptSeg, PromptState};
 use super::slash;
 use super::stable_input::InkKey;
 use super::theme::*;
@@ -60,14 +61,20 @@ fn format_duration(ms: Option<f64>) -> String {
 }
 
 /// The prompt strip's rows as plain text for the canvas (`promptRows` in
-/// `promptBox.ts`; the caret is an inverse-video flag on a segment, and the
-/// canvas draws text only).
+/// `promptBox.ts`).
+#[cfg(test)]
 fn prompt_row_texts(view: &ChatView, prompt_width: usize) -> Vec<String> {
-    let state = prompt_box::prompt_state(&view.input);
-    prompt_box::prompt_rows(&state.text, state.cursor, prompt_width, false)
+    prompt_row_segs(view, prompt_width)
         .into_iter()
         .map(|row| row.iter().map(|seg| seg.text.as_str()).collect())
         .collect()
+}
+
+/// The prompt strip's styled rows (`promptRows` in `promptBox.ts`): each
+/// segment carries its caret (inverse) and tone.
+fn prompt_row_segs(view: &ChatView, prompt_width: usize) -> Vec<Vec<PromptSeg>> {
+    let state = prompt_box::prompt_state(&view.input);
+    prompt_box::prompt_rows(&state.text, state.cursor, prompt_width, false)
 }
 
 /// The chat screen's state as the frame needs it.
@@ -76,6 +83,9 @@ pub struct ChatView {
     pub persona: String,
     /// Title-bar status: release ring and autostart state.
     pub status: String,
+    /// Loud-state override for the status text (`autostart: off` on the
+    /// default phantom renders red; everything else keeps the dim bar).
+    pub status_color: Option<Color>,
     pub messages: Vec<Rc<ChatMessage>>,
     /// What is typed in the prompt box.
     pub input: String,
@@ -90,6 +100,7 @@ impl ChatView {
         ChatView {
             persona: persona.to_string(),
             status: status.to_string(),
+            status_color: None,
             messages: Vec::new(),
             input: String::new(),
             show_keys: false,
@@ -132,6 +143,61 @@ const CHAT_FOOTER: [FooterKey; 6] = [
     },
 ];
 
+/// Write `text` in `style` clipped to `max_cols` display columns; returns the
+/// display columns consumed and the chars written. `Canvas` holds one char per
+/// cell, so a cursor advances by the char count, never by the columns: a wide
+/// or combining char would otherwise shift everything drawn after it.
+fn put_styled_clipped(
+    canvas: &mut Canvas,
+    x: usize,
+    y: usize,
+    max_cols: usize,
+    text: &str,
+    style: Style,
+) -> (usize, usize) {
+    let fitted = markdown::slice_to_width(text, max_cols);
+    let w = markdown::text_width(&fitted);
+    let n = fitted.chars().count();
+    canvas.put_styled(x, y, &fitted, style);
+    (w, n)
+}
+
+/// The semantic tone of a markdown span resolved to a style (`toneColor` in
+/// `Chat.tsx`; code carries the ok tone whether or not a tone was given).
+fn span_style(span: &Span) -> Style {
+    let base = match span.tone {
+        Some(Tone::Dim) => dim_style(),
+        Some(Tone::Accent) => accent_style(),
+        Some(Tone::Ok) => ok_style(),
+        None if span.code => ok_style(),
+        None => Style::new(),
+    };
+    let mut s = base;
+    if span.bold {
+        s = s.bold();
+    }
+    if span.italic {
+        s = s.italic();
+    }
+    if span.underline {
+        s = s.underline();
+    }
+    s
+}
+
+/// Draw a run of spans at `(left, y)` clipped to `width` columns.
+fn draw_spans(canvas: &mut Canvas, left: usize, y: usize, spans: &[Span], width: usize) {
+    let fitted = markdown::truncate_spans(spans, width);
+    let mut x = left;
+    let mut used = 0usize;
+    for span in &fitted {
+        let remaining = width - used;
+        let (w, n) = put_styled_clipped(canvas, x, y, remaining, &span.text, span_style(span));
+        x += n;
+        used += w;
+    }
+}
+
 /// Draw one transcript row at `y` (rows are clipped to the row box width).
 fn draw_transcript_line(
     canvas: &mut Canvas,
@@ -143,50 +209,78 @@ fn draw_transcript_line(
     let width = row_columns_in(cols, FrameVariant::Bare);
     match line {
         TranscriptLine::Gap => {}
-        TranscriptLine::Header { name, time, .. } => {
-            let text = if time.is_empty() {
-                format!(" {name} ")
+        TranscriptLine::Header { name, time, role } => {
+            let bg = if *role == ChatRole::User {
+                COLOR_ACCENT
             } else {
-                format!(" {name}   {time}")
+                COLOR_OK
             };
-            canvas.put(left, y, &truncate_ellipsis(&text, width));
+            let badge_style = Style::new().bg(bg).fg(Color::Black).bold();
+            let badge = format!(" {name} ");
+            let (badge_w, badge_n) =
+                put_styled_clipped(canvas, left, y, width, &badge, badge_style);
+            if !time.is_empty() && width > badge_w {
+                let time_text = format!("  {time}");
+                put_styled_clipped(
+                    canvas,
+                    left + badge_n,
+                    y,
+                    width - badge_w,
+                    &time_text,
+                    dim_style(),
+                );
+            }
         }
         TranscriptLine::Tool { title, duration } => {
             let pad = " ".repeat(ROW_INDENT);
             let head = format!("{pad}› {title}");
-            canvas.put(left, y, &head);
+            canvas.put_styled(left, y, &truncate_ellipsis(&head, width), dim_style());
             if !duration.is_empty() {
-                let x = left + width.saturating_sub(markdown::text_width(duration));
-                canvas.put(x, y, duration);
+                let dw = markdown::text_width(duration);
+                if dw > 0 && dw <= width {
+                    let x = left + width - dw;
+                    canvas.put_styled(x, y, duration, dim_style());
+                }
             }
         }
-        TranscriptLine::Text { text, .. } => {
+        TranscriptLine::Text { text, error } => {
             let pad = " ".repeat(ROW_INDENT);
-            canvas.put(left, y, &truncate_ellipsis(&format!("{pad}{text}"), width));
+            let row = truncate_ellipsis(&format!("{pad}{text}"), width);
+            if *error {
+                canvas.put_styled(left, y, &row, bad_style());
+            } else {
+                canvas.put(left, y, &row);
+            }
         }
         TranscriptLine::Rich { indent, spans } => {
             let lead = " ".repeat(ROW_INDENT + indent);
-            let text: String = spans.iter().map(|s| s.text.as_str()).collect();
-            canvas.put(left, y, &truncate_ellipsis(&format!("{lead}{text}"), width));
+            let (lead_w, lead_n) = put_styled_clipped(canvas, left, y, width, &lead, Style::new());
+            if width > lead_w {
+                draw_spans(canvas, left + lead_n, y, spans, width - lead_w);
+            }
         }
     }
 }
 
-/// Render the chat screen into a fresh `cols` x `rows` canvas.
-///
-/// The body's rows are consumed bottom-up exactly as the TSX lays them out:
-/// the prompt strip's bottom rule (with a blank row of air below it), the
-/// prompt rows, the top rule, then the key inspector and slash hints above
-/// it, the one-row activity line, and the transcript taking whatever is left.
-pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> Canvas {
-    let mut canvas = Canvas::new(cols, rows);
-    let spec = FrameSpec {
-        title: &[view.persona.as_str()],
-        status: Some(view.status.clone()),
-        footer: &CHAT_FOOTER,
-    };
-    let body = draw_frame(&mut canvas, rows, &spec, version);
+/// The chat screen's row accounting at one size (`Chat.tsx`'s render body):
+/// the prompt box's wrap width and wrapped rows, the key inspector, the slash
+/// hints, and the rows the transcript gets. The TS writes the last of these
+/// into `pageRef`/`promptWidthRef` during render so the key handler reads the
+/// layout the user actually sees.
+struct ChatLayout {
+    prompt_width: usize,
+    prompt: Vec<Vec<PromptSeg>>,
+    hints: Vec<TuiCommand>,
+    prompt_top: usize,
+    top_rule_row: usize,
+    bottom_rule_row: usize,
+    key_top: usize,
+    hint_top: usize,
+    activity_row: usize,
+    transcript_rows: usize,
+}
 
+fn chat_layout(view: &ChatView, cols: usize, body: Body) -> ChatLayout {
     let hints: Vec<TuiCommand> = command_hints(&view.input)
         .into_iter()
         .take(MAX_COMMAND_HINTS)
@@ -203,7 +297,7 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
         .saturating_sub(FRAME_CHROME_COLUMNS)
         .saturating_sub(2)
         .max(8);
-    let prompt = prompt_row_texts(view, prompt_width);
+    let prompt = prompt_row_segs(view, prompt_width);
 
     // Bottom-up: [marginBottom 1] [bottom rule] [prompt rows] [top rule]
     // [key inspector] [hints] [activity] [transcript ...]
@@ -223,18 +317,94 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     y = activity_row;
     let transcript_rows = y.saturating_sub(body.top);
 
+    ChatLayout {
+        prompt_width,
+        prompt,
+        hints,
+        prompt_top,
+        top_rule_row,
+        bottom_rule_row,
+        key_top,
+        hint_top,
+        activity_row,
+        transcript_rows,
+    }
+}
+
+/// The values `Chat.tsx` writes into its refs during render and the key
+/// handler reads before the next key (`pageRef`, `promptWidthRef`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatMetrics {
+    /// `pageRef.current`: the transcript rows on screen (PgUp/PgDn move by
+    /// `page - 1`).
+    pub page: i64,
+    /// `promptWidthRef.current`: the width the prompt box wraps to.
+    pub prompt_width: usize,
+}
+
+/// The chat's render-time ref writes, without a frame to paint: the loop
+/// calls this after painting and hands the result to
+/// [`super::app_shell::Shell::after_render`].
+pub fn chat_metrics(view: &ChatView, cols: usize, rows: usize) -> ChatMetrics {
+    // The geometry is read off the same frame the render draws, so the two
+    // cannot drift; the frame's text is thrown away.
+    let mut scratch = Canvas::new(cols, rows);
+    let spec = FrameSpec {
+        title: &[view.persona.as_str()],
+        status: Some(view.status.clone()),
+        status_color: view.status_color,
+        footer: &CHAT_FOOTER,
+    };
+    let body = draw_frame(&mut scratch, rows, &spec, "");
+    let layout = chat_layout(view, cols, body);
+    ChatMetrics {
+        page: layout.transcript_rows as i64,
+        prompt_width: layout.prompt_width,
+    }
+}
+
+/// Render the chat screen into a fresh `cols` x `rows` canvas.
+///
+/// The body's rows are consumed bottom-up exactly as the TSX lays them out:
+/// the prompt strip's bottom rule (with a blank row of air below it), the
+/// prompt rows, the top rule, then the key inspector and slash hints above
+/// it, the one-row activity line, and the transcript taking whatever is left.
+pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> Canvas {
+    let mut canvas = Canvas::new(cols, rows);
+    let spec = FrameSpec {
+        title: &[view.persona.as_str()],
+        status: Some(view.status.clone()),
+        status_color: view.status_color,
+        footer: &CHAT_FOOTER,
+    };
+    let body = draw_frame(&mut canvas, rows, &spec, version);
+    let layout = chat_layout(view, cols, body);
+    let ChatLayout {
+        prompt,
+        hints,
+        key_top,
+        hint_top,
+        prompt_top,
+        top_rule_row,
+        bottom_rule_row,
+        activity_row,
+        transcript_rows,
+        prompt_width,
+    } = layout;
+
     // Transcript region. `render_chat` draws the bare frame; the frame
     // variant is a parameter of the transcript helpers so the runtime slice
     // can pass the boxed one without re-deriving the width.
     let frame = FrameVariant::Bare;
     if too_narrow_in(cols, frame) {
-        canvas.put(
+        canvas.put_styled(
             body.left,
             body.top,
             &format!(
                 "Terminal too narrow — widen to {} columns.",
                 min_terminal_columns_in(frame)
             ),
+            dim_style(),
         );
     } else {
         let options = TranscriptOptions {
@@ -244,10 +414,11 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
         };
         let lines = transcript_lines(&view.messages, cols, &options);
         if lines.is_empty() {
-            canvas.put(
+            canvas.put_styled(
                 body.left,
                 body.top,
                 &format!("Say something to {}. ctrl+s for settings.", view.persona),
+                dim_style(),
             );
         } else {
             let overflowing = lines.len() > transcript_rows;
@@ -263,7 +434,7 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
                 if window.below > 0 {
                     marker.push_str(&format!(" · ▼ {} below · End to catch up", window.below));
                 }
-                canvas.put(body.left, row, &marker);
+                canvas.put_styled(body.left, row, &marker, dim_style());
                 row += 1;
             }
             for line in &window.lines {
@@ -280,38 +451,91 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     // the turn-loop slice (nothing is running in the recorded frames).
     let _ = activity_row;
 
-    // Slash-command type-ahead (paddingX 2 inside the body).
+    // Slash-command type-ahead (paddingX 2 inside the body): the `/name`
+    // accent over the dim description.
     for (i, hint) in hints.iter().enumerate() {
-        let text = format!("/{}  {}", hint.name, hint.description);
-        canvas.put(
+        let spans = [
+            Span {
+                text: format!("/{}", hint.name),
+                bold: false,
+                italic: false,
+                code: false,
+                underline: false,
+                tone: Some(Tone::Accent),
+            },
+            Span {
+                text: format!("  {}", hint.description),
+                bold: false,
+                italic: false,
+                code: false,
+                underline: false,
+                tone: Some(Tone::Dim),
+            },
+        ];
+        draw_spans(
+            &mut canvas,
             body.left + 2,
             hint_top + i,
-            &truncate_ellipsis(&text, body.width.saturating_sub(4)),
+            &spans,
+            body.width.saturating_sub(4),
         );
     }
 
     // `^k` key inspector (paddingX 2 inside the body).
     if view.show_keys {
-        canvas.put(
+        canvas.put_styled(
             body.left + 2,
             key_top,
             "KEY INSPECTOR — ctrl+k to close, bytes the terminal sent (latest last):",
+            dim_style(),
         );
         if view.raw_keys.is_empty() {
-            canvas.put(body.left + 2, key_top + 1, "  (press any key)");
+            canvas.put_styled(body.left + 2, key_top + 1, "  (press any key)", dim_style());
         } else {
             for (i, key) in view.raw_keys.iter().enumerate() {
-                canvas.put(body.left + 2, key_top + 1 + i, &format!("  {key}"));
+                canvas.put_styled(
+                    body.left + 2,
+                    key_top + 1 + i,
+                    &format!("  {key}"),
+                    accent_style(),
+                );
             }
         }
     }
 
-    rule(&mut canvas, &body, top_rule_row);
-    rule(&mut canvas, &body, bottom_rule_row);
+    // The prompt strip's two rules: accent, dimmed while a turn is running
+    // (`borderColor={busy ? theme.dim : theme.accent}`; ChatView has no busy
+    // flag yet, so the accent case is what the recorded frames show).
+    let dashes: String = std::iter::repeat_n('─', body.width).collect();
+    canvas.put_styled(body.left, top_rule_row, &dashes, accent_style());
+    canvas.put_styled(body.left, bottom_rule_row, &dashes, accent_style());
 
-    // Prompt strip (paddingX 1 inside the body).
+    // Prompt strip (paddingX 1 inside the body): the caret inverts and the
+    // tone segments are dim/accent (`<Text inverse>` / `seg.tone`).
     for (i, row) in prompt.iter().enumerate() {
-        canvas.put(body.left + 1, prompt_top + i, row);
+        let mut x = body.left + 1;
+        let mut used = 0usize;
+        for seg in row {
+            let style = if seg.caret {
+                Style::new().reverse()
+            } else {
+                match seg.tone {
+                    Some(Tone::Dim) => dim_style(),
+                    Some(Tone::Accent) => accent_style(),
+                    _ => Style::new(),
+                }
+            };
+            let (w, n) = put_styled_clipped(
+                &mut canvas,
+                x,
+                prompt_top + i,
+                prompt_width.saturating_sub(used),
+                &seg.text,
+                style,
+            );
+            x += n;
+            used += w;
+        }
     }
 
     canvas
@@ -815,6 +1039,45 @@ mod tests {
     }
 
     #[test]
+    fn chat_metrics_report_the_layout_the_render_draws() {
+        // 100x40, no hints, no inspector: the TS `pageRef` for the same frame
+        // (`viewportRows(40, CHAT_CHROME_ROWS + 0 + 0 + 0 + 1)` = 30).
+        let view = bob();
+        let metrics = chat_metrics(&view, 100, 40);
+        assert_eq!(metrics.page, 30);
+        assert_eq!(metrics.prompt_width, 96);
+        // A half-typed command takes one hint row from the transcript.
+        let hinted = ChatView {
+            input: "/stat".to_string(),
+            ..bob()
+        };
+        assert_eq!(chat_metrics(&hinted, 100, 40).page, 29);
+        // A prompt longer than one row takes a row per extra wrap.
+        let wrapped = ChatView {
+            input: "x".repeat(200),
+            ..bob()
+        };
+        assert_eq!(chat_metrics(&wrapped, 100, 40).page, 28);
+    }
+
+    #[test]
+    fn a_loud_chat_banner_paints_the_status_red() {
+        // `App.tsx` passes `statusColor=theme.bad` for the default phantom
+        // with autostart off; the status text turns red on the bar fill.
+        let mut view = bob();
+        view.status_color = Some(Color::Red);
+        let canvas = render_chat(&view, VERSION, 100, 40);
+        let line = canvas.ansi_line(0);
+        assert!(line.contains("\x1b[0;31;100m channel: stable · autostart: off\x1b[0;30;100m "));
+        // Plain frames are unaffected by the colour override.
+        assert_frame(&canvas, "chat-empty");
+        let quiet = bob();
+        assert!(!render_chat(&quiet, VERSION, 100, 40)
+            .ansi_line(0)
+            .contains("\x1b[0;31;100m"));
+    }
+
+    #[test]
     fn chat_empty_frame_matches_the_ink_golden() {
         let view = bob();
         let canvas = render_chat(&view, VERSION, 100, 40);
@@ -907,6 +1170,73 @@ mod tests {
         assert_eq!(canvas20.line(2), " Terminal too narrow");
         assert!(too_narrow_in(20, FrameVariant::Bare));
         assert!(!too_narrow_in(24, FrameVariant::Bare));
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_chat_screen() {
+        let mut view = ChatView::new("alice", "channel: stable · autostart: login");
+        view.messages = vec![
+            user("what is on the plan today?", 9, 30),
+            assistant("**Done** with *care*.", 9, 30),
+        ];
+        view.input = "/".to_string();
+        let canvas = render_chat(&view, VERSION, 100, 40);
+        let all = canvas.ansi_screen();
+        // The user header badge fills the accent (cyan bg 46) in bold black;
+        // the assistant's fills ok (green bg 42).
+        assert!(all.contains("\x1b[0;1;30;46m you "), "{all:?}");
+        assert!(all.contains("\x1b[0;1;30;42m alice "), "{all:?}");
+        // Markdown spans: bold and italic runs carry their SGR attributes.
+        assert!(all.contains("\x1b[0;1mDone"), "{all:?}");
+        assert!(all.contains("\x1b[0;3mcare"), "{all:?}");
+        // Slash hints: the `/name` is accent, the description dim.
+        assert!(all.contains("\x1b[0;36m/stop"), "{all:?}");
+        assert!(all.contains("\x1b[0;90m  Abort"), "{all:?}");
+        // Prompt strip: accent prefix and inverse caret.
+        assert!(all.contains("\x1b[0;36m›"), "{all:?}");
+        assert!(all.contains("\x1b[0;7m"), "{all:?}");
+        // The prompt strip's two rules are accent, never plain.
+        assert!(all.contains("\x1b[0;36m────"), "{all:?}");
+        // The empty-state hint on a fresh session is dim.
+        let empty = render_chat(&bob(), VERSION, 100, 40);
+        assert!(empty
+            .ansi_screen()
+            .contains("\x1b[0;90mSay something to bob."));
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_key_inspector() {
+        let mut view = bob();
+        view.show_keys = true;
+        view.raw_keys = vec!["\x1b".to_string()];
+        let canvas = render_chat(&view, VERSION, 100, 40);
+        let all = canvas.ansi_screen();
+        assert!(all.contains("\x1b[0;90mKEY INSPECTOR"), "{all:?}");
+        assert!(all.contains("\x1b[0;36m  \x1b"), "{all:?}");
+    }
+
+    #[test]
+    fn wide_and_combining_text_keeps_later_spans_in_place() {
+        // Canvas holds one char per cell: a wide or combining run advances the
+        // cursor by its chars, so the text after it starts where Ink puts it.
+        let mut view = ChatView::new("alice", "channel: stable · autostart: login");
+        view.messages = vec![
+            assistant("日本語 **bold**", 9, 30),
+            assistant("cafe\u{0301} **bold**", 9, 31),
+            assistant("✅ **Done** 🎉 *ok* fine", 9, 32),
+        ];
+        view.input = "日本語".to_string();
+        let canvas = render_chat(&view, VERSION, 100, 40);
+        let screen = canvas.screen();
+        assert!(screen.contains("日本語 bold"), "{screen:?}");
+        assert!(screen.contains("cafe\u{0301} bold"), "{screen:?}");
+        assert!(screen.contains("✅ Done 🎉 ok fine"), "{screen:?}");
+        // The caret cell sits right after the typed wide run, not 3 cells on.
+        assert!(
+            canvas.ansi_screen().contains("日本語\x1b[0;7m "),
+            "{:?}",
+            canvas.ansi_screen()
+        );
     }
 }
 

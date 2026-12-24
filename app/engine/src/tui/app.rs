@@ -23,6 +23,7 @@ use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::truncate;
 use super::reembed::ReembedState;
 use super::search_list::SearchListRequest;
+use super::theme::warn_style;
 use crate::persona_complete::WizardStep;
 
 /// Screens the app can show (`type Screen` in `App.tsx`).
@@ -690,6 +691,7 @@ pub fn render_chat_opening(persona: &str, version: &str, cols: usize, rows: usiz
     let spec = FrameSpec {
         title: &["phantombot", persona],
         status: Some("starting".to_string()),
+        status_color: None,
         footer: &OPENING_FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -721,7 +723,7 @@ pub fn paint_notice(canvas: &mut Canvas, rows: usize, notice: Option<&str>) {
     let width = canvas.cols().saturating_sub(2);
     if let Some(text) = notice {
         let one_line = collapse_newlines(text);
-        canvas.put(1, y, &truncate(&one_line, width));
+        canvas.put_styled(1, y, &truncate(&one_line, width), warn_style());
     }
 }
 

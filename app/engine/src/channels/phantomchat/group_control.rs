@@ -1,5 +1,6 @@
 //! Group control classification before turn routing.
 use super::crypto::Rumor;
+use crate::channels::group_state::{lock_group_state, GroupKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, io, path::Path};
@@ -17,6 +18,7 @@ pub fn persist_control(
     if principal.is_none() || control.membership.is_none() {
         return Ok(());
     }
+    let _guard = lock_group_state();
 
     let path = persona_dir.join(GROUP_STATE_FILE);
     let mut groups = read_groups(&path)?;
@@ -45,6 +47,30 @@ pub fn load_membership(persona_dir: &Path, group_id: &str) -> io::Result<Option<
     stored_membership(&groups, &key, &legacy_key)
 }
 
+/// Whether `author` is on any group's current roster (TS `inAnyTeamRoster`).
+/// A delete-for-everyone arrives as a 1:1 message, so a team member who is not
+/// allow-listed would fail the sender gate even though their group message was
+/// recorded; this lets their own delete through.
+pub fn in_any_roster(persona_dir: &Path, author: &str) -> io::Result<bool> {
+    let groups = read_groups(&persona_dir.join(GROUP_STATE_FILE))?;
+    for value in groups.values() {
+        let Ok(membership) = serde_json::from_value::<GroupMembership>(value.clone()) else {
+            continue;
+        };
+        if membership.left {
+            continue;
+        }
+        if membership
+            .roster
+            .as_deref()
+            .is_some_and(|members| members.iter().any(|key| key.eq_ignore_ascii_case(author)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn read_groups(path: &Path) -> io::Result<BTreeMap<String, Value>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
@@ -71,6 +97,51 @@ fn stored_membership(
         .map(serde_json::from_value)
         .transpose()
         .map_err(io::Error::other)
+}
+
+/// `groupNameFromControl` (channel.ts:187-207): the name a group control
+/// states for its own group, and on a create its class.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GroupName {
+    pub group_id: String,
+    pub name: String,
+    pub kind: Option<GroupKind>,
+}
+
+const NAMING_CONTROLS: [&str; 3] = ["group_create", "group_add_member", "group_info_update"];
+
+/// The name a group control rumor states, if it states one for its own group.
+pub fn group_name(rumor: &Rumor) -> Option<GroupName> {
+    let group_id = rumor
+        .tags
+        .iter()
+        .find(|tag| tag.first().is_some_and(|name| name == "group"))?
+        .get(1)?
+        .clone();
+    if group_id.is_empty() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&rumor.content).ok()?;
+    let kind = value["type"].as_str()?;
+    if !NAMING_CONTROLS.contains(&kind) || value["groupId"].as_str()? != group_id {
+        return None;
+    }
+    let name = value["groupName"].as_str()?;
+    if crate::js::trim(name).is_empty() {
+        return None;
+    }
+    let class = (kind == "group_create").then(|| {
+        if value["groupKind"] == "session" {
+            GroupKind::Session
+        } else {
+            GroupKind::Group
+        }
+    });
+    Some(GroupName {
+        group_id,
+        name: name.to_string(),
+        kind: class,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,6 +180,16 @@ pub struct GroupMembership {
 }
 
 impl GroupMembership {
+    /// Whether `key` is on the group's stored roster.
+    pub fn on_roster(&self, key: &str) -> bool {
+        !self.left
+            && self.roster.as_deref().is_some_and(|members| {
+                members
+                    .iter()
+                    .any(|member| member.eq_ignore_ascii_case(key))
+            })
+    }
+
     /// Members eligible for live addressing. An explicit empty roster still
     /// supersedes legacy observations.
     pub fn live_members(&self) -> &[String] {
@@ -192,6 +273,54 @@ fn membership(content: &str, group_id: &str) -> Option<Membership> {
     }
 }
 
+/// `rumorInstant`: when it was written, in ms, from its `ms` tag when that is
+/// usable.
+pub(crate) fn rumor_instant(rumor: &Rumor) -> u64 {
+    let slot = rumor
+        .tags
+        .iter()
+        .find(|tag| tag.first().is_some_and(|name| name == "ms"))
+        .and_then(|tag| tag.get(1))
+        .and_then(|value| crate::js::trim(value).parse::<f64>().ok())
+        .filter(|value| (0.0..=999.0).contains(value) && value.fract() == 0.0)
+        .unwrap_or_default() as u64;
+    rumor.created_at.saturating_mul(1000).saturating_add(slot)
+}
+
+/// Everyone a group message was addressed to, and its sender.
+pub fn addressed_members(rumor: &Rumor) -> Vec<String> {
+    let mut members = Vec::new();
+    let tagged = rumor.tags.iter().filter_map(|tag| match tag.as_slice() {
+        [kind, key, ..] if kind == "p" => Some(key),
+        _ => None,
+    });
+    for key in tagged.chain([&rumor.pubkey]) {
+        let key = key.to_ascii_lowercase();
+        if !members.contains(&key) {
+            members.push(key);
+        }
+    }
+    members
+}
+
+/// `noteTeamRoster`: an ordinary group message from a human principal names the
+/// team as well as a control does. A phantom that never saw the group being
+/// created learns it here. The caller has checked who sent it.
+pub fn note_roster(
+    persona_dir: &Path,
+    group_id: &str,
+    rumor: &Rumor,
+    own_key: &str,
+) -> io::Result<()> {
+    let control = GroupControl {
+        group_id,
+        membership: Some(Membership::Roster(addressed_members(rumor))),
+        at_ms: rumor_instant(rumor),
+    };
+    let sender = rumor.pubkey.to_ascii_lowercase();
+    persist_control(persona_dir, control, Some(&sender), own_key)
+}
+
 /// A recognized control never becomes user text, even when its body is invalid.
 /// The caller still authorizes the sender before applying membership changes.
 pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupControl<'_>> {
@@ -210,11 +339,6 @@ pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupContr
     {
         return None;
     }
-    let slot = tag("ms")
-        .and_then(|tag| tag.get(1))
-        .and_then(|value| crate::js::trim(value).parse::<f64>().ok())
-        .filter(|value| (0.0..=999.0).contains(value) && value.fract() == 0.0)
-        .unwrap_or_default() as u64;
     Some(GroupControl {
         group_id,
         membership: if live && !from_self && !group_id.is_empty() {
@@ -222,7 +346,7 @@ pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupContr
         } else {
             None
         },
-        at_ms: rumor.created_at.saturating_mul(1000).saturating_add(slot),
+        at_ms: rumor_instant(rumor),
     })
 }
 
@@ -342,6 +466,68 @@ mod tests {
     }
 
     #[test]
+    fn a_naming_control_states_the_groups_name_and_class() {
+        let rumor = |content: Value| Rumor {
+            kind: 14,
+            created_at: 100,
+            tags: vec![vec!["group".into(), "room".into()], vec!["control".into()]],
+            content: content.to_string(),
+            pubkey: String::new(),
+            id: String::new(),
+        };
+        let named = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_create",
+            "groupName": "Ops", "groupKind": "session",
+        })))
+        .unwrap();
+        assert_eq!(
+            named,
+            GroupName {
+                group_id: "room".into(),
+                name: "Ops".into(),
+                kind: Some(GroupKind::Session),
+            }
+        );
+        // Only a create states the class; an add or an info update carries the
+        // name alone (groupKind absent = a group).
+        let named = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_create",
+            "groupName": "Team", "groupKind": "group",
+        })))
+        .unwrap();
+        assert_eq!(named.kind, Some(GroupKind::Group));
+        let update = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_info_update", "groupName": "Ops 2",
+        })))
+        .unwrap();
+        assert_eq!(update.name, "Ops 2");
+        assert_eq!(update.kind, None);
+        let add = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_add_member", "groupName": "Ops 3",
+        })))
+        .unwrap();
+        assert_eq!(add.name, "Ops 3");
+        assert_eq!(add.kind, None);
+        // Nothing named, an empty name, another group, or a non-naming control.
+        assert!(group_name(&rumor(
+            json!({"groupId": "room", "type": "group_add_member"})
+        ))
+        .is_none());
+        assert!(group_name(&rumor(json!({
+            "groupId": "room", "type": "group_info_update", "groupName": "   ",
+        })))
+        .is_none());
+        assert!(group_name(&rumor(json!({
+            "groupId": "other", "type": "group_info_update", "groupName": "X",
+        })))
+        .is_none());
+        assert!(group_name(&rumor(json!({
+            "groupId": "room", "type": "group_remove_member", "groupName": "X",
+        })))
+        .is_none());
+    }
+
+    #[test]
     fn only_live_remote_controls_supply_membership() {
         let mut rumor = Rumor {
             kind: 14,
@@ -380,6 +566,32 @@ mod tests {
         );
         rumor.tags.remove(1);
         assert!(classify(&rumor, true, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod in_any_roster_tests {
+    use super::in_any_roster;
+
+    #[test]
+    fn a_roster_member_is_found_across_groups_and_ignores_left_or_observed() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = vec!["AABB".to_string(), "ccdd".to_string()];
+        std::fs::write(
+            dir.path().join("phantomchat-groups.json"),
+            serde_json::json!({
+                "group:left": { "roster": ["aabb"], "left": true },
+                "group:observed": { "seen": ["eeff"] },
+                "group:room": { "roster": roster },
+                "group:legacy": "not an object",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(in_any_roster(dir.path(), "aabb").unwrap());
+        assert!(in_any_roster(dir.path(), "CCDD").unwrap());
+        assert!(!in_any_roster(dir.path(), "eeff").unwrap());
+        assert!(!in_any_roster(dir.path(), "9999").unwrap());
     }
 }
 

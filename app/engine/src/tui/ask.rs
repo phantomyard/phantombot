@@ -14,7 +14,7 @@
 //! The golden frames `app/tui-frames/wizard-name.txt` and
 //! `app/tui-frames/wizard-identity.txt` (100x40) are the contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
 use super::markdown;
@@ -260,14 +260,25 @@ fn draw_example(
     let inner = content + 4;
     let bar: String = std::iter::repeat_n('─', inner).collect();
 
-    canvas.put(left, y, &format!("╭{bar}╮"));
+    // `ExampleBox`: `borderStyle="round" borderColor={theme.accent}`, the
+    // label `color={theme.accent} bold`, the example rows foreground.
+    let border = accent_style();
+    canvas.put_styled(left, y, &format!("╭{bar}╮"), border);
     y += 1;
-    for line in &lines {
+    for (i, line) in lines.iter().enumerate() {
         let pad = " ".repeat(content.saturating_sub(markdown::text_width(line)));
-        canvas.put(left, y, &format!("│  {line}{pad}  │"));
+        let width = markdown::text_width("│") + markdown::text_width(&format!("  {line}{pad}  "));
+        canvas.put_styled(left, y, "│", border);
+        let style = if i == 0 {
+            accent_style().bold()
+        } else {
+            Style::new()
+        };
+        canvas.put_styled(left + 1, y, &format!("  {line}{pad}  "), style);
+        canvas.put_styled(left + width, y, "│", border);
         y += 1;
     }
-    canvas.put(left, y, &format!("╰{bar}╯"));
+    canvas.put_styled(left, y, &format!("╰{bar}╯"), border);
     y + 1
 }
 
@@ -294,6 +305,7 @@ pub fn render_ask(
     let spec = FrameSpec {
         title: &["configure", crumbs],
         status: None,
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -301,16 +313,19 @@ pub fn render_ask(
     let width = body.width;
     let mut y = body.top;
 
-    canvas.put(left, y, &request.title);
+    // `<Text bold>{title}</Text>`
+    canvas.put_styled(left, y, &request.title, Style::new().bold());
     y += 1;
 
     match &request.description {
         Some(AskDescription::Plain(text)) => {
+            // A string description is `<Text color={theme.dim}>`; the block
+            // form carries its own node-level colours.
             for line in wrap_text(text, width) {
                 if y >= body.bottom {
                     break;
                 }
-                canvas.put(left, y, &line);
+                canvas.put_styled(left, y, &line, dim_style());
                 y += 1;
             }
             // A plain string description carries its own bottom margin 1.
@@ -320,11 +335,16 @@ pub fn render_ask(
             for block in blocks {
                 match block {
                     AskBlock::Para(text) | AskBlock::Dim(text) => {
+                        let style = if matches!(block, AskBlock::Dim(_)) {
+                            dim_style()
+                        } else {
+                            Style::new()
+                        };
                         for line in wrap_text(text, width) {
                             if y >= body.bottom {
                                 break;
                             }
-                            canvas.put(left, y, &line);
+                            canvas.put_styled(left, y, &line, style);
                             y += 1;
                         }
                     }
@@ -343,11 +363,12 @@ pub fn render_ask(
     }
 
     if let Some(hint) = &request.hint {
+        // `<Text color={theme.dim}>{hint}</Text>`
         for line in wrap_text(hint, width) {
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &line);
+            canvas.put_styled(left, y, &line, dim_style());
             y += 1;
         }
         // The hint's Box carries marginBottom 1.
@@ -360,9 +381,15 @@ pub fn render_ask(
         } else {
             state.value.clone()
         };
-        canvas.put(left, y, "› ");
+        // `<Text color={theme.accent}>{"› "}</Text><Text>{shown}</Text><Text color={theme.accent}>▌</Text>`
+        canvas.put_styled(left, y, "› ", accent_style());
         canvas.put(left + 2, y, &shown);
-        canvas.put(left + 2 + markdown::text_width(&shown), y, "▌");
+        canvas.put_styled(
+            left + 2 + markdown::text_width(&shown),
+            y,
+            "▌",
+            accent_style(),
+        );
     }
 
     canvas
@@ -407,6 +434,54 @@ mod tests {
             initial: Some("a helpful, no-nonsense assistant".to_string()),
             allow_empty: false,
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_title_dim_prose_and_the_accent_input() {
+        let request = wizard_name_request();
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        // `<Text bold>{title}</Text>`
+        assert!(ansi.contains("\x1b[0;1mPersona Name"));
+        // Body prose stays foreground; the ExampleBox border and its bold
+        // label are `theme.accent`.
+        assert!(ansi.contains("This is the name your phantom will be called"));
+        assert!(ansi.contains("\x1b[0;36m╭"));
+        assert!(ansi.contains("\x1b[0;1;36m  ✦ Examples"));
+        assert!(ansi.contains("\x1b[0;36m│"));
+        // The hint is `theme.dim`, the prompt and caret `theme.accent`.
+        assert!(ansi.contains("\x1b[0;90mLowercase letters, digits, hyphens"));
+        let rows: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let input = rows
+            .iter()
+            .find(|r| r.contains("›"))
+            .expect("the input row is drawn");
+        // Empty box: the prompt and the caret are one accent run, the value
+        // (plain foreground) sits between them.
+        assert!(input.contains("\x1b[0;36m› ▌"));
+        assert!(input.ends_with("▌\x1b[0m"));
+        for y in 0..40 {
+            assert_eq!(
+                crate::tui::canvas::strip_ansi(&canvas.ansi_line(y)).trim_end(),
+                canvas.line(y),
+                "row {y} changed text under the ANSI frame"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dim_block_and_the_identity_examples_are_styled() {
+        let request = wizard_identity_request();
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        // `AskBlock::Dim` prose is `theme.dim`.
+        assert!(ansi.contains("\x1b[0;90mLeave the default, or edit it to fit."));
+        // Example rows keep the foreground; the first row's label is the
+        // accent-bold caption, the rest of the card is foreground.
+        assert!(ansi.contains("\x1b[0;1;36m  ✦ Examples"));
+        assert!(ansi.contains("▸ a senior software engineer"));
     }
 
     #[test]

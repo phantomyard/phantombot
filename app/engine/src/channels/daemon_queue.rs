@@ -6,6 +6,9 @@
 //! to unwind so the conversation history stays ordered. Messages that arrive
 //! together before any turn has started are all kept and answered, matching
 //! the TypeScript server (a multi-line thought is not an interrupt).
+//!
+//! A channel may let messages that are already waiting join the turn that is
+//! about to start ([`Batching`]); by default every message gets its own.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -25,10 +28,58 @@ struct Queued<Message> {
     epoch: u64,
 }
 
+/// Which waiting messages join a turn that is about to start.
+pub(super) trait Batching<Message> {
+    /// How many messages from the front of `waiting` go along with `first`.
+    fn take_along(&self, _first: &Message, _waiting: &[&Message]) -> usize {
+        0
+    }
+
+    /// Make one message of `first` and the ones that go along, in order.
+    fn fold(&self, first: Message, _along: Vec<Message>) -> Message {
+        first
+    }
+}
+
+/// Every message gets a turn of its own.
+pub(super) struct OneByOne;
+
+impl<Message> Batching<Message> for OneByOne {}
+
+/// The next message to run, with whatever joins it. Superseded messages are
+/// skipped.
+fn next_message<Message>(
+    chat: &str,
+    queue: &mut VecDeque<Queued<Message>>,
+    turns: &ActiveTurns,
+    batching: &impl Batching<Message>,
+) -> Option<Message> {
+    while let Some(queued) = queue.pop_front() {
+        if !turns.claim(chat, queued.epoch) {
+            continue;
+        }
+        let waiting: Vec<&Message> = queue.iter().map(|queued| &queued.message).collect();
+        let count = batching.take_along(&queued.message, &waiting);
+        if count == 0 {
+            return Some(queued.message);
+        }
+        let along = queue
+            .drain(..count)
+            .filter(|queued| turns.claim(chat, queued.epoch))
+            .map(|queued| queued.message)
+            .collect();
+        return Some(batching.fold(queued.message, along));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn drain_conversations<Message, Turn: Future<Output = Result<(), String>>>(
     incoming: &mut mpsc::UnboundedReceiver<Vec<Message>>,
     shutdown: impl Future<Output = ()>,
     conversation: impl Fn(&Message) -> String,
+    interrupts: impl Fn(&Message) -> bool,
+    batching: impl Batching<Message>,
     turns: Arc<ActiveTurns>,
     run: impl Fn(Message, AbortSignal) -> Turn,
 ) {
@@ -54,24 +105,14 @@ pub(super) async fn drain_conversations<Message, Turn: Future<Output = Result<()
                 }
                 turns.finish_turn(&chat, token);
                 running.remove(&chat);
-                let mut started = false;
-                if let Some(queue) = queues.get_mut(&chat) {
-                    while let Some(queued) = queue.pop_front() {
-                        if turns.claim(&chat, queued.epoch) {
-                            let (next_token, signal) = turns.start_turn(&chat);
-                            running.insert(chat.clone());
-                            active.push(run_for_chat(
-                                chat.clone(),
-                                queued.message,
-                                next_token,
-                                signal,
-                            ));
-                            started = true;
-                            break;
-                        }
-                    }
-                }
-                if !started {
+                let next = queues
+                    .get_mut(&chat)
+                    .and_then(|queue| next_message(&chat, queue, &turns, &batching));
+                if let Some(message) = next {
+                    let (token, signal) = turns.start_turn(&chat);
+                    running.insert(chat.clone());
+                    active.push(run_for_chat(chat, message, token, signal));
+                } else {
                     queues.remove(&chat);
                     turns.release(&chat);
                 }
@@ -84,7 +125,11 @@ pub(super) async fn drain_conversations<Message, Turn: Future<Output = Result<()
                 let mut touched = Vec::new();
                 for message in batch {
                     let chat = conversation(&message);
-                    let epoch = turns.begin_message(&chat);
+                    let epoch = if interrupts(&message) {
+                        turns.begin_message(&chat)
+                    } else {
+                        turns.queue_message(&chat)
+                    };
                     queues
                         .entry(chat.clone())
                         .or_default()
@@ -100,24 +145,14 @@ pub(super) async fn drain_conversations<Message, Turn: Future<Output = Result<()
                     if running.contains(&chat) {
                         continue;
                     }
-                    let mut started = false;
-                    if let Some(queue) = queues.get_mut(&chat) {
-                        while let Some(queued) = queue.pop_front() {
-                            if turns.claim(&chat, queued.epoch) {
-                                let (token, signal) = turns.start_turn(&chat);
-                                running.insert(chat.clone());
-                                active.push(run_for_chat(
-                                    chat.clone(),
-                                    queued.message,
-                                    token,
-                                    signal,
-                                ));
-                                started = true;
-                                break;
-                            }
-                        }
-                    }
-                    if !started {
+                    let next = queues
+                        .get_mut(&chat)
+                        .and_then(|queue| next_message(&chat, queue, &turns, &batching));
+                    if let Some(message) = next {
+                        let (token, signal) = turns.start_turn(&chat);
+                        running.insert(chat.clone());
+                        active.push(run_for_chat(chat, message, token, signal));
+                    } else {
                         queues.remove(&chat);
                         turns.release(&chat);
                     }
@@ -151,6 +186,8 @@ mod tests {
                 &mut receive,
                 std::future::pending::<()>(),
                 |_: &&'static str| "chat".to_string(),
+                |_| true,
+                OneByOne,
                 turns,
                 move |message, signal| {
                     let events = events_run.clone();
@@ -213,6 +250,8 @@ mod tests {
                 &mut receive,
                 std::future::pending::<()>(),
                 |(chat, _)| chat.to_string(),
+                |_| true,
+                OneByOne,
                 Arc::new(ActiveTurns::new()),
                 |(_, text), _| {
                     let (other_ran, order) = (&other_ran, &order);
