@@ -17,6 +17,7 @@ pub mod app_effects;
 pub mod app_keys;
 pub mod app_mcp;
 pub mod app_questions;
+pub mod app_render;
 pub mod app_settings;
 pub mod ask;
 pub mod boot;
