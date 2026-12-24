@@ -6,7 +6,9 @@
 //! `app/tui-frames/system.txt` (100x40) is the contract.
 
 use super::canvas::{Canvas, Style};
-use super::frame::{draw_footer_text, draw_frame, rule, FooterKey, FrameSpec, FRAME_CHROME_ROWS};
+use super::frame::{
+    draw_footer_spans, draw_frame, rule, FooterKey, FooterSpan, FrameSpec, FRAME_CHROME_ROWS,
+};
 use super::layout::{pct_row, put_cell_styled, resolve_row, truncate_ellipsis, wrap_text};
 use super::log_buffer::LogLine;
 use super::log_sources::LogSource;
@@ -409,7 +411,8 @@ pub fn render_system_overview(
         let texts = [
             service.id.clone(),
             state_text,
-            service.detail.clone(),
+            // Ink's `wrap="truncate"` on the detail cell cuts with `…`.
+            truncate_ellipsis(&service.detail, slots[2].width),
             short_time(service.last.as_deref()),
             short_time(service.next.as_deref()),
             spark(&service.history),
@@ -821,18 +824,25 @@ fn log_view_rows(rows: usize) -> usize {
         .max(1)
 }
 
-/// One footer hint formatted the way the key-hint bar prints it.
-fn hint(icon: &str, key: &str, label: &str) -> String {
-    format!("{icon} {key} {label} ")
+/// One footer hint in the key-hint bar's styles (`Frame.tsx` footer: icon in
+/// the bar dim, key in the bar accent bold, label in the bar dim, then the
+/// box's one-column gap filled with the bar).
+fn hint(icon: &str, key: &str, label: &str) -> Vec<FooterSpan> {
+    vec![
+        FooterSpan::new(format!("{icon} "), bar_dim_style()),
+        FooterSpan::new(key.to_string(), bar_accent_style().bold()),
+        FooterSpan::new(format!(" {label}"), bar_dim_style()),
+        FooterSpan::new(" ", bar_style()),
+    ]
 }
 
-/// The log pane's hint bar: the eight hints `System.tsx` lists, each
-/// formatted `icon key label ` — they print LIVE values (source, type,
-/// persona, time, scroll), so the bar is assembled here rather than as a
-/// static [`FooterKey`] list.
-fn logs_hints(state: &SystemLogState, source_id: &str, following: bool) -> String {
-    let mut footer = String::new();
-    footer.push_str(&hint(
+/// The log pane's hint bar: the eight hints `System.tsx` lists, each styled
+/// `icon key label` — they print LIVE values (source, type, persona, time,
+/// scroll), so the bar is assembled here rather than as a static
+/// [`FooterKey`] list.
+fn logs_hints(state: &SystemLogState, source_id: &str, following: bool) -> Vec<FooterSpan> {
+    let mut footer = Vec::new();
+    footer.extend(hint(
         BADGE_OPEN,
         if state.search_focused { "type" } else { "/" },
         if state.search_focused {
@@ -841,20 +851,20 @@ fn logs_hints(state: &SystemLogState, source_id: &str, following: bool) -> Strin
             "Search"
         },
     ));
-    footer.push_str(&hint(BADGE_HISTORY, "s", &format!("Source {source_id}")));
-    footer.push_str(&hint(BADGE_CHANGE, "v", &format!("Type {}", state.r#type)));
-    footer.push_str(&hint(
+    footer.extend(hint(BADGE_HISTORY, "s", &format!("Source {source_id}")));
+    footer.extend(hint(BADGE_CHANGE, "v", &format!("Type {}", state.r#type)));
+    footer.extend(hint(
         BADGE_PHANTOMS,
         "p",
         &format!("Persona {}", state.persona),
     ));
-    footer.push_str(&hint(
+    footer.extend(hint(
         BADGE_HISTORY,
         "t",
         &format!("Time {}", state.time.label()),
     ));
-    footer.push_str(&hint(BADGE_CHANGE, "r", "Reload"));
-    footer.push_str(&hint(
+    footer.extend(hint(BADGE_CHANGE, "r", "Reload"));
+    footer.extend(hint(
         BADGE_HISTORY,
         "↑↓ pgup/pgdn",
         if following {
@@ -863,7 +873,7 @@ fn logs_hints(state: &SystemLogState, source_id: &str, following: bool) -> Strin
             "Scroll (end = live)"
         },
     ));
-    footer.push_str(&hint(BADGE_BACK, "esc", "Back"));
+    footer.extend(hint(BADGE_BACK, "esc", "Back"));
     footer
 }
 
@@ -942,7 +952,7 @@ pub fn render_system_logs(
     let mut canvas = Canvas::new(cols, rows);
     let body = draw_frame(&mut canvas, rows, &spec, version);
 
-    draw_footer_text(
+    draw_footer_spans(
         &mut canvas,
         rows,
         &logs_hints(state, source.id.as_str(), view.following),
@@ -1077,6 +1087,14 @@ pub fn render_system_logs(
 
 #[cfg(test)]
 mod tests {
+
+    /// The hint bar's plain text, the way the row reads without styling.
+    fn logs_hints_text(state: &SystemLogState, source_id: &str, following: bool) -> String {
+        logs_hints(state, source_id, following)
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect()
+    }
     use super::super::layout::truncate;
     use super::*;
     use std::path::PathBuf;
@@ -2134,7 +2152,7 @@ mod tests {
             footer,
             format!(
                 " {}",
-                truncate(&logs_hints(&logs_state(), "session", true), 98)
+                truncate(&logs_hints_text(&logs_state(), "session", true), 98)
             )
             .trim_end()
         );
@@ -2291,7 +2309,11 @@ mod tests {
         // 98 content columns: the bar is clipped at the edge, never wrapped.
         assert_eq!(
             footer,
-            format!(" {}", truncate(&logs_hints(&state, "session", false), 98)).trim_end()
+            format!(
+                " {}",
+                truncate(&logs_hints_text(&state, "session", false), 98)
+            )
+            .trim_end()
         );
     }
 
@@ -2541,5 +2563,48 @@ mod tests {
         assert_eq!(state_style(SystemState::Delayed).sgr(), "\x1b[0;33m");
         assert_eq!(state_style(SystemState::Failed).sgr(), "\x1b[0;31m");
         assert_eq!(state_style(SystemState::Unavailable).sgr(), "\x1b[0;90m");
+    }
+
+    #[test]
+    fn a_long_service_detail_is_cut_with_an_ellipsis() {
+        // Ink's `wrap="truncate"` on the detail cell (cli-truncate): the cut
+        // ends with `…` and the following columns keep their own cells.
+        let detail = "a detail far too long for the twenty-nine column cell";
+        let mut snapshot = fixture_snapshot();
+        snapshot.services[0].detail = detail.to_string();
+        let canvas = render_system_overview(&snapshot, VERSION, 100, 40);
+        let row = canvas.line(6);
+        let cols: Vec<char> = row.chars().collect();
+        let cell: String = cols[33..62].iter().collect();
+        assert_eq!(cell, truncate_ellipsis(detail, 29));
+        assert_eq!(cols[61], '…');
+        assert_eq!(cols[62], '—');
+    }
+
+    #[test]
+    fn the_logs_footer_keys_carry_the_bar_styles() {
+        // Frame.tsx's footer: icon in the bar dim, key in the bar accent
+        // bold, label in the bar dim, and the box margin in the bar fill.
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &fixture_lines(),
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            200,
+            40,
+        );
+        let footer = canvas.ansi_line(38);
+        assert!(footer.contains("\x1b[0;30;100m ⏎ "), "{footer:?}");
+        assert!(footer.contains("\x1b[0;1;34;100m/"), "{footer:?}");
+        assert!(footer.contains("\x1b[0;30;100m Search"), "{footer:?}");
+        assert!(footer.contains("\x1b[0;1;34;100ms"), "{footer:?}");
+        assert!(
+            footer.contains("\x1b[0;30;100m Source session"),
+            "{footer:?}"
+        );
+        assert!(footer.contains("\x1b[0;1;34;100mesc"), "{footer:?}");
+        assert!(footer.contains("\x1b[0;30;100m Back"), "{footer:?}");
     }
 }
