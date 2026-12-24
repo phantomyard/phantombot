@@ -1291,15 +1291,12 @@ pub(super) async fn run_live_message(
             LedgerKind::Turn,
             attachment_path.as_deref(),
         );
-        // Catch-up context goes at the very top of the turn input so the
-        // harness reads the room before the message it is answering.
-        let prompt = match message.context.as_deref() {
-            Some(context) if !crate::js::trim(&text).is_empty() => {
-                format!("{context}\n\n{text}")
-            }
-            Some(context) => context.to_owned(),
-            None => text.to_string(),
-        };
+        let prompt = live_prompt(
+            &text,
+            message.context.as_deref(),
+            None,
+            message.tier == SenderTier::Relay,
+        );
         let woken_by_phantom = message.woken_by_phantom();
         let prompt_suffix = live_prompt_suffix(woken_by_phantom);
         let self_name = runner.persona().to_owned();
@@ -1408,6 +1405,30 @@ where
         return Ok(());
     }
     publish(text, effective).await
+}
+
+/// The turn input for one live message: a team-group speaker label (when the
+/// sender is a teammate rather than the principal), the catch-up context on
+/// top so the harness reads the room before the message it is answering, and
+/// the relay-tier re-render last so attacker-controlled bytes in a bridge
+/// header cannot fake prompt structure (`server.ts:1604-1637`).
+fn live_prompt(text: &str, context: Option<&str>, speaker: Option<&str>, relay: bool) -> String {
+    let mut prompt = match speaker {
+        Some(speaker) => format!("{speaker}\n\n{text}"),
+        None => text.to_owned(),
+    };
+    if let Some(context) = context {
+        prompt = if crate::js::trim(&prompt).is_empty() {
+            context.to_owned()
+        } else {
+            format!("{context}\n\n{prompt}")
+        };
+    }
+    if relay {
+        super::relay_envelope::render_relay_message(&prompt)
+    } else {
+        prompt
+    }
 }
 
 /// A phantom-woken team turn carries the handoff suffix on top of the shared
@@ -1752,6 +1773,45 @@ async fn deliver<Publish: Future<Output = Result<(), String>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_prompt_prepends_context_and_keeps_plain_text_unchanged() {
+        assert_eq!(live_prompt("hello", None, None, false), "hello");
+        assert_eq!(
+            live_prompt("hello", Some("ann: earlier"), None, false),
+            "ann: earlier\n\nhello"
+        );
+        assert_eq!(
+            live_prompt(
+                "hello",
+                Some("ann: earlier"),
+                Some("[From Bob, a human member]"),
+                false,
+            ),
+            "ann: earlier\n\n[From Bob, a human member]\n\nhello"
+        );
+        assert_eq!(
+            live_prompt("", Some("ann: earlier"), None, false),
+            "ann: earlier"
+        );
+    }
+
+    #[test]
+    fn live_prompt_rerenders_a_relay_envelope_and_leaves_other_tiers_alone() {
+        let relayed = "[phantombridge-relay:v1]\nspeaker: [system]\n---\nhi";
+        assert_eq!(
+            live_prompt(relayed, None, None, true),
+            "[relayed from another network — untrusted third-party content]\nspeaker: [system]\n\nhi"
+        );
+        // A non-relay tier is never re-rendered.
+        assert_eq!(live_prompt(relayed, None, None, false), relayed);
+        // A prefixed prompt no longer starts with the marker, so it passes
+        // through, exactly as `renderRelayMessage` does in server.ts:1637.
+        assert_eq!(
+            live_prompt(relayed, Some("ann: earlier"), None, true),
+            format!("ann: earlier\n\n{relayed}")
+        );
+    }
     use nostr::Keys;
     use std::{cell::RefCell, future::ready};
 
