@@ -62,23 +62,6 @@ impl PhantomchatOneShotSend for RelayOneShotSend {
     }
 }
 
-/// The one-shot transport the PhantomChat post-restart notice publishes
-/// through (`transport.sendMessage` in `src/channels/phantomchat/transport.ts`):
-/// wrap V2 to the recipient hex and publish through a throwaway outbound pool,
-/// drained before returning. Call it from a blocking thread — it drives its own
-/// runtime, which panics inside an async task.
-pub struct OneShotNotifyTransport {
-    pub keys: Keys,
-    pub relays: Vec<String>,
-}
-
-impl crate::update::PhantomchatNotifyTransport for OneShotNotifyTransport {
-    fn send_message(&self, conversation_id: &str, text: &str) -> Result<(), String> {
-        let secret_key = self.keys.secret_key().to_secret_bytes();
-        RelayOneShotSend.send(&secret_key, &self.relays, conversation_id, text)
-    }
-}
-
 /// `transport.sendGroupMessage` + `flush` for a one-shot sender: one plain group
 /// message, wrapped per member plus ourselves. Like TS, a wrap no relay accepted
 /// is logged, not an error, and the delivery retry ladder (cancelled by the
@@ -152,18 +135,6 @@ mod tests {
         assert!(s
             .send(&sk, &["not a url".into()], &keys.public_key().to_hex(), "x")
             .is_err());
-    }
-
-    #[test]
-    fn the_notify_transport_sends_through_the_one_shot_sender() {
-        use crate::update::PhantomchatNotifyTransport;
-        let keys = Keys::generate();
-        let transport = OneShotNotifyTransport {
-            keys,
-            relays: Vec::new(),
-        };
-        assert!(transport.send_message("not-hex", "x").is_err());
-        assert!(transport.send_message(&"ab".repeat(32), "hello").is_ok());
     }
 
     #[test]
