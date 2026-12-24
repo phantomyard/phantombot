@@ -301,6 +301,7 @@ pub fn render_keys(
     let spec = FrameSpec {
         title: &["phantombot", &persona.name, "vault"],
         status: None,
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

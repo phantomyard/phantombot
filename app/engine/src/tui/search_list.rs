@@ -221,6 +221,7 @@ pub fn render_search_list(
     let spec = FrameSpec {
         title: &["configure", "search"],
         status: Some(format!("{len}/{}", request.options.len())),
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
