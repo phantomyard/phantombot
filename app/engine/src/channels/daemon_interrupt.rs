@@ -5,8 +5,8 @@
 //! its abort signal is fired with reason `interrupt`. With nothing running,
 //! messages arriving together are queued and all answered.
 //!
-//! `/stop` uses the same registry: it flushes the backlog with reason `stop`
-//! and aborts the active turn. Keys are the channel-neutral conversation ids
+//! `/stop` uses the same registry: the shared slash handler flushes the backlog
+//! with reason `stop` and aborts the active turn through its handle. Keys are the channel-neutral conversation ids
 //! (`telegram:42`, `phantomchat:…`) so the queue, the interrupt path and the
 //! slash-command handler all address the same slot.
 
@@ -158,22 +158,9 @@ impl ActiveTurns {
     }
 
     /// Drop a conversation's pending backlog; the running turn (if any) is
-    /// not aborted — callers abort it through [`stop`](Self::stop) or the
-    /// turn's own signal.
+    /// not aborted: `/stop` does that through [`active_handle`](Self::active_handle).
     pub fn flush(&self, conversation: &str, reason: FlushReason) -> u64 {
         self.inner().backlog.flush(conversation, reason)
-    }
-
-    /// `/stop`: drop the pending backlog with reason `stop` and abort the
-    /// active turn with reason `stop`. Returns how many queued messages were
-    /// dropped.
-    pub fn stop(&self, conversation: &str) -> u64 {
-        let mut inner = self.inner();
-        let dropped = inner.backlog.flush(conversation, FlushReason::Stop);
-        if let Some(signal) = inner.interruptible(conversation).map(|a| a.signal.clone()) {
-            signal.abort_with_reason("stop");
-        }
-        dropped
     }
 
     /// Forget a conversation with no pending work left.
@@ -181,8 +168,7 @@ impl ActiveTurns {
         self.inner().backlog.release(conversation);
     }
 
-    /// The active turn's abort signal, if one is running for this
-    /// conversation (slash-command `/stop` seams).
+    #[cfg(test)]
     pub fn active_signal(&self, conversation: &str) -> Option<AbortSignal> {
         self.inner()
             .interruptible(conversation)
@@ -199,6 +185,7 @@ impl ActiveTurns {
         Some(handle)
     }
 
+    #[cfg(test)]
     pub fn pending(&self, conversation: &str) -> u64 {
         self.inner().backlog.pending(conversation)
     }
@@ -248,7 +235,9 @@ mod tests {
         assert_eq!(turns.pending("phantomchat:abc"), 1);
         let (token, running) = turns.start_turn("phantomchat:abc");
 
-        assert_eq!(turns.stop("phantomchat:abc"), 1);
+        assert_eq!(turns.flush("phantomchat:abc", FlushReason::Stop), 1);
+        let handle = turns.active_handle("phantomchat:abc").unwrap();
+        handle.signal.abort_with_reason("stop");
         assert_eq!(running.abort_reason().as_deref(), Some("stop"));
         assert!(!turns.claim("phantomchat:abc", pending_epoch));
         turns.finish_turn("phantomchat:abc", token);
@@ -261,7 +250,7 @@ mod tests {
         let (_, signal) = turns.start_turn("telegram:1");
         turns.set_interruptible("telegram:1", false);
         turns.begin_message("telegram:1");
-        assert_eq!(turns.stop("telegram:1"), 1);
+        assert_eq!(turns.flush("telegram:1", FlushReason::Stop), 1);
         assert!(turns.active_handle("telegram:1").is_none());
         assert!(!signal.is_aborted());
 
