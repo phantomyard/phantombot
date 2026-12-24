@@ -22,20 +22,21 @@ use crate::memory::ledger::LedgerKind;
 use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 
 use super::{
-    daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat_intake::{
         is_command_for_us, secret_request, with_waiting, CaptionHold, Intake, Queued,
         SecretMessage, WaitingHandoffs,
     },
+    daemon_phantomchat_live::{answer, ChatTurn, ReaderApps},
     daemon_queue::drain_conversations,
-    daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
+    daemon_turn::DaemonTurnRunner,
     group_catchup::{self, GroupChatState},
     group_context::{self, MemberKind},
     phantomchat::{
+        blossom_upload::VoiceNote,
         crypto::{self, Rumor, V2Context},
         envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind},
-        group_control::{in_any_roster, load_membership},
+        group_control::{addressed_members, in_any_roster, load_membership},
         group_notice,
         ingress::Inbound,
         local_tools::is_local_tools_rumor,
@@ -48,7 +49,6 @@ use super::{
         },
     },
     reactions::{ChannelReaction, RecentOutbound},
-    turn_reply::{ChannelReply, ReplyChannel},
     voice_models::{is_voice_models_rumor, VoiceModels},
     voice_turn,
 };
@@ -286,7 +286,7 @@ impl AdmittedMessage {
 
     /// Only a live group wake caused by a phantom handoff carries the
     /// phantom-wake prompt; a human addressing the bot does not.
-    fn woken_by_phantom(&self) -> bool {
+    pub(super) fn woken_by_phantom(&self) -> bool {
         self.live
             && matches!(
                 self.group_delivery,
@@ -365,7 +365,7 @@ where
     let (command_sender, mut commands) = mpsc::unbounded_channel::<Queued>();
     let (secret_sender, mut secrets) = mpsc::unbounded_channel::<SecretMessage>();
     let (receipt_sender, mut receipts) = mpsc::unbounded_channel::<(String, String)>();
-    let active = Arc::new(ActiveTurns::new());
+    let active = intake.turns.clone();
     let (reaction_sender, mut reactions) = mpsc::unbounded_channel();
     let (trust_sender, mut trust_requests) = mpsc::unbounded_channel::<String>();
     let (voice_handler, voice_worker) = match voice {
@@ -390,6 +390,7 @@ where
             voice_handler.as_ref(),
             ledger.as_deref(),
             |hex| intake.bots.name(hex),
+            |group| intake.take_own_handoffs(group),
             async |message| {
                 // Shutdown may close the turn queue before the receiver exits.
                 let _ = sender.send(Arrival::Message(message));
@@ -591,6 +592,7 @@ pub(super) async fn receive(
     voice_models: Option<&VoiceModels>,
     ledger: Option<&dyn InboundLedger>,
     profile_name: impl Fn(&str) -> Option<String>,
+    take_own_handoffs: impl FnMut(&str) -> u64,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
@@ -619,6 +621,7 @@ pub(super) async fn receive(
         siblings,
         name,
         configured_names,
+        take_own_handoffs,
         async |group, rumor| {
             let member = roster_member(persona_dir, group, &rumor.pubkey)?;
             let tier = admission
@@ -1200,19 +1203,22 @@ async fn prepare_attachment(
     }
 }
 
-/// Run an addressed live message with the same guarded delivery for normal
-/// output and recovery. Replay and quiet messages belong to the context path.
-#[allow(clippy::too_many_arguments)]
+/// Run an addressed live message. Replay and quiet messages belong to the
+/// context path.
 pub(super) async fn run_live_message(
-    daemon: &DaemonLifecycle,
-    runner: Arc<DaemonTurnRunner>,
-    persona_dir: &Path,
-    v2: &V2Context,
-    outbound: &Mutex<OutboundRelayPool>,
-    recent: &Mutex<RecentOutbound>,
+    intake: &Intake<'_>,
     message: &AdmittedMessage,
     turn: AbortSignal,
 ) -> Result<(), String> {
+    let Intake {
+        daemon,
+        persona_dir,
+        v2,
+        outbound,
+        recent,
+        ..
+    } = *intake;
+    let runner = intake.runner.clone();
     let Some(audience) = message.reply_audience() else {
         // A quiet group message that spent the phantom-handoff budget carries
         // the one pause notice (`server.ts:1102`): send it to the group out of
@@ -1271,7 +1277,6 @@ pub(super) async fn run_live_message(
                         &message.rumor,
                         notice,
                         turn,
-                        None,
                     )
                     .await;
                 }
@@ -1297,44 +1302,15 @@ pub(super) async fn run_live_message(
             None,
             message.tier == SenderTier::Relay,
         );
-        let woken_by_phantom = message.woken_by_phantom();
-        let prompt_suffix = live_prompt_suffix(woken_by_phantom);
-        let self_name = runner.persona().to_owned();
-        dispatch(
-            daemon,
-            runner,
-            turn,
-            DaemonTurn {
-                channel: ReplyChannel::PhantomChat { woken_by_phantom },
-                conversation: &conversation,
-                text: &prompt,
-                detail: None,
-                audience,
-                trusted: matches!(
-                    message.tier,
-                    SenderTier::Principal | SenderTier::FirstPrincipal
-                ),
-                tool_narration: false,
-                prompt_suffix,
-            },
-            |text, effective| {
-                let self_name = self_name.clone();
-                async move {
-                    publish_reply(
-                        persona_dir,
-                        v2,
-                        outbound,
-                        recent,
-                        &message.rumor,
-                        text,
-                        effective,
-                        Some(&self_name),
-                    )
-                    .await
-                }
-            },
-        )
-        .await
+        let turn_input = ChatTurn {
+            conversation,
+            prompt,
+            detail: None,
+            audience,
+            // Off until the apps' capability tags are read.
+            apps: ReaderApps::default(),
+        };
+        answer(intake, message, turn_input, turn).await
     }
     .await;
     // A delete that landed while the message was queued or its turn was
@@ -1431,17 +1407,6 @@ fn live_prompt(text: &str, context: Option<&str>, speaker: Option<&str>, relay: 
     }
 }
 
-/// A phantom-woken team turn carries the handoff suffix on top of the shared
-/// reply style; a human-addressed turn does not.
-fn live_prompt_suffix(woken_by_phantom: bool) -> String {
-    if woken_by_phantom {
-        super::prompts::PHANTOM_TEAM_HANDOFF_INSTRUCTION.to_owned()
-    } else {
-        String::new()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn publish_reply(
     persona_dir: &Path,
     v2: &V2Context,
@@ -1450,7 +1415,6 @@ pub(super) async fn publish_reply(
     inbound: &Rumor,
     text: String,
     effective: AbortSignal,
-    self_name: Option<&str>,
 ) -> Result<(), String> {
     if effective.is_aborted() {
         return Ok(());
@@ -1459,34 +1423,69 @@ pub(super) async fn publish_reply(
         let sender = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
         return publish_dm(v2, outbound, recent, &sender.to_hex(), &text, effective).await;
     };
-    let Some(GroupRecipients {
-        member_hexes,
-        recipients,
-    }) = group_recipients(persona_dir, v2, group)?
-    else {
+    let recipients = reply_recipients(persona_dir, v2, inbound)?;
+    send_group_text(v2, outbound, group, &recipients, &text, effective).await
+}
+
+/// Send a voice note that is already uploaded, where a text reply would go.
+pub(super) async fn publish_voice(
+    persona_dir: &Path,
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    inbound: &Rumor,
+    note: &VoiceNote,
+    effective: AbortSignal,
+) -> Result<(), String> {
+    if effective.is_aborted() {
         return Ok(());
+    }
+    let now = crate::js::now_ms() as u64;
+    if let Some(group) = group_id(inbound) {
+        let recipients = reply_recipients(persona_dir, v2, inbound)?;
+        let payload = note.group_payload(now);
+        return send_group_payload(v2, outbound, group, &recipients, payload, now, effective).await;
+    }
+    let peer = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
+    let own = v2.keys().public_key().to_hex();
+    let envelope = note.direct_envelope(&own, &peer.to_hex(), now);
+    let (event, rumor) = v2
+        .wrap(&peer, envelope, None, now)
+        .map_err(|error| format!("{error:?}"))?;
+    let resend = Resend {
+        label: "voice",
+        ..Resend::dm(v2.clone(), peer, rumor)
     };
-    if recipients.is_empty() {
-        return Ok(());
+    let mut outbound = outbound.lock().await;
+    outbound.make_room().await;
+    outbound
+        .publish_message(event, effective, resend)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// `recipientsFor`, at send time: the sender of a direct message, or the group
+/// as we know it now. A group nobody we trust has described to us is answered
+/// where the message itself was sent.
+pub(super) fn reply_recipients(
+    persona_dir: &Path,
+    v2: &V2Context,
+    inbound: &Rumor,
+) -> Result<Vec<PublicKey>, String> {
+    let Some(group) = group_id(inbound) else {
+        let sender = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
+        return Ok(vec![sender]);
+    };
+    let known = load_membership(persona_dir, group).map_err(|error| error.to_string())?;
+    if known.is_some_and(|group| group.left || group.roster.is_some() || group.seen.is_some()) {
+        let group = group_recipients(persona_dir, v2, group)?;
+        return Ok(group.map_or_else(Vec::new, |group| group.recipients));
     }
-    send_group_text(v2, outbound, group, &recipients, &text, effective.clone()).await?;
-    if let Some(self_name) = self_name {
-        if !effective.is_aborted() {
-            publish_unmatched_notice(
-                persona_dir,
-                v2,
-                outbound,
-                group,
-                &member_hexes,
-                &recipients,
-                self_name,
-                &text,
-                effective,
-            )
-            .await;
-        }
-    }
-    Ok(())
+    let addressed = addressed_members(inbound).into_iter();
+    Ok(addressed
+        .filter_map(|key| PublicKey::from_hex(&key).ok())
+        .filter(|key| *key != v2.keys().public_key())
+        .collect())
 }
 
 /// Who a group publish goes to: every live member of the persisted
@@ -1576,8 +1575,25 @@ async fn send_group_text(
         "content": text, "type": "text",
         "id": format!("grp-{now}-{:06x}", rand::random::<u32>() & 0x00ff_ffff),
         "timestamp": now,
-    });
-    let wrapped = crypto::wrap_group(v2.keys(), recipients, payload.to_string(), group, now)
+    })
+    .to_string();
+    send_group_payload(v2, outbound, group, recipients, payload, now, effective).await
+}
+
+async fn send_group_payload(
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    group: &str,
+    recipients: &[PublicKey],
+    payload: String,
+    now: u64,
+    effective: AbortSignal,
+) -> Result<(), String> {
+    // Only our own copy would be left to send.
+    if recipients.is_empty() {
+        return Ok(());
+    }
+    let wrapped = crypto::wrap_group(v2.keys(), recipients, payload, group, now)
         .map_err(|error| format!("{error:?}"))?;
     let mut outbound = outbound.lock().await;
     // The last wrap is the persona's own copy: losing it loses no message.
@@ -1611,26 +1627,40 @@ async fn send_group_text(
 /// team group (another phantom on the roster) is checked, as `holdFinal()`
 /// does. Best effort: a lookup or publish failure is logged, never failing
 /// the reply.
-#[allow(clippy::too_many_arguments)]
-async fn publish_unmatched_notice(
+pub(super) async fn publish_unmatched_notice(
     persona_dir: &Path,
     v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
-    group: &str,
-    member_hexes: &[String],
-    recipients: &[PublicKey],
+    inbound: &Rumor,
     self_name: &str,
     text: &str,
     effective: AbortSignal,
 ) {
+    let Some(group) = group_id(inbound) else {
+        return;
+    };
+    let Ok(Some(GroupRecipients {
+        member_hexes,
+        recipients,
+    })) = group_recipients(persona_dir, v2, group)
+    else {
+        return;
+    };
     let Some(channel) = super::phantomchat::load_channel_config(persona_dir) else {
         return;
     };
     let own_hex = v2.keys().public_key().to_hex();
     let members =
-        group_notice::group_members(&channel, v2.keys(), &own_hex, self_name, member_hexes).await;
+        group_notice::group_members(&channel, v2.keys(), &own_hex, self_name, &member_hexes).await;
     announce_unmatched_mentions(
-        v2, outbound, group, recipients, self_name, &members, text, effective,
+        v2,
+        outbound,
+        group,
+        &recipients,
+        self_name,
+        &members,
+        text,
+        effective,
     )
     .await;
 }
@@ -1703,71 +1733,6 @@ pub(super) async fn publish_dm(
         .await
         .map(|_| ())
         .map_err(|error| format!("{error:?}"))
-}
-
-pub(super) async fn dispatch<Publish: Future<Output = Result<(), String>>>(
-    daemon: &DaemonLifecycle,
-    runner: Arc<DaemonTurnRunner>,
-    turn: AbortSignal,
-    request: DaemonTurn<'_>,
-    publish: impl FnOnce(String, AbortSignal) -> Publish,
-) -> Result<(), String> {
-    let conversation = request.conversation.to_owned();
-    let text = request.text.to_owned();
-    let DaemonTurn {
-        channel,
-        detail,
-        audience,
-        trusted,
-        tool_narration,
-        prompt_suffix,
-        ..
-    } = request;
-    let worker = daemon.workers.lock().await.spawn(turn, move |effective| {
-        runner.run(
-            DaemonTurn {
-                channel,
-                conversation: &conversation,
-                text: &text,
-                detail,
-                audience,
-                trusted,
-                tool_narration,
-                prompt_suffix,
-            },
-            &effective,
-            &|_| {},
-        )
-    });
-    let Some((effective, result)) = worker else {
-        return Ok(());
-    };
-    let DaemonTurnOutcome {
-        reply,
-        after_delivery,
-    } = result.await.map_err(|error| error.to_string())??;
-    deliver(effective, reply, publish).await?;
-    // Durable-fact extraction starts only after the reply is published,
-    // off the reply path, with the shutdown signal.
-    if let Some(job) = after_delivery {
-        let _ = job.spawn();
-    }
-    Ok(())
-}
-
-async fn deliver<Publish: Future<Output = Result<(), String>>>(
-    effective: AbortSignal,
-    reply: ChannelReply,
-    publish: impl FnOnce(String, AbortSignal) -> Publish,
-) -> Result<(), String> {
-    let text = match reply {
-        ChannelReply::Silent => return Ok(()),
-        ChannelReply::Completed(text) | ChannelReply::Recovered(text) => text,
-    };
-    if effective.is_aborted() {
-        return Ok(());
-    }
-    publish(text, effective).await
 }
 
 #[cfg(test)]
@@ -2013,6 +1978,7 @@ mod tests {
                     None,
                     None,
                     |_| None,
+                    |_| 0,
                     async |message| {
                         seen.push((message.rumor.content, message.tier));
                         if seen.len() == 2 {
@@ -2085,7 +2051,6 @@ mod tests {
                     &inbound,
                     "reply".into(),
                     AbortSignal::new(),
-                    None,
                 )
                 .await
                 .unwrap();
@@ -2278,18 +2243,10 @@ mod tests {
                 // a newer message arrived: the notice still goes out.
                 let turn = AbortSignal::new();
                 turn.abort();
-                run_live_message(
-                    &daemon,
-                    runner,
-                    dir.path(),
-                    &V2Context::new(own.clone()),
-                    &outbound,
-                    &recent,
-                    &message,
-                    turn,
-                )
-                .await
-                .unwrap();
+                let v2 = V2Context::new(own.clone());
+                let intake =
+                    Intake::for_tests(&daemon, runner, dir.path(), &v2, &outbound, &recent);
+                run_live_message(&intake, &message, turn).await.unwrap();
                 let mut pool = outbound.into_inner();
                 pool.flush().await.unwrap();
                 pool.finish_retries().await;
@@ -2435,44 +2392,6 @@ mod tests {
         message.live = false;
         assert!(!message.woken_by_phantom());
         assert_eq!(message.reply_audience(), None);
-    }
-
-    #[test]
-    fn phantom_handoff_wake_gets_the_silent_handoff_prompt() {
-        use super::super::prompts::PHANTOM_TEAM_HANDOFF_INSTRUCTION;
-        assert_eq!(live_prompt_suffix(true), PHANTOM_TEAM_HANDOFF_INSTRUCTION);
-        assert!(live_prompt_suffix(false).is_empty());
-    }
-
-    #[test]
-    fn effective_shutdown_suppresses_recovered_phantomchat_reply() {
-        let shutdown = AbortSignal::new();
-        let effective = AbortSignal::any([AbortSignal::new(), shutdown.clone()]);
-        let sent = RefCell::new(Vec::new());
-        let publish = |text, signal: AbortSignal| {
-            assert!(!signal.is_aborted());
-            sent.borrow_mut().push(text);
-            ready(Ok(()))
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        runtime
-            .block_on(deliver(
-                effective.clone(),
-                ChannelReply::Recovered("before shutdown".into()),
-                publish,
-            ))
-            .unwrap();
-        shutdown.abort();
-        runtime
-            .block_on(deliver(
-                effective,
-                ChannelReply::Recovered("during shutdown".into()),
-                publish,
-            ))
-            .unwrap();
-        assert_eq!(*sent.borrow(), ["before shutdown"]);
     }
 
     #[test]
@@ -2803,6 +2722,7 @@ mod tests {
                     None,
                     None,
                     |_| None,
+                    |_| 0,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -3202,6 +3122,7 @@ mod tests {
                     None,
                     None,
                     |_| None,
+                    |_| 0,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -3432,6 +3353,7 @@ mod tests {
                     None,
                     Some(&ledger),
                     |_| None,
+                    |_| 0,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());

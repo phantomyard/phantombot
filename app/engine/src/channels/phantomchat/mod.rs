@@ -1,5 +1,6 @@
 //! PhantomChat wire protocol. Storage and channel orchestration are separate
 //! from these pure protocol operations; importing this module opens no store.
+pub mod blossom_upload;
 pub mod control_link;
 pub mod crypto;
 pub mod envelope;
