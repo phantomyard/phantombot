@@ -33,7 +33,7 @@ use super::app::{self, Router, Screen, View};
 use super::ask::{self, AskState};
 use super::brain_test::{self, BrainTestState};
 use super::canvas::Canvas;
-use super::chat::{self, ChatView};
+use super::chat::{self, ChatRuntime, ChatView};
 use super::choose;
 use super::configure::{self, ConfigureSnapshot, ConfigureView};
 use super::confirm::{self, ConfirmState};
@@ -76,6 +76,9 @@ pub struct RenderEnv<'a> {
     // --- screen data, loaded by the host on entry ---
     /// The chat session's view, once the session has opened.
     pub chat: Option<&'a ChatView>,
+    /// The chat's live state: the scroll offset and the activity line while a
+    /// turn runs (`Chat.tsx`'s runtime props).
+    pub chat_runtime: ChatRuntime<'a>,
     /// The Configure screen's snapshot of the selected phantom.
     pub configure: Option<&'a ConfigureSnapshot>,
     /// The live `/status` reading behind Configure's badges (`None` =
@@ -226,7 +229,7 @@ fn screen_canvas(
         // The session's view is the host's: a chat whose session is armed
         // but not yet read out keeps the opening frame.
         Screen::Chat => match env.chat {
-            Some(view) => chat::render_chat(view, version, cols, rows),
+            Some(view) => chat::render_chat_with(view, &env.chat_runtime, version, cols, rows).0,
             None => app::render_chat_opening(router.persona_name(), version, cols, rows),
         },
         Screen::Dashboard => dashboard::render_dashboard(
@@ -529,6 +532,7 @@ mod tests {
                 host: &self.host,
                 persona: self.host.personas.first(),
                 chat: None,
+                chat_runtime: ChatRuntime::default(),
                 configure: None,
                 configure_status: None,
                 keys: None,
