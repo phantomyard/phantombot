@@ -417,6 +417,7 @@ pub(super) fn phantomchat_tasks<'a>(
                 turns: Arc::default(),
                 speech: Default::default(),
                 own_handoffs: Default::default(),
+                unmatched: Default::default(),
                 self_name: &self_name,
                 other_names: &roster.names,
                 npub: own_npub,

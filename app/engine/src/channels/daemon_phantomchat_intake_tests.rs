@@ -666,6 +666,7 @@ fn only_a_message_meant_for_us_interrupts() {
             turns: Arc::default(),
             speech: Speech::default(),
             own_handoffs: StdMutex::default(),
+            unmatched: StdMutex::default(),
             self_name: "kai",
             other_names: &[],
             npub: None,
@@ -781,6 +782,7 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         turns: Arc::default(),
         speech: Speech::default(),
         own_handoffs: StdMutex::default(),
+        unmatched: StdMutex::default(),
         self_name: "lena",
         other_names: &[],
         npub: None,
@@ -1311,6 +1313,48 @@ fn a_persons_ordinary_message_says_who_is_on_the_team() {
         .await;
         let woken = chat.woken.lock().unwrap().clone();
         assert_eq!(woken, ["kai, meet Lena", "@kai do this"]);
+    });
+}
+
+/// TS "group context: only the principal's naming control names the group"
+/// (channel.ts `groupNameFromControl`, server.ts `noteGroupName`).
+#[test]
+fn a_principals_group_create_control_stores_the_groups_name_and_class() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            let control = |who: &Keys, name: &str| {
+                let content = json!({
+                    "type": "group_create", "groupId": "room",
+                    "groupName": name, "groupKind": "session",
+                })
+                .to_string();
+                let (event, _) = wrap(
+                    who,
+                    &chat.phantom,
+                    &content,
+                    &[["group", "room"], ["control", ""]],
+                );
+                chat.relay.deliver([event]);
+            };
+            // Nobody else names the group for us.
+            let stranger = Keys::generate();
+            control(&stranger, "Hijacked");
+            control(&chat.owner, "Ops");
+            until("the stored group name", || {
+                crate::channels::group_state::GroupStateStore::new(&chat.persona_dir())
+                    .name("phantomchat:group:room")
+                    .is_some()
+            })
+            .await;
+        })
+        .await;
+        let store = crate::channels::group_state::GroupStateStore::new(&chat.persona_dir());
+        assert_eq!(store.name("phantomchat:group:room"), Some("Ops"));
+        assert_eq!(
+            store.kind("phantomchat:group:room"),
+            Some(crate::channels::group_state::GroupKind::Session)
+        );
     });
 }
 
