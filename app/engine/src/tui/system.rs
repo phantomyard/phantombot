@@ -2596,7 +2596,7 @@ mod tests {
             40,
         );
         let footer = canvas.ansi_line(38);
-        assert!(footer.contains("\x1b[0;30;100m⏎ "), "{footer:?}");
+        assert!(footer.contains("\x1b[0;30;100m ⏎ "), "{footer:?}");
         assert!(footer.contains("\x1b[0;1;34;100m/"), "{footer:?}");
         assert!(footer.contains("\x1b[0;30;100m Search"), "{footer:?}");
         assert!(footer.contains("\x1b[0;1;34;100ms"), "{footer:?}");

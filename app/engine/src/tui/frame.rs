@@ -316,7 +316,7 @@ mod tests {
             ],
         );
         let line = canvas.ansi_line(8);
-        assert!(line.contains("\x1b[0;30;100m⏎ "), "{line:?}");
+        assert!(line.contains("\x1b[0;30;100m ⏎ "), "{line:?}");
         assert!(line.contains("\x1b[0;1;34;100m/"), "{line:?}");
         assert!(line.contains("\x1b[0;30;100m Search"), "{line:?}");
         assert_eq!(strip_ansi(&line).chars().count(), 30);
