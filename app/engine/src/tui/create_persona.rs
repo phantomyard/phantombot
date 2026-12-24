@@ -803,6 +803,8 @@ mod tests {
         flow.apply_key(CreatePersonaKey::Return);
         flow.render(VERSION, 100, 40);
         flow.apply_key(CreatePersonaKey::Return);
+        // Skills → Owner: this Return lands on the last question.
+        flow.apply_key(CreatePersonaKey::Return);
         let owner = flow.render(VERSION, 100, 40);
         assert!(owner.line(0).contains(VERSION));
     }
