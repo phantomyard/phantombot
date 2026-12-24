@@ -88,15 +88,11 @@ pub trait DriverHost: EffectsHost {
     /// the shell's state, as React re-renders after a handler.
     fn command(&mut self, shell: &mut Shell, command: HostCommand);
 
-    /// Called after the wait for the next wake, before the wake is handled:
-    /// the host drains what its worker threads handed over while the loop
-    /// slept — a flow's question screen (`question_queue`) — and parks it on
-    /// the shell. Returns whether the shell changed, so a screen parked on a
-    /// wait that carried nothing else is still painted.
-    ///
-    /// Draining BEFORE the wake is handled is what lets a keypress answer
-    /// the screen whose question woke the loop. The default does nothing: a
-    /// host with no threads behind it has nothing to drain.
+    /// Called on [`Wake::Changed`], before the repaint: the host drains what
+    /// its worker threads handed over — a flow's question screen
+    /// (`question_queue`) — and parks it on the shell. Returns whether the
+    /// shell changed. The default does nothing: a host with no threads behind
+    /// it has nothing to drain.
     fn wake(&mut self, _shell: &mut Shell) -> bool {
         false
     }
@@ -170,30 +166,17 @@ impl Driver {
                 .shell
                 .next_deadline()
                 .map(|due| due.saturating_sub(port.now_ms()));
-            let wake = port.next_wake(timeout);
-            // Whatever woke the loop, a worker thread may have parked a
-            // question on the shell while it slept: drain that FIRST, so a
-            // key that woke the loop can answer the screen that woke it.
-            let parked = host.wake(&mut self.shell);
-            match wake {
+            match port.next_wake(timeout) {
                 // Deadline passed (or nothing more is due): timers again.
-                // A question parked meanwhile still needs its frame.
-                None => {
-                    if parked {
-                        self.perform(scene, host, port, vec![Step::Render]);
-                    }
-                }
+                None => {}
                 Some(Wake::Input(chunk)) => {
                     let now = port.now_ms();
                     scene.sync(&self.shell, now);
                     let busy = scene.busy_since();
-                    let mut steps = {
+                    let steps = {
                         let env = scene.dispatch_env();
                         self.shell.feed(&env, &chunk, now, busy)
                     };
-                    if parked && steps.is_empty() {
-                        steps.push(Step::Render);
-                    }
                     if !self.perform(scene, host, port, steps) {
                         return 0;
                     }
@@ -213,7 +196,13 @@ impl Driver {
                     // writes nothing (the writer diffs it away).
                     self.refresh(scene, host, port);
                 }
-                Some(Wake::Changed) => self.refresh(scene, host, port),
+                Some(Wake::Changed) => {
+                    // A flow sends this right after its question. Parked only
+                    // here, a key queued ahead of it still goes to the screen
+                    // the user was looking at.
+                    host.wake(&mut self.shell);
+                    self.refresh(scene, host, port);
+                }
                 Some(Wake::Resize { cols, rows }) => {
                     self.resize(cols, rows);
                     scene.resize(rows);
@@ -821,6 +810,31 @@ mod tests {
             "the parked question was painted"
         );
         assert!(host.commands.contains(&HostCommand::Confirm(true)));
+    }
+
+    #[test]
+    fn a_key_typed_before_the_question_was_painted_does_not_answer_it() {
+        use crate::tui::confirm::ConfirmRequest;
+        use crate::tui::question_queue::ScreenQuestion;
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        host.asked.push(ScreenQuestion::Confirm(ConfirmRequest {
+            title: "apply this?".to_string(),
+            ..ConfirmRequest::default()
+        }));
+        // The key was queued ahead of the question's own wake.
+        let mut port = Port::new(
+            1_000,
+            vec![
+                Some(Wake::Input("y".to_string())),
+                Some(Wake::Changed),
+                quit(),
+            ],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert!(!host.commands.contains(&HostCommand::Confirm(true)));
+        assert!(port.written.iter().any(|w| w.contains("apply this?")));
     }
 
     #[test]

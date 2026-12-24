@@ -166,14 +166,23 @@ impl FlowQuestions {
     /// loop is gone (the app exited): every question then takes its
     /// "nothing changed" answer.
     fn ask(&mut self, question: ScreenQuestion) -> Option<ScreenAnswer> {
-        // An answer already queued belongs to a question that is gone (its
-        // screen was answered late or cancelled): draining it here keeps it
-        // from answering the question about to be asked.
-        while self.answers.try_recv().is_ok() {}
+        self.drain_stale();
+        self.ask_more(question)
+    }
+
+    /// Send a message about the question already on screen and wait for its
+    /// answer. Never drains: an `esc` queued a moment ago IS the answer.
+    fn ask_more(&mut self, question: ScreenQuestion) -> Option<ScreenAnswer> {
         if !self.send(question) {
             return None;
         }
         self.answers.recv().ok()
+    }
+
+    /// An answer already queued before a new question belongs to a question
+    /// that is gone: drop it so it cannot answer the next one.
+    fn drain_stale(&mut self) {
+        while self.answers.try_recv().is_ok() {}
     }
 }
 
@@ -220,6 +229,7 @@ impl QuestionHost for FlowQuestions {
         };
         // The screen goes up first, on `Testing`; the probe belongs to the
         // flow (it is not `Send`), so it runs here meanwhile.
+        self.drain_stale();
         if !self.send(ScreenQuestion::BrainTest(request)) {
             return gone;
         }
@@ -227,7 +237,7 @@ impl QuestionHost for FlowQuestions {
         // `esc` during the probe already answered: the screen is gone.
         let answer = match self.answers.try_recv() {
             Ok(answer) => Some(answer),
-            Err(_) => self.ask(ScreenQuestion::BrainTestProbed(outcome)),
+            Err(_) => self.ask_more(ScreenQuestion::BrainTestProbed(outcome)),
         };
         match answer {
             Some(ScreenAnswer::BrainTest(result)) => result,
@@ -429,6 +439,55 @@ mod tests {
         assert!(pump.answer(ScreenAnswer::Value(Some("fresh".to_string()))));
         assert_eq!(within(done_rx).as_deref(), Some("fresh"));
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn esc_just_before_the_outcome_is_not_lost() {
+        let (pump, mut host) = question_channel(|| {});
+        assert!(
+            pump.answer(ScreenAnswer::BrainTest(BrainTestResult::Failure {
+                retry: false,
+                detail: "cancelled".to_string(),
+            }))
+        );
+        let (tx, rx) = mpsc_channel();
+        thread::spawn(move || {
+            let _ = tx.send(host.ask_more(ScreenQuestion::BrainTestProbed(ProbeAnswer {
+                ok: true,
+                detail: "pong".to_string(),
+            })));
+        });
+        assert!(within(rx).is_some());
+    }
+
+    #[test]
+    fn a_stray_answer_does_not_answer_the_brain_test() {
+        let (pump, mut host) = question_channel(|| {});
+        assert!(pump.answer(ScreenAnswer::Value(Some("stale".to_string()))));
+        let (tx, rx) = mpsc_channel();
+        thread::spawn(move || {
+            let _ = tx.send(host.ask_brain_test(
+                BrainTestRequest::new("robin", "claude"),
+                &mut || ProbeAnswer {
+                    ok: true,
+                    detail: "pong".to_string(),
+                },
+            ));
+        });
+        assert!(matches!(
+            pump.next_question(),
+            Some(ScreenQuestion::BrainTest(_))
+        ));
+        assert!(matches!(
+            pump.next_question(),
+            Some(ScreenQuestion::BrainTestProbed(_))
+        ));
+        let verdict = BrainTestResult::Success {
+            apply: true,
+            detail: "pong".to_string(),
+        };
+        assert!(pump.answer(ScreenAnswer::BrainTest(verdict.clone())));
+        assert_eq!(within(rx), verdict);
     }
 
     #[test]
