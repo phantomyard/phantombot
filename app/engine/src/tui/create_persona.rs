@@ -452,7 +452,7 @@ fn describe(description: &AskDescription) -> String {
         AskDescription::Blocks(blocks) => blocks
             .iter()
             .filter_map(|block| match block {
-                AskBlock::Para(text) | AskBlock::Dim(text) => Some(text.as_str()),
+                AskBlock::Para(_) | AskBlock::Dim(_) => Some(block.plain_text()),
                 AskBlock::Example { .. } => None,
             })
             .collect::<Vec<_>>()
