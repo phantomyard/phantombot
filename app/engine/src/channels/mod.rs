@@ -51,6 +51,8 @@ mod daemon_phantomchat;
 #[allow(dead_code)]
 mod daemon_phantomchat_intake;
 #[allow(dead_code)]
+mod daemon_phantomchat_live;
+#[allow(dead_code)]
 mod daemon_plan;
 #[allow(dead_code)]
 mod daemon_queue;

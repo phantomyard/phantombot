@@ -12,16 +12,16 @@ use tokio_tungstenite::tungstenite::Message;
 /// A relay with one inbox. It hands over `inbound` as the test adds to it,
 /// knows some public profiles, and records what is published.
 #[derive(Clone)]
-struct Relay {
-    url: String,
+pub(in crate::channels) struct Relay {
+    pub url: String,
     inbound: watch::Sender<Vec<Event>>,
     /// The phantom has its history and now hears what is new.
     live: watch::Sender<bool>,
-    published: Arc<StdMutex<Vec<Event>>>,
+    pub published: Arc<StdMutex<Vec<Event>>>,
 }
 
 impl Relay {
-    async fn start(profiles: Vec<Event>) -> Self {
+    pub async fn start(profiles: Vec<Event>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay = Relay {
             url: format!("ws://{}", listener.local_addr().unwrap()),
@@ -105,7 +105,7 @@ impl Relay {
     }
 
     /// What `reader` can read of what the phantom published.
-    fn read_by(&self, reader: &Keys, phantom: &Keys) -> Vec<Rumor> {
+    pub fn read_by(&self, reader: &Keys, phantom: &Keys) -> Vec<Rumor> {
         let v2 = V2Context::new(reader.clone());
         v2.warm(&phantom.public_key()).unwrap();
         let mut seen = HashSet::new();
@@ -119,7 +119,12 @@ impl Relay {
     }
 }
 
-fn wrap(from: &Keys, to: &Keys, content: &str, tags: &[[&str; 2]]) -> (Event, String) {
+pub(in crate::channels) fn wrap(
+    from: &Keys,
+    to: &Keys,
+    content: &str,
+    tags: &[[&str; 2]],
+) -> (Event, String) {
     let now = crate::js::now_ms() as u64;
     let mut all = vec![vec!["p".to_string(), to.public_key().to_hex()]];
     all.extend(tags.iter().map(|tag| tag.map(str::to_owned).to_vec()));
@@ -128,7 +133,7 @@ fn wrap(from: &Keys, to: &Keys, content: &str, tags: &[[&str; 2]]) -> (Event, St
     (wraps.remove(0), rumor.id)
 }
 
-fn text(id: &str, words: &str) -> String {
+pub(in crate::channels) fn text(id: &str, words: &str) -> String {
     json!({"type": "text", "id": id, "content": words}).to_string()
 }
 
@@ -220,17 +225,10 @@ impl Chat {
         let (own_hex, siblings) = (self.phantom.public_key().to_hex(), HashSet::new());
         let dir = self.persona_dir();
         let lookup = RelayCatchUp::new(relays, self.phantom.clone()).ok();
+        let runner = Arc::new(DaemonTurnRunner::for_tests(config, "kai"));
         let intake = Intake {
-            daemon: &daemon,
-            runner: Arc::new(DaemonTurnRunner::for_tests(config, "kai")),
-            persona_dir: &dir,
-            v2: &v2,
-            outbound: &outbound,
-            recent: &recent,
-            bots: BotProfiles::new(&own_hex, &siblings, lookup),
-            self_name: "kai",
-            other_names: &[],
-            npub: None,
+            bots: Arc::new(BotProfiles::new(&own_hex, &siblings, lookup)),
+            ..Intake::for_tests(&daemon, runner, &dir, &v2, &outbound, &recent)
         };
         let listener = listen(
             &daemon,
@@ -326,7 +324,7 @@ impl Chat {
     }
 }
 
-async fn until(what: &str, done: impl Fn() -> bool) {
+pub(in crate::channels) async fn until(what: &str, done: impl Fn() -> bool) {
     for _ in 0..1500 {
         if done() {
             return;
@@ -336,7 +334,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     panic!("never happened: {what}");
 }
 
-fn run(test: impl std::future::Future<Output = ()>) {
+pub(in crate::channels) fn run(test: impl std::future::Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -636,7 +634,10 @@ fn only_a_message_meant_for_us_interrupts() {
             v2: &v2,
             outbound: &Mutex::new(pool.unwrap()),
             recent: &Mutex::new(RecentOutbound::new()),
-            bots: BotProfiles::new(&own, &siblings, None),
+            bots: Arc::new(BotProfiles::new(&own, &siblings, None)),
+            turns: Arc::default(),
+            speech: Speech::default(),
+            own_handoffs: StdMutex::default(),
             self_name: "kai",
             other_names: &[],
             npub: None,
@@ -745,7 +746,10 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         v2: &v2,
         outbound: &Mutex::new(pool.unwrap()),
         recent: &Mutex::new(RecentOutbound::new()),
-        bots,
+        bots: Arc::new(bots),
+        turns: Arc::default(),
+        speech: Speech::default(),
+        own_handoffs: StdMutex::default(),
         self_name: "lena",
         other_names: &[],
         npub: None,
@@ -1112,17 +1116,8 @@ fn deleting_a_file_after_its_caption_joined_it_stops_the_turn() {
             if let Some(id) = deleted {
                 runner.purge_deleted_messages(&sender, &[id.to_string()]);
             }
-            let _ = run_live_message(
-                &daemon,
-                runner.clone(),
-                &dir,
-                &v2,
-                &outbound,
-                &recent,
-                &message,
-                AbortSignal::new(),
-            )
-            .await;
+            let intake = Intake::for_tests(&daemon, runner.clone(), &dir, &v2, &outbound, &recent);
+            let _ = run_live_message(&intake, &message, AbortSignal::new()).await;
             let db = store::open(&chat.memory_db()).unwrap().db;
             let found: i64 = db
                 .query_row(
@@ -1133,5 +1128,45 @@ fn deleting_a_file_after_its_caption_joined_it_stops_the_turn() {
                 .unwrap();
             assert_eq!(found, rows, "deleted: {deleted:?}");
         }
+    });
+}
+
+#[test]
+fn a_persons_ordinary_message_says_who_is_on_the_team() {
+    run(async {
+        let bot = Keys::generate();
+        let content = json!({"name": "Lena", "bot": true}).to_string();
+        let profile = EventBuilder::new(Kind::Metadata, content);
+        let profile = profile.sign_with_keys(&bot).unwrap();
+        let chat = Chat::new(vec![profile], |owner| json!({"allowed_npubs": [owner]})).await;
+        chat.while_listening(async {
+            let hex = |keys: &Keys| keys.public_key().to_hex();
+            let (bot_hex, owner_hex) = (hex(&bot), hex(&chat.owner));
+            let say = |from: &Keys, other: &str, id: &str, words: &str| {
+                let group = [["group", "room"], ["p", other]];
+                let (event, _) = wrap(from, &chat.phantom, &text(id, words), &group);
+                chat.relay.deliver([event]);
+            };
+            // A stranger to the group: only a person can put it together.
+            say(&bot, &owner_hex, "app-1", "@kai too early");
+            say(&chat.owner, &bot_hex, "app-2", "kai, meet Lena");
+            until("the person's turn", || chat.turns().len() == 1).await;
+            let known = crate::channels::phantomchat::group_control::load_membership(
+                &chat.persona_dir(),
+                "room",
+            );
+            let known = known.unwrap().unwrap();
+            for member in [&bot_hex, &owner_hex, &hex(&chat.phantom)] {
+                assert!(known.on_roster(member));
+            }
+            say(&bot, &owner_hex, "app-3", "@kai do this");
+            until("the teammate's turn", || {
+                chat.woken.lock().unwrap().len() == 2
+            })
+            .await;
+        })
+        .await;
+        let woken = chat.woken.lock().unwrap().clone();
+        assert_eq!(woken, ["kai, meet Lena", "@kai do this"]);
     });
 }

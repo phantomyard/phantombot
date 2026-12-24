@@ -413,7 +413,10 @@ pub(super) fn phantomchat_tasks<'a>(
                 v2: &v2,
                 outbound: &outbound,
                 recent: &recent,
-                bots: BotProfiles::new(&own_hex, &roster.siblings, profile_lookup),
+                bots: Arc::new(BotProfiles::new(&own_hex, &roster.siblings, profile_lookup)),
+                turns: Arc::default(),
+                speech: Default::default(),
+                own_handoffs: Default::default(),
                 self_name: &self_name,
                 other_names: &roster.names,
                 npub: own_npub,
@@ -433,16 +436,9 @@ pub(super) fn phantomchat_tasks<'a>(
                 Some(runner.clone() as Arc<dyn daemon_phantomchat::InboundLedger>),
                 &intake,
                 |message, signal| {
-                    let runner = runner.clone();
-                    let dir = &dir;
-                    let v2 = &v2;
-                    let outbound = &outbound;
-                    let recent = &recent;
+                    let intake = &intake;
                     async move {
-                        daemon_phantomchat::run_live_message(
-                            daemon, runner, dir, v2, outbound, recent, &message, signal,
-                        )
-                        .await
+                        daemon_phantomchat::run_live_message(intake, &message, signal).await
                     }
                 },
                 |reaction| {

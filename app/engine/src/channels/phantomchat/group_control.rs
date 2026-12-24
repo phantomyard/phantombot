@@ -133,8 +133,7 @@ pub struct GroupMembership {
 }
 
 impl GroupMembership {
-    /// Members eligible for live addressing. An explicit empty roster still
-    /// supersedes legacy observations.
+    /// Whether `key` is on the group's stored roster.
     pub fn on_roster(&self, key: &str) -> bool {
         !self.left
             && self.roster.as_deref().is_some_and(|members| {
@@ -144,6 +143,8 @@ impl GroupMembership {
             })
     }
 
+    /// Members eligible for live addressing. An explicit empty roster still
+    /// supersedes legacy observations.
     pub fn live_members(&self) -> &[String] {
         if self.left {
             return &[];
@@ -225,6 +226,54 @@ fn membership(content: &str, group_id: &str) -> Option<Membership> {
     }
 }
 
+/// `rumorInstant`: when it was written, in ms, from its `ms` tag when that is
+/// usable.
+fn rumor_instant(rumor: &Rumor) -> u64 {
+    let slot = rumor
+        .tags
+        .iter()
+        .find(|tag| tag.first().is_some_and(|name| name == "ms"))
+        .and_then(|tag| tag.get(1))
+        .and_then(|value| crate::js::trim(value).parse::<f64>().ok())
+        .filter(|value| (0.0..=999.0).contains(value) && value.fract() == 0.0)
+        .unwrap_or_default() as u64;
+    rumor.created_at.saturating_mul(1000).saturating_add(slot)
+}
+
+/// Everyone a group message was addressed to, and its sender.
+pub fn addressed_members(rumor: &Rumor) -> Vec<String> {
+    let mut members = Vec::new();
+    let tagged = rumor.tags.iter().filter_map(|tag| match tag.as_slice() {
+        [kind, key, ..] if kind == "p" => Some(key),
+        _ => None,
+    });
+    for key in tagged.chain([&rumor.pubkey]) {
+        let key = key.to_ascii_lowercase();
+        if !members.contains(&key) {
+            members.push(key);
+        }
+    }
+    members
+}
+
+/// `noteTeamRoster`: an ordinary group message from a human principal names the
+/// team as well as a control does. A phantom that never saw the group being
+/// created learns it here. The caller has checked who sent it.
+pub fn note_roster(
+    persona_dir: &Path,
+    group_id: &str,
+    rumor: &Rumor,
+    own_key: &str,
+) -> io::Result<()> {
+    let control = GroupControl {
+        group_id,
+        membership: Some(Membership::Roster(addressed_members(rumor))),
+        at_ms: rumor_instant(rumor),
+    };
+    let sender = rumor.pubkey.to_ascii_lowercase();
+    persist_control(persona_dir, control, Some(&sender), own_key)
+}
+
 /// A recognized control never becomes user text, even when its body is invalid.
 /// The caller still authorizes the sender before applying membership changes.
 pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupControl<'_>> {
@@ -243,11 +292,6 @@ pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupContr
     {
         return None;
     }
-    let slot = tag("ms")
-        .and_then(|tag| tag.get(1))
-        .and_then(|value| crate::js::trim(value).parse::<f64>().ok())
-        .filter(|value| (0.0..=999.0).contains(value) && value.fract() == 0.0)
-        .unwrap_or_default() as u64;
     Some(GroupControl {
         group_id,
         membership: if live && !from_self && !group_id.is_empty() {
@@ -255,7 +299,7 @@ pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupContr
         } else {
             None
         },
-        at_ms: rumor.created_at.saturating_mul(1000).saturating_add(slot),
+        at_ms: rumor_instant(rumor),
     })
 }
 
