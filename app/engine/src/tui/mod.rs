@@ -14,6 +14,7 @@ pub mod app;
 pub mod app_channels;
 pub mod app_dispatch;
 pub mod app_effects;
+pub mod app_host;
 pub mod app_keys;
 pub mod app_mcp;
 pub mod app_questions;
