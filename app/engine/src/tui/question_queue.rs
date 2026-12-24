@@ -20,12 +20,16 @@
 //! answer is handed back with [`QuestionPump::answer`] or routed straight
 //! from the `HostCommand` a key produced ([`QuestionPump::answer_command`]).
 //!
-//! The one question the worker answers for itself is the brain test: its
-//! probe is a closure over the flow's own state (not `Send`), so the worker
-//! runs the probe and the screen draws the outcome
+//! The brain test is two messages: its probe is a closure over the flow's own
+//! state (not `Send`), so the worker asks for the screen, runs the probe while
+//! the screen shows `Testing`, and then sends the outcome for it to draw
 //! ([`super::brain_test::BrainTestState::probe_result`] /
 //! [`super::brain_test::BrainTestState::probe_error`]) and takes the
-//! apply/retry verdict.
+//! apply/retry verdict. `esc` while testing dismisses the screen at once; the
+//! flow itself resumes when the probe returns.
+//!
+//! The loop sleeps until something wakes it, so every message also calls the
+//! `wake` given to [`question_channel`] (the mount sends `Wake::Changed`).
 //!
 //! Deliberately free of a terminal, a loop and a clock: two channels and the
 //! [`QuestionHost`] impl, so the hand-off is pinned by tests with two threads.
@@ -51,12 +55,13 @@ pub enum ScreenQuestion {
     Choice(ChooseRequest),
     /// `askSearch` — the searchable list's pick (`esc` answers `None`).
     Search(SearchListRequest),
-    /// `askBrainTest` — the request plus the probe outcome the worker already
-    /// ran: the screen draws the outcome and answers with the verdict.
-    BrainTest {
-        request: BrainTestRequest,
-        probe: ProbeAnswer,
-    },
+    /// `askBrainTest` — park the test screen on its `Testing` stage (spinner,
+    /// `esc` cancels); the worker runs the probe while it is up.
+    BrainTest(BrainTestRequest),
+    /// The probe of the parked brain test answered: draw the outcome and ask
+    /// for the verdict. Ignore it when no brain test is parked any more (the
+    /// user cancelled just before it arrived).
+    BrainTestProbed(ProbeAnswer),
     /// The notice bar (`setNotice`); no answer is waited for.
     Note { title: String, body: String },
 }
@@ -90,10 +95,12 @@ pub struct QuestionPump {
 pub struct FlowQuestions {
     questions: Sender<ScreenQuestion>,
     answers: Receiver<ScreenAnswer>,
+    wake: Box<dyn Fn() + Send>,
 }
 
 /// The pair: the pump stays on the loop, the host moves to the flow's thread.
-pub fn question_channel() -> (QuestionPump, FlowQuestions) {
+/// `wake` is called after each message, to get the loop out of its wait.
+pub fn question_channel(wake: impl Fn() + Send + 'static) -> (QuestionPump, FlowQuestions) {
     let (question_tx, question_rx) = mpsc_channel();
     let (answer_tx, answer_rx) = mpsc_channel();
     (
@@ -104,6 +111,7 @@ pub fn question_channel() -> (QuestionPump, FlowQuestions) {
         FlowQuestions {
             questions: question_tx,
             answers: answer_rx,
+            wake: Box::new(wake),
         },
     )
 }
@@ -145,11 +153,20 @@ impl QuestionPump {
 }
 
 impl FlowQuestions {
+    /// Send one message and wake the loop; `false` when the loop is gone.
+    fn send(&self, question: ScreenQuestion) -> bool {
+        let sent = self.questions.send(question).is_ok();
+        if sent {
+            (self.wake)();
+        }
+        sent
+    }
+
     /// Ask the loop one question and wait for its answer. `None` when the
     /// loop is gone (the app exited): every question then takes its
     /// "nothing changed" answer.
     fn ask(&mut self, question: ScreenQuestion) -> Option<ScreenAnswer> {
-        if self.questions.send(question).is_err() {
+        if !self.send(question) {
             return None;
         }
         self.answers.recv().ok()
@@ -192,24 +209,31 @@ impl QuestionHost for FlowQuestions {
         request: BrainTestRequest,
         probe: &mut dyn FnMut() -> ProbeAnswer,
     ) -> BrainTestResult {
-        // The probe closure belongs to the flow (it is not `Send`): the
-        // worker runs it, and the screen draws the outcome and takes the
-        // verdict.
-        let probe = probe();
-        match self.ask(ScreenQuestion::BrainTest { request, probe }) {
+        // The app left while the test ran: a failed test that does not retry.
+        let gone = BrainTestResult::Failure {
+            retry: false,
+            detail: String::new(),
+        };
+        // The screen goes up first, on `Testing`; the probe belongs to the
+        // flow (it is not `Send`), so it runs here meanwhile.
+        if !self.send(ScreenQuestion::BrainTest(request)) {
+            return gone;
+        }
+        let outcome = probe();
+        // `esc` during the probe already answered: the screen is gone.
+        let answer = match self.answers.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(_) => self.ask(ScreenQuestion::BrainTestProbed(outcome)),
+        };
+        match answer {
             Some(ScreenAnswer::BrainTest(result)) => result,
-            // The app left while the test ran: a failed test that does not
-            // retry.
-            _ => BrainTestResult::Failure {
-                retry: false,
-                detail: String::new(),
-            },
+            _ => gone,
         }
     }
 
     fn note(&mut self, title: &str, body: &str) {
         // A notice never blocks and has no answer.
-        let _ = self.questions.send(ScreenQuestion::Note {
+        self.send(ScreenQuestion::Note {
             title: title.to_string(),
             body: body.to_string(),
         });
@@ -236,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_worker_asks_and_the_loop_answers() {
-        let (pump, mut host) = question_channel();
+        let (pump, mut host) = question_channel(|| {});
         let (done_tx, done_rx) = mpsc_channel();
         let worker = thread::spawn(move || {
             let yes = host.ask_confirm(confirm("Remove alice?"));
@@ -251,7 +275,7 @@ mod tests {
 
     #[test]
     fn each_answer_command_reaches_the_flow_that_asked() {
-        let (pump, mut host) = question_channel();
+        let (pump, mut host) = question_channel(|| {});
         thread::spawn(move || {
             let _ = host.ask_value(AskRequest::default());
             let _ = host.ask_choice(ChooseRequest::default());
@@ -282,9 +306,13 @@ mod tests {
         ));
         assert!(pump.answer_command(&HostCommand::SearchList(Some("picked".to_string()))));
         // brain test: carries the probe's answer, routes the verdict
+        assert!(matches!(
+            pump.next_question(),
+            Some(ScreenQuestion::BrainTest(_))
+        ));
         match pump.next_question() {
-            Some(ScreenQuestion::BrainTest { probe, .. }) => assert_eq!(probe.detail, "pong"),
-            other => panic!("expected the brain test, got {other:?}"),
+            Some(ScreenQuestion::BrainTestProbed(probe)) => assert_eq!(probe.detail, "pong"),
+            other => panic!("expected the probe's outcome, got {other:?}"),
         }
         let verdict = BrainTestResult::Success {
             apply: true,
@@ -295,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_flows_answers_are_what_the_screen_answered() {
-        let (pump, mut host) = question_channel();
+        let (pump, mut host) = question_channel(|| {});
         let (done_tx, done_rx) = mpsc_channel();
         let worker = thread::spawn(move || {
             let value = host.ask_value(AskRequest::default());
@@ -316,6 +344,7 @@ mod tests {
         let _ = pump.next_question().unwrap();
         assert!(pump.answer(ScreenAnswer::Search(None)));
         let _ = pump.next_question().unwrap();
+        let _ = pump.next_question().unwrap();
         let failure = BrainTestResult::Failure {
             retry: true,
             detail: "401".to_string(),
@@ -331,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_note_is_a_question_with_no_answer() {
-        let (pump, mut host) = question_channel();
+        let (pump, mut host) = question_channel(|| {});
         thread::spawn(move || {
             host.note("Channels", "saved\nsecond line");
         });
@@ -350,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_command_that_is_not_an_answer_is_not_routed() {
-        let (pump, _host) = question_channel();
+        let (pump, _host) = question_channel(|| {});
         assert!(!pump.answer_command(&HostCommand::None));
         assert!(!pump.answer_command(&HostCommand::ChatSend {
             text: "hi".to_string(),
@@ -361,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_question_with_no_loop_left_takes_the_do_nothing_answer() {
-        let (pump, mut host) = question_channel();
+        let (pump, mut host) = question_channel(|| {});
         drop(pump);
         assert!(!host.ask_confirm(confirm("Apply?")));
         assert_eq!(host.ask_value(AskRequest::default()), None);
@@ -383,9 +412,64 @@ mod tests {
 
     #[test]
     fn try_next_never_blocks_and_answers_a_dropped_flow_with_false() {
-        let (pump, host) = question_channel();
+        let (pump, host) = question_channel(|| {});
         assert_eq!(pump.try_next(), None);
         drop(host);
         assert!(!pump.answer(ScreenAnswer::YesNo(true)));
+    }
+
+    #[test]
+    fn the_brain_test_screen_is_up_while_the_probe_runs() {
+        let (pump, mut host) = question_channel(|| {});
+        let (release_tx, release_rx) = mpsc_channel::<()>();
+        let (done_tx, done_rx) = mpsc_channel();
+        thread::spawn(move || {
+            let result = host.ask_brain_test(BrainTestRequest::new("robin", "claude"), &mut || {
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                ProbeAnswer {
+                    ok: true,
+                    detail: "pong".to_string(),
+                }
+            });
+            done_tx.send((result, host)).unwrap();
+        });
+        // The probe is still held: the screen must already be asked for.
+        assert_eq!(
+            pump.questions.recv_timeout(Duration::from_secs(2)),
+            Ok(ScreenQuestion::BrainTest(BrainTestRequest::new(
+                "robin", "claude"
+            )))
+        );
+        // `esc` on the Testing stage, then the probe comes back.
+        let cancelled = BrainTestResult::Failure {
+            retry: false,
+            detail: "Test cancelled by user".to_string(),
+        };
+        assert!(pump.answer_command(&HostCommand::BrainTest(cancelled.clone())));
+        release_tx.send(()).unwrap();
+        let (result, _host) = within(done_rx);
+        assert_eq!(result, cancelled);
+        // A cancelled test sends no outcome for the next screen to trip on.
+        assert_eq!(pump.try_next(), None);
+    }
+
+    #[test]
+    fn every_message_wakes_the_loop() {
+        let (wake_tx, wake_rx) = mpsc_channel();
+        let (pump, mut host) = question_channel(move || {
+            let _ = wake_tx.send(());
+        });
+        let worker = thread::spawn(move || {
+            host.note("Channels", "saved");
+            host.ask_confirm(confirm("Apply?"))
+        });
+        for _ in 0..2 {
+            wake_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("a wake per message");
+            assert!(pump.try_next().is_some(), "sent before the wake");
+        }
+        assert!(pump.answer(ScreenAnswer::YesNo(true)));
+        assert!(worker.join().unwrap());
     }
 }
