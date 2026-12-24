@@ -29,6 +29,7 @@ pub(super) async fn drain_conversations<Message, Turn: Future<Output = Result<()
     incoming: &mut mpsc::UnboundedReceiver<Vec<Message>>,
     shutdown: impl Future<Output = ()>,
     conversation: impl Fn(&Message) -> String,
+    interrupts: impl Fn(&Message) -> bool,
     turns: Arc<ActiveTurns>,
     run: impl Fn(Message, AbortSignal) -> Turn,
 ) {
@@ -84,7 +85,11 @@ pub(super) async fn drain_conversations<Message, Turn: Future<Output = Result<()
                 let mut touched = Vec::new();
                 for message in batch {
                     let chat = conversation(&message);
-                    let epoch = turns.begin_message(&chat);
+                    let epoch = if interrupts(&message) {
+                        turns.begin_message(&chat)
+                    } else {
+                        turns.queue_message(&chat)
+                    };
                     queues
                         .entry(chat.clone())
                         .or_default()
@@ -151,6 +156,7 @@ mod tests {
                 &mut receive,
                 std::future::pending::<()>(),
                 |_: &&'static str| "chat".to_string(),
+                |_| true,
                 turns,
                 move |message, signal| {
                     let events = events_run.clone();
@@ -213,6 +219,7 @@ mod tests {
                 &mut receive,
                 std::future::pending::<()>(),
                 |(chat, _)| chat.to_string(),
+                |_| true,
                 Arc::new(ActiveTurns::new()),
                 |(_, text), _| {
                     let (other_ran, order) = (&other_ran, &order);

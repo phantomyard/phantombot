@@ -1,0 +1,668 @@
+use super::*;
+use crate::channels::{daemon_phantomchat::listen, phantomchat::relay_pool::ReadbackTiming};
+use futures_util::{SinkExt, StreamExt};
+use nostr::{Event, EventBuilder, Keys, Kind};
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
+
+/// A relay with one inbox. It hands over `inbound` as the test adds to it,
+/// knows some public profiles, and records what is published.
+#[derive(Clone)]
+struct Relay {
+    url: String,
+    inbound: watch::Sender<Vec<Event>>,
+    /// The phantom has its history and now hears what is new.
+    live: watch::Sender<bool>,
+    published: Arc<StdMutex<Vec<Event>>>,
+}
+
+impl Relay {
+    async fn start(profiles: Vec<Event>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = Relay {
+            url: format!("ws://{}", listener.local_addr().unwrap()),
+            inbound: watch::channel(Vec::new()).0,
+            live: watch::channel(false).0,
+            published: Arc::default(),
+        };
+        let shared = relay.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let (shared, profiles) = (shared.clone(), profiles.clone());
+                tokio::spawn(async move {
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    let mut inbound = shared.inbound.subscribe();
+                    let (mut inbox, mut sent) = (false, 0);
+                    loop {
+                        let mut answers = Vec::new();
+                        tokio::select! {
+                            frame = socket.next() => {
+                                let Some(Ok(frame)) = frame else { return };
+                                let Message::Text(text) = frame else { continue };
+                                let request: Value = serde_json::from_str(&text).unwrap();
+                                if request[0] == "EVENT" {
+                                    let event: Event =
+                                        serde_json::from_value(request[1].clone()).unwrap();
+                                    answers.push(json!(["OK", event.id.to_hex(), true, ""]));
+                                    shared.published.lock().unwrap().push(event);
+                                } else if request[0] == "REQ" {
+                                    let kept = shared.published.lock().unwrap().clone();
+                                    for event in profiles.iter().chain(&kept) {
+                                        let filter = &request[2];
+                                        let asked = |field: &str, value: String| {
+                                            filter[field].as_array().is_some_and(|list| {
+                                                list.iter().any(|item| *item == value)
+                                            })
+                                        };
+                                        if asked("ids", event.id.to_hex())
+                                            || asked("authors", event.pubkey.to_hex())
+                                        {
+                                            answers.push(json!(["EVENT", request[1], event]));
+                                        }
+                                    }
+                                    if !inbox && request[1] == "inbox" {
+                                        // Sent while the phantom was away.
+                                        inbox = true;
+                                        let missed = inbound.borrow_and_update().clone();
+                                        for event in &missed {
+                                            answers.push(json!(["EVENT", "inbox", event]));
+                                        }
+                                        sent = missed.len();
+                                    }
+                                    answers.push(json!(["EOSE", request[1]]));
+                                }
+                            }
+                            _ = inbound.changed(), if inbox => {}
+                        }
+                        if inbox {
+                            let waiting = inbound.borrow_and_update().clone();
+                            for event in &waiting[sent..] {
+                                answers.push(json!(["EVENT", "inbox", event]));
+                            }
+                            sent = waiting.len();
+                        }
+                        for answer in answers {
+                            if socket.send(answer.to_string().into()).await.is_err() {
+                                return;
+                            }
+                        }
+                        if inbox {
+                            shared.live.send_replace(true);
+                        }
+                    }
+                });
+            }
+        });
+        relay
+    }
+
+    fn deliver(&self, events: impl IntoIterator<Item = Event>) {
+        self.inbound.send_modify(|inbound| inbound.extend(events));
+    }
+
+    /// What `reader` can read of what the phantom published.
+    fn read_by(&self, reader: &Keys, phantom: &Keys) -> Vec<Rumor> {
+        let v2 = V2Context::new(reader.clone());
+        v2.warm(&phantom.public_key()).unwrap();
+        let mut seen = HashSet::new();
+        let published = self.published.lock().unwrap();
+        let read = published.iter().filter_map(|event| {
+            v2.unwrap(event)
+                .or_else(|_| crypto::unwrap_nip17(event, reader))
+                .ok()
+        });
+        read.filter(|rumor| seen.insert(rumor.id.clone())).collect()
+    }
+}
+
+fn wrap(from: &Keys, to: &Keys, content: &str, tags: &[[&str; 2]]) -> (Event, String) {
+    let now = crate::js::now_ms() as u64;
+    let mut all = vec![vec!["p".to_string(), to.public_key().to_hex()]];
+    all.extend(tags.iter().map(|tag| tag.map(str::to_owned).to_vec()));
+    let (mut wraps, rumor) =
+        crypto::wrap_nip17(from, &to.public_key(), content, all.split_off(1), now).unwrap();
+    (wraps.remove(0), rumor.id)
+}
+
+fn text(id: &str, words: &str) -> String {
+    json!({"type": "text", "id": id, "content": words}).to_string()
+}
+
+fn file(id: &str) -> String {
+    let metadata = json!({
+        "url": "https://blossom.example/abc", "sha256": "ab".repeat(32),
+        "keyHex": "cd".repeat(32), "ivHex": "ef".repeat(12),
+        "mediaType": "image", "mimeType": "image/png",
+    });
+    json!({"type": "image", "id": id, "content": metadata.to_string()}).to_string()
+}
+
+struct Chat {
+    relay: Relay,
+    phantom: Keys,
+    owner: Keys,
+    dir: tempfile::TempDir,
+    channel: Value,
+    /// Every turn that started, and how each ended.
+    turns: Arc<StdMutex<Vec<String>>>,
+}
+
+impl Chat {
+    async fn new(profiles: Vec<Event>, trust: impl Fn(&str) -> Value) -> Self {
+        let (phantom, owner) = (Keys::generate(), Keys::generate());
+        let relay = Relay::start(profiles).await;
+        let dir = tempfile::tempdir().unwrap();
+        let persona = dir.path().join("personas/kai");
+        std::fs::create_dir_all(&persona).unwrap();
+        let mut channel = trust(&owner.public_key().to_hex());
+        channel["nsec"] = json!(phantom.secret_key().to_secret_hex());
+        channel["relays"] = json!([relay.url]);
+        std::fs::write(persona.join("phantomchat.json"), channel.to_string()).unwrap();
+        Self {
+            relay,
+            phantom,
+            owner,
+            dir,
+            channel,
+            turns: Arc::default(),
+        }
+    }
+
+    async fn owned() -> Self {
+        Self::new(vec![], |owner| json!({"allowed_npubs": [owner]})).await
+    }
+
+    fn persona_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("personas/kai")
+    }
+
+    fn memory_db(&self) -> std::path::PathBuf {
+        self.dir.path().join("memory.sqlite")
+    }
+
+    fn send(&self, content: &str) -> String {
+        let (event, id) = wrap(&self.owner, &self.phantom, content, &[]);
+        self.relay.deliver([event]);
+        id
+    }
+
+    /// Run the real listener until `script` returns. A turn whose text is
+    /// "hang" runs until it is stopped.
+    async fn while_listening<T>(&self, script: impl std::future::Future<Output = T>) -> T {
+        let daemon = DaemonLifecycle::acquire(&self.dir.path().join("run.lock")).unwrap();
+        let mut config = crate::notify::tests::bare_config();
+        config.personas_dir = self.dir.path().join("personas");
+        config.memory_db_path = self.memory_db();
+        let v2 = V2Context::new(self.phantom.clone());
+        let relays = vec![self.relay.url.clone()];
+        let timing = ReadbackTiming::default();
+        let pool = OutboundRelayPool::new(relays.clone(), self.phantom.clone(), timing).unwrap();
+        let (outbound, recent) = (Mutex::new(pool), Mutex::new(RecentOutbound::new()));
+        let (own_hex, siblings) = (self.phantom.public_key().to_hex(), HashSet::new());
+        let dir = self.persona_dir();
+        let lookup = RelayCatchUp::new(relays, self.phantom.clone()).ok();
+        let intake = Intake {
+            daemon: &daemon,
+            runner: Arc::new(DaemonTurnRunner::for_tests(config, "kai")),
+            persona_dir: &dir,
+            v2: &v2,
+            outbound: &outbound,
+            recent: &recent,
+            bots: BotProfiles::new(&own_hex, &siblings, lookup),
+            self_name: "kai",
+            other_names: &[],
+            npub: None,
+        };
+        let listener = listen(
+            &daemon,
+            &dir,
+            &v2,
+            &self.channel,
+            crate::js::now_ms() as u64 / 1000,
+            &own_hex,
+            None,
+            &siblings,
+            "kai",
+            &[],
+            None,
+            &intake,
+            |message, signal| {
+                let turns = self.turns.clone();
+                async move {
+                    let envelope = parse_envelope(&message.rumor.content);
+                    let kind = if matches!(envelope, Envelope::Media { .. }) {
+                        "file:"
+                    } else {
+                        ""
+                    };
+                    let line = format!("{kind}{}", words(&envelope));
+                    turns.lock().unwrap().push(line.clone());
+                    if line == "hang" {
+                        while !signal.is_aborted() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        let reason = signal.abort_reason().unwrap_or_default();
+                        turns
+                            .lock()
+                            .unwrap()
+                            .push(format!("hang stopped: {reason}"));
+                    }
+                    Ok(())
+                }
+            },
+            |_| async { Ok(()) },
+            |_| async { Ok(()) },
+            |_, _| async { Ok(()) },
+            async |_| {},
+        );
+        let script = async {
+            let mut live = self.relay.live.subscribe();
+            live.wait_for(|live| *live).await.unwrap();
+            script.await
+        };
+        tokio::select! {
+            ended = listener => panic!("listener ended: {ended:?}"),
+            done = tokio::time::timeout(Duration::from_secs(20), script) => done.expect("in time"),
+        }
+    }
+
+    fn turns(&self) -> Vec<String> {
+        self.turns.lock().unwrap().clone()
+    }
+
+    fn answers(&self) -> Vec<Rumor> {
+        self.relay.read_by(&self.owner, &self.phantom)
+    }
+
+    /// The ids the owner's app was told have arrived.
+    fn receipts(&self) -> Vec<String> {
+        let tag = |rumor: &Rumor, name: &str| {
+            let tag = rumor.tags.iter().find(|tag| tag[0] == name);
+            tag.map(|tag| tag[1].clone())
+        };
+        let answers = self.answers();
+        let receipts = answers
+            .iter()
+            .filter(|rumor| tag(rumor, "receipt-type").as_deref() == Some("delivery"));
+        receipts
+            .map(|rumor| {
+                assert_eq!(rumor.content, "");
+                tag(rumor, "e").unwrap()
+            })
+            .collect()
+    }
+
+    fn replies(&self) -> Vec<String> {
+        let answers = self.answers().into_iter().map(|rumor| rumor.content);
+        answers.filter(|text| !text.is_empty()).collect()
+    }
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..1500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+fn run(test: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(test);
+}
+
+fn profile(of: &Keys, bot: bool) -> Event {
+    EventBuilder::new(Kind::Metadata, json!({"name": "x", "bot": bot}).to_string())
+        .sign_with_keys(of)
+        .unwrap()
+}
+
+#[test]
+fn a_direct_message_is_acknowledged_by_the_id_the_app_tracks() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send(&text("app-1", "envelope"));
+            until("first receipt", || chat.receipts().len() == 1).await;
+            let plain = chat.send("plain");
+            until("second receipt", || chat.receipts().len() == 2).await;
+            assert_eq!(chat.receipts(), ["app-1".to_string(), plain]);
+            assert_eq!(chat.turns(), ["envelope", "plain"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_receipt_from_the_app_starts_no_turn_and_is_not_acknowledged() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            let tags = [["e", "some-reply"], ["receipt-type", "delivery"]];
+            let (receipt, _) = wrap(&chat.owner, &chat.phantom, "", &tags);
+            chat.relay.deliver([receipt]);
+            chat.send(&text("app-1", "after"));
+            until("receipt", || !chat.receipts().is_empty()).await;
+            assert_eq!(chat.turns(), ["after"]);
+            assert_eq!(chat.receipts(), ["app-1"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_phantoms_direct_message_gets_no_turn_and_no_receipt() {
+    run(async {
+        let teammate = Keys::generate();
+        let hex = teammate.public_key().to_hex();
+        let trust = |owner: &str| json!({"allowed_npubs": [owner, hex]});
+        let chat = Chat::new(vec![profile(&teammate, true)], trust).await;
+        chat.while_listening(async {
+            let (hello, _) = wrap(&teammate, &chat.phantom, "hello, phantom", &[]);
+            let (secret, _) = wrap(&teammate, &chat.phantom, "/secret A_KEY value", &[]);
+            chat.relay.deliver([hello, secret]);
+            chat.send(&text("app-1", "from a person"));
+            until("receipt", || !chat.receipts().is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(chat.turns(), ["from a person"]);
+            assert!(chat.relay.read_by(&teammate, &chat.phantom).is_empty());
+            assert!(!chat.persona_dir().join("vault.sqlite").exists());
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_file_and_the_text_after_it_become_one_turn() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send(&file("file-1"));
+            chat.send(&text("text-1", "what is this?"));
+            until("both receipts", || chat.receipts().len() == 2).await;
+            assert_eq!(chat.turns(), ["file:what is this?"]);
+            assert_eq!(chat.receipts(), ["text-1", "file-1"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_burst_of_files_stops_the_running_turn_once_and_loses_nothing() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send("hang");
+            until("turn", || !chat.turns().is_empty()).await;
+            chat.send(&file("file-1"));
+            chat.send(&file("file-2"));
+            chat.send(&text("text-1", "compare these"));
+            until("every turn", || chat.turns().len() == 4).await;
+            let turns = chat.turns();
+            assert_eq!(
+                turns[1..],
+                ["hang stopped: interrupt", "file:compare these", "file:"]
+            );
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_file_without_text_still_gets_its_turn_after_the_wait() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            let sent = Instant::now();
+            chat.send(&file("file-1"));
+            until("turn", || !chat.turns().is_empty()).await;
+            assert!(sent.elapsed() >= Duration::from_millis(1_900));
+            assert_eq!(chat.turns(), ["file:"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_file_deleted_while_it_waits_never_reaches_a_turn() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send(&file("file-1"));
+            chat.send(&json!({"type": "delete-notification", "eventIds": ["file-1"]}).to_string());
+            chat.send(&text("text-1", "never mind"));
+            until("turn", || !chat.turns().is_empty()).await;
+            assert_eq!(chat.turns(), ["never mind"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_command_does_not_become_a_files_caption() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send(&file("file-1"));
+            chat.send("/stop");
+            until("turn and reply", || {
+                !chat.turns().is_empty() && !chat.replies().is_empty()
+            })
+            .await;
+            assert_eq!(chat.turns(), ["file:"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn stop_reaches_a_turn_that_hangs_and_is_answered() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send("hang");
+            until("turn", || !chat.turns().is_empty()).await;
+            chat.send("/stop");
+            until("reply", || !chat.replies().is_empty()).await;
+            until("stopped", || chat.turns().len() == 2).await;
+            assert_eq!(chat.turns(), ["hang", "hang stopped: stop"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn an_unknown_command_is_an_ordinary_message() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send(&text("app-1", "/remember the milk"));
+            until("receipt", || !chat.receipts().is_empty()).await;
+            assert_eq!(chat.turns(), ["/remember the milk"]);
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_secret_goes_to_the_vault_and_nowhere_else() {
+    run(async {
+        let chat = Chat::owned().await;
+        let vault = || crate::vault::resolve::open(&chat.persona_dir()).unwrap();
+        chat.while_listening(async {
+            let typed = chat.send("/secret A_TOKEN first-value");
+            until("saved", || chat.replies().len() == 1).await;
+            let envelope = json!({
+                "type": "vault-secret",
+                "content": json!({"name": "A_TOKEN", "value": "second-value"}).to_string(),
+            });
+            let sent = chat.send(&envelope.to_string());
+            until("replaced", || chat.replies().len() == 2).await;
+            chat.send("/secret PATH /tmp/evil");
+            chat.send("/secret A_TOKEN");
+            until("refused", || chat.replies().len() == 4).await;
+            assert_eq!(chat.receipts()[..2], [typed, sent]);
+        })
+        .await;
+        assert!(chat.turns().is_empty());
+        let replies = chat.replies();
+        assert_eq!(replies[0], "Saved A_TOKEN in the vault.");
+        assert_eq!(
+            replies[1],
+            "Saved A_TOKEN in the vault. It replaced the old value."
+        );
+        assert!(replies[2].starts_with("Not saved. PATH controls"));
+        assert_eq!(replies[3], SECRET_USAGE);
+        assert_eq!(vault().list().unwrap(), ["A_TOKEN"]);
+        let value = vault().get("A_TOKEN").unwrap().unwrap().unwrap();
+        assert_eq!(value, "second-value");
+        // Later turns see that it arrived, and never the value.
+        let conversation = format!("phantomchat:{}", chat.owner.public_key().to_hex());
+        let memory = store::open(&chat.memory_db()).unwrap();
+        let history = format!(
+            "{:?}",
+            memory.recent_turns("kai", &conversation, 10).unwrap()
+        );
+        assert!(history.contains("[secret A_TOKEN sent to the vault"));
+        assert!(!history.contains("-value"), "{history}");
+    });
+}
+
+#[test]
+fn a_secret_replayed_after_a_restart_is_not_stored_again() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.send("/secret A_TOKEN old-value");
+        chat.while_listening(async {
+            chat.send(&text("app-1", "now"));
+            until("receipt", || !chat.receipts().is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+        .await;
+        assert_eq!(chat.turns(), ["now"]);
+        assert!(chat.replies().is_empty());
+        assert!(!chat.persona_dir().join("vault.sqlite").exists());
+    });
+}
+
+#[test]
+fn only_the_owner_in_a_direct_chat_can_store_a_secret() {
+    run(async {
+        // Nobody owns this phantom: anyone may talk to it, no one may write.
+        let open = Chat::new(vec![], |_| json!({})).await;
+        open.while_listening(async {
+            open.send("/secret A_TOKEN value");
+            until("refused", || open.replies().len() == 1).await;
+        })
+        .await;
+        assert_eq!(open.replies(), [SECRET_NOT_OWNER]);
+
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            let group = [["group", "room"]];
+            let line = text("app-1", "/secret A_TOKEN value");
+            let (event, _) = wrap(&chat.owner, &chat.phantom, &line, &group);
+            chat.relay.deliver([event]);
+            until("refused", || chat.replies().len() == 1).await;
+        })
+        .await;
+        assert_eq!(chat.replies(), [SECRET_GROUP_REFUSAL]);
+        assert!(chat.receipts().is_empty());
+        for chat in [&open, &chat] {
+            assert!(chat.turns().is_empty());
+            assert!(!chat.persona_dir().join("vault.sqlite").exists());
+        }
+    });
+}
+
+#[test]
+fn only_a_message_meant_for_us_interrupts() {
+    run(async {
+        let chat = Chat::owned().await;
+        let (person, teammate) = (Keys::generate(), Keys::generate());
+        let daemon = DaemonLifecycle::acquire(&chat.dir.path().join("run.lock")).unwrap();
+        let v2 = V2Context::new(chat.phantom.clone());
+        let relays = vec![chat.relay.url.clone()];
+        let pool = OutboundRelayPool::new(relays, chat.phantom.clone(), ReadbackTiming::default());
+        let siblings = HashSet::from([teammate.public_key()]);
+        let own = chat.phantom.public_key().to_hex();
+        let intake = Intake {
+            daemon: &daemon,
+            runner: Arc::new(DaemonTurnRunner::for_tests(
+                crate::notify::tests::bare_config(),
+                "kai",
+            )),
+            persona_dir: &chat.persona_dir(),
+            v2: &v2,
+            outbound: &Mutex::new(pool.unwrap()),
+            recent: &Mutex::new(RecentOutbound::new()),
+            bots: BotProfiles::new(&own, &siblings, None),
+            self_name: "kai",
+            other_names: &[],
+            npub: None,
+        };
+        let wake = |woken_by_phantom| Some(LiveGroupDelivery::Wake { woken_by_phantom });
+        let quiet = Some(LiveGroupDelivery::Quiet { pause_notice: None });
+        let case = |from: &Keys, words: &str, group: Option<&[&Keys]>, delivery, live| {
+            let mut tags = Vec::new();
+            if let Some(members) = group {
+                tags.push(vec!["group".to_string(), "room".to_string()]);
+                for member in members {
+                    tags.push(vec!["p".to_string(), member.public_key().to_hex()]);
+                }
+            }
+            intake.interrupts(&AdmittedMessage {
+                rumor: crypto::create_rumor(from, words, tags, 1_000).unwrap(),
+                live,
+                group_delivery: delivery,
+                tier: SenderTier::Principal,
+                context: None,
+                absorbed_ids: Vec::new(),
+            })
+        };
+        let alone: &[&Keys] = &[&chat.phantom];
+        let team: &[&Keys] = &[&chat.phantom, &teammate];
+        assert!(case(&person, "wait", None, None, true));
+        assert!(case(&person, "wait", Some(alone), wake(false), true));
+        assert!(case(&person, "kai, wait", Some(team), wake(false), true));
+        assert!(!case(
+            &person,
+            "and also this",
+            Some(team),
+            wake(false),
+            true
+        ));
+        assert!(!case(&person, "lena, look", Some(team), quiet, true));
+        assert!(!case(&person, "old", Some(alone), None, false));
+        assert!(!case(&teammate, "@kai look", Some(team), wake(true), true));
+        assert!(!case(&teammate, "hi", None, None, true));
+    });
+}
+
+#[test]
+fn a_group_command_is_for_us_only_when_the_owner_sent_it_here() {
+    let owner = Keys::generate();
+    let group = vec![vec!["group".to_string(), "room".to_string()]];
+    let ours = |line: &str, tags: &[Vec<String>], tier, delivery: &LiveGroupDelivery| {
+        let rumor = crypto::create_rumor(&owner, line, tags.to_vec(), 1_000).unwrap();
+        is_command_for_us(&rumor, true, tier, Some(delivery), "Kai")
+    };
+    let wake = LiveGroupDelivery::Wake {
+        woken_by_phantom: false,
+    };
+    let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
+    let principal = SenderTier::Principal;
+    assert!(ours("/stop", &group, principal, &wake));
+    assert!(ours(" /Reset@kai now", &group, principal, &wake));
+    assert!(!ours("/reset@lena", &group, principal, &wake));
+    assert!(!ours("/stop", &group, principal, &quiet));
+    assert!(!ours("/stop", &group, SenderTier::Open, &wake));
+    // Commands that act on the process stay in the direct chat.
+    assert!(!ours("/restart", &group, principal, &wake));
+    assert!(ours("/restart", &[], principal, &wake));
+}

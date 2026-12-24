@@ -154,6 +154,7 @@ pub(super) async fn listen(
         &mut messages,
         daemon.wait_for_shutdown(),
         |admitted: &Admitted| conversation_key(&admitted.message.conversation_id),
+        |_| true,
         active,
         |admitted, signal| {
             let turns = turns.clone();
@@ -469,6 +470,7 @@ mod tests {
                 &mut receive,
                 std::future::pending(),
                 |message: &TelegramMessage| conversation_key(&message.conversation_id),
+                |_| true,
                 turns_run,
                 |message, signal| {
                     let reason = &reason;

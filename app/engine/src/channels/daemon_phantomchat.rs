@@ -24,6 +24,9 @@ use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 use super::{
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
+    daemon_phantomchat_intake::{
+        is_command_for_us, secret_request, CaptionHold, Intake, Queued, SecretMessage,
+    },
     daemon_queue::drain_conversations,
     daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
     group_catchup::{self, GroupChatState},
@@ -262,10 +265,20 @@ pub(super) struct AdmittedMessage {
     /// Carried catch-up lines (sender hex, ledger ids) for `reapplyDeletes`
     /// once the turn has persisted.
     pub context_sources: Vec<(String, Vec<String>)>,
+    /// The ids of an attachment this message took in as its caption, so a
+    /// delete that names the file still finds the message.
+    pub absorbed_ids: Vec<String>,
 }
 
 impl AdmittedMessage {
-    fn conversation(&self) -> String {
+    /// Every id its sender could delete it by.
+    pub(super) fn ledger_ids(&self) -> Vec<String> {
+        let mut ids = ledger_ids(&self.rumor.id, &parse_envelope(&self.rumor.content));
+        ids.extend(self.absorbed_ids.iter().cloned());
+        ids
+    }
+
+    pub(super) fn conversation(&self) -> String {
         match group_id(&self.rumor) {
             Some(group) => format!("phantomchat:group:{group}"),
             None => format!("phantomchat:{}", self.rumor.pubkey),
@@ -307,6 +320,12 @@ pub(super) struct VoiceControl {
     pub worker: std::pin::Pin<Box<dyn Future<Output = ()>>>,
 }
 
+/// What the receive path hands on, in the order it happened.
+enum Arrival {
+    Message(AdmittedMessage),
+    Deleted(String, Vec<String>),
+}
+
 /// Keep relay reception independent of turn execution. Replay, quiet messages,
 /// and live turns share the conversation queue so context is recorded in order.
 /// Reactions run off that queue and off the receive path, gated on trusted
@@ -330,6 +349,7 @@ pub(super) async fn listen<
     configured_names: &[String],
     voice: Option<VoiceControl>,
     ledger: Option<Arc<dyn InboundLedger>>,
+    intake: &Intake<'_>,
     run: impl Fn(AdmittedMessage, AbortSignal) -> Turn,
     run_reaction: impl Fn(ChannelReaction) -> Reaction,
     on_first_principal: impl Fn(String) -> TrustPublish,
@@ -341,7 +361,12 @@ where
     TrustPublish: Future<Output = Result<(), String>>,
     Deletion: Future<Output = Result<(), String>>,
 {
-    let (sender, mut incoming) = mpsc::unbounded_channel();
+    let (queue, mut incoming) = mpsc::unbounded_channel::<Vec<Queued>>();
+    let (sender, mut arrivals) = mpsc::unbounded_channel::<Arrival>();
+    let (command_sender, mut commands) = mpsc::unbounded_channel::<Queued>();
+    let (secret_sender, mut secrets) = mpsc::unbounded_channel::<SecretMessage>();
+    let (receipt_sender, mut receipts) = mpsc::unbounded_channel::<(String, String)>();
+    let active = Arc::new(ActiveTurns::new());
     let (reaction_sender, mut reactions) = mpsc::unbounded_channel();
     let (trust_sender, mut trust_requests) = mpsc::unbounded_channel::<String>();
     let (voice_handler, voice_worker) = match voice {
@@ -367,7 +392,7 @@ where
             ledger.as_deref(),
             async |message| {
                 // Shutdown may close the turn queue before the receiver exits.
-                let _ = sender.send(vec![message]);
+                let _ = sender.send(Arrival::Message(message));
                 Ok(())
             },
             async |reaction| {
@@ -378,20 +403,130 @@ where
                 let _ = trust_sender.send(hex);
                 Ok(())
             },
-            async |sender, ids| on_deletion(sender, ids).await.map_err(|_| Error::Io),
+            async |who, ids| {
+                let _ = sender.send(Arrival::Deleted(who.clone(), ids.clone()));
+                on_deletion(who, ids).await.map_err(|_| Error::Io)
+            },
+            async |secret| {
+                let _ = secret_sender.send(secret);
+                Ok(())
+            },
             report,
         )
         .await
     };
+    // Sort arrivals into turns and commands, holding a bare attachment for the
+    // text that explains it. A hold that shutdown catches is dropped: its turn
+    // could not finish.
+    let requeue = queue.clone();
+    let arranging = async move {
+        let mut hold = CaptionHold::new();
+        loop {
+            let due = hold.due();
+            let expired = async {
+                match due {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let ready = tokio::select! {
+                biased;
+                _ = daemon.wait_for_shutdown() => break,
+                arrival = arrivals.recv() => match arrival {
+                    None => break,
+                    Some(Arrival::Deleted(who, ids)) => {
+                        hold.withdraw(&who, &ids);
+                        continue;
+                    }
+                    Some(Arrival::Message(message)) if message.live => hold.accept(message),
+                    // History is context, already taken in: never held.
+                    Some(Arrival::Message(message)) => vec![Queued {
+                        message,
+                        receipts: Vec::new(),
+                        interrupt: false,
+                    }],
+                },
+                () = expired => hold.release_due(),
+            };
+            let mut batch = Vec::new();
+            for mut queued in ready {
+                queued.interrupt &= intake.interrupts(&queued.message);
+                if intake.is_command(&queued.message) {
+                    let _ = command_sender.send(queued);
+                } else {
+                    batch.push(queued);
+                }
+            }
+            if !batch.is_empty() {
+                let _ = queue.send(batch);
+            }
+        }
+        Ok(())
+    };
     let turns = async {
+        // Dropped with the queue, which ends the receipts below.
+        let receipt_sender = receipt_sender;
         drain_conversations(
             &mut incoming,
             daemon.wait_for_shutdown(),
-            AdmittedMessage::conversation,
-            Arc::new(ActiveTurns::new()),
-            run,
+            |queued: &Queued| queued.message.conversation(),
+            |queued| queued.interrupt,
+            active.clone(),
+            |queued, signal| {
+                let (run, receipt_sender) = (&run, &receipt_sender);
+                async move {
+                    let Queued {
+                        message, receipts, ..
+                    } = queued;
+                    if intake.is_from_phantom(&message).await {
+                        return Ok(());
+                    }
+                    if !message.live {
+                        return run(message, signal).await;
+                    }
+                    if group_id(&message.rumor).is_some() {
+                        let rumor = message.rumor.clone();
+                        return tokio::join!(run(message, signal), intake.learn_group(&rumor)).0;
+                    }
+                    for id in receipts {
+                        let _ = receipt_sender.send((message.rumor.pubkey.clone(), id));
+                    }
+                    run(message, signal).await
+                }
+            },
         )
         .await;
+        Ok(())
+    };
+    // Know the people we already trust before their first message needs it.
+    let known_people = async {
+        intake
+            .bots
+            .resolve(SenderAdmission::new(config).principals)
+            .await;
+        Ok(())
+    };
+    let receipt_answers = async {
+        while let Some((reader, id)) = receipts.recv().await {
+            intake.acknowledge(&reader, &id).await;
+        }
+        Ok(())
+    };
+    // Off the turn queue, so /stop reaches a turn that hangs.
+    let running = active.clone();
+    let command_answers = async move {
+        while let Some(command) = commands.recv().await {
+            if !intake.answer_command(&running, &command.message).await {
+                let _ = requeue.send(vec![command]);
+            }
+        }
+        Ok(())
+    };
+    // Runs until reception ends, so shutdown finishes a secret already sent.
+    let secret_answers = async {
+        while let Some(secret) = secrets.recv().await {
+            intake.store_secret(secret).await;
+        }
         Ok(())
     };
     let reaction_turns = async {
@@ -426,7 +561,12 @@ where
     };
     tokio::try_join!(
         receive_messages,
+        known_people,
+        arranging,
         turns,
+        command_answers,
+        secret_answers,
+        receipt_answers,
         reaction_turns,
         trust_turns,
         voice_worker
@@ -453,6 +593,7 @@ pub(super) async fn receive(
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
     mut on_deletion: impl AsyncFnMut(String, Vec<String>) -> Result<(), Error>,
+    mut on_secret: impl AsyncFnMut(SecretMessage) -> Result<(), Error>,
     report: impl AsyncFnMut(TransportStep),
 ) -> Result<(), Error> {
     // Finish any delete cleanup (index rewrite, inbox file) an earlier run
@@ -524,6 +665,11 @@ pub(super) async fn receive(
             if is_local_tools_rumor(&rumor.tags) {
                 return Ok(());
             }
+            // A delivery receipt is an empty message: nothing to answer, and
+            // nobody's first message to a persona.
+            if js::trim(&rumor.content).is_empty() {
+                return Ok(());
+            }
             let author = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
             let group = group_id(&rumor);
             let member = match group {
@@ -562,6 +708,23 @@ pub(super) async fn receive(
                 }
                 return Ok(());
             }
+            // A secret leaves here, before the catch-up buffer or a turn can
+            // see it. A replayed one must not overwrite a newer value.
+            if let Some(request) = secret_request(&rumor.content, &envelope) {
+                let own = own_hex.eq_ignore_ascii_case(&rumor.pubkey);
+                let left = group.is_some() && group_delivery.is_none();
+                if live && !own && !left && tier != SenderTier::Drop {
+                    on_secret(SecretMessage {
+                        tier,
+                        group: group.is_some(),
+                        rumor_id: rumor.id.clone(),
+                        request,
+                        sender: rumor.pubkey.clone(),
+                    })
+                    .await?;
+                }
+                return Ok(());
+            }
             if envelope == Envelope::Ignored {
                 return Ok(());
             }
@@ -581,8 +744,11 @@ pub(super) async fn receive(
             if ledger.is_some_and(|ledger| ledger.deleted(&rumor.pubkey, &ids).is_some()) {
                 return Ok(());
             }
-            let (context, context_sources) = match group {
-                Some(group) => {
+            // A command for us is answered beside the turns: it neither uses up
+            // the catch-up context nor becomes part of it.
+            let command = is_command_for_us(&rumor, live, tier, group_delivery.as_ref(), name);
+                        let (context, context_sources) = match group {
+                Some(group) if !command => {
                     let conversation = format!("phantomchat:group:{group}");
                     let allowed = admission
                         .lock()
@@ -605,7 +771,7 @@ pub(super) async fn receive(
                     record_group_context(ledger, &conversation, &observed);
                     (observed.context, observed.context_sources)
                 }
-                None => (None, Vec::new()),
+                _ => (None, Vec::new()),
             };
             sink(AdmittedMessage {
                 rumor,
@@ -614,6 +780,7 @@ pub(super) async fn receive(
                 tier,
                 context,
                 context_sources,
+                absorbed_ids: Vec::new(),
             })
             .await
         },
@@ -1244,7 +1411,7 @@ fn live_prompt_suffix(woken_by_phantom: bool) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn publish_reply(
+pub(super) async fn publish_reply(
     persona_dir: &Path,
     v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
@@ -1477,7 +1644,7 @@ async fn announce_unmatched_mentions(
 
 /// Send one direct reply, remembering the rumor id it goes out under so an
 /// inbound kind-7 reaction can be correlated back to the text it targets.
-async fn publish_dm(
+pub(super) async fn publish_dm(
     v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
     recent: &Mutex<RecentOutbound>,
@@ -1604,6 +1771,7 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
         };
         assert_eq!(message.reply_audience(), None);
         message.live = true;
@@ -1637,6 +1805,7 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
         };
         assert_eq!(message.conversation(), "phantomchat:alice");
         message
@@ -1781,6 +1950,7 @@ mod tests {
                     async |_| Ok(()),
                     async |_| Ok(()),
                     async |_, _| Ok(()),
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -2174,6 +2344,7 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
         };
         assert!(!message.woken_by_phantom());
         message.group_delivery = Some(LiveGroupDelivery::Wake {
@@ -2557,6 +2728,7 @@ mod tests {
                         deletions.push((who, ids));
                         Ok(())
                     },
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -2584,6 +2756,7 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
         }
     }
 
@@ -2929,6 +3102,7 @@ mod tests {
                     async |_| Ok(()),
                     async |_| Ok(()),
                     async |_, _| Ok(()),
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
