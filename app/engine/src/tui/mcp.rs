@@ -64,6 +64,7 @@ pub enum McpKey {
     UpArrow,
     DownArrow,
     Char(char),
+    Other,
 }
 
 /// What a keypress asks the caller to do.
@@ -105,7 +106,7 @@ pub fn apply_key(key: McpKey, servers: &[McpServerRow], cursor: i32) -> Option<M
         McpKey::Char('t') => current.map(|row| McpAction::Test(row.name.clone())),
         McpKey::Char('a') => Some(McpAction::TestAll),
         McpKey::Char('d') => current.map(|row| McpAction::Delete(row.name.clone())),
-        McpKey::Char(_) => None,
+        McpKey::Char(_) | McpKey::Other => None,
     }
 }
 
@@ -333,6 +334,9 @@ mod tests {
             Some(McpAction::Delete("github".to_string()))
         );
         assert_eq!(apply_key(McpKey::Char('q'), &servers, 0), None);
+        // A key that is not one of the MCP shortcuts at all (the host key map
+        // sends a paste chunk here).
+        assert_eq!(apply_key(McpKey::Other, &servers, 0), None);
 
         // An empty list has no current row: t/d do nothing, a still probes all.
         assert_eq!(apply_key(McpKey::Char('t'), &[], 0), None);
