@@ -19,14 +19,16 @@ use crate::config::Config;
 use crate::js;
 use crate::log;
 use crate::memory::ledger::LedgerKind;
-use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
+use crate::turn::{
+    harness::AbortSignal, hold_relay::HOLD_RELAY_POLL_MS, orchestrator::ReplyAudience,
+};
 
 use super::{
     activity,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat_intake::{
-        is_command_for_us, secret_request, BotProfiles, CaptionHold, Intake, Queued, SecretMessage,
-        WaitingHandoffs, WAITING_HANDOFFS,
+        group_members, is_command_for_us, secret_request, BotProfiles, CaptionHold, HoldGroup,
+        Intake, Queued, SecretMessage, WaitingHandoffs, WAITING_HANDOFFS,
     },
     daemon_phantomchat_live::{answer, ChatTurn, ReaderApps},
     daemon_queue::drain_conversations,
@@ -592,6 +594,20 @@ where
         }
         Ok::<(), Error>(())
     };
+    // Hold notices (#768): tell the groups the owner is active in that
+    // something was held — a count only, out of band, never a turn. A send
+    // already under way finishes before the listener returns (TS
+    // `stopHoldRelay`, awaited in its `finally`).
+    let hold_notices = async {
+        loop {
+            tokio::select! {
+                _ = daemon.wait_for_shutdown() => break,
+                () = tokio::time::sleep(std::time::Duration::from_millis(HOLD_RELAY_POLL_MS as u64)) => {}
+            }
+            deliver_hold_notices(v2, intake.outbound, intake.hold.due()).await;
+        }
+        Ok::<(), Error>(())
+    };
     tokio::try_join!(
         receive_messages,
         known_people,
@@ -602,9 +618,53 @@ where
         receipt_answers,
         reaction_turns,
         trust_turns,
-        voice_worker
+        voice_worker,
+        hold_notices
     )?;
     Ok(())
+}
+
+/// Send the hold notices due to each open group (TS `startHoldRelay`'s
+/// callback, `server.ts:3016-3020`): the one-line count, never what was held.
+/// A group we can no longer reach just misses it.
+async fn deliver_hold_notices(
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    due: Vec<(HoldGroup, String)>,
+) {
+    let own = v2.keys().public_key();
+    for (group, line) in due {
+        // Defensively drop our own hex and dedupe: the group wrap adds the
+        // self-wrap (`otherGroupMembers`, transport.ts:1444-1450).
+        let mut recipients: Vec<PublicKey> = Vec::new();
+        for hex in &group.members {
+            let Ok(key) = PublicKey::from_hex(hex) else {
+                continue;
+            };
+            if key != own && !recipients.contains(&key) {
+                recipients.push(key);
+            }
+        }
+        // Nobody to reach (we'd only build a self-wrap): skip.
+        if recipients.is_empty() {
+            continue;
+        }
+        if let Err(error) = send_group_text(
+            v2,
+            outbound,
+            &group.group_id,
+            &recipients,
+            &line,
+            AbortSignal::new(),
+        )
+        .await
+        {
+            log::debug(
+                "phantomchat: hold notice failed",
+                &[("error", serde_json::json!(error))],
+            );
+        }
+    }
 }
 
 /// Route verified relay messages through sender admission and existing group addressing.
@@ -1385,6 +1445,28 @@ pub(super) async fn run_live_message(
     // server.ts:1298-1306); the after-turn re-check below still covers a
     // delete that lands while the turn is running.
     let tombstoned = InboundLedger::deleted(&*runner, &message.rumor.pubkey, &ids).is_some();
+    // A group the owner is active in is an open thread for hold notices
+    // (#768). DMs are not: notify already reached the owner's DM. Only the
+    // OWNER's own activity opens one (invariant 87): a teammate is trusted tier
+    // too, but their speaking must not open a hold thread (server.ts:1342-1352).
+    if !tombstoned
+        && message.live
+        && message.allowed
+        && matches!(
+            message.tier,
+            SenderTier::Principal | SenderTier::FirstPrincipal
+        )
+    {
+        if let Some(group) = group_id(&message.rumor) {
+            // Same member set the reply path builds: the group's members as
+            // the rumor lists them, plus the sender (never in that list).
+            let mut members: Vec<String> = group_members(&message.rumor).collect();
+            members.push(message.rumor.pubkey.to_lowercase());
+            members.sort();
+            members.dedup();
+            intake.hold.touch(&conversation, group, members);
+        }
+    }
     // Group messages are observed here, in queue order (TS `handleInner`):
     // a quiet line joins the catch-up buffer as its message is processed and
     // a replay marks history seen. A waking turn takes its preamble below.
@@ -3221,6 +3303,178 @@ mod tests {
                 };
                 assert_eq!(to(&a), vec![notice.to_owned()]);
                 assert_eq!(to(&own), vec![notice.to_owned()]);
+            });
+    }
+
+    #[test]
+    fn a_hold_notice_is_due_once_for_each_open_group_as_a_count_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let persona = dir.path().to_str().unwrap();
+        let hold = super::super::daemon_phantomchat_intake::HoldNotices::new(Some(persona));
+        hold.touch(
+            "phantomchat:group:room",
+            "group:room",
+            vec!["aa".into(), "bb".into()],
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(crate::turn::hold_relay::publish_hold_notice(
+            Some(persona),
+            "judge",
+            2,
+            "bank transfer held",
+            crate::js::now_ms() as i64,
+        ));
+        let first = hold.due();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0.group_id, "group:room");
+        assert_eq!(first[0].0.members, vec!["aa".to_owned(), "bb".to_owned()]);
+        assert_eq!(first[0].1, "🔒 I held 2 actions. Details in my DM.");
+        assert!(!first[0].1.contains("bank"));
+        // The cursor advanced: the same notice is never sent twice.
+        assert!(hold.due().is_empty());
+    }
+
+    #[test]
+    fn only_the_owners_group_activity_opens_a_hold_thread() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, owner, teammate] = [(); 3].map(|()| nostr::Keys::generate());
+                let dir = tempfile::tempdir().unwrap();
+                let hex = |keys: &nostr::Keys| keys.public_key().to_hex();
+                let persona = dir.path().to_str().unwrap();
+                let daemon = DaemonLifecycle::acquire(&dir.path().join("run.lock")).unwrap();
+                let runner = Arc::new(DaemonTurnRunner::for_tests(no_stt_config(), "kai"));
+                let relays = vec!["ws://127.0.0.1:1".to_owned()];
+                let timing = super::super::phantomchat::relay_pool::ReadbackTiming::default();
+                let outbound =
+                    Mutex::new(OutboundRelayPool::new(relays, own.clone(), timing).unwrap());
+                let recent = Mutex::new(RecentOutbound::new());
+                let v2 = V2Context::new(own.clone());
+                let intake = Intake {
+                    hold: super::super::daemon_phantomchat_intake::HoldNotices::new(Some(persona)),
+                    ..Intake::for_tests(&daemon, runner, dir.path(), &v2, &outbound, &recent)
+                };
+                let quiet = |from: &nostr::Keys, allowed: bool| AdmittedMessage {
+                    rumor: Rumor {
+                        kind: 14,
+                        created_at: 1,
+                        tags: vec![
+                            vec!["group".into(), "room".into()],
+                            vec!["p".into(), hex(&own)],
+                            vec!["p".into(), hex(&teammate)],
+                        ],
+                        content: "hello".into(),
+                        pubkey: hex(from),
+                        id: "message".into(),
+                    },
+                    live: true,
+                    group_delivery: Some(LiveGroupDelivery::Quiet { pause_notice: None }),
+                    tier: SenderTier::Principal,
+                    sender_label: None,
+                    allowed,
+                    context_sources: Vec::new(),
+                    absorbed_ids: Vec::new(),
+                    also_waiting: String::new(),
+                };
+                // A teammate is trusted tier too, but their speaking must not
+                // open a hold thread: only the allow-listed owner's does.
+                run_live_message(&intake, &quiet(&teammate, false), AbortSignal::new())
+                    .await
+                    .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(crate::turn::hold_relay::publish_hold_notice(
+                    Some(persona),
+                    "judge",
+                    1,
+                    "held",
+                    crate::js::now_ms() as i64,
+                ));
+                assert!(intake.hold.due().is_empty());
+
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                run_live_message(&intake, &quiet(&owner, true), AbortSignal::new())
+                    .await
+                    .unwrap();
+                assert!(crate::turn::hold_relay::publish_hold_notice(
+                    Some(persona),
+                    "judge",
+                    1,
+                    "held",
+                    crate::js::now_ms() as i64,
+                ));
+                let due = intake.hold.due();
+                assert_eq!(due.len(), 1);
+                assert_eq!(due[0].0.group_id, "room");
+                let mut members = [hex(&own), hex(&owner), hex(&teammate)];
+                members.sort();
+                assert_eq!(due[0].0.members, members);
+                assert_eq!(due[0].1, "🔒 I held 1 action. Details in my DM.");
+            });
+    }
+
+    #[test]
+    fn a_hold_notice_line_reaches_every_member_of_the_open_group_once() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, a, b] = [(); 3].map(|()| nostr::Keys::generate());
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let mut pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                pool.hurry_retries(dir.path());
+                let outbound = Mutex::new(pool);
+                let group = HoldGroup {
+                    group_id: "room".into(),
+                    // Own hex and a duplicate member are tolerated.
+                    members: vec![
+                        own.public_key().to_hex(),
+                        a.public_key().to_hex(),
+                        b.public_key().to_hex(),
+                        a.public_key().to_hex(),
+                    ],
+                };
+                let line = "🔒 I held 3 actions. Details in my DM.".to_owned();
+                deliver_hold_notices(
+                    &V2Context::new(own.clone()),
+                    &outbound,
+                    vec![(group, line.clone())],
+                )
+                .await;
+                let mut pool = outbound.into_inner();
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+                let sent = sent.lock().unwrap();
+                let to = |reader: &nostr::Keys| {
+                    let mut contents = Vec::new();
+                    for wrap in sent.iter() {
+                        if wrap
+                            .tags
+                            .public_keys()
+                            .any(|key| *key == reader.public_key())
+                        {
+                            let rumor = crypto::unwrap_nip17(wrap, reader).unwrap();
+                            let payload: serde_json::Value =
+                                serde_json::from_str(&rumor.content).unwrap();
+                            contents
+                                .push(payload["content"].as_str().unwrap_or_default().to_owned());
+                        }
+                    }
+                    contents
+                };
+                assert_eq!(to(&a), vec![line.clone()]);
+                assert_eq!(to(&b), vec![line.clone()]);
+                assert_eq!(to(&own), vec![line]);
             });
     }
 
