@@ -1044,7 +1044,19 @@ pub(super) async fn run_live_message(
             pause_notice: Some(notice),
         }) = &message.group_delivery
         {
-            publish_pause_notice(persona_dir, v2, outbound, &message.rumor, notice, turn).await;
+            // Sent under the daemon's shutdown signal, not this turn's: a
+            // newer message aborting the turn must not cut the notice off
+            // part-way through the member list (TS sends it without a turn
+            // signal, server.ts:1102-1110).
+            publish_pause_notice(
+                persona_dir,
+                v2,
+                outbound,
+                &message.rumor,
+                notice,
+                daemon.shutdown_signal(),
+            )
+            .await;
         }
         return Ok(());
     };
@@ -1967,6 +1979,95 @@ mod tests {
                 )
                 .await;
                 assert!(sent.lock().unwrap().is_empty());
+            });
+    }
+
+    #[test]
+    fn run_live_message_publishes_a_quiet_pause_notice_even_when_the_turn_aborted() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, a] = [(); 2].map(|()| Keys::generate());
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let hex = |keys: &Keys| keys.public_key().to_hex();
+                let roster = [hex(&own), hex(&a)];
+                std::fs::write(
+                    dir.path().join("phantomchat-groups.json"),
+                    serde_json::json!({ "group:room": { "roster": roster } }).to_string(),
+                )
+                .unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let mut pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                pool.hurry_retries(dir.path());
+                let outbound = Mutex::new(pool);
+                let recent = Mutex::new(RecentOutbound::new());
+                let daemon = DaemonLifecycle::acquire(&dir.path().join("run.lock")).unwrap();
+                let runner = Arc::new(DaemonTurnRunner::for_tests(no_stt_config(), "kai"));
+                let notice = "⏸ Paused: 10 phantom handoffs since a human spoke.";
+                let message = AdmittedMessage {
+                    rumor: Rumor {
+                        kind: 14,
+                        created_at: 1,
+                        tags: vec![vec!["group".into(), "room".into()]],
+                        content: "@Kai one more".into(),
+                        pubkey: hex(&a),
+                        id: "message".into(),
+                    },
+                    live: true,
+                    group_delivery: Some(LiveGroupDelivery::Quiet {
+                        pause_notice: Some(notice.into()),
+                    }),
+                    tier: SenderTier::Principal,
+                    context: None,
+                    context_sources: Vec::new(),
+                };
+                // The turn's own signal is already aborted, as it would be if
+                // a newer message arrived: the notice still goes out.
+                let turn = AbortSignal::new();
+                turn.abort();
+                run_live_message(
+                    &daemon,
+                    runner,
+                    dir.path(),
+                    &V2Context::new(own.clone()),
+                    &outbound,
+                    &recent,
+                    &message,
+                    turn,
+                )
+                .await
+                .unwrap();
+                let mut pool = outbound.into_inner();
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+                let sent = sent.lock().unwrap();
+                let to = |reader: &Keys| {
+                    let mut contents = Vec::new();
+                    for wrap in sent.iter() {
+                        if wrap
+                            .tags
+                            .public_keys()
+                            .any(|key| *key == reader.public_key())
+                        {
+                            let rumor = crypto::unwrap_nip17(wrap, reader).unwrap();
+                            let payload: serde_json::Value =
+                                serde_json::from_str(&rumor.content).unwrap();
+                            contents
+                                .push(payload["content"].as_str().unwrap_or_default().to_owned());
+                        }
+                    }
+                    contents
+                };
+                assert_eq!(to(&a), vec![notice.to_owned()]);
+                assert_eq!(to(&own), vec![notice.to_owned()]);
             });
     }
 
