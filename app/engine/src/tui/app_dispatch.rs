@@ -165,7 +165,6 @@ impl ScreenStates {
                 Screen::Wizard => self.wizard = None,
                 Screen::CreatePersona => self.create_persona = None,
                 Screen::Editor => self.editor = None,
-                _ => {}
             }
         }
     }
