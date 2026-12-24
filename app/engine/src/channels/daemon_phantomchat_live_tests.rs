@@ -202,7 +202,8 @@ impl Bench {
                 .group
                 .map(|woken_by_phantom| LiveGroupDelivery::Wake { woken_by_phantom }),
             tier: SenderTier::Principal,
-            context: None,
+            sender_label: None,
+            allowed: false,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
             also_waiting: String::new(),

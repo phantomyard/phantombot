@@ -1,6 +1,8 @@
 use super::*;
 use crate::channels::{
-    daemon_phantomchat::{listen, observe_group, run_live_message, InboundLedger},
+    daemon_phantomchat::{
+        listen, observe_group, run_live_message, take_wake_context, Catchup, InboundLedger,
+    },
     daemon_queue::drain_conversations,
     phantomchat::relay_pool::ReadbackTiming,
 };
@@ -230,6 +232,7 @@ impl Chat {
             bots: Arc::new(BotProfiles::new(&own_hex, &siblings, lookup)),
             ..Intake::for_tests(&daemon, runner, &dir, &v2, &outbound, &recent)
         };
+        let catchup = intake.catchup.clone();
         let listener = listen(
             &daemon,
             &dir,
@@ -246,14 +249,38 @@ impl Chat {
             &intake,
             |message, signal| {
                 let turns = self.turns.clone();
+                // Observed at the start of its turn slot, as
+                // `run_live_message` does.
+                if group_id(&message.rumor).is_some() {
+                    let mut states = catchup.lock().unwrap();
+                    observe_group(
+                        &mut states,
+                        &message.conversation(),
+                        message.live,
+                        own_hex.eq_ignore_ascii_case(&message.rumor.pubkey),
+                        message.allowed,
+                        &message.rumor.pubkey,
+                        message.sender_label.clone(),
+                        &message.rumor.content,
+                        &message.ledger_ids(),
+                        message.group_delivery.as_ref(),
+                    );
+                }
                 if matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. })) {
                     let text = words(&parse_envelope(&message.rumor.content)).to_owned();
                     self.woken.lock().unwrap().push(text);
+                    // The catch-up preamble is taken at turn start, exactly as
+                    // `run_live_message` does.
+                    let conversation = message.conversation();
+                    let (context, _) = take_wake_context(
+                        &catchup,
+                        &conversation,
+                        |_, _| false,
+                        message.sender_label.as_deref().unwrap_or_default(),
+                        &message.rumor.content,
+                    );
+                    self.contexts.lock().unwrap().extend(context);
                 }
-                self.contexts
-                    .lock()
-                    .unwrap()
-                    .extend(message.context.clone());
                 async move {
                     let envelope = parse_envelope(&message.rumor.content);
                     let kind = if matches!(envelope, Envelope::Media { .. }) {
@@ -641,6 +668,7 @@ fn only_a_message_meant_for_us_interrupts() {
             self_name: "kai",
             other_names: &[],
             npub: None,
+            catchup: Catchup::default(),
         };
         let wake = |woken_by_phantom| Some(LiveGroupDelivery::Wake { woken_by_phantom });
         let quiet = Some(LiveGroupDelivery::Quiet { pause_notice: None });
@@ -657,7 +685,8 @@ fn only_a_message_meant_for_us_interrupts() {
                 live,
                 group_delivery: delivery,
                 tier: SenderTier::Principal,
-                context: None,
+                sender_label: None,
+                allowed: false,
                 context_sources: Vec::new(),
                 absorbed_ids: Vec::new(),
                 also_waiting: String::new(),
@@ -736,6 +765,7 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
     let team = [&kai, &omar].map(|keys| keys.public_key().to_hex());
     chat.set_roster(&team);
     bots.resolve(team).await;
+    let catchup = Catchup::default();
     let intake = Intake {
         daemon: &daemon,
         runner: Arc::new(DaemonTurnRunner::for_tests(
@@ -753,9 +783,9 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         self_name: "lena",
         other_names: &[],
         npub: None,
+        catchup: catchup.clone(),
     };
-    let mut states = HashMap::new();
-    let mut queued = |from: &Keys, content: &str, over_budget: bool| {
+    let queued = |from: &Keys, content: &str, over_budget: bool| {
         let words = words(&parse_envelope(content)).to_owned();
         let named = !match_at_mentions(&words, &["lena".to_owned()]).is_empty();
         let phantom = from != &person;
@@ -768,29 +798,22 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         };
         let tags = vec![vec!["group".to_string(), "room".to_string()]];
         let rumor = crypto::create_rumor(from, content, tags, 1_000).unwrap();
-        let observed = observe_group(
-            &mut states,
-            "phantomchat:group:room",
-            true,
-            false,
-            !phantom,
-            &rumor.pubkey,
-            // Omar's profile arrived only after his lines were kept.
-            (from == &kai)
-                .then(|| intake.bots.name(&rumor.pubkey))
-                .flatten(),
-            content,
-            std::slice::from_ref(&rumor.id),
-            Some(&delivery),
-        );
+        // Omar's profile arrived only after his lines were kept.
+        let vouched = (from == &kai)
+            .then(|| intake.bots.name(&rumor.pubkey))
+            .flatten();
+        let label = vouched
+            .clone()
+            .unwrap_or_else(|| group_catchup::sender_label(&rumor.pubkey));
         Queued {
             message: AdmittedMessage {
                 rumor,
                 live: true,
                 group_delivery: Some(delivery),
                 tier: SenderTier::Principal,
-                context: observed.context,
-                context_sources: observed.context_sources,
+                sender_label: Some(label),
+                allowed: !phantom,
+                context_sources: Vec::new(),
                 absorbed_ids: Vec::new(),
                 also_waiting: String::new(),
             },
@@ -837,15 +860,46 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         Arc::new(ActiveTurns::new()),
         |queued, _| {
             let turns = &turns;
+            let catchup = catchup.clone();
             async move {
                 let message = queued.message;
                 let text = words(&parse_envelope(&message.rumor.content)).to_owned();
+                // Observed in its queue slot, exactly as `run_live_message`
+                // does: a quiet line joins the buffer when its message is
+                // processed, not when it arrived.
+                if group_id(&message.rumor).is_some() {
+                    let mut states = catchup.lock().unwrap();
+                    observe_group(
+                        &mut states,
+                        &message.conversation(),
+                        message.live,
+                        false,
+                        message.allowed,
+                        &message.rumor.pubkey,
+                        message.sender_label.clone(),
+                        &message.rumor.content,
+                        &message.ledger_ids(),
+                        message.group_delivery.as_ref(),
+                    );
+                }
+                let wake = matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. }));
+                let context = if wake {
+                    let (context, _) = take_wake_context(
+                        &catchup,
+                        &message.conversation(),
+                        |_, _| false,
+                        message.sender_label.as_deref().unwrap_or_default(),
+                        &message.rumor.content,
+                    );
+                    context.unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 if text == "@lena running" {
                     // Long enough for everything else to be waiting.
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                } else if matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. })) {
+                } else if wake {
                     let text = with_waiting(text, &message.also_waiting);
-                    let context = message.context.unwrap_or_default();
                     turns.borrow_mut().push(format!("{context}\n\n{text}"));
                 }
                 Ok(())
@@ -1042,7 +1096,8 @@ fn a_handoff_shares_a_turn_only_from_a_trusted_sender() {
             woken_by_phantom: true,
         }),
         tier: SenderTier::Principal,
-        context: None,
+        sender_label: None,
+        allowed: false,
         context_sources: Vec::new(),
         absorbed_ids: Vec::new(),
         also_waiting: String::new(),
@@ -1061,7 +1116,8 @@ fn with_line(content: &str, said: &str) -> AdmittedMessage {
             woken_by_phantom: true,
         }),
         tier: SenderTier::Principal,
-        context: Some(format!("[Lines:\n{said}: hi\n]")),
+        sender_label: Some(said.to_string()),
+        allowed: false,
         context_sources: vec![(said.to_string(), vec![format!("{said}-line")])],
         absorbed_ids: Vec::new(),
         also_waiting: String::new(),
@@ -1084,12 +1140,89 @@ fn a_joined_message_keeps_every_line_its_senders_may_still_delete() {
     assert!(joined.ledger_ids().contains(&"photo".to_string()));
 
     let bots = BotProfiles::new("", &HashSet::new(), None);
+    let second = with_line("@kai two", "bob");
+    let second_sender = second.rumor.pubkey.clone();
     let shared = with_handoffs(
         with_line("@kai one", "ann"),
-        vec![with_line("@kai two", "bob")],
+        vec![second],
         &bots,
+        &Catchup::default(),
     );
-    assert_eq!(senders(&shared), both);
+    assert_eq!(
+        senders(&shared),
+        HashSet::from(["ann".to_string(), second_sender])
+    );
+}
+
+#[test]
+fn a_wake_deleted_while_queued_leaves_the_catchup_lines_for_the_next_turn() {
+    run(async {
+        let chat = Chat::owned().await;
+        let daemon = DaemonLifecycle::acquire(&chat.dir.path().join("run.lock")).unwrap();
+        let mut config = crate::notify::tests::bare_config();
+        config.personas_dir = chat.dir.path().join("personas");
+        config.memory_db_path = chat.memory_db();
+        let runner = Arc::new(DaemonTurnRunner::for_tests(config, "kai"));
+        let v2 = V2Context::new(chat.phantom.clone());
+        let relays = vec![chat.relay.url.clone()];
+        let timing = ReadbackTiming::default();
+        let pool = OutboundRelayPool::new(relays, chat.phantom.clone(), timing).unwrap();
+        let (outbound, recent) = (Mutex::new(pool), Mutex::new(RecentOutbound::new()));
+        let dir = chat.persona_dir();
+        let catchup = Catchup::default();
+        let conversation = "phantomchat:group:room";
+        let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
+        {
+            let mut states = catchup.lock().unwrap();
+            observe_group(
+                &mut states,
+                conversation,
+                true,
+                false,
+                true,
+                "aabbccddeeff",
+                None,
+                "still here",
+                &["q1".to_string()],
+                Some(&quiet),
+            );
+        }
+        let message = AdmittedMessage {
+            rumor: crypto::create_rumor(
+                &chat.owner,
+                "@kai hi",
+                vec![vec!["group".into(), "room".into()]],
+                1_000,
+            )
+            .unwrap(),
+            live: true,
+            group_delivery: Some(LiveGroupDelivery::Wake {
+                woken_by_phantom: false,
+            }),
+            tier: SenderTier::Principal,
+            sender_label: Some("owner".into()),
+            allowed: true,
+            context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
+        };
+        // Deleted while it waited for its turn.
+        runner.purge_deleted_messages(
+            &chat.owner.public_key().to_hex(),
+            std::slice::from_ref(&message.rumor.id),
+        );
+        let intake = Intake {
+            catchup: catchup.clone(),
+            ..Intake::for_tests(&daemon, runner.clone(), &dir, &v2, &outbound, &recent)
+        };
+        let outcome = run_live_message(&intake, &message, AbortSignal::new()).await;
+        assert!(outcome.is_ok());
+        // The dropped message consumed nothing: the quiet line is still
+        // undelivered for the next turn's preamble.
+        let states = catchup.lock().unwrap();
+        assert_eq!(states[conversation].buffer.len(), 1);
+        assert!(!states[conversation].buffer[0].delivered);
+    });
 }
 
 #[test]

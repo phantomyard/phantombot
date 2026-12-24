@@ -342,6 +342,7 @@ fn listener_tasks<'a>(
         };
         tasks.push(
             async move {
+                let catchup = daemon_phantomchat::Catchup::default();
                 let intake = Intake {
                     daemon,
                     runner: runner.clone(),
@@ -356,6 +357,7 @@ fn listener_tasks<'a>(
                     self_name: &self_name,
                     other_names: &roster.names,
                     npub: own_npub,
+                    catchup: catchup.clone(),
                 };
                 daemon_phantomchat::listen(
                     daemon,
