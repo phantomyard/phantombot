@@ -166,6 +166,51 @@ pub fn draw_footer_text(canvas: &mut Canvas, rows: usize, line: &str) {
     canvas.put_styled(1, y, &truncate(line, content_width), bar_style());
 }
 
+/// One key hint whose text is built at run time — the twin of [`FooterKey`]
+/// for a screen that prints live values (source, type, persona, time).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FooterHint {
+    pub icon: Option<String>,
+    pub key: String,
+    pub label: String,
+}
+
+/// The plain `icon key label ` reading of a run-time hint list, exactly the
+/// characters the bar prints before styling.
+pub fn footer_hint_text(hints: &[FooterHint]) -> String {
+    let mut text = String::new();
+    for h in hints {
+        if let Some(icon) = &h.icon {
+            text.push_str(&format!("{icon} "));
+        }
+        text.push_str(&format!("{} {} ", h.key, h.label));
+    }
+    text
+}
+
+/// Paint a footer bar from run-time hints: same row, same padding, same clip
+/// and same bar fill as `draw_frame`, with each part in its Ink colour — icon
+/// in the bar dim, key in the bar accent bold, label in the dim.
+pub fn draw_footer_hints(canvas: &mut Canvas, rows: usize, hints: &[FooterHint]) {
+    let cols = canvas.cols();
+    let root_rows = rows.saturating_sub(1).max(1);
+    let content_width = cols.saturating_sub(2);
+    let y = root_rows - 1;
+    canvas.paint(0, y, cols, bar_style());
+    let mut footer = BarWriter {
+        canvas,
+        x: 1,
+        end: 1 + content_width,
+    };
+    for h in hints {
+        if let Some(icon) = &h.icon {
+            footer.push(y, &format!("{icon} "), bar_dim_style());
+        }
+        footer.push(y, &h.key, bar_accent_style().bold());
+        footer.push(y, &format!(" {} ", h.label), bar_dim_style());
+    }
+}
+
 /// Paint a full-width horizontal rule on the body row `y`, in `theme.dim`
 /// (`Rule` in `Frame.tsx`: `borderColor={theme.dim}`).
 pub fn rule(canvas: &mut Canvas, body: &Body, y: usize) {
@@ -284,5 +329,44 @@ mod tests {
         let line = canvas.ansi_line(8);
         assert!(line.contains("\x1b[0;30;100m"));
         assert_eq!(strip_ansi(&line).chars().count(), 30);
+    }
+
+    fn dynamic_hints() -> Vec<FooterHint> {
+        vec![
+            FooterHint {
+                icon: Some("⏎".to_string()),
+                key: "/".to_string(),
+                label: "Search".to_string(),
+            },
+            FooterHint {
+                icon: Some("←".to_string()),
+                key: "esc".to_string(),
+                label: "Back".to_string(),
+            },
+        ]
+    }
+
+    #[test]
+    fn dynamic_hints_paint_the_same_palette_as_static_footer_keys() {
+        let mut canvas = Canvas::new(60, 10);
+        draw_footer_hints(&mut canvas, 10, &dynamic_hints());
+        let line = canvas.ansi_line(8);
+        // Icon on the fill, key in the accent bold, label back to the dim.
+        assert!(line.contains("⏎ \x1b[0;1;34;100m/\x1b[0;30;100m Search "));
+        assert!(line.contains("← \x1b[0;1;34;100mesc\x1b[0;30;100m Back "));
+        // The plain row reads exactly like the assembled text.
+        assert_eq!(
+            canvas.line(8),
+            format!(" {}", footer_hint_text(&dynamic_hints())).trim_end()
+        );
+    }
+
+    #[test]
+    fn dynamic_hints_clip_at_the_bar_edge_without_wrapping() {
+        let mut canvas = Canvas::new(12, 10);
+        draw_footer_hints(&mut canvas, 10, &dynamic_hints());
+        let plain = canvas.line(8);
+        assert_eq!(strip_ansi(&canvas.ansi_line(8)).chars().count(), 12);
+        assert!(plain.starts_with(" ⏎ "), "{plain}");
     }
 }
