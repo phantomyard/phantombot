@@ -1552,7 +1552,9 @@ mod tests {
         let hex = "ab".repeat(32);
         write_pending_update(&pc_marker("lena", "1.0.99"), &path).unwrap();
         let transport = FakePhantomchatTransport::new();
-        let r = run(notify_phantomchat_post_restart("lena", &transport, "1.0.99", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "lena", &transport, "1.0.99", &path,
+        ));
         assert_eq!(r.status, PhantomchatNotifyStatus::SuccessNotified);
         assert_eq!(r.status.as_str(), "success_notified");
         let sent = transport.sent();
@@ -1570,7 +1572,9 @@ mod tests {
         let path = dir.path().join(".pending-update.json");
         write_pending_update(&pc_marker("lena", "1.0.99"), &path).unwrap();
         let transport = FakePhantomchatTransport::new();
-        let r = run(notify_phantomchat_post_restart("lena", &transport, "1.0.42", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "lena", &transport, "1.0.42", &path,
+        ));
         assert_eq!(r.status, PhantomchatNotifyStatus::FailureNotified);
         let sent = transport.sent();
         assert!(sent[0].1.contains('⚠'));
@@ -1583,7 +1587,9 @@ mod tests {
         let path = dir.path().join(".pending-update.json");
         write_pending_update(&pc_marker("lena", "1.0.99"), &path).unwrap();
         let transport = FakePhantomchatTransport::new();
-        let r = run(notify_phantomchat_post_restart("kai", &transport, "1.0.99", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "kai", &transport, "1.0.99", &path,
+        ));
         assert_eq!(r.status, PhantomchatNotifyStatus::NotThisPersona);
         assert!(transport.sent().is_empty());
         assert!(read_pending_update(&path).is_some());
@@ -1600,7 +1606,9 @@ mod tests {
         };
         write_pending_update(&m, &path).unwrap();
         let transport = FakePhantomchatTransport::new();
-        let r = run(notify_phantomchat_post_restart("lena", &transport, "1.0.99", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "lena", &transport, "1.0.99", &path,
+        ));
         assert_eq!(r.status, PhantomchatNotifyStatus::NotPhantomchat);
         assert!(transport.sent().is_empty());
         assert!(read_pending_update(&path).is_some());
@@ -1614,7 +1622,9 @@ mod tests {
         m.persona = None;
         write_pending_update(&m, &path).unwrap();
         let transport = FakePhantomchatTransport::new();
-        let r = run(notify_phantomchat_post_restart("lena", &transport, "1.0.99", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "lena", &transport, "1.0.99", &path,
+        ));
         assert_eq!(r.status, PhantomchatNotifyStatus::NotThisPersona);
         assert!(read_pending_update(&path).is_some());
     }
@@ -1625,7 +1635,9 @@ mod tests {
         let path = dir.path().join(".pending-update.json");
         write_pending_update(&pc_marker("lena", "1.0.99"), &path).unwrap();
         let transport = FakePhantomchatTransport::failing();
-        let r = run(notify_phantomchat_post_restart("lena", &transport, "1.0.99", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "lena", &transport, "1.0.99", &path,
+        ));
         // Still reports the would-be outcome, but keeps the marker (one
         // recipient, so a retry can't double-spam).
         assert_eq!(r.status, PhantomchatNotifyStatus::SuccessNotified);
@@ -1637,7 +1649,9 @@ mod tests {
         let dir = tmpdir();
         let path = dir.path().join(".pending-update.json");
         let transport = FakePhantomchatTransport::new();
-        let r = run(notify_phantomchat_post_restart("lena", &transport, "1.0.99", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "lena", &transport, "1.0.99", &path,
+        ));
         assert_eq!(r.status, PhantomchatNotifyStatus::NoMarker);
         assert_eq!(r.marker, None);
         assert!(transport.sent().is_empty());
@@ -1649,7 +1663,9 @@ mod tests {
         let path = dir.path().join(".pending-update.json");
         fs::write(&path, "{not json").unwrap();
         let transport = FakePhantomchatTransport::new();
-        let r = run(notify_phantomchat_post_restart("lena", &transport, "1.0.99", &path));
+        let r = run(notify_phantomchat_post_restart(
+            "lena", &transport, "1.0.99", &path,
+        ));
         assert_eq!(r.status, PhantomchatNotifyStatus::NoMarker);
         // The malformed file is left alone (same as the TS test).
         assert_eq!(fs::read_to_string(&path).unwrap(), "{not json");

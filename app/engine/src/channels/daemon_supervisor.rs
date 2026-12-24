@@ -849,11 +849,8 @@ mod tests {
                 let path = dir.path().join(".pending-update.json");
                 let peer = nostr::Keys::generate();
                 let peer_hex = peer.public_key().to_hex();
-                crate::update::write_pending_update(
-                    &phantomchat_marker("lena", &peer_hex),
-                    &path,
-                )
-                .unwrap();
+                crate::update::write_pending_update(&phantomchat_marker("lena", &peer_hex), &path)
+                    .unwrap();
                 let (url, sent) = recording_relay(|_, _| true).await;
                 let keys = nostr::Keys::generate();
                 let outbound = Mutex::new(
@@ -915,11 +912,8 @@ mod tests {
                 let path = dir.path().join(".pending-update.json");
                 let peer = nostr::Keys::generate();
                 let peer_hex = peer.public_key().to_hex();
-                crate::update::write_pending_update(
-                    &phantomchat_marker("lena", &peer_hex),
-                    &path,
-                )
-                .unwrap();
+                crate::update::write_pending_update(&phantomchat_marker("lena", &peer_hex), &path)
+                    .unwrap();
                 // Refuses the first publish, keeps the retry.
                 let (url, sent) = recording_relay(|nth, _| nth == 1).await;
                 let keys = nostr::Keys::generate();
