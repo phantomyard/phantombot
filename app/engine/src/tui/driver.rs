@@ -435,6 +435,7 @@ mod tests {
             self.scroll = shell.states.chat.scroll;
             if let Some(chat) = self.chat.as_mut() {
                 chat.input = shell.states.chat.input.text.clone();
+                chat.cursor = shell.states.chat.input.cursor;
             }
         }
         fn resize(&mut self, rows: usize) {

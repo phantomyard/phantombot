@@ -390,6 +390,7 @@ impl DriverScene for AppScene {
         // reopening the session).
         if let Some(chat) = self.chat.as_mut() {
             chat.input.clone_from(&self.states.chat.input.text);
+            chat.cursor = self.states.chat.input.cursor;
             chat.show_keys = self.states.chat.show_keys;
             let persona = self.host.personas.iter().find(|p| p.name == chat.persona);
             let status = chat_status(persona, &self.host);
@@ -1042,12 +1043,15 @@ mod tests {
         s.chat = Some(ChatView::new("alice", "channel: preview"));
         let mut shell = shell_on("alice");
         shell.states.chat.input.text = "hello box".to_string();
+        // ← twice from the end: the caret is mid-text, not at the end of the box.
+        shell.states.chat.input.cursor = 7;
         shell.states.chat.show_keys = true;
         s.sync(&shell, 1_000);
 
         let env = s.render_env();
         let chat = env.chat.expect("chat view");
         assert_eq!(chat.input, "hello box");
+        assert_eq!(chat.cursor, 7);
         assert!(chat.show_keys);
     }
 
