@@ -65,7 +65,6 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 # The desktop app's `find` and `grep`: what `fd` and `rg` are built from, so
 # neither has to be downloaded onto the user's PC.
 globset = "0.4.22"
-grep-matcher = "0.1.10"
 grep-regex = "0.1.15"
 grep-searcher = "0.1.18"
 ignore = "0.4.35"

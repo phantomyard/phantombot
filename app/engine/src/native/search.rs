@@ -549,7 +549,7 @@ mod tests {
     fn a_long_listing_is_cut_at_the_byte_cap() {
         let dir = tempfile::tempdir().unwrap();
         for i in 0..400 {
-            std::fs::write(dir.path().join(format!("{i:03}{}", "x".repeat(200))), "").unwrap();
+            std::fs::write(dir.path().join(format!("{i:03}{}", "x".repeat(150))), "").unwrap();
         }
         let out = ls(at(&dir), None, None).unwrap();
         assert!(out.truncated);

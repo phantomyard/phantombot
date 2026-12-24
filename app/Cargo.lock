@@ -3737,7 +3737,6 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "globset",
- "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "hkdf",
