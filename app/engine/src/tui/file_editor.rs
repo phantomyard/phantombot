@@ -30,7 +30,7 @@
 //! overlaps the next row; the Rust layout instead lays each visual line in
 //! sequence (the documented Ink wrap, without the overlap).
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::editor_buffer::{
     clamp_view, editor_backspace, editor_delete, editor_from_text, editor_insert,
     editor_insert_newline, editor_is_dirty, editor_move, editor_text, editor_viewport,
@@ -497,6 +497,11 @@ pub fn render_file_editor(
         }
     }
 
+    // The cursor is the reversed cell `cursor_cell` reports.
+    if let Some((x, y)) = cursor_cell(state, cols, rows) {
+        canvas.style_cell(x, y, Style::new().reverse());
+    }
+
     canvas
 }
 
@@ -933,5 +938,22 @@ mod tests {
             assert_eq!(row.chars().nth(x).unwrap_or(' '), want, "column {n}");
             state.apply_key(FileEditorKey::RightArrow, 35);
         }
+    }
+
+    #[test]
+    fn the_cursor_cell_is_the_one_reversed_cell_in_the_frame() {
+        let state = FileEditorState::loaded("abc");
+        let canvas = render(&state, "SOUL.md");
+        let (x, y) = cursor_cell(&state, COLS, ROWS).expect("cursor on screen");
+        let ansi = canvas.ansi_line(y);
+        assert_eq!(ansi.matches("\x1b[0;7m").count(), 1, "one reversed cell");
+        assert!(ansi.contains(&format!(
+            "\x1b[0;7m{}",
+            canvas.line(y).chars().nth(x).unwrap()
+        )));
+        assert_eq!(
+            crate::tui::canvas::strip_ansi(&ansi).trim_end(),
+            canvas.line(y)
+        );
     }
 }

@@ -548,4 +548,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn the_ansi_frame_keeps_the_golden_text_under_the_bar_styling() {
+        let root = "/tmp/pb-tui-AAAAAA";
+        let host = fixture_host(root);
+        let canvas = render_dashboard(&host, 100, 40, 0);
+        let want: Vec<String> = golden("dashboard")
+            .into_iter()
+            .map(|l| l.replace("<VERSION>", "0.1.0-dev").replace("<ROOT>", root))
+            .collect();
+        // The header and footer bars carry the fill and the bar palette; the
+        // text under the SGR runs is the golden, character for character.
+        let head = canvas.ansi_line(0);
+        assert!(head.contains("\x1b[0;1;34;100mphantombot"));
+        assert!(head.contains("\x1b[0;30;100m"));
+        let footer = canvas.ansi_line(38);
+        assert!(footer.contains("\x1b[0;30;100m"));
+        for y in 0..40 {
+            let plain = crate::tui::canvas::strip_ansi(&canvas.ansi_line(y));
+            assert_eq!(
+                plain.trim_end(),
+                want.get(y).cloned().unwrap_or_default().trim_end(),
+                "row {y} differs under the ANSI frame"
+            );
+        }
+    }
 }

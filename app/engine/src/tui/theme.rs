@@ -3,6 +3,8 @@
 //! The frame goldens strip ANSI, so the Rust TUI carries the glyphs and the
 //! text helpers now; the colour/style layer attaches to the same constants.
 
+use super::canvas::{Color, Style};
+
 /// Status and selection glyphs (`glyph` in `src/tui/theme.ts`).
 pub const GLYPH_UP: &str = "●";
 pub const GLYPH_DOWN: &str = "○";
@@ -35,6 +37,66 @@ pub const BADGE_CONTINUE: &str = "→";
 pub const BADGE_QUIT: &str = "✖";
 pub const BADGE_BACKGROUND: &str = "⇥";
 pub const BADGE_CANCEL: &str = "✗";
+
+/// The `theme` palette in `src/tui/theme.ts`, mirrored onto [`Style`].
+///
+/// The bar is a filled box: its background is painted across the bar row, and
+/// its text is DARK (never `dim`) because the bar is light grey.
+pub const COLOR_ACCENT: Color = Color::Cyan;
+pub const COLOR_DIM: Color = Color::Gray;
+pub const COLOR_OK: Color = Color::Green;
+pub const COLOR_WARN: Color = Color::Yellow;
+pub const COLOR_BAD: Color = Color::Red;
+pub const COLOR_SELECTION: Color = Color::BlueBright;
+pub const COLOR_BAR_BG: Color = Color::BlackBright;
+pub const COLOR_BAR_FG: Color = Color::Black;
+pub const COLOR_BAR_ACCENT: Color = Color::Blue;
+pub const COLOR_BAR_DIM: Color = Color::Black;
+
+/// `theme.accent` — cyan.
+pub fn accent_style() -> Style {
+    Style::new().fg(COLOR_ACCENT)
+}
+
+/// `theme.dim` — gray.
+pub fn dim_style() -> Style {
+    Style::new().fg(COLOR_DIM)
+}
+
+/// `theme.ok` — green.
+pub fn ok_style() -> Style {
+    Style::new().fg(COLOR_OK)
+}
+
+/// `theme.warn` — yellow.
+pub fn warn_style() -> Style {
+    Style::new().fg(COLOR_WARN)
+}
+
+/// `theme.bad` — red.
+pub fn bad_style() -> Style {
+    Style::new().fg(COLOR_BAD)
+}
+
+/// `theme.selection` — the selected row's bright-blue background.
+pub fn selection_style() -> Style {
+    Style::new().bg(COLOR_SELECTION)
+}
+
+/// The header/footer bar fill: light-grey background, black text.
+pub fn bar_style() -> Style {
+    Style::new().bg(COLOR_BAR_BG).fg(COLOR_BAR_FG)
+}
+
+/// `theme.bar.accent` — blue text on the bar.
+pub fn bar_accent_style() -> Style {
+    Style::new().bg(COLOR_BAR_BG).fg(COLOR_BAR_ACCENT)
+}
+
+/// `theme.bar.dim` — black text on the bar (still readable on the grey fill).
+pub fn bar_dim_style() -> Style {
+    Style::new().bg(COLOR_BAR_BG).fg(COLOR_BAR_DIM)
+}
 
 /// `14s`, `2m 05s` — a tool call's duration (`humanDuration` in theme.ts).
 pub fn human_duration(ms: f64) -> String {
@@ -85,6 +147,19 @@ pub fn human_bytes(n: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_mirrors_theme_ts() {
+        assert_eq!(accent_style().sgr(), "\x1b[0;36m");
+        assert_eq!(dim_style().sgr(), "\x1b[0;90m");
+        assert_eq!(ok_style().sgr(), "\x1b[0;32m");
+        assert_eq!(warn_style().sgr(), "\x1b[0;33m");
+        assert_eq!(bad_style().sgr(), "\x1b[0;31m");
+        assert_eq!(selection_style().sgr(), "\x1b[0;104m");
+        assert_eq!(bar_style().sgr(), "\x1b[0;30;100m");
+        assert_eq!(bar_accent_style().sgr(), "\x1b[0;34;100m");
+        assert_eq!(bar_dim_style().sgr(), "\x1b[0;30;100m");
+    }
 
     #[test]
     fn human_duration_matches_ts() {
