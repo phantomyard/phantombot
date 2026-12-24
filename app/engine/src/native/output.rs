@@ -153,8 +153,9 @@ impl Output {
     }
 
     /// The text the model reads: the tail, and where the rest is. `empty`
-    /// stands in for a command that printed nothing.
-    pub fn finish(mut self, empty: &str) -> String {
+    /// stands in for a command that printed nothing. With it, whether some of
+    /// the output was left out.
+    pub fn finish(mut self, empty: &str) -> (String, bool) {
         let rest = self.decoder.decode(&[], true);
         self.append_text(&rest);
         if self.over_limit() {
@@ -167,7 +168,7 @@ impl Output {
             t.content.clone()
         };
         let Some(by) = t.by else {
-            return text;
+            return (text, false);
         };
         let full = match &self.spill {
             Spill::Saved(path, _) => format!("Full output: {}", path.display()),
@@ -185,7 +186,7 @@ impl Output {
         } else {
             format!("\n\n[Showing lines {first}-{last} of {last} ({limit} limit). {full}]")
         };
-        text
+        (text, true)
     }
 }
 
@@ -215,7 +216,7 @@ mod tests {
             o.append(&[*b]);
         }
         o.append(&[0xff, 0xe2]);
-        assert_eq!(o.finish(""), "a👩é\u{FFFD}\u{FFFD}");
+        assert_eq!(o.finish("").0, "a👩é\u{FFFD}\u{FFFD}");
     }
 
     #[test]
@@ -228,7 +229,7 @@ mod tests {
             o.append(line.as_bytes());
             all += &line;
         }
-        let text = o.finish("");
+        let text = o.finish("").0;
         assert!(text.contains("\nline 59999"), "{}", &text[..40]);
         let (_, note) = text.split_once("\n\n[").unwrap();
         assert!(note.starts_with("Showing lines 58001-60000 of 60000. Full output: "));
@@ -250,7 +251,7 @@ mod tests {
     fn an_unsaved_full_output_is_said_so() {
         let mut o = Output::new(Path::new("/nonexistent-dir"));
         o.append(&b"x\n".repeat(3000));
-        assert!(o.finish("").contains("Could not save the full output: "));
+        assert!(o.finish("").0.contains("Could not save the full output: "));
     }
 
     #[test]
@@ -258,7 +259,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut o = Output::new(dir.path());
         o.append(&b"x".repeat(400_000));
-        let text = o.finish("");
+        let text = o.finish("").0;
         assert!(text.contains("[Showing last 50.0KB of line 1 (line is 390.6KB). Full output: "));
     }
 }

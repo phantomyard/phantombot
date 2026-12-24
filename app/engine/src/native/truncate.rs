@@ -61,15 +61,25 @@ fn whole(content: &str, total_lines: usize) -> Truncation {
 
 /// Keep the first lines that fit (`truncateHead`): file reads.
 pub fn truncate_head(content: &str) -> Truncation {
+    head(content, DEFAULT_MAX_LINES)
+}
+
+/// [`truncate_head`] without the line cap: listings, whose length is limited
+/// already.
+pub fn truncate_head_bytes(content: &str) -> Truncation {
+    head(content, usize::MAX)
+}
+
+fn head(content: &str, max_lines: usize) -> Truncation {
     let lines = split_lines(content);
     let total_lines = lines.len();
-    if total_lines <= DEFAULT_MAX_LINES && content.len() <= DEFAULT_MAX_BYTES {
+    if total_lines <= max_lines && content.len() <= DEFAULT_MAX_BYTES {
         return whole(content, total_lines);
     }
     let mut out: Vec<&str> = Vec::new();
     let mut bytes = 0;
     let mut by = TruncatedBy::Lines;
-    for (i, line) in lines.iter().take(DEFAULT_MAX_LINES).enumerate() {
+    for (i, line) in lines.iter().take(max_lines).enumerate() {
         let size = line.len() + usize::from(i > 0);
         if bytes + size > DEFAULT_MAX_BYTES {
             by = TruncatedBy::Bytes;

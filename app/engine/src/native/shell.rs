@@ -183,6 +183,15 @@ pub struct ShellContext<'a> {
     pub abort: &'a AbortSignal,
 }
 
+/// A command that ran to its end.
+pub struct Finished {
+    /// The output, and the exit code when it is not 0.
+    pub text: String,
+    pub code: i32,
+    /// Some of the output was left out.
+    pub truncated: bool,
+}
+
 /// Run one command. `Err` is a failed call: the model reads either text.
 /// `on_update` fires while the command keeps printing.
 pub fn run(
@@ -191,6 +200,21 @@ pub fn run(
     timeout: Option<f64>,
     on_update: &mut dyn FnMut(),
 ) -> Result<String, String> {
+    let done = finish(ctx, command, timeout, on_update)?;
+    match done.code {
+        0 => Ok(done.text),
+        _ => Err(done.text),
+    }
+}
+
+/// [`run`], for a caller that wants the exit code. `Err` is a command that did
+/// not start or was stopped.
+pub fn finish(
+    ctx: &ShellContext<'_>,
+    command: &str,
+    timeout: Option<f64>,
+    on_update: &mut dyn FnMut(),
+) -> Result<Finished, String> {
     let limit = timeout_of(timeout)?;
     if ctx.abort.is_aborted() {
         return Err("Command aborted".into());
@@ -298,7 +322,7 @@ pub fn run(
         }
     };
     if aborted {
-        return Err(with_status(out.finish(""), "Command aborted".into()));
+        return Err(with_status(out.finish("").0, "Command aborted".into()));
     }
     if let Some(before) = timed_out {
         let mut status = format!(
@@ -309,16 +333,17 @@ pub fn run(
             let after = (after.as_secs_f64() * 10.0).round() / 10.0;
             status += &format!(". The shell exited with code {code} after {after} seconds, but background processes it started kept writing output until the timeout.");
         }
-        return Err(with_status(out.finish(""), status));
+        return Err(with_status(out.finish("").0, status));
     }
-    let text = out.finish("(no output)");
+    let (mut text, truncated) = out.finish("(no output)");
     if code != 0 {
-        return Err(with_status(
-            text,
-            format!("Command exited with code {code}"),
-        ));
+        text = with_status(text, format!("Command exited with code {code}"));
     }
-    Ok(text)
+    Ok(Finished {
+        text,
+        code,
+        truncated,
+    })
 }
 
 #[cfg(all(test, unix))]
