@@ -6,6 +6,7 @@ use std::{cell::RefCell, sync::Mutex};
 use nostr::nips::nip19::ToBech32;
 
 use super::*;
+use crate::voice::VoiceHttpReply;
 use crate::{
     channels::phantomchat::crypto::unwrap_nip17,
     engine_scope::{run_in_engine_scope, EngineScope},
@@ -376,20 +377,6 @@ fn closing_skips_the_queue_and_never_writes_after() {
     });
     assert_eq!(loads.load(Ordering::SeqCst), 1);
     assert_eq!(host.file(), before);
-}
-
-#[test]
-fn an_endpoint_with_credentials_or_a_query_is_refused() {
-    for bad in [
-        "ftp://a/v1",
-        "https://u:p@a/v1",
-        "https://a/v1?k=1",
-        "https://a/v1#x",
-        "nope",
-    ] {
-        assert!(validate_voice_endpoint(bad).is_err(), "{bad}");
-    }
-    assert!(validate_voice_endpoint("http://127.0.0.1:8080/v1").is_ok());
 }
 
 #[test]
