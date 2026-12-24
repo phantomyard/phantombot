@@ -131,8 +131,6 @@ pub fn description_lines(desc: &str, body_columns: usize) -> usize {
     wrap_description(desc, description_width(body_columns)).len()
 }
 
-/// The badge a probe line yields: verdict words come from the `/status`
-/// value itself ("gemini embeddings OK", "telegram ERR (401 Unauthorized)").
 /// The badge a probe line yields, text and colour together — `probeBadge`
 /// in `PersonaDetail.tsx` returns `{ badge, badgeColor }` for the same
 /// reason: one reader, so the words and the colour cannot drift apart.
@@ -531,7 +529,11 @@ pub fn render_configure(view: &ConfigureView, cols: usize, rows: usize) -> Canva
                 // Selectable's fill across the row and the accent selection
                 // bar's own cell, painted under the text it already styled.
                 if selected {
-                    canvas.paint_bg(left, y, width, COLOR_ROW);
+                    // Selectable's outer Box carries the fill across its full
+                    // height, so a wrapped row fills every continuation line.
+                    for dy in 0..r.height {
+                        canvas.paint_bg(left, y + dy, width, COLOR_ROW);
+                    }
                     canvas.paint_bg(left + 2, y, 1, COLOR_ACCENT);
                 }
             }
@@ -943,6 +945,22 @@ mod tests {
             memory_line.contains("\x1b[0;90mokf active"),
             "detail: {memory_line}"
         );
+    }
+
+    #[test]
+    fn the_selected_row_fill_covers_a_wrapped_row() {
+        // Cursor on Decision Model at 100x40: its description wraps onto a
+        // second line, and Selectable's outer Box fills the whole row height.
+        let canvas = render_at(8);
+        let lines: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let top = lines
+            .iter()
+            .position(|l| l.contains("Decision Model"))
+            .expect("Decision Model row");
+        assert!(lines[top].contains("100m"), "row: {}", lines[top]);
+        let cont = &lines[top + 1];
+        assert!(cont.contains("router"), "continuation: {cont}");
+        assert!(cont.contains("100m"), "continuation fill: {cont}");
     }
 
     #[test]
