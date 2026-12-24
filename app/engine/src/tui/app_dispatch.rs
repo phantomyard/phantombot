@@ -43,9 +43,14 @@ use super::wizard::{Wizard, WizardAnswers, WizardEffect};
 /// What the host must do after a keypress — the screen callbacks that need
 /// the filesystem, a flow or a background job. Router-only moves are already
 /// applied by [`dispatch`].
+///
+/// `None` means only "no host action": the press may still have changed
+/// screen state the loop must paint (typed text, cursor moves, an opened
+/// menu), so the loop RE-RENDERS after every [`dispatch`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCommand {
-    /// Nothing for the host to do.
+    /// No host action; any screen-state edit is already in `states`, which
+    /// the loop re-renders.
     None,
     /// `exit()` — leave the app.
     Quit,
@@ -141,6 +146,11 @@ impl ScreenStates {
     /// an overlay takes the screen over, so its `useState` starts over when it
     /// mounts again. Call this with the new view whenever the view CHANGED
     /// (the loop can navigate too, not only `dispatch`).
+    ///
+    /// The three loop-built screens (`wizard`, `create_persona`, `editor`) are
+    /// cleared to `None` on entry: the loop builds the screen again from the
+    /// router state (`editor_path`), so leaving and re-entering never revives
+    /// an old draft or buffer.
     pub fn enter_view(&mut self, view: View) {
         if let View::Screen(screen) = view {
             match screen {
@@ -152,6 +162,9 @@ impl ScreenStates {
                 Screen::Mcp => self.mcp_cursor = 0,
                 Screen::NewPersona => self.new_persona_cursor = 0,
                 Screen::Chat => self.chat = ChatKeyState::default(),
+                Screen::Wizard => self.wizard = None,
+                Screen::CreatePersona => self.create_persona = None,
+                Screen::Editor => self.editor = None,
                 _ => {}
             }
         }
@@ -203,9 +216,9 @@ pub fn selected_persona<'a>(
         .or_else(|| personas.first())
 }
 
-/// Apply one decoded keypress. `None` means the press had no effect at all
-/// (the loop may skip the re-render); otherwise the loop performs the command
-/// and re-renders.
+/// Apply one decoded keypress. The loop performs the returned command (if
+/// any) and re-renders after every call: `HostCommand::None` only means no
+/// host action, not that `states` stayed the same.
 pub fn dispatch(
     router: &mut Router,
     states: &mut ScreenStates,
@@ -219,11 +232,17 @@ pub fn dispatch(
     let command = match outcome {
         GlobalOutcome::Quit => HostCommand::Quit,
         // `Handled` is the router consuming the key — except over a parked
-        // confirm/ask/choose, which own their keys and take the press next.
+        // question screen, which owns its own keys and takes the press next.
+        // `prompting` stops only the app's global handler in the TS, so the
+        // search list and brain test still get the key while a flow prompts.
         GlobalOutcome::Handled
             if !matches!(
                 before,
-                View::Confirm | View::Ask { .. } | View::Choose { .. }
+                View::Confirm
+                    | View::Ask { .. }
+                    | View::Choose { .. }
+                    | View::SearchList { .. }
+                    | View::BrainTest
             ) =>
         {
             HostCommand::None
@@ -331,6 +350,9 @@ fn dispatch_confirm(
     match answer {
         Some(yes) => {
             router.take_confirm();
+            // Answered: the screen unmounts (`key={ask.seq}`), so the next
+            // confirm opens fresh.
+            states.overlay.confirm = None;
             HostCommand::Confirm(yes)
         }
         None => HostCommand::None,
@@ -455,6 +477,8 @@ fn dispatch_brain_test(
     match answer {
         Some(result) => {
             router.take_brain_test();
+            // Answered: the next test starts on `Testing`, not this stage.
+            states.overlay.brain_test = None;
             HostCommand::BrainTest(result)
         }
         None => HostCommand::None,
@@ -1095,6 +1119,117 @@ mod tests {
     }
 
     #[test]
+    fn a_prompting_flow_still_gives_the_search_list_and_brain_test_their_keys() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut r = router();
+        let mut states = ScreenStates::default();
+        let request = || SearchListRequest {
+            title: "Pick".to_string(),
+            banner: None,
+            description: None,
+            options: vec![opt("alpha"), opt("beta")],
+            initial: None,
+        };
+
+        // `onboardBrain` / `changeMemory` / `changeDecisionModel` park these
+        // with `set_prompting(true)`; the TS global handler stops at
+        // `prompting`, but the screen's own `useInput` still runs.
+        r.set_prompting(true);
+        r.park_search(request());
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("be")),
+            HostCommand::None
+        );
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("\r")),
+            HostCommand::SearchList(Some("beta".to_string()))
+        );
+        assert!(r.search_ask().is_none());
+
+        r.park_search(request());
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("\u{1b}")),
+            HostCommand::SearchList(None)
+        );
+
+        r.park_brain_test(BrainTestRequest::new("robbie", "claude"));
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("\u{1b}")),
+            HostCommand::BrainTest(BrainTestResult::Failure {
+                retry: false,
+                detail: "Test cancelled by user".to_string()
+            })
+        );
+        assert!(r.brain_test().is_none());
+    }
+
+    #[test]
+    fn an_answered_confirm_and_brain_test_open_fresh_next_time() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut r = router();
+        let mut states = ScreenStates::default();
+        let danger = || {
+            let mut request = confirm_req("Remove alice from this host?");
+            request.danger = true;
+            request.confirm_name = Some("alice".to_string());
+            request
+        };
+
+        // Fill the name gate and move the cursor to Yes, then back out.
+        r.park_confirm(danger());
+        for ch in ["a", "l", "i", "c", "e"] {
+            assert_eq!(
+                dispatch(&mut r, &mut states, &env, &d(ch)),
+                HostCommand::None
+            );
+        }
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("\u{1b}[A")),
+            HostCommand::None
+        );
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("\u{1b}")),
+            HostCommand::Confirm(false)
+        );
+        assert!(r.confirm().is_none());
+
+        // The same question again opens on its own defaults: cursor on No,
+        // empty name gate — one ↵ never confirms the removal.
+        r.park_confirm(danger());
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("\r")),
+            HostCommand::Confirm(false)
+        );
+        assert!(states.overlay.confirm.is_none());
+
+        // A failed test answered with retry; the next one opens on Testing.
+        r.park_brain_test(BrainTestRequest::new("robbie", "claude"));
+        states.overlay.brain_test = Some(BrainTestState::probe_result(false, "boom"));
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("y")),
+            HostCommand::BrainTest(BrainTestResult::Failure {
+                retry: true,
+                detail: "boom".to_string()
+            })
+        );
+        assert!(r.brain_test().is_none());
+        r.park_brain_test(BrainTestRequest::new("robbie", "claude"));
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("y")),
+            HostCommand::None
+        );
+        assert_eq!(
+            dispatch(&mut r, &mut states, &env, &d("\u{1b}")),
+            HostCommand::BrainTest(BrainTestResult::Failure {
+                retry: false,
+                detail: "Test cancelled by user".to_string()
+            })
+        );
+    }
+
+    #[test]
     fn chat_ctrl_s_opens_the_dashboard_and_ctrl_c_aborts_the_turn() {
         let bag = Env::new();
         let env = bag.env();
@@ -1452,6 +1587,16 @@ mod tests {
         states.mcp_cursor = 2;
         states.enter_view(View::Confirm);
         assert_eq!(states.mcp_cursor, 2);
+        // The loop-built screens are rebuilt fresh on entry.
+        states.wizard = Some(Wizard::new(WizardProps::default()));
+        states.enter_view(View::Screen(Screen::Wizard));
+        assert!(states.wizard.is_none());
+        states.create_persona = Some(CreatePersona::new(vec!["alice".to_string()]));
+        states.enter_view(View::Screen(Screen::CreatePersona));
+        assert!(states.create_persona.is_none());
+        states.editor = Some(FileEditorState::loaded("hello"));
+        states.enter_view(View::Screen(Screen::Editor));
+        assert!(states.editor.is_none());
     }
 
     #[test]
