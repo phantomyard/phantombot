@@ -14,19 +14,17 @@
 //! - the keyboard and cursor modes Ink's `render()` set go on with it
 //!   ([`ScreenModes`]): the kitty flag that tells Shift+Enter from Enter, and
 //!   the hidden cursor (the app draws its own caret);
-//! - the production port is [`TerminalPort::start`], over the answers channel
-//!   the host sends its [`HostAnswer`]s on; the port's own drop parks the
-//!   stdin reader, so whoever runs next (`init`'s prompts, a child) is the
-//!   only reader.
+//! - the production port is built over the answers channel the host sends
+//!   its [`HostAnswer`](super::app_host::HostAnswer)s on; the port's own drop
+//!   parks the stdin reader, so whoever runs next (`init`'s prompts, a child)
+//!   is the only reader.
 //!
 //! The loop itself is [`Driver::run`]; nothing here re-decides anything the
 //! driver, the scene or the host already decide.
 
 use std::io::{self, IsTerminal, Write};
-use std::sync::mpsc::Receiver;
 
 use super::app::RouterOptions;
-use super::app_host::HostAnswer;
 use super::driver::{Driver, DriverHost, DriverPort, DriverScene};
 use super::terminal::{terminal_size, TerminalSize, KITTY_POP, KITTY_PUSH};
 use super::terminal_port::{self, TerminalPort};
@@ -114,15 +112,18 @@ where
 /// screen and stdin is a TTY), the console's size seeded into the driver, the
 /// production port over the host's answers.
 ///
-/// `answers` is the receiving end [`EngineHost::new`](super::engine_host::EngineHost::new)
-/// returned; the loop drains it for [`HostAnswer`]s. Nothing here decides the
-/// launch: the caller has already resolved it ([`super::boot::start`]).
+/// `port` is built by the caller over the answers channel
+/// [`EngineHost::new`](super::engine_host::new) returned, so it can take the
+/// port's [`waker`](TerminalPort::waker) and
+/// [`stdin_reader`](TerminalPort::stdin_reader) handles before the loop starts
+/// and owns them for its lifetime. Nothing here decides the launch: the caller
+/// has already resolved it ([`super::boot::start`]).
 pub fn run_terminal<S, H>(
     props: RouterOptions,
     scene: &mut S,
     host: &mut H,
     is_tty: bool,
-    answers: Receiver<HostAnswer>,
+    port: TerminalPort,
 ) -> i32
 where
     S: DriverScene,
@@ -134,8 +135,10 @@ where
         None
     };
     let _modes = ScreenModes::enter(io::stdout(), is_tty, io::stdout().is_terminal());
+    // Declared after the guards so it drops first: the stdin reader is parked
+    // before the tty leaves raw mode.
+    let mut port = port;
     let size = initial_size(terminal_port::console_size());
-    let mut port = TerminalPort::start(answers);
     run_driver(props, scene, host, &mut port, size)
 }
 
