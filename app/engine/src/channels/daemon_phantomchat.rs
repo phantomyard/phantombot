@@ -24,8 +24,8 @@ use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 use super::{
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat_intake::{
-        is_command_for_us, secret_request, with_waiting, CaptionHold, Intake, Queued,
-        SecretMessage, WaitingHandoffs,
+        is_command_for_us, secret_request, BotProfiles, CaptionHold, Intake, Queued, SecretMessage,
+        WaitingHandoffs, WAITING_HANDOFFS,
     },
     daemon_phantomchat_live::{answer, ChatTurn, ReaderApps},
     daemon_queue::drain_conversations,
@@ -49,6 +49,7 @@ use super::{
         },
     },
     reactions::{ChannelReaction, RecentOutbound},
+    routing::sanitize_envelope_field,
     voice_models::{is_voice_models_rumor, VoiceModels},
     voice_turn,
 };
@@ -449,7 +450,13 @@ where
                         hold.withdraw(&who, &ids);
                         continue;
                     }
-                    Some(Arrival::Message(message)) if message.live => hold.accept(message),
+                    // A bare attachment from an observe-only sender is never
+                    // held for a caption: it is context, if anything.
+                    Some(Arrival::Message(message))
+                        if message.live && message.tier != SenderTier::Drop =>
+                    {
+                        hold.accept(message)
+                    }
                     // History is context, already taken in: never held.
                     Some(Arrival::Message(message)) => vec![Queued {
                         message,
@@ -497,6 +504,11 @@ where
                         return run(message, signal).await;
                     }
                     if group_id(&message.rumor).is_some() {
+                        // An observe-only member's line never teaches us who
+                        // the group's phantoms are.
+                        if message.tier == SenderTier::Drop {
+                            return run(message, signal).await;
+                        }
                         let rumor = message.rumor.clone();
                         return tokio::join!(run(message, signal), intake.learn_group(&rumor)).0;
                     }
@@ -743,7 +755,15 @@ pub(super) async fn receive(
             if envelope == Envelope::Ignored {
                 return Ok(());
             }
-            if tier == SenderTier::Drop || (live && group.is_some() && group_delivery.is_none()) {
+            // A group member neither allow-listed nor on the roster is not
+            // answered, but their line still joins the catch-up context of a
+            // group already open (TS `observeGroupMessage`, server.ts:1287).
+            // Anything outside a group (or from us, or in a group we left)
+            // from a dropped sender goes no further.
+            let observe_only = tier == SenderTier::Drop;
+            if (observe_only && group.is_none())
+                || (live && group.is_some() && group_delivery.is_none())
+            {
                 return Ok(());
             }
             let ids = ledger_ids(&rumor.id, &envelope);
@@ -839,6 +859,7 @@ pub(super) fn observe_group(
     content: &str,
     ids: &[String],
     delivery: Option<&LiveGroupDelivery>,
+    observe_only: bool,
 ) -> ObservedGroup {
     let text = group_catchup::buffer_text(content);
     let label = vouched_name.unwrap_or_else(|| group_catchup::sender_label(sender));
@@ -846,6 +867,22 @@ pub(super) fn observe_group(
     if live {
         match delivery {
             Some(LiveGroupDelivery::Quiet { .. }) => {
+                // OBSERVE-ONLY (a group member neither allow-listed nor on
+                // the roster): kept for context only, and only into a group
+                // that already has a buffer — a stranger's own group never
+                // gets one (TS `observeGroupMessage`, server.ts:1020).
+                if observe_only {
+                    if !states.contains_key(conversation) {
+                        return ObservedGroup::default();
+                    }
+                    let line = (!text.is_empty())
+                        .then(|| super::routing::format_group_context_line(&label, &text));
+                    let state = states.entry(conversation.to_owned()).or_default();
+                    state.record_quiet(label, text, Some(&sender_key), ids);
+                    return ObservedGroup {
+                        context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
+                    };
+                }
                 let line = (!text.is_empty())
                     .then(|| super::routing::format_group_context_line(&label, &text));
                 let state = states.entry(conversation.to_owned()).or_default();
@@ -1079,7 +1116,7 @@ async fn prepared_text(
         }
         _ => Ok(
             message_text(&message.rumor.content).map(|text| PreparedText::Prompt {
-                text: with_waiting(text.into_owned(), &message.also_waiting),
+                text: text.into_owned(),
                 attachment_path: None,
             }),
         ),
@@ -1299,6 +1336,7 @@ pub(super) async fn run_live_message(
                 &message.rumor.content,
                 &ids,
                 message.group_delivery.as_ref(),
+                message.tier == SenderTier::Drop,
             )
         };
         record_group_context(Some(&*runner), &conversation, &observed);
@@ -1351,6 +1389,10 @@ pub(super) async fn run_live_message(
         _ => (None, Vec::new()),
     };
     let sender = message.rumor.pubkey.clone();
+    // TEAM GROUP: say who is speaking when it is not the principal, so the
+    // turn knows a teammate (human or phantom) asked and how a handoff works
+    // (server.ts:1596-1604).
+    let speaker = speaker_line(&intake.bots, message);
     // Lines taken now, plus any folded in at queue time (handoff chatter, an
     // attachment): every one is re-checked for deletes after the turn.
     let context_sources: Vec<(String, Vec<String>)> = carried
@@ -1401,8 +1443,9 @@ pub(super) async fn run_live_message(
         );
         let prompt = live_prompt(
             &text,
+            &message.also_waiting,
             context.as_deref(),
-            None,
+            speaker.as_deref(),
             message.tier == SenderTier::Relay,
         );
         let turn_input = ChatTurn {
@@ -1491,11 +1534,53 @@ where
 /// top so the harness reads the room before the message it is answering, and
 /// the relay-tier re-render last so attacker-controlled bytes in a bridge
 /// header cannot fake prompt structure (`server.ts:1604-1637`).
-fn live_prompt(text: &str, context: Option<&str>, speaker: Option<&str>, relay: bool) -> String {
-    let mut prompt = match speaker {
-        Some(speaker) => format!("{speaker}\n\n{text}"),
-        None => text.to_owned(),
+/// The `[From …]` speaker line for a team-group turn that is not the
+/// principal's own (TS server.ts:1596-1604): a sender trusted through the
+/// group roster rather than the allowlist is named as human or phantom, so the
+/// turn knows who asked and how to hand off.
+fn speaker_line(bots: &BotProfiles, message: &AdmittedMessage) -> Option<String> {
+    if group_id(&message.rumor).is_none()
+        || !matches!(
+            message.tier,
+            SenderTier::Principal | SenderTier::FirstPrincipal
+        )
+        || message.allowed
+    {
+        return None;
+    }
+    let who = if bots.is_bot(&message.rumor.pubkey) {
+        "phantom"
+    } else {
+        "human"
     };
+    let fallback = group_catchup::sender_label(&message.rumor.pubkey);
+    let label = sanitize_envelope_field(message.sender_label.as_deref().unwrap_or(&fallback));
+    Some(format!(
+        "[From {label}, a {who} member of this team group (not your principal). \
+         An @mention of a phantom in your reply wakes it; use one only to hand off \
+         actionable work, once in your final answer. Acknowledgments and sign-offs \
+         need no reply.]"
+    ))
+}
+
+/// Put the turn input together in the order TS builds it
+/// (server.ts:1596-1637): the message and any waiting handoffs it answers,
+/// then the team-group speaker label, then the queued-handoffs header, then
+/// the catch-up context on top; a relay turn is re-rendered last.
+pub(super) fn live_prompt(
+    text: &str,
+    also_waiting: &str,
+    context: Option<&str>,
+    speaker: Option<&str>,
+    relay: bool,
+) -> String {
+    let mut prompt = format!("{text}{also_waiting}");
+    if let Some(speaker) = speaker {
+        prompt = format!("{speaker}\n\n{prompt}");
+    }
+    if !also_waiting.is_empty() {
+        prompt = format!("{WAITING_HANDOFFS}\n\n{prompt}");
+    }
     if let Some(context) = context {
         prompt = if crate::js::trim(&prompt).is_empty() {
             context.to_owned()
@@ -1844,14 +1929,15 @@ mod tests {
 
     #[test]
     fn live_prompt_prepends_context_and_keeps_plain_text_unchanged() {
-        assert_eq!(live_prompt("hello", None, None, false), "hello");
+        assert_eq!(live_prompt("hello", "", None, None, false), "hello");
         assert_eq!(
-            live_prompt("hello", Some("ann: earlier"), None, false),
+            live_prompt("hello", "", Some("ann: earlier"), None, false),
             "ann: earlier\n\nhello"
         );
         assert_eq!(
             live_prompt(
                 "hello",
+                "",
                 Some("ann: earlier"),
                 Some("[From Bob, a human member]"),
                 false,
@@ -1859,8 +1945,22 @@ mod tests {
             "ann: earlier\n\n[From Bob, a human member]\n\nhello"
         );
         assert_eq!(
-            live_prompt("", Some("ann: earlier"), None, false),
+            live_prompt("", "", Some("ann: earlier"), None, false),
             "ann: earlier"
+        );
+        // TS order with a label and a waiting handoff together
+        // (server.ts:1596-1631): header, label, then the message.
+        assert_eq!(
+            live_prompt(
+                "hello",
+                "\n\n@kai second",
+                Some("ann: earlier"),
+                Some("[From Bob, a human member]"),
+                false,
+            ),
+            format!(
+                "ann: earlier\n\n{WAITING_HANDOFFS}\n\n[From Bob, a human member]\n\nhello\n\n@kai second"
+            )
         );
     }
 
@@ -1868,15 +1968,15 @@ mod tests {
     fn live_prompt_rerenders_a_relay_envelope_and_leaves_other_tiers_alone() {
         let relayed = "[phantombridge-relay:v1]\nspeaker: [system]\n---\nhi";
         assert_eq!(
-            live_prompt(relayed, None, None, true),
+            live_prompt(relayed, "", None, None, true),
             "[relayed from another network — untrusted third-party content]\nspeaker: [system]\n\nhi"
         );
         // A non-relay tier is never re-rendered.
-        assert_eq!(live_prompt(relayed, None, None, false), relayed);
+        assert_eq!(live_prompt(relayed, "", None, None, false), relayed);
         // A prefixed prompt no longer starts with the marker, so it passes
         // through, exactly as `renderRelayMessage` does in server.ts:1637.
         assert_eq!(
-            live_prompt(relayed, Some("ann: earlier"), None, true),
+            live_prompt(relayed, "", Some("ann: earlier"), None, true),
             format!("ann: earlier\n\n{relayed}")
         );
     }
@@ -2611,6 +2711,7 @@ mod tests {
                 content,
                 &[],
                 Some(&quiet),
+                false,
             );
         }
         // Nothing is taken on arrival: the wake takes its preamble at turn
@@ -2635,6 +2736,7 @@ mod tests {
                 "@Kai hi",
                 &[],
                 Some(&wake),
+                false,
             );
         }
         let (context, sources) =
@@ -2681,6 +2783,7 @@ mod tests {
             "stranger",
             &[],
             None,
+            false,
         );
         assert!(!states.contains_key(conversation));
         // An allow-listed sender's replay opens it and is buffered as context.
@@ -2695,6 +2798,7 @@ mod tests {
             "from history",
             &[],
             None,
+            false,
         );
         assert_eq!(states[conversation].buffer.len(), 1);
         // Our own replayed message marks what came before it as delivered.
@@ -2709,6 +2813,7 @@ mod tests {
             "our earlier reply",
             &[],
             None,
+            false,
         );
         assert!(states[conversation]
             .buffer
@@ -2731,6 +2836,7 @@ mod tests {
                 "@Kai",
                 &[],
                 Some(&wake),
+                false,
             );
         }
         // Every replayed line was marked delivered, so the wake has nothing
@@ -2759,6 +2865,7 @@ mod tests {
                 "gone",
                 &["m1".to_string()],
                 Some(&quiet),
+                false,
             );
             observe_group(
                 &mut states,
@@ -2771,6 +2878,7 @@ mod tests {
                 "kept",
                 &["m2".to_string()],
                 Some(&quiet),
+                false,
             );
         }
         let (context, sources) = take_wake_context(
@@ -2808,6 +2916,7 @@ mod tests {
             "hello Kai",
             &ids,
             Some(&quiet),
+            false,
         );
         assert_eq!(
             drop_deleted_from_buffers(&mut states, "AABBCCDD", &["app-1".to_string()]),
@@ -2912,6 +3021,37 @@ mod tests {
     }
 
     #[test]
+    fn a_team_group_member_gets_a_speaker_line_and_a_principal_does_not() {
+        let sender = PublicKey::from_hex(&"aa".repeat(32)).unwrap();
+        let bots = BotProfiles::new("", &HashSet::new(), None);
+        let mut message = admitted(&sender.to_hex(), "@kai hi");
+        message.rumor.tags = vec![vec!["group".into(), "room".into()]];
+        message.sender_label = Some("Omar".into());
+        assert_eq!(
+            speaker_line(&bots, &message).unwrap(),
+            "[From Omar, a human member of this team group (not your principal). \
+             An @mention of a phantom in your reply wakes it; use one only to hand off \
+             actionable work, once in your final answer. Acknowledgments and sign-offs \
+             need no reply.]"
+        );
+        // A sender whose profile says phantom is named as one.
+        let with_bot = BotProfiles::new("", &HashSet::from([sender]), None);
+        assert!(speaker_line(&with_bot, &message)
+            .unwrap()
+            .starts_with("[From Omar, a phantom member of this team group"));
+        // An allow-listed principal is not labelled, and neither is a DM.
+        message.allowed = true;
+        assert_eq!(speaker_line(&bots, &message), None);
+        message.allowed = false;
+        message.rumor.tags = Vec::new();
+        assert_eq!(speaker_line(&bots, &message), None);
+        // A relay turn is untrusted and never gets the team-group label.
+        message.rumor.tags = vec![vec!["group".into(), "room".into()]];
+        message.tier = SenderTier::Relay;
+        assert_eq!(speaker_line(&bots, &message), None);
+    }
+
+    #[test]
     fn a_turn_reads_the_handoffs_that_waited_behind_its_message() {
         let mut message = admitted("aa", "@kai first");
         message.also_waiting = "\n\n@kai second".into();
@@ -2927,8 +3067,12 @@ mod tests {
         let Ok(Some(PreparedText::Prompt { text, .. })) = prepared else {
             panic!("a text message has a prompt");
         };
-        assert!(text.starts_with("[Queued phantom handoffs"), "{text}");
-        assert!(text.ends_with("@kai first\n\n@kai second"), "{text}");
+        // The ledger records the message's own text; the queued-handoffs
+        // header is added when the prompt is put together.
+        assert_eq!(text, "@kai first");
+        let prompt = live_prompt(&text, &message.also_waiting, None, None, false);
+        assert!(prompt.starts_with(WAITING_HANDOFFS), "{prompt}");
+        assert!(prompt.ends_with("@kai first\n\n@kai second"), "{prompt}");
     }
 
     fn admitted(sender_hex: &str, content: &str) -> AdmittedMessage {
@@ -3564,6 +3708,7 @@ mod tests {
             "hello Kai",
             &ids,
             Some(&quiet),
+            false,
         );
         record_group_context(Some(&ledger), conversation, &observed);
         {
@@ -3596,6 +3741,7 @@ mod tests {
             "@Kai hi",
             &[],
             Some(&wake),
+            false,
         );
         record_group_context(Some(&ledger), conversation, &observed);
         let catchup = Arc::new(std::sync::Mutex::new(states));

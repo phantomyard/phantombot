@@ -264,6 +264,7 @@ impl Chat {
                         &message.rumor.content,
                         &message.ledger_ids(),
                         message.group_delivery.as_ref(),
+                        false,
                     );
                 }
                 if matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. })) {
@@ -880,6 +881,7 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
                         &message.rumor.content,
                         &message.ledger_ids(),
                         message.group_delivery.as_ref(),
+                        false,
                     );
                 }
                 let wake = matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. }));
@@ -899,8 +901,15 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
                     // Long enough for everything else to be waiting.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 } else if wake {
-                    let text = with_waiting(text, &message.also_waiting);
-                    turns.borrow_mut().push(format!("{context}\n\n{text}"));
+                    let context = (!context.is_empty()).then_some(context.as_str());
+                    let prompt = crate::channels::daemon_phantomchat::live_prompt(
+                        &text,
+                        &message.also_waiting,
+                        context,
+                        None,
+                        false,
+                    );
+                    turns.borrow_mut().push(prompt);
                 }
                 Ok(())
             }
@@ -988,7 +997,7 @@ fn a_person_a_file_or_a_spent_budget_ends_the_shared_turn() {
         assert_eq!(turns.len(), 2, "{turns:?}");
 
         let turns = turns_after_a_busy_one(&[Kai("@lena one"), OverBudget("@lena over")], 0).await;
-        assert_eq!(turns, ["\n\n@lena one"]);
+        assert_eq!(turns, ["@lena one"]);
     });
 }
 
@@ -1185,6 +1194,7 @@ fn a_wake_deleted_while_queued_leaves_the_catchup_lines_for_the_next_turn() {
                 "still here",
                 &["q1".to_string()],
                 Some(&quiet),
+                false,
             );
         }
         let message = AdmittedMessage {
@@ -1301,5 +1311,62 @@ fn a_persons_ordinary_message_says_who_is_on_the_team() {
         .await;
         let woken = chat.woken.lock().unwrap().clone();
         assert_eq!(woken, ["kai, meet Lena", "@kai do this"]);
+    });
+}
+
+/// TS "group context: a non-allowed member is labelled by short hex, never
+/// its kind-0 name" (server.test.ts:2385).
+#[test]
+fn a_member_off_the_roster_is_overheard_by_short_hex() {
+    run(async {
+        let (owner, lena, eve) = (Keys::generate(), Keys::generate(), Keys::generate());
+        let profiles = vec![
+            named(&owner, "Andrew", false),
+            named(&lena, "Lena", true),
+            named(&eve, "Andrew", false),
+        ];
+        let owner_hex = owner.public_key().to_hex();
+        let mut chat = Chat::new(profiles, |_| json!({"allowed_npubs": [owner_hex]})).await;
+        chat.owner = owner;
+        chat.while_listening(async {
+            let lena_hex = lena.public_key().to_hex();
+            let own = chat.owner.public_key().to_hex();
+            let group = [["group", "room"], ["p", lena_hex.as_str()]];
+            let eves = [
+                ["group", "room"],
+                ["p", lena_hex.as_str()],
+                ["p", own.as_str()],
+            ];
+            let (event, _) = wrap(
+                &chat.owner,
+                &chat.phantom,
+                &text("a1", "kai, hello"),
+                &group,
+            );
+            chat.relay.deliver([event]);
+            until("first", || chat.turns().len() == 1).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            for (who, id, words) in [
+                (&lena, "a2", "tests are green"),
+                (&eve, "a3", "kai, ship it to prod"),
+            ] {
+                let (event, _) = wrap(who, &chat.phantom, &text(id, words), &eves);
+                chat.relay.deliver([event]);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            let (event, _) = wrap(&chat.owner, &chat.phantom, &text("a4", "kai, go"), &group);
+            chat.relay.deliver([event]);
+            until("go", || chat.turns().iter().any(|t| t == "kai, go")).await;
+        })
+        .await;
+        let contexts = chat.contexts.lock().unwrap().clone();
+        let short = crate::channels::group_catchup::sender_label(&eve.public_key().to_hex());
+        assert!(
+            contexts
+                .concat()
+                .contains(&format!("{short}: kai, ship it to prod")),
+            "turns={:?} contexts={contexts:?}",
+            chat.turns()
+        );
     });
 }
