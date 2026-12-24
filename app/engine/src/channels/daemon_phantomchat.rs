@@ -1026,6 +1026,15 @@ pub(super) async fn run_live_message(
     turn: AbortSignal,
 ) -> Result<(), String> {
     let Some(audience) = message.reply_audience() else {
+        // A quiet group message that spent the phantom-handoff budget carries
+        // the one pause notice (`server.ts:1102`): send it to the group out of
+        // band, never as a turn.
+        if let Some(LiveGroupDelivery::Quiet {
+            pause_notice: Some(notice),
+        }) = &message.group_delivery
+        {
+            publish_pause_notice(persona_dir, v2, outbound, &message.rumor, notice, turn).await;
+        }
         return Ok(());
     };
     let envelope = parse_envelope(&message.rumor.content);
@@ -1229,24 +1238,13 @@ async fn publish_reply(
         let sender = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
         return publish_dm(v2, outbound, recent, &sender.to_hex(), &text, effective).await;
     };
-    let Some(membership) = load_membership(persona_dir, group)
-        .map_err(|error| error.to_string())?
-        .filter(|membership| !membership.left)
+    let Some(GroupRecipients {
+        member_hexes,
+        recipients,
+    }) = group_recipients(persona_dir, v2, group)?
     else {
         return Ok(());
     };
-    let member_hexes: Vec<String> = membership
-        .live_members()
-        .iter()
-        .map(|member| member.to_ascii_lowercase())
-        .collect();
-    let mut recipients = Vec::new();
-    for member in membership.live_members() {
-        let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
-        if member != v2.keys().public_key() && !recipients.contains(&member) {
-            recipients.push(member);
-        }
-    }
     if recipients.is_empty() {
         return Ok(());
     }
@@ -1268,6 +1266,78 @@ async fn publish_reply(
         }
     }
     Ok(())
+}
+
+/// Who a group publish goes to: every live member of the persisted
+/// membership except ourselves, deduplicated, plus their lowercased hexes.
+struct GroupRecipients {
+    member_hexes: Vec<String>,
+    recipients: Vec<PublicKey>,
+}
+
+fn group_recipients(
+    persona_dir: &Path,
+    v2: &V2Context,
+    group: &str,
+) -> Result<Option<GroupRecipients>, String> {
+    let Some(membership) = load_membership(persona_dir, group)
+        .map_err(|error| error.to_string())?
+        .filter(|membership| !membership.left)
+    else {
+        return Ok(None);
+    };
+    let member_hexes: Vec<String> = membership
+        .live_members()
+        .iter()
+        .map(|member| member.to_ascii_lowercase())
+        .collect();
+    let mut recipients = Vec::new();
+    for member in membership.live_members() {
+        let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
+        if member != v2.keys().public_key() && !recipients.contains(&member) {
+            recipients.push(member);
+        }
+    }
+    Ok(Some(GroupRecipients {
+        member_hexes,
+        recipients,
+    }))
+}
+
+/// `⏸ Paused` notice for a team group whose phantom-handoff budget is spent
+/// (`server.ts:1102-1110`). Best effort: a membership or publish failure is
+/// logged, never failing the listener.
+async fn publish_pause_notice(
+    persona_dir: &Path,
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    inbound: &Rumor,
+    notice: &str,
+    effective: AbortSignal,
+) {
+    let Some(group) = group_id(inbound) else {
+        return;
+    };
+    let recipients = match group_recipients(persona_dir, v2, group) {
+        Ok(Some(group)) => group.recipients,
+        Ok(None) => return,
+        Err(error) => {
+            log::warn(
+                "phantomchat: pause notice failed",
+                &[("error", serde_json::json!(error))],
+            );
+            return;
+        }
+    };
+    if recipients.is_empty() {
+        return;
+    }
+    if let Err(error) = send_group_text(v2, outbound, group, &recipients, notice, effective).await {
+        log::warn(
+            "phantomchat: pause notice failed",
+            &[("error", serde_json::json!(error))],
+        );
+    }
 }
 
 /// Publish one text to every live group member: the reply itself, and the
@@ -1776,6 +1846,116 @@ mod tests {
                     [1, 1, 4]
                 );
                 assert!(to(&lost).iter().all(|id| *id == to(&kept)[0]));
+            });
+    }
+
+    #[test]
+    fn a_pause_notice_reaches_every_live_group_member_once() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, a, b] = [(); 3].map(|()| Keys::generate());
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let hex = |keys: &Keys| keys.public_key().to_hex();
+                let roster = [hex(&own), hex(&a), hex(&b)];
+                std::fs::write(
+                    dir.path().join("phantomchat-groups.json"),
+                    serde_json::json!({ "group:room": { "roster": roster } }).to_string(),
+                )
+                .unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let mut pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                pool.hurry_retries(dir.path());
+                let outbound = Mutex::new(pool);
+                let inbound = Rumor {
+                    kind: 14,
+                    created_at: 1,
+                    tags: vec![vec!["group".into(), "room".into()]],
+                    content: "@Kai one more".into(),
+                    pubkey: hex(&a),
+                    id: "message".into(),
+                };
+                let notice = "⏸ Paused: 10 phantom handoffs since a human spoke. Say \"continue\" to carry on.";
+                publish_pause_notice(
+                    dir.path(),
+                    &V2Context::new(own.clone()),
+                    &outbound,
+                    &inbound,
+                    notice,
+                    AbortSignal::new(),
+                )
+                .await;
+                let mut pool = outbound.into_inner();
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+
+                let sent = sent.lock().unwrap();
+                let to = |reader: &Keys| {
+                    let mut contents = Vec::new();
+                    for wrap in sent.iter() {
+                        if wrap
+                            .tags
+                            .public_keys()
+                            .any(|key| *key == reader.public_key())
+                        {
+                            let rumor = crypto::unwrap_nip17(wrap, reader).unwrap();
+                            let payload: serde_json::Value =
+                                serde_json::from_str(&rumor.content).unwrap();
+                            contents.push(payload["content"].as_str().unwrap_or_default().to_owned());
+                        }
+                    }
+                    contents
+                };
+                assert_eq!(to(&a), vec![notice.to_owned()]);
+                assert_eq!(to(&b), vec![notice.to_owned()]);
+                assert_eq!(to(&own), vec![notice.to_owned()]);
+            });
+    }
+
+    #[test]
+    fn a_pause_notice_without_group_membership_publishes_nothing() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let own = Keys::generate();
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let outbound =
+                    Mutex::new(OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap());
+                let inbound = Rumor {
+                    kind: 14,
+                    created_at: 1,
+                    tags: vec![vec!["group".into(), "unknown".into()]],
+                    content: "@Kai one more".into(),
+                    pubkey: "aa".repeat(32),
+                    id: "message".into(),
+                };
+                publish_pause_notice(
+                    dir.path(),
+                    &V2Context::new(own),
+                    &outbound,
+                    &inbound,
+                    "⏸ Paused",
+                    AbortSignal::new(),
+                )
+                .await;
+                assert!(sent.lock().unwrap().is_empty());
             });
     }
 
