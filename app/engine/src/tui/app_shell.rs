@@ -59,6 +59,7 @@ use super::brain_test::{self, BrainTestStage, BrainTestState};
 use super::chat;
 use super::image_drop::DROP_SETTLE_MS;
 use super::keypress::{self, InputParser};
+use super::question_queue::{self, ScreenQuestion};
 use super::slash;
 
 /// The spinner frame cadence (`SPINNER_INTERVAL_MS` in `Spinner.tsx`).
@@ -161,6 +162,55 @@ impl Shell {
             spinner_tick: 0,
             last_turn_since: None,
             last_session: None,
+        }
+    }
+
+    /// Park one question a flow asked on the app (`question_queue`'s worker
+    /// thread end): the screen the question owns (`askConfirmValue`,
+    /// `askValue`, `askChoice`, `askSearch`, `askBrainTest`), the brain
+    /// test's probe outcome, or the notice bar.
+    ///
+    /// Returns whether what is on screen may have changed. An outcome for a
+    /// test that is no longer parked (the user pressed `esc` during the
+    /// probe) is ignored: there is no screen left to draw it on.
+    pub fn park_question(&mut self, question: ScreenQuestion) -> bool {
+        match question {
+            ScreenQuestion::Confirm(request) => {
+                self.router.park_confirm(request);
+                true
+            }
+            ScreenQuestion::Value(request) => {
+                self.router.park_ask(request);
+                true
+            }
+            ScreenQuestion::Choice(request) => {
+                self.router.park_choose(request);
+                true
+            }
+            ScreenQuestion::Search(request) => {
+                self.router.park_search(request);
+                true
+            }
+            ScreenQuestion::BrainTest(request) => {
+                self.router.park_brain_test(request);
+                true
+            }
+            ScreenQuestion::BrainTestProbed(answer) => {
+                if self.router.brain_test().is_none() {
+                    return false;
+                }
+                // Drawn on the parked screen: the state is written here
+                // rather than waiting for `sync_overlays`, which arms it as
+                // `Testing` only when nothing is there yet.
+                self.states.overlay.brain_test =
+                    Some(BrainTestState::probe_result(answer.ok, &answer.detail));
+                true
+            }
+            ScreenQuestion::Note { title, body } => {
+                self.router
+                    .set_notice(question_queue::notice_text(&title, &body));
+                true
+            }
         }
     }
 
@@ -915,5 +965,97 @@ mod tests {
         let steps = sh.tick(&env, T0, None);
         assert_eq!(steps, vec![Step::Render]);
         assert_eq!(sh.router.screen(), Screen::Chat);
+    }
+
+    #[test]
+    fn park_question_lands_each_flow_question_on_its_screen() {
+        use super::super::app_questions::ProbeAnswer;
+        use super::super::ask::AskRequest;
+        use super::super::brain_test::BrainTestRequest;
+        use super::super::choose::ChooseRequest;
+        use super::super::confirm::ConfirmRequest;
+        use super::super::search_list::SearchListRequest;
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        assert!(sh.park_question(ScreenQuestion::Confirm(ConfirmRequest {
+            title: "Apply?".to_string(),
+            ..Default::default()
+        })));
+        assert_eq!(
+            sh.router.confirm().map(|c| c.title.as_str()),
+            Some("Apply?")
+        );
+        assert!(sh.park_question(ScreenQuestion::Value(AskRequest::default())));
+        assert!(sh.router.ask().is_some());
+        assert!(sh.park_question(ScreenQuestion::Choice(ChooseRequest::default())));
+        assert!(sh.router.choose().is_some());
+        assert!(sh.park_question(ScreenQuestion::Search(SearchListRequest::default())));
+        assert!(sh.router.search_ask().is_some());
+        assert!(
+            sh.park_question(ScreenQuestion::BrainTest(BrainTestRequest::new(
+                "robbie", "claude"
+            )))
+        );
+        assert!(sh.router.brain_test().is_some());
+        // The brain test screen opens on Testing; the probe's outcome draws
+        // on the parked screen.
+        let mut sh = shell(&env);
+        sh.park_question(ScreenQuestion::BrainTest(BrainTestRequest::new(
+            "robbie", "claude",
+        )));
+        assert!(
+            sh.park_question(ScreenQuestion::BrainTestProbed(ProbeAnswer {
+                ok: true,
+                detail: "pong".to_string(),
+            }))
+        );
+        assert_eq!(
+            sh.states.overlay.brain_test.as_ref().map(|s| &s.stage),
+            Some(&BrainTestStage::Success {
+                detail: "pong".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn a_probe_outcome_after_esc_is_ignored() {
+        use super::super::app_questions::ProbeAnswer;
+        use super::super::brain_test::BrainTestRequest;
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.park_question(ScreenQuestion::BrainTest(BrainTestRequest::new(
+            "robbie", "claude",
+        )));
+        sh.sync(&env, T0, None);
+        assert_eq!(
+            sh.states.overlay.brain_test.as_ref().map(|s| &s.stage),
+            Some(&BrainTestStage::Testing)
+        );
+        // esc closes the screen while the probe runs.
+        sh.feed(&env, "\u{1b}", T0, None);
+        sh.tick(&env, T0, None);
+        assert!(sh.router.brain_test().is_none());
+        // The outcome lands afterwards: no screen is left to draw it on.
+        assert!(
+            !sh.park_question(ScreenQuestion::BrainTestProbed(ProbeAnswer {
+                ok: true,
+                detail: "pong".to_string(),
+            }))
+        );
+        assert!(sh.states.overlay.brain_test.is_none());
+    }
+
+    #[test]
+    fn a_flow_note_lands_on_the_notice_bar_its_first_line_only() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        assert!(sh.park_question(ScreenQuestion::Note {
+            title: "Channels".to_string(),
+            body: "saved\nsecond line".to_string(),
+        }));
+        assert_eq!(sh.router.notice(), Some("Channels: saved"));
     }
 }

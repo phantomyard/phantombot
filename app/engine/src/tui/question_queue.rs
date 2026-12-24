@@ -166,6 +166,10 @@ impl FlowQuestions {
     /// loop is gone (the app exited): every question then takes its
     /// "nothing changed" answer.
     fn ask(&mut self, question: ScreenQuestion) -> Option<ScreenAnswer> {
+        // An answer already queued belongs to a question that is gone (its
+        // screen was answered late or cancelled): draining it here keeps it
+        // from answering the question about to be asked.
+        while self.answers.try_recv().is_ok() {}
         if !self.send(question) {
             return None;
         }
@@ -408,6 +412,23 @@ mod tests {
                 detail: String::new()
             }
         );
+    }
+
+    #[test]
+    fn a_stray_answer_does_not_answer_the_next_question() {
+        let (pump, mut host) = question_channel(|| {});
+        // An answer nobody is waiting for: its screen was answered as the
+        // flow moved on.
+        assert!(pump.answer(ScreenAnswer::Value(Some("stale".to_string()))));
+        let (done_tx, done_rx) = mpsc_channel();
+        let worker = thread::spawn(move || {
+            let value = host.ask_value(AskRequest::default());
+            done_tx.send(value).unwrap();
+        });
+        let _ = pump.next_question().expect("the question reaches the loop");
+        assert!(pump.answer(ScreenAnswer::Value(Some("fresh".to_string()))));
+        assert_eq!(within(done_rx).as_deref(), Some("fresh"));
+        worker.join().unwrap();
     }
 
     #[test]
