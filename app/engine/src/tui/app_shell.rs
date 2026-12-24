@@ -20,7 +20,11 @@
 //! 2. **The drop-run settle window** (`Chat.tsx` #729): a run of typed text is
 //!    judged as a dropped-image path list only once the input has been quiet
 //!    for [`DROP_SETTLE_MS`]. Every plain-text chunk restarts the window, and
-//!    a screen change drops it (`useEffect` cleanup).
+//!    a screen change drops it (`useEffect` cleanup). Like `Chat.tsx`'s
+//!    `typeText`, which wraps `settleDropRun` in `setImmediate`, the settle is
+//!    DEFERRED one loop turn: the tick that first sees the window due only
+//!    arms it, so a chunk already waiting to be read joins the run instead of
+//!    being split.
 //! 3. **The UI clocks** (`Spinner.tsx`): the 80 ms spinner frame and the
 //!    250 ms elapsed-seconds tick, ticking only while something is actually
 //!    running (a chat turn, a brain-test probe) and on the screen showing it.
@@ -36,9 +40,10 @@
 //! 1. `now = clock()`;
 //! 2. `shell.tick(env, now, turn.busy_since)` — timers run BEFORE input, as
 //!    Node runs its timers phase ahead of poll — and
-//!    `session.runner_mut().flush_timers(now)` (the held tool steps);
-//! 3. if stdin has a chunk, `shell.feed(env, chunk, now, turn.busy_since)`
-//!    (the driver reads BEFORE honouring a timer that is merely due);
+//!    `session.runner_mut().flush_timers(now)` (the held tool steps); the
+//!    drop-run settle is exempt by one tick (see 2 above), so the poll that
+//!    follows still catches a chunk that landed on the deadline;
+//! 3. if stdin has a chunk, `shell.feed(env, chunk, now, turn.busy_since)`;
 //! 4. perform the returned [`Step`]s in order, then paint the frame from
 //!    `super::app_render::render` and hand the metrics to
 //!    [`Shell::after_render`];
@@ -123,6 +128,9 @@ pub struct Shell {
     escape_at: Option<u64>,
     /// When the open drop run's quiet window ends.
     drop_settle_at: Option<u64>,
+    /// A due settle already saw one tick: the next one judges the run
+    /// (`setImmediate` in `Chat.tsx`'s `typeText`).
+    drop_settle_deferred: bool,
     /// The run's text as of the last check, so a new chunk restarts the
     /// quiet window and an unchanged run keeps it.
     drop_run_text: Option<String>,
@@ -146,6 +154,7 @@ impl Shell {
             parser: InputParser::new(),
             escape_at: None,
             drop_settle_at: None,
+            drop_settle_deferred: false,
             drop_run_text: None,
             spinner_at: None,
             elapsed_at: None,
@@ -211,13 +220,21 @@ impl Shell {
         }
 
         // 2. `DROP_SETTLE_MS` of quiet: judge the typed run as a dropped
-        //    image path list (`settleDropRun` in `Chat.tsx`).
+        //    image path list (`settleDropRun` in `Chat.tsx`). The settle is
+        //    wrapped in `setImmediate` there, so the tick that first sees the
+        //    window due only arms it — the next tick judges, and a chunk fed
+        //    in between restarted the window already.
         if self.drop_settle_at.is_some_and(|at| at <= now_ms) {
-            self.drop_settle_at = None;
-            if chat::settle_drop_run(&mut self.states.chat, env.inbox) {
-                push_render(&mut steps);
+            if !self.drop_settle_deferred {
+                self.drop_settle_deferred = true;
+            } else {
+                self.drop_settle_at = None;
+                self.drop_settle_deferred = false;
+                if chat::settle_drop_run(&mut self.states.chat, env.inbox) {
+                    push_render(&mut steps);
+                }
+                self.drop_run_text = None;
             }
-            self.drop_run_text = None;
         }
 
         // 3. The spinner frame (80 ms) and the elapsed-seconds tick (250 ms).
@@ -377,6 +394,7 @@ impl Shell {
                 self.drop_run_text = None;
             }
             self.drop_settle_at = None;
+            self.drop_settle_deferred = false;
             self.drop_run_text = None;
             return;
         }
@@ -392,9 +410,13 @@ impl Shell {
                 // window: the end of a drop comes from time, never from the
                 // bytes.
                 self.drop_settle_at = Some(now_ms + DROP_SETTLE_MS);
+                self.drop_settle_deferred = false;
             }
             Some(_) => {}
-            None => self.drop_settle_at = None,
+            None => {
+                self.drop_settle_at = None;
+                self.drop_settle_deferred = false;
+            }
         }
         self.drop_run_text = text;
     }
@@ -617,9 +639,41 @@ mod tests {
         // Not due yet: nothing happens, the run is still open.
         assert!(sh.tick(&env, T0 + 40 + DROP_SETTLE_MS - 1, None).is_empty());
         assert!(sh.states.chat.drop_run.is_some());
-        // Due: the run is judged and cleared (not a path, so the box stays).
-        let steps = sh.tick(&env, T0 + 40 + DROP_SETTLE_MS, None);
+        // Due: the first tick only arms the deferred settle (setImmediate).
+        let due = T0 + 40 + DROP_SETTLE_MS;
+        assert!(sh.tick(&env, due, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_some());
+        assert_eq!(sh.next_deadline(), Some(due));
+        // The next tick judges and clears it (not a path, so the box stays).
+        let steps = sh.tick(&env, due, None);
         assert!(steps.is_empty(), "not an image path, nothing to paint");
+        assert!(sh.states.chat.drop_run.is_none());
+        assert_eq!(sh.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_chunk_landing_at_the_deadline_joins_the_run() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // The drop stalls: a chunk is already waiting when the window comes
+        // due. The due tick only arms the settle, so the chunk is read and
+        // extends the run instead of being split into a second one.
+        sh.feed(&env, "/tmp/a", T0, None);
+        let due = T0 + DROP_SETTLE_MS;
+        assert!(sh.tick(&env, due, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_some(), "not judged yet");
+        sh.feed(&env, "bc", due, None);
+        assert_eq!(
+            sh.states.chat.drop_run.as_ref().map(|r| r.text.as_str()),
+            Some("/tmp/abc"),
+            "the late chunk joined the run"
+        );
+        assert_eq!(sh.next_deadline(), Some(due + DROP_SETTLE_MS));
+        // The extended window settles at its own deadline (+ one tick).
+        assert!(sh.tick(&env, due + DROP_SETTLE_MS, None).is_empty());
+        assert!(sh.states.chat.drop_run.is_some());
+        assert!(sh.tick(&env, due + DROP_SETTLE_MS, None).is_empty());
         assert!(sh.states.chat.drop_run.is_none());
         assert_eq!(sh.next_deadline(), None);
     }
