@@ -19,18 +19,17 @@
 //! the first three steps; the tone/skills/owner steps compose the remaining
 //! guidance blocks from `personaQuestions.tsx`.
 //!
-//! Note on the composed description slots: [`super::choose::ChooseRequest`]
-//! and [`super::multi_choose::MultiChooseRequest`] take a plain string, so the
-//! tone and skills guidance arrive there as flattened text (the bold name
-//! spans and the dim footnote have no styling in the Rust screens yet). The
-//! text itself matches `toneDescription` / `skillsDescription`.
+//! The tone and skills guidance reach [`super::choose::ChooseRequest`] and
+//! [`super::multi_choose::MultiChooseRequest`] as [`AskDescription::Blocks`],
+//! so their inline spans draw exactly as `toneDescription` /
+//! `skillsDescription` do in Ink: accent-bold name, italic identity, dim
+//! footnote.
 
 use std::collections::HashSet;
 
 use super::ask::{
     self, identity_description, name_description, owner_description, render_ask,
-    skills_description, tone_description, AskAction, AskBlock, AskDescription, AskKey, AskRequest,
-    AskState,
+    skills_description, tone_description, AskAction, AskDescription, AskKey, AskRequest, AskState,
 };
 use super::canvas::Canvas;
 use super::choose::{self, render_choose, ChooseAction, ChooseKey, ChooseOption, ChooseRequest};
@@ -340,10 +339,10 @@ impl Wizard {
     pub fn start_request(&self) -> ChooseRequest {
         ChooseRequest {
             title: "New Persona".to_string(),
-            description: Some(
+            description: Some(AskDescription::Plain(
                 "Start a fresh phantom, or bring an existing OpenClaw agent across — its persona files, memory and knowledge base."
                     .to_string(),
-            ),
+            )),
             initial: Some("create".to_string()),
             options: start_choices(),
         }
@@ -386,7 +385,7 @@ impl Wizard {
     pub fn tone_request(&self) -> ChooseRequest {
         ChooseRequest {
             title: "Default Tone".to_string(),
-            description: Some(describe(&tone_description(&self.name, &self.identity))),
+            description: Some(tone_description(&self.name, &self.identity)),
             initial: None,
             options: tone_choices(),
         }
@@ -395,7 +394,7 @@ impl Wizard {
     pub fn skills_request(&self) -> MultiChooseRequest {
         MultiChooseRequest {
             title: "Skills & Disciplines".to_string(),
-            description: Some(describe(&skills_description(&self.name))),
+            description: Some(skills_description(&self.name)),
             initial: self.expertise.clone(),
             options: expertise_options(),
         }
@@ -713,22 +712,6 @@ impl Wizard {
             }
             Some(AskAction::Quit) | None => WizardEffect::None,
         }
-    }
-}
-
-/// Flatten composed guidance to plain text for the Choose / MultiChoose
-/// description slot (a single string in those screens).
-fn describe(description: &AskDescription) -> String {
-    match description {
-        AskDescription::Plain(text) => text.clone(),
-        AskDescription::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block {
-                AskBlock::Para(text) | AskBlock::Dim(text) => Some(text.as_str()),
-                AskBlock::Example { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
     }
 }
 

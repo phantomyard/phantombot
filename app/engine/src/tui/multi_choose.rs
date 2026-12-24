@@ -7,10 +7,10 @@
 
 use std::collections::HashSet;
 
+use super::ask::{draw_description, AskDescription};
 use super::canvas::{Canvas, Color, Style};
 use super::choose::ChooseOption;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
-use super::layout::wrap_text;
 use super::markdown;
 use super::theme::*;
 
@@ -22,7 +22,9 @@ pub struct MultiChooseRequest {
     pub options: Vec<ChooseOption>,
     /// The CURRENT selection, if any.
     pub initial: Vec<String>,
-    pub description: Option<String>,
+    /// `MultiChoose.tsx`'s description slot: a plain string draws dim, a
+    /// component description (the persona guidance blocks) draws its styles.
+    pub description: Option<AskDescription>,
 }
 
 impl MultiChooseRequest {
@@ -143,13 +145,7 @@ pub fn render_multi_choose(
     y += 1;
 
     if let Some(description) = &request.description {
-        for line in wrap_text(description, width) {
-            if y >= body.bottom {
-                break;
-            }
-            canvas.put_styled(left, y, &line, dim_style());
-            y += 1;
-        }
+        y = draw_description(&mut canvas, left, y, width, body.bottom, description, false);
     }
 
     // marginTop 1 on the option list.
@@ -243,7 +239,9 @@ mod tests {
             title: "What should alice be good at?".to_string(),
             options: options(),
             initial: initial.iter().map(|s| s.to_string()).collect(),
-            description: Some("Seed the expertise section in IDENTITY.md.".to_string()),
+            description: Some(AskDescription::Plain(
+                "Seed the expertise section in IDENTITY.md.".to_string(),
+            )),
         }
     }
 

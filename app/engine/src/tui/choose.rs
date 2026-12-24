@@ -2,14 +2,15 @@
 //!
 //! The one question shape the app asks whenever a setting is a choice: the
 //! identity file picker, the first-run Create/Import pick and the brain pick
-//! all render here. A title, an optional dim description and a cursor over the
-//! options; `esc` answers `undefined` and the caller decides that it means
-//! "did nothing". The golden frames `app/tui-frames/first-run-choose.txt` and
+//! all render here. A title, an optional description (plain dim text or styled
+//! guidance blocks) and a cursor over the options; `esc` answers `undefined`
+//! and the caller decides that it means "did nothing". The golden frames
+//! `app/tui-frames/first-run-choose.txt` and
 //! `app/tui-frames/identity-choose.txt` (100x40) are the contract.
 
+use super::ask::{draw_description, AskDescription};
 use super::canvas::{Canvas, Color, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
-use super::layout::wrap_text;
 use super::markdown;
 use super::theme::*;
 
@@ -29,7 +30,9 @@ pub struct ChooseRequest {
     pub options: Vec<ChooseOption>,
     /// Current value — the cursor starts here and the row carries `(current)`.
     pub initial: Option<String>,
-    pub description: Option<String>,
+    /// `Choose.tsx`'s description slot: a plain string draws dim, a component
+    /// description (the persona guidance blocks) draws its own styles.
+    pub description: Option<AskDescription>,
 }
 
 impl ChooseRequest {
@@ -163,13 +166,7 @@ pub fn render_choose(
     y += 1;
 
     if let Some(description) = &request.description {
-        for line in wrap_text(description, width) {
-            if y >= body.bottom {
-                break;
-            }
-            canvas.put_styled(left, y, &line, dim_style());
-            y += 1;
-        }
+        y = draw_description(&mut canvas, left, y, width, body.bottom, description, false);
     }
 
     // marginTop 1 on the option list.
@@ -246,10 +243,10 @@ mod tests {
     fn first_run_request() -> ChooseRequest {
         ChooseRequest {
             title: "New Persona".to_string(),
-            description: Some(
+            description: Some(AskDescription::Plain(
                 "Start a fresh phantom, or bring an existing OpenClaw agent across — its persona files, memory and knowledge base."
                     .to_string(),
-            ),
+            )),
             initial: Some("create".to_string()),
             options: vec![
                 ChooseOption {

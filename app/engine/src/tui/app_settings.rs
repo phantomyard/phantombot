@@ -149,7 +149,7 @@ pub fn autostart_prompt(row: &AutostartRow) -> ChooseRequest {
     };
     ChooseRequest {
         title: format!("Autostart for {}?", row.name),
-        description: Some(description),
+        description: Some(AskDescription::Plain(description)),
         options,
         initial,
     }
@@ -299,7 +299,9 @@ pub fn channels_prompt(
 ) -> ChooseRequest {
     ChooseRequest {
         title: format!("Chat channel for {name}"),
-        description: Some("which chat surface this phantom answers on".to_string()),
+        description: Some(AskDescription::Plain(
+            "which chat surface this phantom answers on".to_string(),
+        )),
         initial: None,
         options: vec![
             ChooseOption {
@@ -461,7 +463,9 @@ pub fn voice_prompt(persona: &str, current: VoiceProvider) -> ChooseRequest {
     };
     ChooseRequest {
         title: format!("Voice for {persona}"),
-        description: Some("how this phantom speaks and hears voice notes".to_string()),
+        description: Some(AskDescription::Plain(
+            "how this phantom speaks and hears voice notes".to_string(),
+        )),
         initial: Some(current.as_str().to_string()),
         options: vec![
             ChooseOption {
@@ -790,10 +794,10 @@ pub struct ArchiveRow {
 pub fn restore_prompt(archives: &[ArchiveRow]) -> ChooseRequest {
     ChooseRequest {
         title: "Restore an archived persona".to_string(),
-        description: Some(
+        description: Some(AskDescription::Plain(
             "the archive is copied back under personas/ — nothing is removed from personas-archive/"
                 .to_string(),
-        ),
+        )),
         initial: None,
         options: archives
             .iter()
@@ -1027,7 +1031,10 @@ mod tests {
         let values: Vec<&str> = prompt.options.iter().map(|o| o.value.as_str()).collect();
         assert_eq!(values, ["off", "login", "boot"]);
         assert_eq!(prompt.initial.as_deref(), Some("off"));
-        assert_eq!(prompt.description.as_deref(), Some(AUTOSTART_DESCRIPTION));
+        assert_eq!(
+            prompt.description,
+            Some(AskDescription::Plain(AUTOSTART_DESCRIPTION.to_string()))
+        );
     }
 
     #[test]
@@ -1041,12 +1048,13 @@ mod tests {
         let values: Vec<&str> = prompt.options.iter().map(|o| o.value.as_str()).collect();
         assert_eq!(values, ["login", "boot"]);
         assert_eq!(
-            prompt.description.as_deref(),
-            Some(
+            prompt.description,
+            Some(AskDescription::Plain(
                 "Login starts the daemon when you sign in. Boot starts it without a login (needs \
                  your password once). The default persona always starts with the daemon — to \
                  stop it, make another persona Default, or stop the daemon itself."
-            )
+                    .to_string()
+            ))
         );
     }
 
@@ -1224,8 +1232,10 @@ mod tests {
         );
         assert_eq!(r.title, "Chat channel for bob");
         assert_eq!(
-            r.description.as_deref(),
-            Some("which chat surface this phantom answers on")
+            r.description,
+            Some(AskDescription::Plain(
+                "which chat surface this phantom answers on".to_string()
+            ))
         );
         assert_eq!(r.options[0].value, "phantomchat");
         assert_eq!(r.options[0].hint.as_deref(), Some("2 allowed npub(s)"));
@@ -1652,8 +1662,11 @@ mod tests {
         let prompt = restore_prompt(&[archive]);
         assert_eq!(prompt.title, "Restore an archived persona");
         assert_eq!(
-            prompt.description.as_deref(),
-            Some("the archive is copied back under personas/ — nothing is removed from personas-archive/")
+            prompt.description,
+            Some(AskDescription::Plain(
+                "the archive is copied back under personas/ — nothing is removed from personas-archive/"
+                    .to_string()
+            ))
         );
         assert_eq!(prompt.options[0].value, "bob-20261201");
         assert_eq!(prompt.options[0].label, "bob");

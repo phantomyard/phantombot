@@ -23,16 +23,225 @@ use super::text_input::apply_text_chunk;
 use super::text_input::TextChunkResult;
 use super::theme::*;
 
+/// The inline style of one [`Span`] in guidance prose. `personaQuestions.tsx`
+/// writes prose in the foreground colour and marks the persona's name (and
+/// the identity sentence) `bold color={theme.accent}`, the examples the user
+/// will write `italic`, and the example-row pointer `theme.accent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineStyle {
+    /// Foreground, the default body colour.
+    Plain,
+    /// `theme.accent`.
+    Accent,
+    /// `theme.accent` and bold — the composed persona name.
+    AccentBold,
+    /// `theme.dim`.
+    Dim,
+    /// `italic` in the foreground colour.
+    Italic,
+}
+
+/// One run of styled text inside a guidance paragraph or example row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    pub kind: InlineStyle,
+}
+
+impl Span {
+    fn new(kind: InlineStyle, text: impl Into<String>) -> Self {
+        Span {
+            text: text.into(),
+            kind,
+        }
+    }
+
+    /// `<Text>{text}</Text>`.
+    pub fn plain(text: impl Into<String>) -> Self {
+        Span::new(InlineStyle::Plain, text)
+    }
+
+    /// `<Text color={theme.accent}>{text}</Text>`.
+    pub fn accent(text: impl Into<String>) -> Self {
+        Span::new(InlineStyle::Accent, text)
+    }
+
+    /// `<Text bold color={theme.accent}>{text}</Text>`.
+    pub fn accent_bold(text: impl Into<String>) -> Self {
+        Span::new(InlineStyle::AccentBold, text)
+    }
+
+    /// `<Text color={theme.dim}>{text}</Text>`.
+    pub fn dim(text: impl Into<String>) -> Self {
+        Span::new(InlineStyle::Dim, text)
+    }
+
+    /// `<Text italic>{text}</Text>`.
+    pub fn italic(text: impl Into<String>) -> Self {
+        Span::new(InlineStyle::Italic, text)
+    }
+
+    /// The canvas style for this span's kind.
+    pub fn style(&self) -> Style {
+        match self.kind {
+            InlineStyle::Plain => Style::new(),
+            InlineStyle::Accent => accent_style(),
+            InlineStyle::AccentBold => accent_style().bold(),
+            InlineStyle::Dim => dim_style(),
+            InlineStyle::Italic => Style::new().italic(),
+        }
+    }
+}
+
+/// Flatten a span list to its plain text (`Span::text` concatenated).
+fn span_text(spans: &[Span]) -> String {
+    spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// Columns a span line occupies.
+fn span_width(spans: &[Span]) -> usize {
+    markdown::text_width(&span_text(spans))
+}
+
 /// One guidance block under the title (`src/tui/components/personaQuestions.tsx`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskBlock {
-    /// Body prose, wrapped at the body width in the foreground colour.
-    Para(String),
+    /// Body prose as styled spans, wrapped at the body width.
+    Para(Vec<Span>),
     /// A dim footnote paragraph.
     Dim(String),
     /// The rounded example card (`ExampleBox`): an accent label and content
     /// rows inside a rounded border, padded two columns each side.
-    Example { label: String, rows: Vec<String> },
+    Example { label: String, rows: Vec<Vec<Span>> },
+}
+
+impl AskBlock {
+    /// A plain-foreground paragraph from one string.
+    pub fn para(text: impl Into<String>) -> AskBlock {
+        AskBlock::Para(vec![Span::plain(text)])
+    }
+
+    /// The block's plain text (example cards included), for the flows that
+    /// carry a description as a string.
+    pub fn plain_text(&self) -> String {
+        match self {
+            AskBlock::Para(spans) => span_text(spans),
+            AskBlock::Dim(text) => text.clone(),
+            AskBlock::Example { label, rows } => {
+                let mut out = vec![label.clone()];
+                for row in rows {
+                    out.push(span_text(row));
+                }
+                out.join("\n")
+            }
+        }
+    }
+}
+
+/// Break a span list into the rows Ink renders at `width` columns, using the
+/// same greedy wrap as [`super::layout::wrap_text`]: a space at the column
+/// limit starts the continuation line, a space before it is consumed, and a
+/// word with no break point is hard-split. Adjacent graphemes of one style
+/// stay one run.
+fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
+    let width = width.max(1);
+    // A newline always starts a new row, as in Ink.
+    if spans.iter().any(|s| s.text.contains('\n')) {
+        let mut lines: Vec<Vec<Span>> = Vec::new();
+        let mut current: Vec<Span> = Vec::new();
+        for span in spans {
+            for (i, part) in span.text.split('\n').enumerate() {
+                if i > 0 {
+                    lines.extend(wrap_spans(&current, width));
+                    current.clear();
+                }
+                if !part.is_empty() {
+                    current.push(Span {
+                        text: part.to_string(),
+                        kind: span.kind,
+                    });
+                }
+            }
+        }
+        lines.extend(wrap_spans(&current, width));
+        return lines;
+    }
+    // Flatten to graphemes, each carrying its span's style.
+    let mut cells: Vec<(String, InlineStyle)> = Vec::new();
+    for span in spans {
+        for g in markdown::graphemes(&span.text) {
+            cells.push((g.to_string(), span.kind));
+        }
+    }
+    if cells.is_empty() {
+        return vec![Vec::new()];
+    }
+    let runs = |slice: &[(String, InlineStyle)]| -> Vec<Span> {
+        let mut runs: Vec<Span> = Vec::new();
+        for (g, kind) in slice {
+            match runs.last_mut() {
+                Some(last) if last.kind == *kind => last.text.push_str(g),
+                _ => runs.push(Span {
+                    text: g.clone(),
+                    kind: *kind,
+                }),
+            }
+        }
+        runs
+    };
+    let mut lines: Vec<Vec<Span>> = Vec::new();
+    let mut from = 0usize;
+    loop {
+        let rest = &cells[from..];
+        let total: usize = rest.iter().map(|(g, _)| markdown::text_width(g)).sum();
+        if total <= width {
+            lines.push(runs(rest));
+            break;
+        }
+        let mut starts = Vec::with_capacity(rest.len());
+        let mut used = 0usize;
+        for (g, _) in rest {
+            starts.push(used);
+            used += markdown::text_width(g);
+        }
+        let mut space: Option<usize> = None;
+        for (i, (g, _)) in rest.iter().enumerate() {
+            if starts[i] > width {
+                break;
+            }
+            if g == " " {
+                space = Some(i);
+            }
+        }
+        match space {
+            // The space lands at the column limit: the line is full and the
+            // space is carried to the front of the continuation line.
+            Some(p) if starts[p] == width => {
+                lines.push(runs(&rest[..p]));
+                from += p;
+            }
+            Some(p) => {
+                lines.push(runs(&rest[..p]));
+                from += p + 1;
+            }
+            // No space fits: hard break at the width, between graphemes.
+            None => {
+                let mut cut = 0usize;
+                let mut cols = 0usize;
+                for (i, (g, _)) in rest.iter().enumerate() {
+                    let w = markdown::text_width(g);
+                    if cols + w > width && i > 0 {
+                        break;
+                    }
+                    cols += w;
+                    cut = i + 1;
+                }
+                lines.push(runs(&rest[..cut]));
+                from += cut;
+            }
+        }
+    }
+    lines
 }
 
 /// The description slot: a plain string (the legacy dim text, box margin
@@ -41,6 +250,21 @@ pub enum AskBlock {
 pub enum AskDescription {
     Plain(String),
     Blocks(Vec<AskBlock>),
+}
+
+impl AskDescription {
+    /// The description's words without styling: a plain string as-is, blocks
+    /// joined by newlines.
+    pub fn plain_text(&self) -> String {
+        match self {
+            AskDescription::Plain(text) => text.clone(),
+            AskDescription::Blocks(blocks) => blocks
+                .iter()
+                .map(AskBlock::plain_text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
 }
 
 /// One question: title, guidance, hint, masking and starting value.
@@ -143,13 +367,20 @@ pub fn apply_key(
 /// and the Examples card.
 pub fn name_description() -> AskDescription {
     AskDescription::Blocks(vec![
-        AskBlock::Para(
-            "This is the name your phantom will be called — in chat conversations, in the phantoms list, and on disk. Choose something memorable and easy to type."
-                .to_string(),
+        AskBlock::para(
+            "This is the name your phantom will be called — in chat conversations, in the phantoms list, and on disk. Choose something memorable and easy to type.",
         ),
         AskBlock::Example {
             label: "✦ Examples".to_string(),
-            rows: vec!["lena · study-buddy · ops-bot".to_string()],
+            // `<Text bold color={theme.accent}>lena</Text>` with dim ` · `
+            // separators between the names.
+            rows: vec![vec![
+                Span::accent_bold("lena"),
+                Span::dim(" · "),
+                Span::accent_bold("study-buddy"),
+                Span::dim(" · "),
+                Span::accent_bold("ops-bot"),
+            ]],
         },
     ])
 }
@@ -159,15 +390,31 @@ pub fn name_description() -> AskDescription {
 pub fn identity_description(name: &str) -> AskDescription {
     let who = if name.is_empty() { "…" } else { name };
     AskDescription::Blocks(vec![
-        AskBlock::Para(format!(
-            "The defining core sentence that shapes who this phantom is. It opens every conversation as \"You are {who}, ___\" and guides how it thinks, writes, and solves problems."
-        )),
+        // The quoted identity sentence is `bold color={theme.accent}`; the
+        // rest of the paragraph is foreground.
+        AskBlock::Para(vec![
+            Span::plain(
+                "The defining core sentence that shapes who this phantom is. It opens every conversation as ",
+            ),
+            Span::accent_bold(format!("\"You are {who}, ___\"")),
+            Span::plain(" and guides how it thinks, writes, and solves problems."),
+        ]),
         AskBlock::Example {
             label: "✦ Examples".to_string(),
+            // An accent `▸ ` pointer and the italic example the user will write.
             rows: vec![
-                "▸ a senior software engineer who cares about correctness and testing".to_string(),
-                "▸ a patient tutor who explains complex technical concepts simply".to_string(),
-                "▸ a concise editor who eliminates ambiguity and wasted words".to_string(),
+                vec![
+                    Span::accent("▸ "),
+                    Span::italic("a senior software engineer who cares about correctness and testing"),
+                ],
+                vec![
+                    Span::accent("▸ "),
+                    Span::italic("a patient tutor who explains complex technical concepts simply"),
+                ],
+                vec![
+                    Span::accent("▸ "),
+                    Span::italic("a concise editor who eliminates ambiguity and wasted words"),
+                ],
             ],
         },
         AskBlock::Dim(
@@ -180,9 +427,17 @@ pub fn identity_description(name: &str) -> AskDescription {
 /// `toneDescription(name, identity)`: the tone question guidance.
 pub fn tone_description(name: &str, identity: &str) -> AskDescription {
     AskDescription::Blocks(vec![
-        AskBlock::Para(format!(
-            "You are configuring {name} ({identity}). How should {name} write and speak?"
-        )),
+        // `<Text bold color={theme.accent}>{name}</Text>` around both mentions,
+        // the identity in `<Text italic>`.
+        AskBlock::Para(vec![
+            Span::plain("You are configuring "),
+            Span::accent_bold(name),
+            Span::plain(" ("),
+            Span::italic(identity),
+            Span::plain("). How should "),
+            Span::accent_bold(name),
+            Span::plain(" write and speak?"),
+        ]),
         AskBlock::Dim("You can change the communication tone anytime in Configure.".to_string()),
     ])
 }
@@ -190,9 +445,13 @@ pub fn tone_description(name: &str, identity: &str) -> AskDescription {
 /// `skillsDescription(name)`: the expertise picker guidance.
 pub fn skills_description(name: &str) -> AskDescription {
     AskDescription::Blocks(vec![
-        AskBlock::Para(format!(
-            "What should {name} be good at? These seed the expertise section in IDENTITY.md — the grounding your phantom draws upon when answering."
-        )),
+        AskBlock::Para(vec![
+            Span::plain("What should "),
+            Span::accent_bold(name),
+            Span::plain(
+                " be good at? These seed the expertise section in IDENTITY.md — the grounding your phantom draws upon when answering.",
+            ),
+        ]),
         AskBlock::Dim(
             "Optional — press space to toggle, ↵ to confirm. Editable anytime in IDENTITY.md."
                 .to_string(),
@@ -203,12 +462,19 @@ pub fn skills_description(name: &str) -> AskDescription {
 /// `ownerDescription(name)`: the owner-name guidance and Examples card.
 pub fn owner_description(name: &str) -> AskDescription {
     AskDescription::Blocks(vec![
-        AskBlock::Para(format!(
-            "What should {name} call you? This defines who the phantom serves — it greets you by name, and knows who it takes direction from."
-        )),
+        AskBlock::Para(vec![
+            Span::plain("What should "),
+            Span::accent_bold(name),
+            Span::plain(
+                " call you? This defines who the phantom serves — it greets you by name, and knows who it takes direction from.",
+            ),
+        ]),
         AskBlock::Example {
             label: "✦ Examples".to_string(),
-            rows: vec!["▸ Andrew".to_string(), "▸ Kate".to_string()],
+            rows: vec![
+                vec![Span::accent("▸ "), Span::italic("Andrew")],
+                vec![Span::accent("▸ "), Span::italic("Kate")],
+            ],
         },
         AskBlock::Dim(
             "Optional — leave blank to skip. Editable anytime in IDENTITY.md.".to_string(),
@@ -243,43 +509,123 @@ fn draw_example(
     mut y: usize,
     width: usize,
     label: &str,
-    rows: &[String],
+    rows: &[Vec<Span>],
 ) -> usize {
     // Content wraps inside the card at the widest it may be: the body width
     // minus two border columns and two columns of padding each side.
     let max_content = width.saturating_sub(6).max(1);
-    let mut lines: Vec<String> = Vec::new();
-    for line in std::iter::once(label).chain(rows.iter().map(String::as_str)) {
-        lines.extend(wrap_text(line, max_content));
+    let label_lines: Vec<Vec<Span>> = wrap_text(label, max_content)
+        .into_iter()
+        .map(|l| vec![Span::accent_bold(l)])
+        .collect();
+    let label_count = label_lines.len();
+    let mut lines: Vec<Vec<Span>> = label_lines;
+    for row in rows {
+        lines.extend(wrap_spans(row, max_content));
     }
-    let content = lines
-        .iter()
-        .map(|l| markdown::text_width(l))
-        .max()
-        .unwrap_or(0);
+    let content = lines.iter().map(|l| span_width(l)).max().unwrap_or(0);
     let inner = content + 4;
     let bar: String = std::iter::repeat_n('─', inner).collect();
 
     // `ExampleBox`: `borderStyle="round" borderColor={theme.accent}`, the
-    // label `color={theme.accent} bold`, the example rows foreground.
+    // label `color={theme.accent} bold`, the example rows foreground with
+    // their own inline styles (accent pointer, italic example text).
     let border = accent_style();
     canvas.put_styled(left, y, &format!("╭{bar}╮"), border);
     y += 1;
     for (i, line) in lines.iter().enumerate() {
-        let pad = " ".repeat(content.saturating_sub(markdown::text_width(line)));
-        let width = markdown::text_width("│") + markdown::text_width(&format!("  {line}{pad}  "));
+        let pad = " ".repeat(content.saturating_sub(span_width(line)));
+        let width = markdown::text_width("│") + span_width(line) + 4 + pad.len();
         canvas.put_styled(left, y, "│", border);
-        let style = if i == 0 {
-            accent_style().bold()
+        if i < label_count {
+            // The caption line: the padding carries the accent-bold style.
+            let text = format!("  {}{pad}  ", span_text(line));
+            canvas.put_styled(left + 1, y, &text, accent_style().bold());
         } else {
-            Style::new()
-        };
-        canvas.put_styled(left + 1, y, &format!("  {line}{pad}  "), style);
+            canvas.put_styled(left + 1, y, "  ", Style::new());
+            let mut x = left + 3;
+            for run in line {
+                canvas.put_styled(x, y, &run.text, run.style());
+                // The canvas holds one character per cell: advance by the
+                // characters written, not their display columns.
+                x += run.text.chars().count();
+            }
+            canvas.put_styled(x, y, &format!("{pad}  "), Style::new());
+        }
         canvas.put_styled(left + width, y, "│", border);
         y += 1;
     }
     canvas.put_styled(left, y, &format!("╰{bar}╯"), border);
     y + 1
+}
+
+/// Draw a description slot at `(left, y)` — the plain dim string or the
+/// styled guidance blocks — clipped below `bottom`, returning the row below.
+///
+/// `plain_margin` adds the one-row gap `Ask.tsx` gives a string description
+/// (`marginBottom={typeof description === "string" ? 1 : 0}`); the Choose and
+/// MultiChoose screens carry no such margin.
+pub fn draw_description(
+    canvas: &mut Canvas,
+    left: usize,
+    mut y: usize,
+    width: usize,
+    bottom: usize,
+    description: &AskDescription,
+    plain_margin: bool,
+) -> usize {
+    match description {
+        AskDescription::Plain(text) => {
+            for line in wrap_text(text, width) {
+                if y >= bottom {
+                    break;
+                }
+                canvas.put_styled(left, y, &line, dim_style());
+                y += 1;
+            }
+            if plain_margin {
+                y += 1;
+            }
+        }
+        AskDescription::Blocks(blocks) => {
+            for block in blocks {
+                match block {
+                    AskBlock::Para(spans) => {
+                        for line in wrap_spans(spans, width) {
+                            if y >= bottom {
+                                break;
+                            }
+                            let mut x = left;
+                            for run in &line {
+                                canvas.put_styled(x, y, &run.text, run.style());
+                                // One character per canvas cell.
+                                x += run.text.chars().count();
+                            }
+                            y += 1;
+                        }
+                    }
+                    AskBlock::Dim(text) => {
+                        for line in wrap_text(text, width) {
+                            if y >= bottom {
+                                break;
+                            }
+                            canvas.put_styled(left, y, &line, dim_style());
+                            y += 1;
+                        }
+                    }
+                    AskBlock::Example { label, rows: lines } => {
+                        // ExampleBox: marginTop 1, marginBottom 1.
+                        y += 1;
+                        if y < bottom {
+                            y = draw_example(canvas, left, y, width, label, lines);
+                        }
+                        y += 1;
+                    }
+                }
+            }
+        }
+    }
+    y
 }
 
 /// Render the input screen into a fresh `cols` x `rows` canvas.
@@ -317,49 +663,10 @@ pub fn render_ask(
     canvas.put_styled(left, y, &request.title, Style::new().bold());
     y += 1;
 
-    match &request.description {
-        Some(AskDescription::Plain(text)) => {
-            // A string description is `<Text color={theme.dim}>`; the block
-            // form carries its own node-level colours.
-            for line in wrap_text(text, width) {
-                if y >= body.bottom {
-                    break;
-                }
-                canvas.put_styled(left, y, &line, dim_style());
-                y += 1;
-            }
-            // A plain string description carries its own bottom margin 1.
-            y += 1;
-        }
-        Some(AskDescription::Blocks(blocks)) => {
-            for block in blocks {
-                match block {
-                    AskBlock::Para(text) | AskBlock::Dim(text) => {
-                        let style = if matches!(block, AskBlock::Dim(_)) {
-                            dim_style()
-                        } else {
-                            Style::new()
-                        };
-                        for line in wrap_text(text, width) {
-                            if y >= body.bottom {
-                                break;
-                            }
-                            canvas.put_styled(left, y, &line, style);
-                            y += 1;
-                        }
-                    }
-                    AskBlock::Example { label, rows: lines } => {
-                        // ExampleBox: marginTop 1, marginBottom 1.
-                        y += 1;
-                        if y < body.bottom {
-                            y = draw_example(&mut canvas, left, y, width, label, lines);
-                        }
-                        y += 1;
-                    }
-                }
-            }
-        }
-        None => {}
+    if let Some(description) = &request.description {
+        // A string description is `<Text color={theme.dim}>` with marginBottom
+        // 1; the block form carries its own node-level colours and margins.
+        y = draw_description(&mut canvas, left, y, width, body.bottom, description, true);
     }
 
     if let Some(hint) = &request.hint {
@@ -478,10 +785,105 @@ mod tests {
         let ansi = canvas.ansi_screen();
         // `AskBlock::Dim` prose is `theme.dim`.
         assert!(ansi.contains("\x1b[0;90mLeave the default, or edit it to fit."));
-        // Example rows keep the foreground; the first row's label is the
-        // accent-bold caption, the rest of the card is foreground.
+        // The quoted identity sentence is `bold color={theme.accent}` inside
+        // the foreground paragraph.
+        // The quoted identity sentence wraps across rows inside its own span,
+        // so the accent-bold run opens mid-sentence and the prose after it is
+        // back to the foreground colour.
+        assert!(
+            ansi.contains("\x1b[0;1;36mare carol, ___\"\x1b[0m and guides how it thinks"),
+            "the quoted identity sentence is accent-bold: {ansi}"
+        );
+        // The first row's label is the accent-bold caption; the example rows
+        // carry an accent `▸ ` pointer and italic text.
         assert!(ansi.contains("\x1b[0;1;36m  ✦ Examples"));
-        assert!(ansi.contains("▸ a senior software engineer"));
+        assert!(ansi.contains("\x1b[0;36m▸ \x1b[0;3ma senior software engineer who cares about correctness and testing"));
+        assert!(ansi.contains(
+            "\x1b[0;36m▸ \x1b[0;3ma concise editor who eliminates ambiguity and wasted words"
+        ));
+    }
+
+    #[test]
+    fn the_name_example_card_bolds_the_names_and_dims_the_separators() {
+        let request = wizard_name_request();
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        let row = ansi
+            .lines()
+            .find(|l| crate::tui::canvas::strip_ansi(l).contains("lena · study-buddy · ops-bot"))
+            .expect("the examples row is drawn");
+        assert!(
+            row.contains("\x1b[0;1;36mlena\x1b[0;90m · \x1b[0;1;36mstudy-buddy\x1b[0;90m · \x1b[0;1;36mops-bot"),
+            "names bold accent, separators dim: {row}"
+        );
+    }
+
+    #[test]
+    fn the_tone_prose_bolds_the_name_and_italicises_the_identity() {
+        let request = AskRequest {
+            title: "Default Tone".to_string(),
+            description: Some(tone_description("carol", "a patient tutor")),
+            hint: None,
+            masked: false,
+            initial: None,
+            allow_empty: false,
+        };
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        assert!(
+            ansi.contains(
+                "You are configuring \x1b[0;1;36mcarol\x1b[0m (\x1b[0;3ma patient tutor\x1b[0m). How should \x1b[0;1;36mcarol\x1b[0m write and speak?"
+            ),
+            "accent-bold name and italic identity in the tone question: {ansi}"
+        );
+    }
+
+    #[test]
+    fn a_wide_character_run_keeps_the_prose_after_it_contiguous() {
+        // The canvas holds one character per cell, so a styled run advances
+        // the cursor by the characters it wrote, not their display columns.
+        let request = AskRequest {
+            title: "Default Tone".to_string(),
+            description: Some(tone_description("carol", "日本語-ボット")),
+            hint: None,
+            masked: false,
+            initial: None,
+            allow_empty: false,
+        };
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let row = (0..40)
+            .map(|y| canvas.line(y))
+            .find(|l| l.contains("You are configuring"))
+            .expect("the tone guidance paragraph is drawn");
+        assert!(
+            row.contains(
+                "You are configuring carol (日本語-ボット). How should carol write and speak?"
+            ),
+            "the wide identity run leaves no gap before the following prose: {row}"
+        );
+    }
+
+    #[test]
+    fn wrapped_span_lines_keep_the_plain_wrap_text_breaks() {
+        // The span wrapper must break at the same columns as `wrap_text`, or
+        // the golden frames drift the moment a paragraph gains a span.
+        let prose = "The defining core sentence that shapes who this phantom is. It opens every conversation as \"You are carol, ___\" and guides how it thinks, writes, and solves problems.";
+        let spans = vec![
+            Span::plain("The defining core sentence that shapes who this phantom is. It opens every conversation as "),
+            Span::accent_bold("\"You are carol, ___\""),
+            Span::plain(" and guides how it thinks, writes, and solves problems."),
+        ];
+        for width in [20usize, 33, 50, 91] {
+            let want = wrap_text(prose, width);
+            let got: Vec<String> = wrap_spans(&spans, width)
+                .iter()
+                .map(|line| span_text(line))
+                .collect();
+            assert_eq!(got, want, "width {width}");
+        }
     }
 
     #[test]

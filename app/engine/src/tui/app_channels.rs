@@ -31,7 +31,7 @@ use crate::services::lifecycle::ServiceControl;
 fn choose_input(request: ChooseRequest) -> ChooseInput {
     ChooseInput {
         title: request.title,
-        description: request.description,
+        description: request.description.map(|d| d.plain_text()),
         initial: request.initial,
         options: request
             .options

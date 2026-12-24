@@ -15,8 +15,7 @@ use std::collections::HashSet;
 
 use super::ask::{
     self, identity_description, name_description, owner_description, render_ask,
-    skills_description, tone_description, AskAction, AskBlock, AskDescription, AskKey, AskRequest,
-    AskState,
+    skills_description, tone_description, AskAction, AskKey, AskRequest, AskState,
 };
 use super::canvas::Canvas;
 use super::choose::{self, render_choose, ChooseAction, ChooseKey, ChooseRequest};
@@ -192,7 +191,7 @@ impl CreatePersona {
     pub fn tone_request(&self) -> ChooseRequest {
         ChooseRequest {
             title: "Default Tone".to_string(),
-            description: Some(describe(&tone_description(&self.name, &self.identity))),
+            description: Some(tone_description(&self.name, &self.identity)),
             initial: None,
             options: tone_choices(),
         }
@@ -201,7 +200,7 @@ impl CreatePersona {
     pub fn skills_request(&self) -> MultiChooseRequest {
         MultiChooseRequest {
             title: "Skills & Disciplines".to_string(),
-            description: Some(describe(&skills_description(&self.name))),
+            description: Some(skills_description(&self.name)),
             initial: self.expertise.clone(),
             options: expertise_options(),
         }
@@ -444,22 +443,6 @@ impl CreatePersona {
     }
 }
 
-/// Flatten composed guidance to plain text for the Choose / MultiChoose
-/// description slot (a single string in those screens).
-fn describe(description: &AskDescription) -> String {
-    match description {
-        AskDescription::Plain(text) => text.clone(),
-        AskDescription::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block {
-                AskBlock::Para(text) | AskBlock::Dim(text) => Some(text.as_str()),
-                AskBlock::Example { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    }
-}
-
 fn as_choose_key(key: &CreatePersonaKey) -> ChooseKey {
     match key {
         CreatePersonaKey::Escape => ChooseKey::Escape,
@@ -637,7 +620,12 @@ mod tests {
         assert_eq!(request.title, "Default Tone");
         assert_eq!(request.options.len(), 5);
         assert_eq!(request.initial, None);
-        assert!(request.description.as_deref().unwrap().contains("alex"));
+        assert!(request
+            .description
+            .as_ref()
+            .unwrap()
+            .plain_text()
+            .contains("alex"));
     }
 
     #[test]
@@ -807,5 +795,49 @@ mod tests {
         flow.apply_key(CreatePersonaKey::Return);
         let owner = flow.render(VERSION, 100, 40);
         assert!(owner.line(0).contains(VERSION));
+    }
+
+    #[test]
+    fn the_tone_and_skills_screens_style_the_guidance_prose() {
+        // The tone and skills guidance are styled blocks, not a dim string:
+        // the persona name is accent-bold, the identity italic and the
+        // footnote dim, matching `toneDescription` / `skillsDescription`.
+        let mut flow = CreatePersona::new(vec![]);
+        answer_name(&mut flow, "carol");
+        flow.apply_key(CreatePersonaKey::Return); // identity -> tone
+        let tone = flow.tone_request();
+        let canvas = render_choose(&tone, 0, false, false, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        let tone_row = ansi
+            .lines()
+            .find(|l| crate::tui::canvas::strip_ansi(l).contains("You are configuring"))
+            .expect("the tone guidance paragraph is drawn");
+        assert!(
+            tone_row.contains("You are configuring \x1b[0;1;36mcarol\x1b[0m (")
+                && tone_row.contains(&format!("\x1b[0;3m{DEFAULT_IDENTITY}\x1b[0m")),
+            "accent-bold name and italic identity in the tone question: {tone_row}"
+        );
+        assert!(
+            ansi.contains("\x1b[0;90mYou can change the communication tone anytime in Configure."),
+            "the tone footnote is dim: {ansi}"
+        );
+        flow.apply_key(CreatePersonaKey::Return); // tone -> skills
+        let skills = flow.skills_request();
+        let canvas = render_multi_choose(&skills, 0, &HashSet::new(), VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        let skills_row = ansi
+            .lines()
+            .find(|l| crate::tui::canvas::strip_ansi(l).contains("What should"))
+            .expect("the skills guidance paragraph is drawn");
+        assert!(
+            skills_row.contains("What should \x1b[0;1;36mcarol\x1b[0m be good at?"),
+            "accent-bold name in the skills question: {skills_row}"
+        );
+        assert!(
+            ansi.contains(
+                "\x1b[0;90mOptional — press space to toggle, ↵ to confirm. Editable anytime in IDENTITY.md."
+            ),
+            "the skills footnote is dim: {ansi}"
+        );
     }
 }

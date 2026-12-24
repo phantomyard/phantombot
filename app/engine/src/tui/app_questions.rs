@@ -15,7 +15,7 @@
 //! pure, so every field a screen reads — the hints, the masks, the initial
 //! value, the consequence panel — is pinned by a test without a terminal.
 
-use super::ask::AskRequest;
+use super::ask::{AskDescription, AskRequest};
 use super::brain_flow;
 use super::brain_test::{BrainTestRequest, BrainTestResult};
 use super::channels_flow;
@@ -124,7 +124,7 @@ fn channels_choose_request(input: channels_flow::ChooseInput) -> ChooseRequest {
             })
             .collect(),
         initial: input.initial,
-        description: input.description,
+        description: input.description.map(AskDescription::Plain),
     }
 }
 
@@ -184,7 +184,7 @@ fn brain_choose_request(input: brain_flow::ChooseInput) -> ChooseRequest {
             })
             .collect(),
         initial: input.initial,
-        description: input.description,
+        description: input.description.map(AskDescription::Plain),
     }
 }
 
@@ -309,7 +309,7 @@ fn memory_choose_request(input: memory_flow::ChooseInput) -> ChooseRequest {
             })
             .collect(),
         initial: input.initial,
-        description: input.description,
+        description: input.description.map(AskDescription::Plain),
     }
 }
 
@@ -372,7 +372,7 @@ fn voice_choose_request(input: voice_flow::ChooseInput) -> ChooseRequest {
             })
             .collect(),
         initial: input.initial,
-        description: input.description,
+        description: input.description.map(AskDescription::Plain),
     }
 }
 
@@ -453,7 +453,7 @@ fn decision_model_choose_request(input: decision_model_flow::ChooseInput) -> Cho
             })
             .collect(),
         initial: input.initial,
-        description: input.description,
+        description: input.description.map(AskDescription::Plain),
     }
 }
 
@@ -659,7 +659,9 @@ mod tests {
                     },
                 ],
                 initial: Some("telegram".to_string()),
-                description: Some("which chat surface this phantom answers on".to_string()),
+                description: Some(AskDescription::Plain(
+                    "which chat surface this phantom answers on".to_string()
+                )),
             }]
         );
     }
