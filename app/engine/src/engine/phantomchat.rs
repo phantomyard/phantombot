@@ -30,7 +30,7 @@ use crate::{
     js,
     persona::decode_npub_to_hex,
     phantomchat_cli::{allow_npub, persona_listing, AllowError},
-    turn::harness::AbortSignal,
+    turn::harness::{AbortSignal, Harness},
 };
 
 /// What a listener runs on.
@@ -38,6 +38,8 @@ pub struct ChannelSpec {
     pub persona: String,
     pub agent_dir: PathBuf,
     pub config: Config,
+    /// What answers its messages.
+    pub harnesses: Vec<Arc<dyn Harness>>,
     pub npub: String,
     pub relays: Vec<String>,
     /// The name in the published profile.
@@ -318,7 +320,7 @@ impl Persona<'_> {
     }
 
     fn channel_spec(&self, options: &ChannelOptions) -> Result<ChannelSpec> {
-        let (config, _) = self.runtime()?;
+        let (config, harnesses) = self.runtime()?;
         let agent_dir = config.personas_dir.join(&self.name);
         let has = |what: &str| {
             not_configured(format!(
@@ -339,6 +341,7 @@ impl Persona<'_> {
             persona: self.name.clone(),
             agent_dir,
             config,
+            harnesses,
             npub: file.identity.npub,
             relays: options.relays.clone().unwrap_or(file.relays),
             display_name,

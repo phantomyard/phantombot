@@ -13,7 +13,8 @@ use crate::{
 use super::turn_workers::TurnWorkers;
 
 pub(crate) struct DaemonLifecycle {
-    _lock: LockHandle,
+    /// `None` when an application hosts the channel: its engine holds the lock.
+    lock: Option<LockHandle>,
     shutdown: AbortSignal,
     listener_shutdown: watch::Sender<bool>,
     pub workers: Mutex<TurnWorkers>,
@@ -21,14 +22,27 @@ pub(crate) struct DaemonLifecycle {
 
 impl DaemonLifecycle {
     pub fn acquire(path: &Path) -> Result<Self, LockConflict> {
-        let lock = acquire_run_lock(path)?;
+        Ok(Self::new(Some(acquire_run_lock(path)?)))
+    }
+
+    /// One persona's channel inside an application ([`super::hosted`]).
+    pub fn hosted() -> Self {
+        Self::new(None)
+    }
+
+    fn new(lock: Option<LockHandle>) -> Self {
         let shutdown = AbortSignal::new();
-        Ok(Self {
-            _lock: lock,
+        Self {
+            lock: lock,
             listener_shutdown: watch::channel(false).0,
             workers: Mutex::new(TurnWorkers::new(shutdown.clone())),
             shutdown,
-        })
+        }
+    }
+
+    /// TypeScript's `embedded`.
+    pub fn is_hosted(&self) -> bool {
+        self.lock.is_none()
     }
 
     pub fn shutdown_signal(&self) -> AbortSignal {
@@ -54,7 +68,8 @@ impl DaemonLifecycle {
         self.drain(listeners, shutdown).await
     }
 
-    async fn drain(
+    /// Run the listeners until they end or `shutdown` does, then finish turns.
+    pub async fn drain(
         &self,
         mut listeners: FuturesUnordered<impl Future<Output = Result<(), String>>>,
         shutdown: impl Future<Output = io::Result<()>>,
@@ -120,7 +135,7 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn listener_failure_cancels_siblings_before_releasing_lock() {
+    fn listener_failure_cancels_siblings_before_releasinglock() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("run.lock");
         let daemon = DaemonLifecycle::acquire(&path).unwrap();

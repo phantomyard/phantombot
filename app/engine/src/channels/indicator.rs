@@ -10,6 +10,8 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::engine_scope::inherit_scope;
+
 /// `OPENING_INDICATOR_REEMIT_MS`.
 pub const OPENING_INDICATOR_REEMIT_MS: u64 = 600;
 
@@ -40,21 +42,21 @@ pub struct ThreadTimers;
 impl Timers for ThreadTimers {
     fn after(&self, delay: Duration, run: Box<dyn FnOnce() + Send>) -> Timer {
         let (alive, cancelled) = channel::<()>();
-        std::thread::spawn(move || {
+        std::thread::spawn(inherit_scope(move || {
             if cancelled.recv_timeout(delay) == Err(RecvTimeoutError::Timeout) {
                 run();
             }
-        });
+        }));
         Timer::new(alive)
     }
 
     fn every(&self, period: Duration, run: Box<dyn Fn() + Send>) -> Timer {
         let (alive, cancelled) = channel::<()>();
-        std::thread::spawn(move || {
+        std::thread::spawn(inherit_scope(move || {
             while cancelled.recv_timeout(period) == Err(RecvTimeoutError::Timeout) {
                 run();
             }
-        });
+        }));
         Timer::new(alive)
     }
 }
@@ -135,7 +137,7 @@ impl StatusSender {
         let (queue, ticks) = channel::<()>();
         let waiting = Arc::new(AtomicBool::new(false));
         let asked = waiting.clone();
-        std::thread::spawn(move || {
+        std::thread::spawn(inherit_scope(move || {
             for () in ticks {
                 // Cleared by `close`, which makes a tick still queued a no-op.
                 if asked.swap(false, Ordering::SeqCst) {
@@ -143,7 +145,7 @@ impl StatusSender {
                 }
             }
             send(false);
-        });
+        }));
         Self {
             throttle,
             waiting,

@@ -469,6 +469,7 @@ pub(super) async fn receive(
     let mut tracker = ReactionTracker::new();
     RelayTransport::run_configured_channel(
         persona_dir,
+        config,
         v2.clone(),
         now_seconds,
         direct,

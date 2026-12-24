@@ -140,24 +140,25 @@ pub fn profile_metadata_content(
     format!("{{{}}}", fields.join(","))
 }
 
-/// The full kind-0 content this build publishes for a persona: startup with
+/// The full kind-0 content this build publishes for a persona under `name`: startup with
 /// its configured principals, and again after a first-use trust commit when
 /// the first principal becomes known.
 pub fn channel_profile_content(
-    persona: &str,
+    name: &str,
+    embedded: bool,
     bot_hex: &str,
     update_channel: &str,
     principal_hex: &[String],
 ) -> String {
     profile_metadata_content(
-        &display_name(persona),
+        name,
         true,
         None,
         super::commands::TELEGRAM_BOT_COMMANDS,
         Some(&build_phantombot_profile_info(&ProfileInfoInput {
             version: crate::version::VERSION,
             channel: update_channel,
-            embedded: false,
+            embedded,
             bot_hex,
             principal_hex,
         })),
@@ -426,8 +427,13 @@ mod tests {
     fn channel_profile_content_republishes_the_new_principal_tag() {
         let bot = "aa".repeat(32);
         let principal = "bb".repeat(32);
-        let content =
-            channel_profile_content("kai", &bot, "stable", std::slice::from_ref(&principal));
+        let content = channel_profile_content(
+            "Kai",
+            false,
+            &bot,
+            "stable",
+            std::slice::from_ref(&principal),
+        );
         let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
         assert_eq!(parsed["name"], "Kai");
         assert_eq!(parsed["display_name"], "Kai");
@@ -437,7 +443,7 @@ mod tests {
             parsed["phantombot"]["principals"],
             serde_json::json!([principal_tag(&bot, &principal)])
         );
-        let empty = channel_profile_content("kai", &bot, "stable", &[]);
+        let empty = channel_profile_content("Kai", false, &bot, "stable", &[]);
         let parsed: serde_json::Value = serde_json::from_str(&empty).unwrap();
         assert_eq!(parsed["phantombot"]["principals"], serde_json::json!([]));
     }
