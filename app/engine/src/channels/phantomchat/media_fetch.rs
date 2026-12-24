@@ -7,12 +7,8 @@
 //! Blossom only ever sees ciphertext; the key and iv travelled inside the
 //! gift-wrap envelope.
 
-use std::time::Duration;
-
 use super::media;
-use crate::channels::blossom_servers::{
-    expand_blossom_fetch_urls, get_blossom_servers, BLOSSOM_FETCH_TIMEOUT_MS,
-};
+use crate::channels::blossom_servers::{expand_blossom_fetch_urls, get_blossom_servers};
 
 const KEY_BYTES: usize = 32;
 const IV_BYTES: usize = 12;
@@ -24,7 +20,9 @@ pub trait MediaFetcher {
     fn get(&mut self, url: &str) -> Result<(u16, Vec<u8>), String>;
 }
 
-/// The real fetch: one HTTPS GET with a `BLOSSOM_FETCH_TIMEOUT_MS` budget.
+/// The real fetch: one HTTPS GET with no per-request limit. The caller
+/// enforces the shared `voice.sttTimeoutMs` budget around the whole download
+/// (`BLOSSOM_FETCH_TIMEOUT_MS` is only for resolving the known-server list).
 pub struct ReqwestMediaFetcher;
 
 impl MediaFetcher for ReqwestMediaFetcher {
@@ -39,16 +37,9 @@ impl MediaFetcher for ReqwestMediaFetcher {
             .map_err(|e| e.to_string())?;
         rt.block_on(async {
             let client = reqwest::Client::builder()
-                .timeout(Duration::from_millis(BLOSSOM_FETCH_TIMEOUT_MS))
                 .build()
                 .map_err(|e| e.to_string())?;
-            let res = client.get(url).send().await.map_err(|e| {
-                if e.is_timeout() {
-                    format!("timed out after {BLOSSOM_FETCH_TIMEOUT_MS}ms")
-                } else {
-                    e.to_string()
-                }
-            })?;
+            let res = client.get(url).send().await.map_err(|e| e.to_string())?;
             let status = res.status().as_u16();
             let body = res.bytes().await.map_err(|e| e.to_string())?;
             Ok((status, body.to_vec()))
@@ -83,9 +74,14 @@ fn try_candidates(
     iv: &[u8; IV_BYTES],
     expected: Option<&str>,
     fetcher: &mut dyn MediaFetcher,
+    aborted: Option<&dyn Fn() -> bool>,
     errors: &mut Vec<String>,
 ) -> Option<Vec<u8>> {
     for candidate in candidates {
+        if aborted.is_some_and(|aborted| aborted()) {
+            errors.push("blossom fetch aborted".to_owned());
+            return None;
+        }
         let (status, ciphertext) = match fetcher.get(candidate) {
             Ok(response) => response,
             Err(error) => {
@@ -118,6 +114,7 @@ fn try_candidates(
 /// `mirrors` are the envelope-supplied URLs; `known_servers` overrides the
 /// cached Blossom list for hash-GET fallback (tests pass theirs; `None` reads
 /// the cached list and only when `expected_sha256` can actually address).
+#[allow(clippy::too_many_arguments)]
 pub fn fetch_and_decrypt_blossom(
     url: &str,
     key_hex: &str,
@@ -126,6 +123,7 @@ pub fn fetch_and_decrypt_blossom(
     mirrors: &[String],
     known_servers: Option<&[String]>,
     fetcher: &mut dyn MediaFetcher,
+    aborted: Option<&dyn Fn() -> bool>,
 ) -> Result<Vec<u8>, String> {
     let key = hex_bytes(key_hex);
     let iv = hex_bytes(iv_hex);
@@ -150,9 +148,19 @@ pub fn fetch_and_decrypt_blossom(
     // Happy path: primary URL and envelope mirrors only. The known-server
     // list is not resolved until those fail and a sha256 exists to hash-GET by.
     let direct = expand_blossom_fetch_urls(url, None, Some(mirrors), &[]);
-    if let Some(plaintext) = try_candidates(&direct, &key, &iv, expected_ref, fetcher, &mut errors)
-    {
+    if let Some(plaintext) = try_candidates(
+        &direct,
+        &key,
+        &iv,
+        expected_ref,
+        fetcher,
+        aborted,
+        &mut errors,
+    ) {
         return Ok(plaintext);
+    }
+    if aborted.is_some_and(|aborted| aborted()) {
+        return Err("blossom fetch aborted".to_owned());
     }
 
     if let Some(sha) = expected_ref.filter(|sha| is_hex_sha256(sha)) {
@@ -164,11 +172,20 @@ pub fn fetch_and_decrypt_blossom(
             .into_iter()
             .filter(|candidate| !candidate.is_empty() && !direct.contains(candidate))
             .collect();
-        if let Some(plaintext) =
-            try_candidates(&hashes, &key, &iv, expected_ref, fetcher, &mut errors)
-        {
+        if let Some(plaintext) = try_candidates(
+            &hashes,
+            &key,
+            &iv,
+            expected_ref,
+            fetcher,
+            aborted,
+            &mut errors,
+        ) {
             return Ok(plaintext);
         }
+    }
+    if aborted.is_some_and(|aborted| aborted()) {
+        return Err("blossom fetch aborted".to_owned());
     }
 
     Err(format!("blossom fetch failed: {}", errors.join("; ")))
@@ -235,6 +252,7 @@ mod tests {
             &[],
             Some(&[]),
             &mut stub,
+            None,
         )
         .unwrap();
         assert_eq!(plain, b"hello voice");
@@ -256,6 +274,7 @@ mod tests {
             &["https://mirror.example/abc".to_owned()],
             Some(&[]),
             &mut stub,
+            None,
         )
         .unwrap();
         assert_eq!(plain, b"mirror");
@@ -277,6 +296,7 @@ mod tests {
             &["https://good.example/abc".to_owned()],
             Some(&[]),
             &mut stub,
+            None,
         )
         .unwrap();
         assert_eq!(plain, b"real");
@@ -299,6 +319,7 @@ mod tests {
             &[],
             Some(&known),
             &mut stub,
+            None,
         )
         .unwrap();
         assert_eq!(plain, b"hash me");
@@ -320,6 +341,7 @@ mod tests {
             &[],
             Some(&[]),
             &mut stub,
+            None,
         )
         .unwrap();
         assert_eq!(plain, b"no sha");
@@ -337,6 +359,7 @@ mod tests {
             &[],
             Some(&[]),
             &mut stub,
+            None,
         )
         .unwrap_err();
         assert_eq!(err, "blossom: bad key length 2 (want 32)");
@@ -348,10 +371,46 @@ mod tests {
             &[],
             Some(&[]),
             &mut stub,
+            None,
         )
         .unwrap_err();
         assert_eq!(err, "blossom: bad iv length 2 (want 12)");
         assert!(stub.calls.is_empty());
+    }
+
+    #[test]
+    fn an_aborted_signal_stops_further_candidates() {
+        struct Flip {
+            aborted: std::rc::Rc<std::cell::Cell<bool>>,
+            calls: usize,
+        }
+        impl MediaFetcher for Flip {
+            fn get(&mut self, _: &str) -> Result<(u16, Vec<u8>), String> {
+                self.calls += 1;
+                self.aborted.set(true);
+                Ok((404, Vec::new()))
+            }
+        }
+        let (_, key_hex, iv_hex, _) = encrypted(b"never fetched");
+        let flag = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut fetcher = Flip {
+            aborted: flag.clone(),
+            calls: 0,
+        };
+        let aborted = || flag.get();
+        let err = fetch_and_decrypt_blossom(
+            "https://a.example/x",
+            &key_hex,
+            &iv_hex,
+            None,
+            &["https://b.example/x".to_owned()],
+            Some(&[]),
+            &mut fetcher,
+            Some(&aborted),
+        )
+        .unwrap_err();
+        assert_eq!(err, "blossom fetch aborted");
+        assert_eq!(fetcher.calls, 1);
     }
 
     #[test]
@@ -373,6 +432,7 @@ mod tests {
             ],
             Some(&[]),
             &mut stub,
+            None,
         )
         .unwrap_err();
         assert_eq!(

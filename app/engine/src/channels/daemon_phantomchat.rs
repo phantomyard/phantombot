@@ -661,12 +661,18 @@ const MAX_ATTACHMENT_BYTES: f64 = 25.0 * 1024.0 * 1024.0;
 /// What one admitted message turns into before its turn runs.
 enum PreparedText {
     /// The words the harness reasons over (message text, a voice transcript,
-    /// or a caption plus the saved attachment's path).
-    Prompt(String),
+    /// or a caption plus the saved attachment's path), plus where a fetched
+    /// attachment was saved (recorded in the inbound ledger for deletes).
+    Prompt {
+        text: String,
+        attachment_path: Option<String>,
+    },
     /// A voice note that could not be transcribed: answer with this notice
     /// instead of running a turn.
     Notice(String),
 }
+
+type DownloadFn = Arc<dyn Fn(&MediaDescriptor) -> Result<Vec<u8>, String> + Send + Sync>;
 
 fn media_kind_label(kind: MediaKind) -> &'static str {
     match kind {
@@ -730,9 +736,13 @@ fn phantomchat_inbox_dir(message: &AdmittedMessage) -> std::path::PathBuf {
     super::telegram_parse::inbox_dir(&conversation)
 }
 
-/// The production download: Blossom fetch + AES-256-GCM decrypt.
-fn download_media(media: &MediaDescriptor) -> Result<Vec<u8>, String> {
+/// The production download: Blossom fetch + AES-256-GCM decrypt. The whole
+/// request has no per-request limit (`BLOSSOM_FETCH_TIMEOUT_MS` is only for
+/// the known-server list); the caller's shared `voice.sttTimeoutMs` budget
+/// bounds the step, and candidates stop once the turn is aborted.
+fn download_media(media: &MediaDescriptor, signal: &AbortSignal) -> Result<Vec<u8>, String> {
     let mut fetcher = ReqwestMediaFetcher;
+    let aborted = || signal.is_aborted();
     fetch_and_decrypt_blossom(
         &media.url,
         &media.key_hex,
@@ -741,6 +751,7 @@ fn download_media(media: &MediaDescriptor) -> Result<Vec<u8>, String> {
         &media.servers,
         None,
         &mut fetcher,
+        Some(&aborted),
     )
 }
 
@@ -750,15 +761,20 @@ async fn prepared_text(
     config: &Config,
     persona: &str,
     message: &AdmittedMessage,
+    signal: &AbortSignal,
 ) -> Result<Option<PreparedText>, String> {
     match parse_envelope(&message.rumor.content) {
         Envelope::Media { media, caption, .. } => {
-            prepare_media(config, persona, message, &media, &caption)
+            prepare_media(config, persona, message, &media, &caption, signal)
                 .await
                 .map(Some)
         }
-        _ => Ok(message_text(&message.rumor.content)
-            .map(|text| PreparedText::Prompt(text.into_owned()))),
+        _ => Ok(
+            message_text(&message.rumor.content).map(|text| PreparedText::Prompt {
+                text: text.into_owned(),
+                attachment_path: None,
+            }),
+        ),
     }
 }
 
@@ -768,14 +784,18 @@ async fn prepare_media(
     message: &AdmittedMessage,
     media: &MediaDescriptor,
     caption: &str,
+    signal: &AbortSignal,
 ) -> Result<PreparedText, String> {
+    let download_signal = signal.clone();
+    let download: DownloadFn =
+        Arc::new(move |media: &MediaDescriptor| download_media(media, &download_signal));
     prepare_media_with(
         config,
         persona,
         message,
         media,
         caption,
-        download_media,
+        download,
         Arc::new(ReqwestAudioHttp),
     )
     .await
@@ -789,7 +809,7 @@ async fn prepare_media_with(
     message: &AdmittedMessage,
     media: &MediaDescriptor,
     caption: &str,
-    download: fn(&MediaDescriptor) -> Result<Vec<u8>, String>,
+    download: DownloadFn,
     audio: Arc<dyn AudioHttp + Send + Sync>,
 ) -> Result<PreparedText, String> {
     if media.kind == MediaKind::Voice {
@@ -810,21 +830,25 @@ async fn prepare_media_with(
         .await
         .map_err(|error| format!("voice worker exited: {error}"))?;
         return Ok(match transcript {
-            Ok(text) => PreparedText::Prompt(text),
+            Ok(text) => PreparedText::Prompt {
+                text,
+                attachment_path: None,
+            },
             Err(notice) => PreparedText::Notice(notice),
         });
     }
-    prepare_attachment(persona, message, media, caption, download).await
+    prepare_attachment(config, persona, message, media, caption, download).await
 }
 
 /// Fetch and decrypt a non-voice attachment into the conversation's inbox and
 /// name its path, or explain why the model only gets the caption.
 async fn prepare_attachment(
+    config: &Config,
     persona: &str,
     message: &AdmittedMessage,
     media: &MediaDescriptor,
     caption: &str,
-    download: fn(&MediaDescriptor) -> Result<Vec<u8>, String>,
+    download: DownloadFn,
 ) -> Result<PreparedText, String> {
     let label = media_kind_label(media.kind);
     let trimmed = js::trim(caption);
@@ -843,13 +867,15 @@ async fn prepare_attachment(
             ],
         );
         let mb = (size / 1024.0 / 1024.0).round();
-        return Ok(PreparedText::Prompt(format!(
-            "{caption_prefix}[sent a {label} (~{mb} MB) — too large to fetch]"
-        )));
+        return Ok(PreparedText::Prompt {
+            text: format!("{caption_prefix}[sent a {label} (~{mb} MB) — too large to fetch]"),
+            attachment_path: None,
+        });
     }
     let dir = phantomchat_inbox_dir(message);
     let media = media.clone();
-    let saved = tokio::task::spawn_blocking(move || -> Result<String, String> {
+    let budget_ms = voice_turn::stt_timeout_ms(config);
+    let worker = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let data = download(&media)?;
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let name = format!(
@@ -860,9 +886,18 @@ async fn prepare_attachment(
         let path = dir.join(name);
         std::fs::write(&path, data).map_err(|error| error.to_string())?;
         Ok(path.to_string_lossy().into_owned())
-    })
+    });
+    // The same overall budget a voice note gets (`voice.sttTimeoutMs`): the
+    // download is not cancelled, only no longer waited for.
+    let saved = match tokio::time::timeout(
+        std::time::Duration::from_millis(budget_ms.max(1.0) as u64),
+        worker,
+    )
     .await
-    .map_err(|error| format!("attachment worker exited: {error}"))?;
+    {
+        Ok(joined) => joined.map_err(|error| format!("attachment worker exited: {error}"))?,
+        Err(_) => Err(format!("timed out after {budget_ms}ms")),
+    };
     match saved {
         Ok(path) => {
             log::info(
@@ -873,9 +908,10 @@ async fn prepare_attachment(
                     ("path", serde_json::json!(path)),
                 ],
             );
-            Ok(PreparedText::Prompt(format!(
-                "{caption_prefix}[attached: {path}]"
-            )))
+            Ok(PreparedText::Prompt {
+                text: format!("{caption_prefix}[attached: {path}]"),
+                attachment_path: Some(path),
+            })
         }
         Err(error) => {
             log::error(
@@ -886,11 +922,14 @@ async fn prepare_attachment(
                     ("error", serde_json::json!(error)),
                 ],
             );
-            Ok(PreparedText::Prompt(if trimmed.is_empty() {
-                format!("[sent a {label}, but it couldn’t be downloaded]")
-            } else {
-                caption.to_owned()
-            }))
+            Ok(PreparedText::Prompt {
+                text: if trimmed.is_empty() {
+                    format!("[sent a {label}, but it couldn’t be downloaded]")
+                } else {
+                    caption.to_owned()
+                },
+                attachment_path: None,
+            })
         }
     }
 }
@@ -912,8 +951,8 @@ pub(super) async fn run_live_message(
         return Ok(());
     };
     let config = runner.config();
-    let text = match prepared_text(&config, runner.persona(), message).await? {
-        Some(PreparedText::Prompt(text)) => text,
+    let text = match prepared_text(&config, runner.persona(), message, &turn).await? {
+        Some(PreparedText::Prompt { text, .. }) => text,
         // A voice note STT could not reach: answer with the notice instead of
         // running a turn, out the same door a reply would take.
         Some(PreparedText::Notice(notice)) => {
@@ -2156,6 +2195,7 @@ mod tests {
         download: fn(&MediaDescriptor) -> Result<Vec<u8>, String>,
     ) -> PreparedText {
         tokio::runtime::Builder::new_current_thread()
+            .enable_all()
             .build()
             .unwrap()
             .block_on(prepare_media_with(
@@ -2164,7 +2204,7 @@ mod tests {
                 message,
                 media,
                 caption,
-                download,
+                Arc::new(download),
                 Arc::new(ReqwestAudioHttp),
             ))
             .unwrap()
@@ -2172,7 +2212,7 @@ mod tests {
 
     fn prompt(text: PreparedText) -> String {
         match text {
-            PreparedText::Prompt(text) => text,
+            PreparedText::Prompt { text, .. } => text,
             PreparedText::Notice(notice) => panic!("expected prompt, got notice: {notice}"),
         }
     }
@@ -2202,7 +2242,7 @@ mod tests {
             PreparedText::Notice(notice) => {
                 assert!(notice.contains("run `phantombot voice`"), "{notice}")
             }
-            PreparedText::Prompt(text) => panic!("unexpected prompt: {text}"),
+            PreparedText::Prompt { text, .. } => panic!("unexpected prompt: {text}"),
         }
     }
 
@@ -2222,15 +2262,16 @@ mod tests {
         })
         .to_string();
         let message = admitted(&"d".repeat(64), &content);
+        let signal = crate::turn::harness::AbortSignal::new();
         let prepared = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(prepared_text(&config, "kai", &message))
+            .block_on(prepared_text(&config, "kai", &message, &signal))
             .unwrap()
             .unwrap();
         match prepared {
             PreparedText::Notice(notice) => assert!(notice.contains("`phantombot voice`")),
-            PreparedText::Prompt(text) => panic!("unexpected prompt: {text}"),
+            PreparedText::Prompt { text, .. } => panic!("unexpected prompt: {text}"),
         }
     }
 
@@ -2288,6 +2329,51 @@ mod tests {
             fetch_refuses,
         ));
         assert_eq!(bare, "[sent a file, but it couldn’t be downloaded]");
+    }
+
+    #[test]
+    fn an_attachment_download_over_budget_falls_back_to_the_caption() {
+        let mut config = no_stt_config();
+        config.voice = serde_json::json!({ "provider": "none", "sttTimeoutMs": 30.0 });
+        let message = admitted(&"d".repeat(64), "x");
+        let media = media_descriptor(MediaKind::Image, "image/png", None);
+        let slow: DownloadFn = Arc::new(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            Ok(b"IMG".to_vec())
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (prepared, waited) = runtime.block_on(async {
+            let started = std::time::Instant::now();
+            let prepared = prepare_media_with(
+                &config,
+                "kai",
+                &message,
+                &media,
+                "look",
+                slow,
+                Arc::new(ReqwestAudioHttp),
+            )
+            .await
+            .unwrap();
+            (prepared, started.elapsed())
+        });
+        assert!(
+            waited < std::time::Duration::from_millis(350),
+            "waited {waited:?} past the 30ms budget"
+        );
+        match prepared {
+            PreparedText::Prompt {
+                text,
+                attachment_path,
+            } => {
+                assert_eq!(text, "look");
+                assert!(attachment_path.is_none());
+            }
+            PreparedText::Notice(notice) => panic!("unexpected notice: {notice}"),
+        }
     }
 
     #[test]

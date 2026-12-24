@@ -18,6 +18,17 @@ use crate::voice::DEFAULT_STT_TIMEOUT_MS;
 const UNCLEAR_NOTICE: &str = "🎙️ I couldn’t make out that voice note — the audio may be unclear or too quiet. Please try again, or type your message.";
 const BROKEN_NOTICE: &str = "⚠️ Something went wrong processing that voice note. Please try again in a moment, or type your message.";
 
+/// The shared voice-step time budget, `voice.sttTimeoutMs` (default
+/// [`DEFAULT_STT_TIMEOUT_MS`]): a request that hangs would otherwise stall
+/// every later message in this chat.
+pub fn stt_timeout_ms(config: &Config) -> f64 {
+    config
+        .voice
+        .get("sttTimeoutMs")
+        .and_then(Value::as_f64)
+        .unwrap_or(DEFAULT_STT_TIMEOUT_MS as f64)
+}
+
 /// The transcript of an incoming voice note, or the notice to answer it with.
 ///
 /// `download` returns the audio and its MIME type. It and the transcription
@@ -47,11 +58,7 @@ pub fn transcribe_voice_note(
     }
     // Read here, not on the thread below: the vault follows this thread's scope.
     let key = audio::stt_api_key(config, secret);
-    let budget_ms = config
-        .voice
-        .get("sttTimeoutMs")
-        .and_then(Value::as_f64)
-        .unwrap_or(DEFAULT_STT_TIMEOUT_MS as f64);
+    let budget_ms = stt_timeout_ms(config);
     let (tx, rx) = channel();
     let config = config.clone();
     std::thread::spawn(move || {
