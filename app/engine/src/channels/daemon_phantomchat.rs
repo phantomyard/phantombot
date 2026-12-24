@@ -450,7 +450,13 @@ where
                         hold.withdraw(&who, &ids);
                         continue;
                     }
-                    Some(Arrival::Message(message)) if message.live => hold.accept(message),
+                    // A bare attachment from an observe-only sender is never
+                    // held for a caption: it is context, if anything.
+                    Some(Arrival::Message(message))
+                        if message.live && message.tier != SenderTier::Drop =>
+                    {
+                        hold.accept(message)
+                    }
                     // History is context, already taken in: never held.
                     Some(Arrival::Message(message)) => vec![Queued {
                         message,
@@ -498,6 +504,11 @@ where
                         return run(message, signal).await;
                     }
                     if group_id(&message.rumor).is_some() {
+                        // An observe-only member's line never teaches us who
+                        // the group's phantoms are.
+                        if message.tier == SenderTier::Drop {
+                            return run(message, signal).await;
+                        }
                         let rumor = message.rumor.clone();
                         return tokio::join!(run(message, signal), intake.learn_group(&rumor)).0;
                     }
@@ -743,7 +754,15 @@ pub(super) async fn receive(
             if envelope == Envelope::Ignored {
                 return Ok(());
             }
-            if tier == SenderTier::Drop || (live && group.is_some() && group_delivery.is_none()) {
+            // A group member neither allow-listed nor on the roster is not
+            // answered, but their line still joins the catch-up context of a
+            // group already open (TS `observeGroupMessage`, server.ts:1287).
+            // Anything outside a group (or from us, or in a group we left)
+            // from a dropped sender goes no further.
+            let observe_only = tier == SenderTier::Drop;
+            if (observe_only && group.is_none())
+                || (live && group.is_some() && group_delivery.is_none())
+            {
                 return Ok(());
             }
             let ids = ledger_ids(&rumor.id, &envelope);
@@ -839,6 +858,7 @@ pub(super) fn observe_group(
     content: &str,
     ids: &[String],
     delivery: Option<&LiveGroupDelivery>,
+    observe_only: bool,
 ) -> ObservedGroup {
     let text = group_catchup::buffer_text(content);
     let label = vouched_name.unwrap_or_else(|| group_catchup::sender_label(sender));
@@ -846,6 +866,22 @@ pub(super) fn observe_group(
     if live {
         match delivery {
             Some(LiveGroupDelivery::Quiet { .. }) => {
+                // OBSERVE-ONLY (a group member neither allow-listed nor on
+                // the roster): kept for context only, and only into a group
+                // that already has a buffer — a stranger's own group never
+                // gets one (TS `observeGroupMessage`, server.ts:1020).
+                if observe_only {
+                    if !states.contains_key(conversation) {
+                        return ObservedGroup::default();
+                    }
+                    let line = (!text.is_empty())
+                        .then(|| super::routing::format_group_context_line(&label, &text));
+                    let state = states.entry(conversation.to_owned()).or_default();
+                    state.record_quiet(label, text, Some(&sender_key), ids);
+                    return ObservedGroup {
+                        context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
+                    };
+                }
                 let line = (!text.is_empty())
                     .then(|| super::routing::format_group_context_line(&label, &text));
                 let state = states.entry(conversation.to_owned()).or_default();
@@ -1299,6 +1335,7 @@ pub(super) async fn run_live_message(
                 &message.rumor.content,
                 &ids,
                 message.group_delivery.as_ref(),
+                message.tier == SenderTier::Drop,
             )
         };
         record_group_context(Some(&*runner), &conversation, &observed);
@@ -2673,6 +2710,7 @@ mod tests {
                 content,
                 &[],
                 Some(&quiet),
+                false,
             );
         }
         // Nothing is taken on arrival: the wake takes its preamble at turn
@@ -2697,6 +2735,7 @@ mod tests {
                 "@Kai hi",
                 &[],
                 Some(&wake),
+                false,
             );
         }
         let (context, sources) =
@@ -2743,6 +2782,7 @@ mod tests {
             "stranger",
             &[],
             None,
+            false,
         );
         assert!(!states.contains_key(conversation));
         // An allow-listed sender's replay opens it and is buffered as context.
@@ -2757,6 +2797,7 @@ mod tests {
             "from history",
             &[],
             None,
+            false,
         );
         assert_eq!(states[conversation].buffer.len(), 1);
         // Our own replayed message marks what came before it as delivered.
@@ -2771,6 +2812,7 @@ mod tests {
             "our earlier reply",
             &[],
             None,
+            false,
         );
         assert!(states[conversation]
             .buffer
@@ -2793,6 +2835,7 @@ mod tests {
                 "@Kai",
                 &[],
                 Some(&wake),
+                false,
             );
         }
         // Every replayed line was marked delivered, so the wake has nothing
@@ -2821,6 +2864,7 @@ mod tests {
                 "gone",
                 &["m1".to_string()],
                 Some(&quiet),
+                false,
             );
             observe_group(
                 &mut states,
@@ -2833,6 +2877,7 @@ mod tests {
                 "kept",
                 &["m2".to_string()],
                 Some(&quiet),
+                false,
             );
         }
         let (context, sources) = take_wake_context(
@@ -2870,6 +2915,7 @@ mod tests {
             "hello Kai",
             &ids,
             Some(&quiet),
+            false,
         );
         assert_eq!(
             drop_deleted_from_buffers(&mut states, "AABBCCDD", &["app-1".to_string()]),
@@ -3661,6 +3707,7 @@ mod tests {
             "hello Kai",
             &ids,
             Some(&quiet),
+            false,
         );
         record_group_context(Some(&ledger), conversation, &observed);
         {
@@ -3693,6 +3740,7 @@ mod tests {
             "@Kai hi",
             &[],
             Some(&wake),
+            false,
         );
         record_group_context(Some(&ledger), conversation, &observed);
         let catchup = Arc::new(std::sync::Mutex::new(states));

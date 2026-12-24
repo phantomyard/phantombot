@@ -625,6 +625,19 @@ impl RelayTransport {
                                 return sink(inbound, None).await;
                             }
                             if !admit_group(group_id, rumor).await? {
+                                // A group member neither allow-listed nor on
+                                // the roster is not answered, but is still
+                                // overheard in a group already open (TS
+                                // `observeGroupMessage`, server.ts:1020):
+                                // observe-only, never addressed.
+                                if live && live_groups.contains(group_id) {
+                                    sink(
+                                        inbound,
+                                        Some(LiveGroupDelivery::Quiet { pause_notice: None }),
+                                    )
+                                    .await?;
+                                    return Ok(());
+                                }
                                 return if live {
                                     Ok(())
                                 } else {
