@@ -691,6 +691,7 @@ pub fn render_chat_opening(persona: &str, version: &str, cols: usize, rows: usiz
     let spec = FrameSpec {
         title: &["phantombot", persona],
         status: Some("starting".to_string()),
+        status_color: None,
         footer: &OPENING_FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

@@ -207,6 +207,7 @@ pub fn render_confirm(
     let spec = FrameSpec {
         title: &["confirm"],
         status: request.danger.then(|| "irreversible".to_string()),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

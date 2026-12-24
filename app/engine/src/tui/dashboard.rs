@@ -143,6 +143,7 @@ pub fn render_dashboard(host: &HostSnapshot, cols: usize, rows: usize, cursor: u
     let spec = FrameSpec {
         title: &["phantombot", "settings"],
         status: Some(status_line(host)),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, &host.version);

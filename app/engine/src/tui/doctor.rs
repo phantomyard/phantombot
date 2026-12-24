@@ -1022,6 +1022,7 @@ pub fn render_doctor(view: &DoctorView, cols: usize, rows: usize, offset: usize)
     let spec = FrameSpec {
         title: &["phantombot", "doctor"],
         status: status_line,
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, view.version);

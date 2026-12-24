@@ -305,6 +305,7 @@ pub fn render_ask(
     let spec = FrameSpec {
         title: &["configure", crumbs],
         status: None,
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

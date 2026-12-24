@@ -130,6 +130,7 @@ pub fn render_multi_choose(
     let spec = FrameSpec {
         title: &["configure", "choose"],
         status: None,
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
