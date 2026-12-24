@@ -1,0 +1,748 @@
+//! The mounted app's live loop (`src/tui/App.tsx`'s render loop and
+//! `src/tui/index.tsx`'s `waitUntilExit`), R8b.
+//!
+//! [`super::app_shell::Shell`] decides what a keystroke, a timer or a job
+//! answer MEANS and hands back [`Step`]s; this module is what walks those
+//! steps until the app is left: it performs the host commands, paints the
+//! frame the render switch produced (diffed by the
+//! [`FrameWriter`](super::paint::FrameWriter)) and writes the chat's ref
+//! values back into the key state before the next key.
+//!
+//! The loop order is the one the shell documents, every iteration:
+//!
+//! 1. `now = clock()`;
+//! 2. timers BEFORE input, as Node runs its timers phase ahead of poll:
+//!    [`Shell::tick`] — the pending-escape flush, the drop settle, the spinner
+//!    and elapsed clocks;
+//! 3. block on the terminal until the next wake: a stdin chunk (then
+//!    [`Shell::feed`]) or a background job's answer (then
+//!    [`app_host::apply_answer`], which also re-syncs the clocks);
+//! 4. perform the returned [`Step`]s in order: `Host` to the host, `Render` to
+//!    the screen and the diffed writer, `Quit` out of the loop;
+//! 5. after painting, hand the frame's ref writes to
+//!    [`Shell::after_render`] — the clamped chat scroll offset moves the
+//!    scroll state, and that itself asks for one more render — then start the
+//!    jobs the effects now due ([`app_host::start_jobs`]).
+//!
+//! Deliberately free of a real terminal, threads and a clock: the three seams
+//! are traits ([`DriverScene`], [`DriverHost`], [`DriverPort`]), so the whole
+//! loop runs against a scripted port in tests.
+
+use super::app::RouterOptions;
+use super::app_dispatch::{DispatchEnv, HostCommand};
+use super::app_host::{self, EffectsHost, HostAnswer};
+use super::app_render::{self, RenderEnv};
+use super::app_shell::{Shell, Step};
+use super::paint::FrameWriter;
+
+/// One external wake the loop waited for.
+#[derive(Debug)]
+pub enum Wake {
+    /// Raw bytes from stdin, as one read (a read may batch several keys).
+    Input(String),
+    /// A background job's answer from the host.
+    Answer(HostAnswer),
+    /// The host's data moved without a key or a job: a chat token or tool
+    /// step, a turn that ended, a refreshed snapshot.
+    Changed,
+    /// The window was resized.
+    Resize { cols: usize, rows: usize },
+}
+
+/// What the loop reads from the app's loaded data: the host's snapshots and
+/// the chat session's view, assembled into the two envs the key dispatch and
+/// the render switch read.
+///
+/// The loop's own state — the router, the screens' `useState`s, the effects —
+/// is the [`Shell`]'s; everything here is what the host loaded from outside
+/// it.
+pub trait DriverScene {
+    /// Bring the scene in step with the loop's own state before it is read:
+    /// the typed text, the cursors, the scroll offset, the open question, the
+    /// selected persona, the effects' answers. Called ahead of every dispatch
+    /// and every paint.
+    fn sync(&mut self, shell: &Shell, now_ms: u64);
+    /// Whether the router's persona resolves against the host's list — the
+    /// `persona` the view precedence reads.
+    fn persona_present(&self) -> bool;
+    /// The snapshots a keypress resolves its rows against.
+    fn dispatch_env(&self) -> DispatchEnv<'_>;
+    /// The snapshots and screen data one frame paints from.
+    fn render_env(&self) -> RenderEnv<'_>;
+    /// `TurnState::busy_since` — the clock the spinner and elapsed counter
+    /// count from; `None` while idle.
+    fn busy_since(&self) -> Option<u64>;
+}
+
+/// The host end of the loop: answers the jobs the effects start
+/// ([`EffectsHost`]), and performs the screen callbacks a key asked for
+/// ([`HostCommand`]).
+pub trait DriverHost: EffectsHost {
+    /// Perform one `HostCommand` the key dispatch returned (a chat send, a
+    /// settings row's flow, the doctor run, …). The render that follows is
+    /// the loop's, never the command's: the visible state is painted from
+    /// the shell's state, as React re-renders after a handler.
+    fn command(&mut self, shell: &mut Shell, command: HostCommand);
+}
+
+/// The outside world: the clock, the terminal, the job answers.
+pub trait DriverPort {
+    /// The wall clock in Unix milliseconds (`Date.now()`).
+    fn now_ms(&mut self) -> u64;
+    /// Wait up to `timeout_ms` (`None` = with no deadline) for stdin input or
+    /// a job answer; `None` when the wait timed out.
+    fn next_wake(&mut self, timeout_ms: Option<u64>) -> Option<Wake>;
+    /// Write bytes to the terminal (the screen brackets and the frame diffs).
+    fn write(&mut self, bytes: &str);
+}
+
+/// The mounted app: the shell's state, the terminal's memory of the frame
+/// (the diffed writer) and the size the frame is painted for.
+#[derive(Debug)]
+pub struct Driver {
+    pub shell: Shell,
+    writer: FrameWriter,
+    cols: usize,
+    rows: usize,
+}
+
+impl Driver {
+    /// Mount the app: the router starts where its options open it, and the
+    /// first frame (drawn by [`Driver::run`]) paints for `cols` x `rows`.
+    pub fn new(options: RouterOptions, cols: usize, rows: usize) -> Self {
+        Driver {
+            shell: Shell::new(options),
+            writer: FrameWriter::new(),
+            cols,
+            rows,
+        }
+    }
+
+    /// The window was resized: lay the frame out for the new size and forget
+    /// the frame the writer has on screen (the next paint is full).
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        if (cols, rows) != (self.cols, self.rows) {
+            self.cols = cols;
+            self.rows = rows;
+            self.writer.invalidate();
+        }
+    }
+
+    /// The live loop, until the app is left (`^q`, or a Quit answer on a
+    /// question screen). Returns the exit code: 0.
+    ///
+    /// The first frame is painted before anything wakes, as React's mount
+    /// render is: the app must never wait for a key to draw itself.
+    pub fn run(
+        &mut self,
+        scene: &mut dyn DriverScene,
+        host: &mut dyn DriverHost,
+        port: &mut dyn DriverPort,
+    ) -> i32 {
+        self.paint(scene, host, port);
+        loop {
+            // 2. Timers run before input: a due escape flush, the drop-run
+            //    settle, the spinner ticks.
+            let steps = self.tick(scene, port);
+            if !self.perform(scene, host, port, steps) {
+                return 0;
+            }
+
+            // 3. Block until the next wake, never past the earliest deadline.
+            let timeout = self
+                .shell
+                .next_deadline()
+                .map(|due| due.saturating_sub(port.now_ms()));
+            match port.next_wake(timeout) {
+                // Deadline passed (or nothing more is due): timers again.
+                None => {}
+                Some(Wake::Input(chunk)) => {
+                    let now = port.now_ms();
+                    scene.sync(&self.shell, now);
+                    let busy = scene.busy_since();
+                    let steps = {
+                        let env = scene.dispatch_env();
+                        self.shell.feed(&env, &chunk, now, busy)
+                    };
+                    if !self.perform(scene, host, port, steps) {
+                        return 0;
+                    }
+                }
+                Some(Wake::Answer(answer)) => {
+                    let notices = app_host::apply_answer(&mut self.shell.effects, host, answer);
+                    for notice in notices {
+                        self.shell.router.set_notice(notice);
+                    }
+                    // The opened session is what turns the chat screen from
+                    // its opening frame into the transcript: the router holds
+                    // the session the effects kept.
+                    self.sync_session();
+                    // A job answer can arm or stop a clock (a turn started,
+                    // the doctor finished) and snap the viewport: re-sync
+                    // before the repaint. A repaint of an unchanged frame
+                    // writes nothing (the writer diffs it away).
+                    self.refresh(scene, host, port);
+                }
+                Some(Wake::Changed) => self.refresh(scene, host, port),
+                Some(Wake::Resize { cols, rows }) => {
+                    self.resize(cols, rows);
+                    self.refresh(scene, host, port);
+                }
+            }
+        }
+    }
+
+    /// Re-sync the clocks and the viewport from the host's data, then paint.
+    fn refresh(
+        &mut self,
+        scene: &mut dyn DriverScene,
+        host: &mut dyn DriverHost,
+        port: &mut dyn DriverPort,
+    ) {
+        let now = port.now_ms();
+        scene.sync(&self.shell, now);
+        let busy = scene.busy_since();
+        let mut steps = {
+            let env = scene.dispatch_env();
+            self.shell.sync(&env, now, busy)
+        };
+        if steps.is_empty() {
+            steps.push(Step::Render);
+        }
+        self.perform(scene, host, port, steps);
+    }
+
+    fn tick(&mut self, scene: &mut dyn DriverScene, port: &mut dyn DriverPort) -> Vec<Step> {
+        let now = port.now_ms();
+        scene.sync(&self.shell, now);
+        let busy = scene.busy_since();
+        let env = scene.dispatch_env();
+        self.shell.tick(&env, now, busy)
+    }
+
+    /// Perform the steps in order. Returns `false` when the app is done.
+    fn perform(
+        &mut self,
+        scene: &mut dyn DriverScene,
+        host: &mut dyn DriverHost,
+        port: &mut dyn DriverPort,
+        steps: Vec<Step>,
+    ) -> bool {
+        for step in steps {
+            match step {
+                Step::Quit => return false,
+                Step::Host(command) => host.command(&mut self.shell, command),
+                Step::Render => self.paint(scene, host, port),
+            }
+        }
+        true
+    }
+
+    /// Paint the frame the app's current state renders to, then hand the
+    /// render's ref writes to the shell and start any job the effects now
+    /// due.
+    ///
+    /// `after_render` returns a `Render` step when the chat's clamped scroll
+    /// offset moved the scroll state (`setScroll(view.offset)` in
+    /// `Chat.tsx`): the frame just drawn shows the pre-clamp scroll, so the
+    /// same frame is rendered once more — now at the clamped row.
+    fn paint(
+        &mut self,
+        scene: &mut dyn DriverScene,
+        host: &mut dyn DriverHost,
+        port: &mut dyn DriverPort,
+    ) {
+        loop {
+            let now = port.now_ms();
+            scene.sync(&self.shell, now);
+            let frame = {
+                let env = scene.render_env();
+                app_render::render_frame(
+                    &self.shell.router,
+                    scene.persona_present(),
+                    &env,
+                    self.cols,
+                    self.rows,
+                )
+            };
+            let bytes = self.writer.write(&frame.canvas);
+            if !bytes.is_empty() {
+                port.write(&bytes);
+            }
+            let mut again = false;
+            if let Some(sync) = frame.sync {
+                for step in self.shell.after_render(sync) {
+                    if matches!(step, Step::Render) {
+                        again = true;
+                    }
+                }
+            }
+            if !again {
+                let jobs = self.shell.sync_effects();
+                app_host::start_jobs(&jobs, host);
+                // A closed session (`Job::CloseSession`: the persona switched)
+                // puts the chat back on its opening frame, and a kept one
+                // opens the transcript: repaint when the router moved.
+                again = self.sync_session();
+            }
+            if !again {
+                break;
+            }
+        }
+    }
+
+    /// Keep the router's open session in step with the session the effects
+    /// hold: `None` while an open is in flight or after a close, `Some(p)`
+    /// once the open landed for `p`. Returns whether the router changed.
+    fn sync_session(&mut self) -> bool {
+        let held = self.shell.effects.session_persona().map(str::to_string);
+        let known = self.shell.router.session_persona().map(str::to_string);
+        if held == known {
+            return false;
+        }
+        match held {
+            Some(persona) => self.shell.router.set_session(&persona),
+            None => self.shell.router.clear_session(),
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::app_dispatch::SystemScope;
+    use crate::tui::app_host::HostAnswer;
+    use crate::tui::chat::{ChatRuntime, ChatView};
+    use crate::tui::dashboard::{HostSnapshot, PersonaSnapshot};
+    use crate::tui::doctor::Platform;
+    use crate::tui::keys::KeysState;
+    use crate::tui::system::SystemLogState;
+
+    const COLS: usize = 100;
+    const ROWS: usize = 40;
+
+    // --- the scripted port ------------------------------------------------
+
+    /// A port that hands out pre-scripted wakes and records what was written
+    /// and how long the loop was willing to wait.
+    struct Port {
+        now: u64,
+        wakes: std::collections::VecDeque<Option<Wake>>,
+        written: Vec<String>,
+        timeouts: Vec<Option<u64>>,
+    }
+
+    impl Port {
+        fn new(now: u64, wakes: Vec<Option<Wake>>) -> Self {
+            Port {
+                now,
+                wakes: wakes.into(),
+                written: Vec::new(),
+                timeouts: Vec::new(),
+            }
+        }
+    }
+
+    impl DriverPort for Port {
+        fn now_ms(&mut self) -> u64 {
+            self.now
+        }
+        fn next_wake(&mut self, timeout_ms: Option<u64>) -> Option<Wake> {
+            self.timeouts.push(timeout_ms);
+            self.wakes.pop_front().unwrap_or(None)
+        }
+        fn write(&mut self, bytes: &str) {
+            self.written.push(bytes.to_string());
+        }
+    }
+
+    // --- the host ---------------------------------------------------------
+
+    #[derive(Default)]
+    struct Host {
+        commands: Vec<HostCommand>,
+        opened: Vec<(u64, String)>,
+    }
+
+    impl EffectsHost for Host {
+        fn open_session(&mut self, token: u64, persona: &str) {
+            self.opened.push((token, persona.to_string()));
+        }
+        fn close_session(&mut self, _token: u64) {}
+        fn gather_status(&mut self, _token: u64, _persona: &str, _chain: Option<&[String]>) {}
+        fn probe_service(&mut self) {}
+        fn run_doctor(&mut self, _token: u64, _persona: &str) {}
+    }
+
+    impl DriverHost for Host {
+        fn command(&mut self, _shell: &mut Shell, command: HostCommand) {
+            self.commands.push(command);
+        }
+    }
+
+    // --- the scene --------------------------------------------------------
+
+    struct Scene {
+        host: HostSnapshot,
+        chat: Option<ChatView>,
+        keys_state: KeysState,
+        system_state: SystemLogState,
+        /// `TurnState::busy_since` — the turn in flight, when one is running.
+        busy: Option<u64>,
+        /// The shell's scroll offset, as of the last sync.
+        scroll: i64,
+    }
+
+    impl Scene {
+        fn new(chat: Option<ChatView>) -> Self {
+            Scene {
+                host: HostSnapshot {
+                    version: crate::version::VERSION.to_string(),
+                    service_active: None,
+                    update_channel: "stable".to_string(),
+                    default_persona: "robbie".to_string(),
+                    personas_dir: "/tmp/personas".to_string(),
+                    personas: vec![PersonaSnapshot {
+                        name: "robbie".to_string(),
+                        is_default: true,
+                        autostart: true,
+                        complete: true,
+                        brain: Some("claude".to_string()),
+                        channels: vec!["cli only".to_string()],
+                        memory_db_bytes: Some(1024),
+                    }],
+                },
+                chat,
+                keys_state: KeysState::default(),
+                system_state: SystemLogState::default(),
+                busy: None,
+                scroll: 0,
+            }
+        }
+    }
+
+    impl DriverScene for Scene {
+        fn sync(&mut self, shell: &Shell, _now_ms: u64) {
+            self.scroll = shell.states.chat.scroll;
+            if let Some(chat) = self.chat.as_mut() {
+                chat.input = shell.states.chat.input.text.clone();
+            }
+        }
+        fn persona_present(&self) -> bool {
+            true
+        }
+        fn dispatch_env(&self) -> DispatchEnv<'_> {
+            DispatchEnv {
+                personas: &self.host.personas,
+                keys_rows: &[],
+                mcp_servers: &[],
+                system: SystemScope {
+                    body_rows: 10,
+                    filtered_len: 0,
+                    types: &[],
+                    personas: &[],
+                    source_count: 0,
+                },
+                configure: None,
+                inbox: "/tmp/inbox",
+                rows: ROWS,
+            }
+        }
+        fn render_env(&self) -> RenderEnv<'_> {
+            RenderEnv {
+                version: crate::version::VERSION,
+                host: &self.host,
+                persona: self.host.personas.first(),
+                chat: self.chat.as_ref(),
+                chat_runtime: ChatRuntime {
+                    scroll: self.scroll,
+                    ..ChatRuntime::default()
+                },
+                configure: None,
+                configure_status: None,
+                keys: None,
+                system: None,
+                system_logs: None,
+                doctor_report: None,
+                doctor_status: &[],
+                doctor_running: false,
+                platform: Platform::Linux,
+                mcp_servers: &[],
+                archive_count: None,
+                editor: None,
+                wizard: None,
+                create_persona: None,
+                dashboard_cursor: 0,
+                configure_cursor: 0,
+                keys_state: &self.keys_state,
+                system_state: &self.system_state,
+                doctor_offset: 0,
+                mcp_cursor: 0,
+                new_persona_cursor: 0,
+                confirm_state: None,
+                ask_state: None,
+                choose_cursor: None,
+                search_state: None,
+                brain_test_state: None,
+                brain_test_spinner: "",
+                reembed_elapsed_ms: 0.0,
+            }
+        }
+        fn busy_since(&self) -> Option<u64> {
+            self.busy
+        }
+    }
+
+    fn mounted() -> Driver {
+        Driver::new(
+            RouterOptions {
+                start_persona: Some("robbie".to_string()),
+                default_persona: "robbie".to_string(),
+                ..Default::default()
+            },
+            COLS,
+            ROWS,
+        )
+    }
+
+    fn chat_scene() -> Scene {
+        Scene::new(Some(ChatView::new("robbie", "stable")))
+    }
+
+    /// The answer the host sends when the mount's session open succeeds: the
+    /// first open takes token 1.
+    fn opened() -> Option<Wake> {
+        Some(Wake::Answer(HostAnswer::SessionOpened {
+            token: 1,
+            persona: "robbie".to_string(),
+            result: Ok(()),
+        }))
+    }
+
+    fn quit() -> Option<Wake> {
+        Some(Wake::Input("\u{11}".to_string()))
+    }
+
+    #[test]
+    fn the_first_frame_is_painted_before_any_wake_and_quit_ends_the_loop() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(1_000, vec![quit()]);
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        // The mount render painted the opening frame before any key arrived...
+        assert!(!port.written.is_empty(), "the mount frame must paint");
+        // ...and the mount effect started the session open.
+        assert_eq!(host.opened, vec![(1, "robbie".to_string())]);
+        // ^q asked no host command for itself.
+        assert!(host.commands.is_empty());
+    }
+
+    #[test]
+    fn the_opened_session_turns_the_opening_frame_into_the_chat_screen() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(1_000, vec![opened(), quit()]);
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert_eq!(driver.shell.router.session_persona(), Some("robbie"));
+        assert_eq!(driver.shell.router.screen(), crate::tui::app::Screen::Chat);
+        // Two distinct paints: the opening frame, then the chat frame on the
+        // answer.
+        assert!(port.written.len() >= 2);
+    }
+
+    #[test]
+    fn a_command_is_performed_before_the_frame_is_painted() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        // "hi\r" in one read: the text lands, Return asks for the send.
+        let mut port = Port::new(
+            1_000,
+            vec![opened(), Some(Wake::Input("hi\r".to_string())), quit()],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert_eq!(
+            host.commands,
+            vec![HostCommand::ChatSend {
+                text: "hi".to_string(),
+                attached: "hi".to_string(),
+            }]
+        );
+        assert_eq!(driver.shell.states.chat.input.text, "");
+    }
+
+    #[test]
+    fn a_chat_render_writes_its_refs_back_and_a_clamped_offset_repaints() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(1_000, vec![opened(), quit()]);
+        let mut driver = mounted();
+        // Scrolled far past the transcript's top: the chat render clamps to 0
+        // and the loop must write that back into the scroll state.
+        driver.shell.states.chat.scroll = 1 << 50;
+        driver.run(&mut scene, &mut host, &mut port);
+        assert_eq!(driver.shell.states.chat.scroll, 0);
+        // page/prompt_width were written by the chat render before the next
+        // key (the values the transcript geometry yields).
+        assert!(driver.shell.states.chat.page > 0);
+        assert!(driver.shell.states.chat.prompt_width > 0);
+    }
+
+    #[test]
+    fn a_lone_escape_is_flushed_on_the_tick_before_any_more_input() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        // ^s opens the settings screen; a bare ESC sits pending until the
+        // next macrotask, which the loop runs as the timer at the top of its
+        // next pass — BEFORE it waits for more input — so the dashboard is
+        // already back on the chat screen when the next chunk ("^q") arrives.
+        let mut port = Port::new(
+            1_000,
+            vec![
+                opened(),
+                Some(Wake::Input("\u{13}".to_string())),
+                Some(Wake::Input("\u{1b}".to_string())),
+                quit(),
+            ],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        // Had the escape not flushed before "^q" was read, the app would
+        // still be sitting on the dashboard.
+        assert_eq!(driver.shell.router.screen(), crate::tui::app::Screen::Chat);
+    }
+
+    #[test]
+    fn a_busy_turn_bounds_the_wait_by_the_spinner_tick() {
+        let mut scene = chat_scene();
+        scene.busy = Some(1_000);
+        let mut host = Host::default();
+        // The turn is running: the spinner ticks in 80 ms, so the wait may be
+        // no longer than that. The scripted timeout then lets the tick paint.
+        let mut port = Port::new(1_000, vec![opened(), None, quit()]);
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert!(port.timeouts.contains(&Some(80)));
+    }
+
+    #[test]
+    fn a_job_answer_lands_in_the_effects_and_repaints() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![
+                opened(),
+                Some(Wake::Answer(HostAnswer::ServiceProbed(Some(true)))),
+                quit(),
+            ],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert_eq!(driver.shell.effects.service_active(), Some(true));
+    }
+
+    #[test]
+    fn an_idle_wait_has_no_deadline() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(1_000, vec![opened(), quit()]);
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        // Nothing is due after the chat settles: the last wait passed None.
+        assert!(port.timeouts.contains(&None));
+    }
+
+    #[test]
+    fn a_failed_session_open_sets_the_notice_and_keeps_running() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        // The session open the mount effect started (token 1) fails; the app
+        // must stay quittable and say why.
+        let mut port = Port::new(
+            1_000,
+            vec![
+                Some(Wake::Answer(HostAnswer::SessionOpened {
+                    token: 1,
+                    persona: "robbie".to_string(),
+                    result: Err("boom".to_string()),
+                })),
+                quit(),
+            ],
+        );
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        assert_eq!(
+            driver.shell.router.notice(),
+            Some("could not open robbie: boom")
+        );
+        assert_eq!(driver.shell.router.session_persona(), None);
+    }
+
+    /// Twenty messages: taller than the transcript window.
+    fn tall_scene() -> Scene {
+        use crate::tui::transcript_store::{ChatMessage, ChatRole};
+        let mut scene = chat_scene();
+        let view = scene.chat.as_mut().unwrap();
+        view.messages = (0..60)
+            .map(|i| {
+                std::rc::Rc::new(ChatMessage::new(
+                    ChatRole::User,
+                    format!("message {i}"),
+                    0.0,
+                ))
+            })
+            .collect();
+        scene
+    }
+
+    #[test]
+    fn typed_text_reaches_the_painted_frame() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![opened(), Some(Wake::Input("hello".to_string())), quit()],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert_eq!(driver.shell.states.chat.input.text, "hello");
+        assert!(port.written.last().unwrap().contains("hello"));
+    }
+
+    #[test]
+    fn page_up_scrolls_the_transcript_and_stays_scrolled() {
+        let mut scene = tall_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![opened(), Some(Wake::Input("\u{1b}[5~".to_string())), quit()],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert!(driver.shell.states.chat.scroll > 0);
+    }
+
+    #[test]
+    fn a_chat_token_and_a_resize_wake_the_loop() {
+        let mut scene = tall_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![
+                opened(),
+                Some(Wake::Changed),
+                Some(Wake::Resize { cols: 80, rows: 24 }),
+                quit(),
+            ],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        // Opening frame, chat frame, resized frame; the unchanged wake is
+        // diffed away.
+        assert_eq!(port.written.len(), 3);
+    }
+}

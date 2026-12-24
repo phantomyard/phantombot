@@ -417,20 +417,31 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     render_chat_with(view, &ChatRuntime::default(), version, cols, rows).0
 }
 
-/// Render the chat screen with its live state: the transcript scrolled to
-/// `runtime.scroll`, the prompt rules dimmed and the activity line drawn
-/// while a turn runs.
+/// What one chat render produced: the frame, the offset it actually drew the
+/// transcript at, and the refs `Chat.tsx` wrote during the same render.
+#[derive(Debug)]
+pub struct ChatFrame {
+    pub canvas: Canvas,
+    /// `view.offset` after the clamp, written back into the scroll state
+    /// (`setScroll(view.offset)` in `Chat.tsx`).
+    pub offset: i64,
+    pub metrics: ChatMetrics,
+}
+
+/// Render the chat screen with its live state and hand back EVERYTHING the
+/// render knows: the frame, the clamped scroll offset, and the refs the key
+/// handler reads next (`pageRef`, `promptWidthRef`).
 ///
-/// Returns the frame and the offset it drew at after the clamp
-/// (`view.offset`), which the loop writes back into the scroll state
-/// (`setScroll(view.offset)` in `Chat.tsx`).
-pub fn render_chat_with(
+/// The metrics come off the layout this render already computed, so the loop
+/// neither re-lays the transcript nor loses the offset the frame was drawn
+/// at.
+pub fn render_chat_frame(
     view: &ChatView,
     runtime: &ChatRuntime<'_>,
     version: &str,
     cols: usize,
     rows: usize,
-) -> (Canvas, i64) {
+) -> ChatFrame {
     let mut canvas = Canvas::new(cols, rows);
     let spec = FrameSpec {
         title: &[view.persona.as_str()],
@@ -609,7 +620,32 @@ pub fn render_chat_with(
         }
     }
 
-    (canvas, offset)
+    ChatFrame {
+        canvas,
+        offset,
+        metrics: ChatMetrics {
+            page: transcript_rows as i64,
+            prompt_width,
+        },
+    }
+}
+
+/// Render the chat screen with its live state: the transcript scrolled to
+/// `runtime.scroll`, the prompt rules dimmed and the activity line drawn
+/// while a turn runs.
+///
+/// Returns the frame and the offset it drew at after the clamp
+/// (`view.offset`), which the loop writes back into the scroll state
+/// (`setScroll(view.offset)` in `Chat.tsx`).
+pub fn render_chat_with(
+    view: &ChatView,
+    runtime: &ChatRuntime<'_>,
+    version: &str,
+    cols: usize,
+    rows: usize,
+) -> (Canvas, i64) {
+    let frame = render_chat_frame(view, runtime, version, cols, rows);
+    (frame.canvas, frame.offset)
 }
 
 /// The live activity line (`Activity` in `Chat.tsx`): one row inside the

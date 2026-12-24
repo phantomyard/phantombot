@@ -30,6 +30,7 @@
 //! Deliberately pure: no terminal, no fs, no threads.
 
 use super::app::{self, Router, Screen, View};
+use super::app_shell::RenderSync;
 use super::ask::{self, AskState};
 use super::brain_test::{self, BrainTestState};
 use super::canvas::Canvas;
@@ -129,6 +130,21 @@ pub struct RenderEnv<'a> {
     pub reembed_elapsed_ms: f64,
 }
 
+/// What one render produced: the canvas to paint and the ref writes the same
+/// render made, which the loop hands to [`Shell::after_render`] before the
+/// next key.
+///
+/// [`Shell::after_render`]: super::app_shell::Shell::after_render
+#[derive(Debug)]
+pub struct RenderFrame {
+    pub canvas: Canvas,
+    /// The chat's `pageRef` / `promptWidthRef` / `view.offset` writes, made
+    /// ONLY when the chat screen itself painted (`Chat.tsx`'s refs are written
+    /// during Chat's render); `None` on every other frame, so the refs keep
+    /// what the last chat render wrote.
+    pub sync: Option<RenderSync>,
+}
+
 /// Render the app's current view into a fresh `cols` x `rows` canvas.
 pub fn render(
     router: &Router,
@@ -137,9 +153,23 @@ pub fn render(
     cols: usize,
     rows: usize,
 ) -> Canvas {
+    render_frame(router, persona_present, env, cols, rows).canvas
+}
+
+/// Render the app's current view AND report the ref writes the render made:
+/// the frame the loop paints, plus the metrics it must write back before the
+/// next key (the chat's `page`, `prompt_width` and the clamped scroll offset).
+pub fn render_frame(
+    router: &Router,
+    persona_present: bool,
+    env: &RenderEnv<'_>,
+    cols: usize,
+    rows: usize,
+) -> RenderFrame {
     let notice = router.notice();
     let version = env.version;
-    match router.view(persona_present) {
+    let mut sync: Option<RenderSync> = None;
+    let canvas = match router.view(persona_present) {
         View::Confirm => match router.confirm() {
             Some(request) => {
                 let fresh = ConfirmState::for_request(request);
@@ -209,13 +239,18 @@ pub fn render(
         ),
         View::NoPersona => placeholder(notice, cols, rows),
         View::Screen(screen) => match screen_canvas(router, screen, env, cols, rows) {
-            Some(canvas) => framed(canvas, rows, notice),
+            Some((canvas, metrics)) => {
+                sync = metrics;
+                framed(canvas, rows, notice)
+            }
             None => placeholder(notice, cols, rows),
         },
-    }
+    };
+    RenderFrame { canvas, sync }
 }
 
-/// One screen of the `body` switch. `None` when the host has not built that
+/// One screen of the `body` switch: its canvas and, for the chat screen, the
+/// ref writes the chat render made. `None` when the host has not built that
 /// screen's data yet.
 fn screen_canvas(
     router: &Router,
@@ -223,13 +258,22 @@ fn screen_canvas(
     env: &RenderEnv<'_>,
     cols: usize,
     rows: usize,
-) -> Option<Canvas> {
+) -> Option<(Canvas, Option<RenderSync>)> {
     let version = env.version;
-    Some(match screen {
+    let mut metrics: Option<RenderSync> = None;
+    let canvas = match screen {
         // The session's view is the host's: a chat whose session is armed
         // but not yet read out keeps the opening frame.
         Screen::Chat => match env.chat {
-            Some(view) => chat::render_chat_with(view, &env.chat_runtime, version, cols, rows).0,
+            Some(view) => {
+                let frame = chat::render_chat_frame(view, &env.chat_runtime, version, cols, rows);
+                metrics = Some(RenderSync {
+                    page: frame.metrics.page,
+                    prompt_width: frame.metrics.prompt_width,
+                    chat_offset: Some(frame.offset),
+                });
+                frame.canvas
+            }
             None => app::render_chat_opening(router.persona_name(), version, cols, rows),
         },
         Screen::Dashboard => dashboard::render_dashboard(
@@ -328,7 +372,8 @@ fn screen_canvas(
                 rows,
             )
         }
-    })
+    };
+    Some((canvas, metrics))
 }
 
 /// Paint the notice into the frame's reserved row (the screens draw their
@@ -569,6 +614,85 @@ mod tests {
         app::paint_notice(&mut want, rows, Some(notice));
         assert_eq!(canvas.screen(), want.screen());
         assert_eq!(canvas.line(rows - 3).trim(), notice);
+    }
+
+    /// A conversation taller than the transcript window, so the chat render
+    /// clamps a scroll offset and reports refs.
+    fn tall_chat_view() -> chat::ChatView {
+        use crate::tui::transcript_store::{ChatMessage, ChatRole};
+        use std::rc::Rc;
+        let mut view = chat::ChatView::new("alice", "stable");
+        view.messages = (0..20)
+            .map(|i| {
+                Rc::new(ChatMessage::new(
+                    if i % 2 == 0 {
+                        ChatRole::User
+                    } else {
+                        ChatRole::Assistant
+                    },
+                    format!("message {i}"),
+                    0.0,
+                ))
+            })
+            .collect();
+        view
+    }
+
+    #[test]
+    fn a_chat_frame_hands_back_the_refs_the_next_key_reads() {
+        let scope = Scope::new();
+        let mut router = router_on(Screen::Chat);
+        router.set_session("alice");
+        let view = tall_chat_view();
+        let mut env = scope.env(VERSION);
+        env.chat = Some(&view);
+        let frame = render_frame(&router, true, &env, COLS, ROWS);
+        let sync = frame.sync.expect("a chat frame reports its ref writes");
+        assert_eq!(sync.chat_offset, Some(0), "the live end is offset 0");
+        let metrics = chat::chat_metrics(&view, COLS, ROWS);
+        assert_eq!(sync.page, metrics.page);
+        assert_eq!(sync.prompt_width, metrics.prompt_width);
+        assert!(sync.page > 0);
+        // The frame itself is exactly what the plain render paints.
+        let plain = render(&router, true, &env, COLS, ROWS);
+        assert_eq!(frame.canvas.screen(), plain.screen());
+    }
+
+    #[test]
+    fn a_scrolled_chat_frame_reports_the_clamped_offset() {
+        let scope = Scope::new();
+        let mut router = router_on(Screen::Chat);
+        router.set_session("alice");
+        let view = tall_chat_view();
+        let mut env = scope.env(VERSION);
+        env.chat = Some(&view);
+        env.chat_runtime = chat::ChatRuntime {
+            scroll: 1_000_000,
+            ..chat::ChatRuntime::default()
+        };
+        let frame = render_frame(&router, true, &env, COLS, ROWS);
+        let offset = frame.sync.expect("chat refs").chat_offset.unwrap();
+        assert!(offset > 0, "past the top the window clamps, it is not 0");
+        assert!(offset < 1_000_000, "the reported offset is the clamped one");
+    }
+
+    #[test]
+    fn a_non_chat_frame_makes_no_ref_writes() {
+        let scope = Scope::new();
+        let router = router_on(Screen::Dashboard);
+        let env = scope.env(VERSION);
+        assert!(render_frame(&router, true, &env, COLS, ROWS).sync.is_none());
+    }
+
+    #[test]
+    fn the_chat_opening_frame_makes_no_ref_writes() {
+        // An armed session with no view yet still paints the opening frame:
+        // there is no chat render to write refs.
+        let scope = Scope::new();
+        let mut router = router_on(Screen::Chat);
+        router.set_session("alice");
+        let env = scope.env(VERSION);
+        assert!(render_frame(&router, true, &env, COLS, ROWS).sync.is_none());
     }
 
     #[test]
