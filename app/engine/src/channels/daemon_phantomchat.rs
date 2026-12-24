@@ -749,7 +749,7 @@ pub(super) async fn receive(
             // A command for us is answered beside the turns: it neither uses up
             // the catch-up context nor becomes part of it.
             let command = is_command_for_us(&rumor, live, tier, group_delivery.as_ref(), name);
-                        let (context, context_sources) = match group {
+            let (context, context_sources) = match group {
                 Some(group) if !command => {
                     let conversation = format!("phantomchat:group:{group}");
                     let allowed = admission
@@ -802,9 +802,9 @@ pub(super) async fn receive(
 /// lines' `(sender, ids)` for delete re-checks, and the ledger row for a quiet
 /// line that was just buffered.
 #[derive(Default)]
-struct ObservedGroup {
-    context: Option<String>,
-    context_sources: Vec<(String, Vec<String>)>,
+pub(super) struct ObservedGroup {
+    pub context: Option<String>,
+    pub context_sources: Vec<(String, Vec<String>)>,
     context_ledger: Option<(String, Vec<String>, String)>,
 }
 
@@ -1237,8 +1237,8 @@ pub(super) async fn run_live_message(
         }
         return Ok(());
     };
-    let envelope = parse_envelope(&message.rumor.content);
-    let ids = ledger_ids(&message.rumor.id, &envelope);
+    // Includes an attachment this message took in as its caption.
+    let ids = message.ledger_ids();
     // Deleted before it ran: the sender deleted this message for everyone
     // while it waited in the queue. Run no turn for it (TS `handleInner`,
     // server.ts:1298-1306); the after-turn re-check below still covers a
@@ -2211,6 +2211,8 @@ mod tests {
                     tier: SenderTier::Principal,
                     context: None,
                     context_sources: Vec::new(),
+                    absorbed_ids: Vec::new(),
+                    also_waiting: String::new(),
                 };
                 // The turn's own signal is already aborted, as it would be if
                 // a newer message arrived: the notice still goes out.
@@ -2776,8 +2778,9 @@ mod tests {
                 &crate::notify::tests::bare_config(),
                 "kai",
                 &message,
+                &AbortSignal::new(),
             ));
-        let Ok(Some(PreparedText::Prompt(text))) = prepared else {
+        let Ok(Some(PreparedText::Prompt { text, .. })) = prepared else {
             panic!("a text message has a prompt");
         };
         assert!(text.starts_with("[Queued phantom handoffs"), "{text}");
@@ -3368,6 +3371,7 @@ mod tests {
                     &[],
                     None,
                     Some(&ledger),
+                    |_| None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -3376,6 +3380,7 @@ mod tests {
                     async |_| Ok(()),
                     async |_| Ok(()),
                     async |_, _| Ok(()),
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -3404,6 +3409,7 @@ mod tests {
             false,
             true,
             "aabbccddeeff",
+            None,
             "hello Kai",
             &ids,
             Some(&quiet),
@@ -3435,6 +3441,7 @@ mod tests {
             false,
             true,
             "112233445566",
+            None,
             "@Kai hi",
             &[],
             Some(&wake),

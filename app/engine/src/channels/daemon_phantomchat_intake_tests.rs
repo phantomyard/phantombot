@@ -1,6 +1,6 @@
 use super::*;
 use crate::channels::{
-    daemon_phantomchat::{listen, observe_group},
+    daemon_phantomchat::{listen, observe_group, run_live_message, InboundLedger},
     daemon_queue::drain_conversations,
     phantomchat::relay_pool::ReadbackTiming,
 };
@@ -244,6 +244,7 @@ impl Chat {
             "kai",
             &[],
             None,
+            Some(intake.runner.clone() as Arc<dyn InboundLedger>),
             &intake,
             |message, signal| {
                 let turns = self.turns.clone();
@@ -656,6 +657,7 @@ fn only_a_message_meant_for_us_interrupts() {
                 group_delivery: delivery,
                 tier: SenderTier::Principal,
                 context: None,
+                context_sources: Vec::new(),
                 absorbed_ids: Vec::new(),
                 also_waiting: String::new(),
             })
@@ -762,7 +764,7 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         };
         let tags = vec![vec!["group".to_string(), "room".to_string()]];
         let rumor = crypto::create_rumor(from, content, tags, 1_000).unwrap();
-        let context = observe_group(
+        let observed = observe_group(
             &mut states,
             "phantomchat:group:room",
             true,
@@ -783,7 +785,8 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
                 live: true,
                 group_delivery: Some(delivery),
                 tier: SenderTier::Principal,
-                context,
+                context: observed.context,
+                context_sources: observed.context_sources,
                 absorbed_ids: Vec::new(),
                 also_waiting: String::new(),
             },
@@ -1036,10 +1039,99 @@ fn a_handoff_shares_a_turn_only_from_a_trusted_sender() {
         }),
         tier: SenderTier::Principal,
         context: None,
+        context_sources: Vec::new(),
         absorbed_ids: Vec::new(),
         also_waiting: String::new(),
     };
     assert!(is_text_handoff(&message));
     message.tier = SenderTier::Open;
     assert!(!is_text_handoff(&message));
+}
+
+/// One message with the catch-up line of `said` in front of it.
+fn with_line(content: &str, said: &str) -> AdmittedMessage {
+    AdmittedMessage {
+        rumor: crypto::create_rumor(&Keys::generate(), content, vec![], 1_000).unwrap(),
+        live: true,
+        group_delivery: Some(LiveGroupDelivery::Wake {
+            woken_by_phantom: true,
+        }),
+        tier: SenderTier::Principal,
+        context: Some(format!("[Lines:\n{said}: hi\n]")),
+        context_sources: vec![(said.to_string(), vec![format!("{said}-line")])],
+        absorbed_ids: Vec::new(),
+        also_waiting: String::new(),
+    }
+}
+
+#[test]
+fn a_joined_message_keeps_every_line_its_senders_may_still_delete() {
+    let senders = |message: &AdmittedMessage| -> HashSet<String> {
+        let sources = message.context_sources.iter();
+        sources.map(|(sender, _)| sender.clone()).collect()
+    };
+    let both = HashSet::from(["ann".to_string(), "bob".to_string()]);
+    let joined = with_attachment(
+        with_line(&text("words", "look"), "bob"),
+        with_line(&file("photo"), "ann"),
+        "look",
+    );
+    assert_eq!(senders(&joined), both);
+    assert!(joined.ledger_ids().contains(&"photo".to_string()));
+
+    let bots = BotProfiles::new("", &HashSet::new(), None);
+    let shared = with_handoffs(
+        with_line("@kai one", "ann"),
+        vec![with_line("@kai two", "bob")],
+        &bots,
+    );
+    assert_eq!(senders(&shared), both);
+}
+
+#[test]
+fn deleting_a_file_after_its_caption_joined_it_stops_the_turn() {
+    run(async {
+        let chat = Chat::owned().await;
+        let daemon = DaemonLifecycle::acquire(&chat.dir.path().join("run.lock")).unwrap();
+        let mut config = crate::notify::tests::bare_config();
+        config.personas_dir = chat.dir.path().join("personas");
+        config.memory_db_path = chat.memory_db();
+        let runner = Arc::new(DaemonTurnRunner::for_tests(config, "kai"));
+        let v2 = V2Context::new(chat.phantom.clone());
+        let relays = vec![chat.relay.url.clone()];
+        let timing = ReadbackTiming::default();
+        let pool = OutboundRelayPool::new(relays, chat.phantom.clone(), timing).unwrap();
+        let (outbound, recent) = (Mutex::new(pool), Mutex::new(RecentOutbound::new()));
+        let dir = chat.persona_dir();
+        // A row in the ledger means the message got as far as its turn.
+        for (deleted, rows) in [(None, 1), (Some("photo"), 0)] {
+            let mut message = with_line("look", "ann");
+            message.group_delivery = None;
+            message.absorbed_ids = vec!["photo".into()];
+            let sender = message.rumor.pubkey.clone();
+            if let Some(id) = deleted {
+                runner.purge_deleted_messages(&sender, &[id.to_string()]);
+            }
+            let _ = run_live_message(
+                &daemon,
+                runner.clone(),
+                &dir,
+                &v2,
+                &outbound,
+                &recent,
+                &message,
+                AbortSignal::new(),
+            )
+            .await;
+            let db = store::open(&chat.memory_db()).unwrap().db;
+            let found: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM inbound_messages WHERE sender = ?1 AND message_id = 'photo'",
+                    [&sender],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, rows, "deleted: {deleted:?}");
+        }
+    });
 }

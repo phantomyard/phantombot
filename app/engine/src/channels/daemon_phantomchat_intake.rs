@@ -311,6 +311,7 @@ fn with_attachment(
         (Some(before), Some(after)) => Some(format!("{before}\n\n{after}")),
         (before, after) => before.or(after),
     };
+    text.context_sources.extend(attachment.context_sources);
     text
 }
 
@@ -387,6 +388,8 @@ fn with_handoffs(
             // Its catch-up lines are what was said since the handoff before it:
             // mostly the chatter already shown here.
             let context = also.context.unwrap_or_default();
+            // A person may still delete one of those lines.
+            first.context_sources.extend(also.context_sources);
             let lines = context.lines().skip(1).filter(|line| *line != "]");
             unseen.extend(
                 lines
