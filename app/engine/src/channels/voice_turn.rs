@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::prompts::voice_unavailable_message;
 use crate::audio::{self, AudioHttp, SecretLookup, TranscribeError};
 use crate::config::Config;
+use crate::engine_scope::inherit_scope;
 use crate::log;
 use crate::reply_mode::{Overrides, ReplyMode};
 use crate::voice::DEFAULT_STT_TIMEOUT_MS;
@@ -61,14 +62,14 @@ pub fn transcribe_voice_note(
     let budget_ms = stt_timeout_ms(config);
     let (tx, rx) = channel();
     let config = config.clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(inherit_scope(move || {
         let transcript = download()
             .map_err(TranscribeError::Threw)
             .and_then(|(data, mime)| {
                 audio::transcribe(&config, data, &mime, &*http, &|_, _| key.clone())
             });
         let _ = tx.send(transcript);
-    });
+    }));
     let transcript = rx
         .recv_timeout(Duration::from_millis(budget_ms.max(1.0) as u64))
         .unwrap_or_else(|_| {

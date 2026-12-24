@@ -30,7 +30,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["process", "io-util", "sync", "time", "macros", "rt", "rt-multi-thread"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "rt", "rt-multi-thread"] }
 url = "2"
 base64 = "0.22"
 rand = "0.9"

@@ -839,10 +839,11 @@ impl Intake<'_> {
             npub: self.npub.clone(),
         };
         let (runner, active, asked) = (self.runner.clone(), turns.clone(), line.clone());
+        let embedded = self.daemon.is_hosted();
         let handled = self
             .work(move || {
                 let mut flush = || active.flush(&asked.conversation, FlushReason::Stop);
-                let mut request = asked.request();
+                let mut request = asked.request(embedded);
                 request.active_turn = active.active_handle(&asked.conversation);
                 request.flush_backlog = Some(&mut flush);
                 daemon_slash::handle(&runner, &mut request)
@@ -874,7 +875,7 @@ impl Intake<'_> {
         }
         if let Some(after) = after {
             let runner = self.runner.clone();
-            self.work(move || daemon_slash::run_after(&runner, &mut line.request(), after))
+            self.work(move || daemon_slash::run_after(&runner, &mut line.request(embedded), after))
                 .await;
         }
         true
@@ -1057,7 +1058,9 @@ struct CommandLine {
 }
 
 impl CommandLine {
-    fn request(&self) -> SlashRequest<'_> {
+    /// `embedded`: the application hosts us, so its process is not ours to
+    /// restart, update or switch to another model.
+    fn request(&self, embedded: bool) -> SlashRequest<'_> {
         SlashRequest {
             conversation: &self.conversation,
             chat_id: &self.chat,
@@ -1067,7 +1070,7 @@ impl CommandLine {
             phantomchat_npub: self.npub.as_deref(),
             active_turn: None,
             flush_backlog: None,
-            embedded: false,
+            embedded,
         }
     }
 }

@@ -4,7 +4,7 @@
 //! (it is GPL-3 and lives in the phantomchat repo; this app only loads it).
 //! The page talks to the desktop through `window.phantomchatDesktop`
 //! (src/api.js), the same API the Electron preload exposed. The phantombot
-//! engine runs as a sidecar (app/host), started on first use.
+//! engine runs in this process (host.rs), opened on first use.
 //!
 //! This file is the Electron main process's job: window, tray, presence,
 //! permission prompts and the command surface. Policy lives in the modules,
@@ -37,6 +37,7 @@ use std::{
     time::Duration,
 };
 
+use phantomyard_engine::{channels::hosted, engine::dispatch::HostEvent};
 use serde_json::{json, Value};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -49,7 +50,7 @@ use url::Url;
 use crate::{
     bridge::{desktop_fallback, external_link, frontend_url, is_app_url, node_platform},
     diagnostics::Logger,
-    host::{check_request, failure, HostClient, HostEvent, HostOptions},
+    host::{check_request, failure, HostClient, HostOptions},
     permissions::{Decision, PermissionSettings},
     presence::{PresenceCapability, PresenceSettings},
     prompt::PromptChoice,
@@ -113,11 +114,11 @@ fn ensure_host(app: &AppHandle) -> HostClient {
             let events = app.clone();
             let logger = state.logger.clone();
             HostClient::new(HostOptions {
-                binary: sidecar_path(),
                 root: state.data_dir.join("phantombot"),
                 data: state.data_dir.clone(),
                 app_key: keystore::app_key(),
-                on_event: Box::new(move |event| {
+                listen: Some(Arc::new(hosted::listen)),
+                on_event: Arc::new(move |event| {
                     let payload = match event {
                         HostEvent::Turn { turn_id, data } => {
                             json!({"turnId": turn_id, "event": data})
@@ -128,7 +129,7 @@ fn ensure_host(app: &AppHandle) -> HostClient {
                     };
                     let _ = events.emit_to(MAIN, "desktop:phantombot-event", payload);
                 }),
-                on_log: Box::new(move |line| logger.write("I", "phantombot", &line)),
+                on_log: Arc::new(move |line: &str| logger.write("I", "phantombot", line)),
             })
         })
         .clone()
@@ -576,7 +577,7 @@ async fn phantombot_call(
 }
 
 /// The other page APIs (decisionModel, embeddings, voiceModels, localPersonas,
-/// localTools): run by the sidecar with the page's positional arguments.
+/// localTools): run by the engine with the page's positional arguments.
 #[tauri::command]
 async fn desktop_call(
     app: AppHandle,

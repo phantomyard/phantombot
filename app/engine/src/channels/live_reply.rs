@@ -29,6 +29,7 @@ use super::streaming::{
     NarrationController, StreamingSettings,
 };
 use crate::audio::SynthesizedAudio;
+use crate::engine_scope::inherit_scope;
 use crate::js;
 use crate::log;
 use crate::memory::store::random_uuid;
@@ -147,11 +148,11 @@ struct Activity {
 impl Activity {
     fn new(channel: Arc<dyn LiveChannel>, now: u64) -> Self {
         let (queue, payloads) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
+        std::thread::spawn(inherit_scope(move || {
             for payload in payloads {
                 channel.send_activity(&payload);
             }
-        });
+        }));
         Self {
             feed: ActivityFeed::new(random_uuid(), now),
             last_sent: None,

@@ -85,6 +85,12 @@ pub fn run_in_engine_scope<T>(scope: EngineScope, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Put this thread inside `scope` for the rest of its life: for a thread a
+/// runtime starts, where no call of ours surrounds the work.
+pub(crate) fn enter_engine_scope(scope: EngineScope) {
+    SCOPES.with(|s| s.borrow_mut().push(scope));
+}
+
 /// Carry this thread's scope into the thread that runs `f`:
 /// `thread::spawn(inherit_scope(..))`. TypeScript's `AsyncLocalStorage` follows
 /// async work by itself; a thread-local does not, and work that lost its scope

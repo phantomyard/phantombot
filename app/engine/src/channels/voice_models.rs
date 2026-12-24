@@ -1,5 +1,5 @@
 //! Voice settings sent from the app (`src/channels/phantomchat/voiceModels.ts`
-//! and the `checkVoice` half of `src/engine/voice.ts`).
+//! over the engine's own `checkVoice`).
 //!
 //! Authenticated, encrypted model-only configuration: an allow-listed
 //! principal reads or changes this persona's voice models over a control
@@ -35,13 +35,8 @@ use crate::{
         persona_config::{persona_config_path, set_in, update_config_toml},
         Config,
     },
-    voice::{
-        elevenlabs_defaults, fetch_open_ai_audio_models, fetch_open_ai_voice_options,
-        open_ai_voice_menu_options, validate_elevenlabs_key, validate_open_ai_compatible_key,
-        validate_open_ai_voice, DeadlineVoiceHttp, ElevenLabsKeyCheck, OpenAIAudioModality,
-        OpenAIAudioModelOption, OpenAIVoiceCheck, OpenAiKeyCheck, VoiceHttp, VoiceHttpReply,
-        ELEVENLABS_KEY_ENV,
-    },
+    engine_voice::check_voice,
+    voice::{DeadlineVoiceHttp, VoiceHttp, ELEVENLABS_KEY_ENV},
 };
 
 pub const VOICE_MODELS_TAG: [&str; 2] = ["phantomchat-voice-models", "1"];
@@ -281,6 +276,13 @@ fn apply(
 
 type Settings = Vec<(&'static str, toml::Value)>;
 
+fn strings(list: &Value) -> impl Iterator<Item = &str> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
 /// One direction: what the app is told, and what a `set` writes.
 fn direction(
     host: &dyn VoiceModelsHost,
@@ -354,17 +356,19 @@ fn direction(
     };
     let check = |model: &str, voice: Option<&str>| {
         let mut http = host.http(Instant::now() + CHECK_TIMEOUT);
-        check_voice(tts, provider, base_url, &key, model, voice, &mut *http)
+        let input = json!({"modality": d, "provider": provider, "baseUrl": base_url,
+            "apiKey": key, "model": model, "voice": voice});
+        let input = input.as_object().expect("an object");
+        check_voice(input, &mut *http).map_err(|e| e.message)
     };
+    let accepted = |check: &Value| check["ok"] == true;
     let found = check(wanted, None)?;
-    let models: Vec<Value> = (found.models.iter())
-        .map(|m| json!({"id": m.id, "voices": m.voices}))
-        .collect();
+    let voices: Vec<&str> = strings(&found["voices"]).collect();
     let mut state = json!({
-        "available": found.error.is_none(),
+        "available": accepted(&found),
         "enabled": current.map_or(Value::Bool(true), |c| c["enabled"].clone()),
         "provider": provider, "baseUrl": base_url, "model": model,
-        "models": models, "voices": found.voices,
+        "models": found["models"], "voices": voices,
     });
     let Some(selected) = selected.filter(|_| set) else {
         return Ok((state, None));
@@ -373,13 +377,14 @@ fn direction(
     let same_url = (selected.get("baseUrl").and_then(Value::as_str))
         .is_some_and(|url| url.trim_end_matches('/') == base_url.trim_end_matches('/'));
     if enabled != Some(&Value::Bool(true))
-        || found.error.is_some()
+        || !accepted(&found)
         || selected.get("provider").and_then(Value::as_str) != Some(provider)
         || !same_url
     {
         return Err("Incompatible remote voice settings".into());
     }
-    let offered = found.models.iter().find(|m| m.id == wanted);
+    let mut models = found["models"].as_array().into_iter().flatten();
+    let offered = models.find(|m| m["id"] == wanted);
     if selected.get("model").and_then(Value::as_str).is_none()
         || (offered.is_none() && wanted != model)
     {
@@ -396,14 +401,14 @@ fn direction(
     }
     if tts {
         let voice = existing_voice
-            .filter(|v| found.voices.iter().any(|o| o == v))
-            .or(found.voices.first().map(String::as_str))
+            .filter(|v| voices.contains(v))
+            .or(voices.first().copied())
             .filter(|v| !v.is_empty())
             .ok_or("Remote model has no supported voice")?;
         // The menu may be the offline fallback: prove a voice the catalogue
         // does not list for this model.
-        if !offered.is_some_and(|m| m.voices.iter().any(|v| v == voice))
-            && check(wanted, Some(voice))?.error.is_some()
+        if !offered.is_some_and(|m| strings(&m["voices"]).any(|v| v == voice))
+            && !accepted(&check(wanted, Some(voice))?)
         {
             return Err("Remote model rejected this voice".into());
         }
@@ -412,125 +417,6 @@ fn direction(
     state["model"] = json!(wanted);
     state["enabled"] = json!(true);
     Ok((state, Some(settings)))
-}
-
-/// `VoiceCheck`; `error` is unset when the provider accepted the key.
-#[derive(Debug, Default, PartialEq)]
-struct VoiceCheck {
-    error: Option<String>,
-    models: Vec<OpenAIAudioModelOption>,
-    voices: Vec<String>,
-}
-
-/// `checkVoice(input)` for the two transports a stored config can name. The
-/// provider presets are resolved to one of these before they are saved.
-fn check_voice(
-    tts: bool,
-    provider: &str,
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-    voice: Option<&str>,
-    http: &mut dyn VoiceHttp,
-) -> Result<VoiceCheck, String> {
-    let failed = |error: String| {
-        Ok(VoiceCheck {
-            error: Some(error),
-            ..Default::default()
-        })
-    };
-    if api_key.encode_utf16().count() > 65_536 {
-        return Err("invalid voice apiKey".into());
-    }
-    let key = crate::js::trim(api_key);
-    if key.is_empty() {
-        return failed("Enter an API key".into());
-    }
-    if provider == "elevenlabs" {
-        if let ElevenLabsKeyCheck::Invalid { error } = validate_elevenlabs_key(key, http) {
-            return failed(error);
-        }
-        let one = |id: &str, voices: Vec<String>| {
-            Ok(VoiceCheck {
-                error: None,
-                models: vec![OpenAIAudioModelOption {
-                    id: id.to_owned(),
-                    voices: voices.clone(),
-                }],
-                voices,
-            })
-        };
-        if !tts {
-            return one("scribe_v1", Vec::new());
-        }
-        let url = "https://api.elevenlabs.io/v1/voices";
-        let body = match http.get(url, &[("xi-api-key", key)]) {
-            VoiceHttpReply::Failed { message } => return Err(message),
-            VoiceHttpReply::Response { status, .. } if !(200..300).contains(&status) => {
-                return failed(format!("Voice catalogue HTTP {status}"));
-            }
-            VoiceHttpReply::Response { json, .. } => json.ok_or("Voice catalogue is not JSON")?,
-        };
-        let voices = (body.get("voices").and_then(Value::as_array).into_iter())
-            .flatten()
-            .filter_map(|v| v.get("voice_id")?.as_str().map(str::to_owned))
-            .collect();
-        return one(&elevenlabs_defaults().model_id, voices);
-    }
-    validate_voice_endpoint(base_url)?;
-    if let OpenAiKeyCheck::Invalid { error } = validate_open_ai_compatible_key(key, base_url, http)
-    {
-        return failed(error);
-    }
-    let modality = if tts {
-        OpenAIAudioModality::Speech
-    } else {
-        OpenAIAudioModality::Transcription
-    };
-    let models = fetch_open_ai_audio_models(key, base_url, modality, http);
-    if !tts || model.is_empty() {
-        return Ok(VoiceCheck {
-            models,
-            ..Default::default()
-        });
-    }
-    let live = match models.iter().find(|m| m.id == model) {
-        Some(m) => m.voices.clone(),
-        None => fetch_open_ai_voice_options(key, model, base_url, http),
-    };
-    if let Some(voice) = voice.filter(|v| !v.is_empty() && !live.iter().any(|l| l == v)) {
-        if let OpenAIVoiceCheck::Rejected { error, supported } =
-            validate_open_ai_voice(key, model, voice, base_url, http)
-        {
-            return Ok(VoiceCheck {
-                error: Some(error),
-                models,
-                voices: supported,
-            });
-        }
-    }
-    let voices = open_ai_voice_menu_options(model, &live);
-    Ok(VoiceCheck {
-        error: None,
-        models,
-        voices,
-    })
-}
-
-/// `validateVoiceEndpoint(baseUrl)`.
-fn validate_voice_endpoint(base_url: &str) -> Result<(), String> {
-    let some = |part: Option<&str>| part.is_some_and(|p| !p.is_empty());
-    let valid = base_url.encode_utf16().count() <= 2048
-        && reqwest::Url::parse(base_url).is_ok_and(|u| {
-            matches!(u.scheme(), "https" | "http")
-                && u.username().is_empty()
-                && !some(u.password())
-                && !some(u.query())
-                && !some(u.fragment())
-        });
-    valid.then_some(()).ok_or_else(|| {
-        "voice.baseUrl must be an http(s) endpoint without credentials, query or fragment".into()
-    })
 }
 
 #[cfg(test)]
