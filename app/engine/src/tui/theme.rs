@@ -83,7 +83,9 @@ pub fn selection_style() -> Style {
     Style::new().bg(COLOR_SELECTION)
 }
 
-/// The header/footer bar fill: light-grey background, black text.
+/// The header/footer bar fill: light-grey background, black text
+/// (`theme.ts` `bar: { bg: "blackBright", fg: "black" }`, so this equals
+/// [`bar_dim_style`]: `bar.dim` is also `"black"` in `theme.ts`).
 pub fn bar_style() -> Style {
     Style::new().bg(COLOR_BAR_BG).fg(COLOR_BAR_FG)
 }
