@@ -71,10 +71,10 @@ fn prompt_row_texts(view: &ChatView, prompt_width: usize) -> Vec<String> {
 }
 
 /// The prompt strip's styled rows (`promptRows` in `promptBox.ts`): each
-/// segment carries its caret (inverse) and tone.
+/// segment carries its caret (inverse) and tone, at the view's own cursor
+/// (`input.cursor` in `Chat.tsx`), not at the end of the text.
 fn prompt_row_segs(view: &ChatView, prompt_width: usize) -> Vec<Vec<PromptSeg>> {
-    let state = prompt_box::prompt_state(&view.input);
-    prompt_box::prompt_rows(&state.text, state.cursor, prompt_width, false)
+    prompt_box::prompt_rows(&view.input, view.cursor, prompt_width, false)
 }
 
 /// The chat screen's state as the frame needs it.
@@ -89,6 +89,11 @@ pub struct ChatView {
     pub messages: Vec<Rc<ChatMessage>>,
     /// What is typed in the prompt box.
     pub input: String,
+    /// The caret inside `input` in graphemes (`input.cursor` in `Chat.tsx`):
+    /// ←/→ and ^a/^e move it, and the prompt strip inverts the cell it sits
+    /// on. A new view starts on the empty box (0); the shell's
+    /// `states.chat.input.cursor` is copied in on every sync.
+    pub cursor: usize,
     /// `^k` raw key inspector is open.
     pub show_keys: bool,
     /// Bytes the terminal sent, latest last.
@@ -103,6 +108,7 @@ impl ChatView {
             status_color: None,
             messages: Vec::new(),
             input: String::new(),
+            cursor: 0,
             show_keys: false,
             raw_keys: Vec::new(),
         }
@@ -1182,6 +1188,7 @@ mod tests {
     fn prompt_text(input: &str, width: usize) -> Vec<String> {
         let view = ChatView {
             input: input.to_string(),
+            cursor: prompt_box::grapheme_count(input),
             ..bob()
         };
         prompt_row_texts(&view, width)
@@ -1425,6 +1432,7 @@ mod tests {
     fn chat_slash_frame_matches_the_ink_golden() {
         let mut view = bob();
         view.input = "/".to_string();
+        view.cursor = 1;
         let canvas = render_chat(&view, VERSION, 100, 40);
         assert_frame(&canvas, "chat-slash");
     }
@@ -1490,6 +1498,35 @@ mod tests {
     }
 
     #[test]
+    fn the_prompt_caret_sits_at_the_cursor_not_at_the_text_end() {
+        // ← moved the caret into the middle of the box: the strip inverts the
+        // cell under `cursor` (`promptRows(input.text, input.cursor, ...)`).
+        let mut view = bob();
+        view.input = "hello".to_string();
+        view.cursor = 2;
+        let rows = prompt_row_segs(&view, 96);
+        assert_eq!(rows.len(), 1);
+        let texts: Vec<(&str, bool)> = rows[0]
+            .iter()
+            .map(|seg| (seg.text.as_str(), seg.caret))
+            .collect();
+        assert_eq!(
+            texts,
+            vec![("› ", false), ("he", false), ("l", true), ("lo", false)]
+        );
+        // Past the last grapheme clamps to the end (an edit shortened the
+        // text under a cursor the shell has not moved yet): the caret cell is
+        // the solid cell after the text, never a row off the end.
+        view.cursor = 99;
+        let rows = prompt_row_segs(&view, 96);
+        let texts: Vec<(&str, bool)> = rows[0]
+            .iter()
+            .map(|seg| (seg.text.as_str(), seg.caret))
+            .collect();
+        assert_eq!(texts, vec![("› ", false), ("hello", false), (" ", true)]);
+    }
+
+    #[test]
     fn narrow_terminal_shows_the_notice_instead_of_rows() {
         let view = bob();
         let canvas20 = render_chat(&view, VERSION, 20, 40);
@@ -1506,6 +1543,7 @@ mod tests {
             assistant("**Done** with *care*.", 9, 30),
         ];
         view.input = "/".to_string();
+        view.cursor = 1;
         let canvas = render_chat(&view, VERSION, 100, 40);
         let all = canvas.ansi_screen();
         // The user header badge fills the accent (cyan bg 46) in bold black;
@@ -1568,6 +1606,7 @@ mod tests {
             assistant("✅ **Done** 🎉 *ok* fine", 9, 32),
         ];
         view.input = "日本語".to_string();
+        view.cursor = prompt_box::grapheme_count("日本語");
         let canvas = render_chat(&view, VERSION, 100, 40);
         let screen = canvas.screen();
         assert!(screen.contains("日本語 bold"), "{screen:?}");
