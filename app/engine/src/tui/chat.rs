@@ -144,7 +144,9 @@ const CHAT_FOOTER: [FooterKey; 6] = [
 ];
 
 /// Write `text` in `style` clipped to `max_cols` display columns; returns the
-/// columns consumed.
+/// display columns consumed and the chars written. `Canvas` holds one char per
+/// cell, so a cursor advances by the char count, never by the columns: a wide
+/// or combining char would otherwise shift everything drawn after it.
 fn put_styled_clipped(
     canvas: &mut Canvas,
     x: usize,
@@ -152,11 +154,12 @@ fn put_styled_clipped(
     max_cols: usize,
     text: &str,
     style: Style,
-) -> usize {
+) -> (usize, usize) {
     let fitted = markdown::slice_to_width(text, max_cols);
     let w = markdown::text_width(&fitted);
+    let n = fitted.chars().count();
     canvas.put_styled(x, y, &fitted, style);
-    w
+    (w, n)
 }
 
 /// The semantic tone of a markdown span resolved to a style (`toneColor` in
@@ -189,8 +192,8 @@ fn draw_spans(canvas: &mut Canvas, left: usize, y: usize, spans: &[Span], width:
     let mut used = 0usize;
     for span in &fitted {
         let remaining = width - used;
-        let w = put_styled_clipped(canvas, x, y, remaining, &span.text, span_style(span));
-        x += w;
+        let (w, n) = put_styled_clipped(canvas, x, y, remaining, &span.text, span_style(span));
+        x += n;
         used += w;
     }
 }
@@ -214,12 +217,13 @@ fn draw_transcript_line(
             };
             let badge_style = Style::new().bg(bg).fg(Color::Black).bold();
             let badge = format!(" {name} ");
-            let badge_w = put_styled_clipped(canvas, left, y, width, &badge, badge_style);
+            let (badge_w, badge_n) =
+                put_styled_clipped(canvas, left, y, width, &badge, badge_style);
             if !time.is_empty() && width > badge_w {
                 let time_text = format!("  {time}");
                 put_styled_clipped(
                     canvas,
-                    left + badge_w,
+                    left + badge_n,
                     y,
                     width - badge_w,
                     &time_text,
@@ -250,9 +254,9 @@ fn draw_transcript_line(
         }
         TranscriptLine::Rich { indent, spans } => {
             let lead = " ".repeat(ROW_INDENT + indent);
-            let lead_w = put_styled_clipped(canvas, left, y, width, &lead, Style::new());
+            let (lead_w, lead_n) = put_styled_clipped(canvas, left, y, width, &lead, Style::new());
             if width > lead_w {
-                draw_spans(canvas, left + lead_w, y, spans, width - lead_w);
+                draw_spans(canvas, left + lead_n, y, spans, width - lead_w);
             }
         }
     }
@@ -510,6 +514,7 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     // tone segments are dim/accent (`<Text inverse>` / `seg.tone`).
     for (i, row) in prompt.iter().enumerate() {
         let mut x = body.left + 1;
+        let mut used = 0usize;
         for seg in row {
             let style = if seg.caret {
                 Style::new().reverse()
@@ -520,15 +525,16 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
                     _ => Style::new(),
                 }
             };
-            let w = put_styled_clipped(
+            let (w, n) = put_styled_clipped(
                 &mut canvas,
                 x,
                 prompt_top + i,
-                prompt_width,
+                prompt_width.saturating_sub(used),
                 &seg.text,
                 style,
             );
-            x += w;
+            x += n;
+            used += w;
         }
     }
 
@@ -1207,6 +1213,30 @@ mod tests {
         let all = canvas.ansi_screen();
         assert!(all.contains("\x1b[0;90mKEY INSPECTOR"), "{all:?}");
         assert!(all.contains("\x1b[0;36m  \x1b"), "{all:?}");
+    }
+
+    #[test]
+    fn wide_and_combining_text_keeps_later_spans_in_place() {
+        // Canvas holds one char per cell: a wide or combining run advances the
+        // cursor by its chars, so the text after it starts where Ink puts it.
+        let mut view = ChatView::new("alice", "channel: stable · autostart: login");
+        view.messages = vec![
+            assistant("日本語 **bold**", 9, 30),
+            assistant("cafe\u{0301} **bold**", 9, 31),
+            assistant("✅ **Done** 🎉 *ok* fine", 9, 32),
+        ];
+        view.input = "日本語".to_string();
+        let canvas = render_chat(&view, VERSION, 100, 40);
+        let screen = canvas.screen();
+        assert!(screen.contains("日本語 bold"), "{screen:?}");
+        assert!(screen.contains("cafe\u{0301} bold"), "{screen:?}");
+        assert!(screen.contains("✅ Done 🎉 ok fine"), "{screen:?}");
+        // The caret cell sits right after the typed wide run, not 3 cells on.
+        assert!(
+            canvas.ansi_screen().contains("日本語\x1b[0;7m "),
+            "{:?}",
+            canvas.ansi_screen()
+        );
     }
 }
 
