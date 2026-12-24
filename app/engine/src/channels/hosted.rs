@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::{
     daemon_lifecycle::DaemonLifecycle,
+    daemon_startup::Fleet,
     daemon_supervisor::{phantomchat_tasks, ListenerTasks, PhantomchatStart},
     daemon_turn::DaemonTurnRunner,
     phantomchat::read_channel_config,
@@ -41,8 +42,14 @@ pub fn listen(spec: ChannelSpec, signal: &AbortSignal, ready: &dyn Fn()) -> Resu
     channel["relays"] = json!(spec.relays);
     // Never trust-on-first-use: the application names the principals.
     channel["tofu"] = json!(false);
+    // `/status` names this persona only, whatever the config would start.
+    let fleet = Fleet {
+        running: vec![spec.persona.clone()],
+        accounts: Vec::new(),
+    };
     let runner =
-        DaemonTurnRunner::with_harnesses(spec.config.clone(), spec.persona.clone(), spec.harnesses);
+        DaemonTurnRunner::with_harnesses(spec.config.clone(), spec.persona.clone(), spec.harnesses)
+            .with_fleet(Arc::new(fleet));
     let start = PhantomchatStart {
         persona: spec.persona,
         name: spec.display_name,

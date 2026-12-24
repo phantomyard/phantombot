@@ -87,7 +87,7 @@ pub fn run_in_engine_scope<T>(scope: EngineScope, f: impl FnOnce() -> T) -> T {
 
 /// Put this thread inside `scope` for the rest of its life: for a thread a
 /// runtime starts, where no call of ours surrounds the work.
-pub fn enter_engine_scope(scope: EngineScope) {
+pub(crate) fn enter_engine_scope(scope: EngineScope) {
     SCOPES.with(|s| s.borrow_mut().push(scope));
 }
 

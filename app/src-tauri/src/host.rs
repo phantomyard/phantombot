@@ -20,8 +20,12 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
+use tokio::sync::watch;
 
 use crate::methods::{is_desktop_method, is_phantombot_method, MAX_REQUEST_BYTES};
+
+/// How long a call waits for a shutdown that outlived its `grace`.
+const REOPEN_WAIT: Duration = Duration::from_secs(10);
 
 /// What the page gets back: `{ok: true, value}` or `{ok: false, error: {code, message}}`.
 pub fn ok(value: Value) -> Value {
@@ -75,6 +79,8 @@ pub struct HostOptions {
 pub struct HostClient {
     opts: Arc<HostOptions>,
     open: Arc<Mutex<Option<Arc<Host>>>>,
+    /// True while a shutdown still holds the root.
+    closing: Arc<watch::Sender<bool>>,
 }
 
 impl HostClient {
@@ -82,6 +88,7 @@ impl HostClient {
         Self {
             opts: Arc::new(opts),
             open: Arc::default(),
+            closing: Arc::new(watch::Sender::new(false)),
         }
     }
 
@@ -117,6 +124,8 @@ impl HostClient {
     /// One request. A `persona.turn` streams its events to `on_event` until
     /// it settles. Never fails: errors come back as `{ok: false, error}`.
     pub async fn call(&self, method: &str, params: Value) -> Value {
+        let mut closing = self.closing.subscribe();
+        let _ = tokio::time::timeout(REOPEN_WAIT, closing.wait_for(|closing| !closing)).await;
         let host = match self.host() {
             Ok(host) => host,
             Err(message) => return failure("host_exited", &message),
@@ -132,11 +141,21 @@ impl HostClient {
 
     /// Cancels what runs and releases the root, waiting `grace` at most.
     pub async fn shutdown(&self, grace: Duration) {
-        let Some(host) = self.slot().take() else {
-            return;
+        let host = {
+            let mut slot = self.slot();
+            let Some(host) = slot.take() else {
+                return;
+            };
+            self.closing.send_replace(true);
+            host
         };
         // Its own task, so it still ends when it takes longer than `grace`.
-        let closing = tokio::spawn(async move { host.close().await });
+        let done = self.closing.clone();
+        let closing = tokio::spawn(async move {
+            // Another task inside: a panic must not leave `closing` set.
+            let _ = tokio::spawn(async move { host.close().await }).await;
+            done.send_replace(false);
+        });
         let _ = tokio::time::timeout(grace, closing).await;
     }
 }
@@ -219,6 +238,23 @@ mod tests {
         assert_eq!(within(other.call("info", json!({}))).await["ok"], true);
         within(other.shutdown(Duration::from_secs(30))).await;
         assert_eq!(within(c.call("info", json!({}))).await["ok"], true);
+        within(c.shutdown(Duration::from_secs(30))).await;
+    }
+
+    #[tokio::test]
+    async fn a_call_during_a_slow_shutdown_waits_and_opens_the_engine_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _, _) = client(dir.path());
+        assert_eq!(within(c.call("info", json!({}))).await["ok"], true);
+        // Given up on after one poll: the close has not run yet.
+        tokio::select! {
+            biased;
+            () = c.shutdown(Duration::from_secs(30)) => panic!("closed at once"),
+            () = async {} => {}
+        }
+        assert!(!c.running());
+        let answer = within(c.call("info", json!({}))).await;
+        assert_eq!(answer["ok"], true, "{answer}");
         within(c.shutdown(Duration::from_secs(30))).await;
     }
 

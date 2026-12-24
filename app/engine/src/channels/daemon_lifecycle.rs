@@ -135,7 +135,7 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn listener_failure_cancels_siblings_before_releasinglock() {
+    fn listener_failure_cancels_siblings_before_releasing_lock() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("run.lock");
         let daemon = DaemonLifecycle::acquire(&path).unwrap();

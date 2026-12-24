@@ -108,6 +108,11 @@ impl Drop for Phone {
 
 fn phone(harness: &Arc<Fake>) -> Phone {
     let home = home(&["ana"], &[harness]);
+    // A roster the app does not start: only ana runs here.
+    let roster = "autostart_personas = [\"ana\", \"bob\"]\n";
+    let config = home.dir.path().join("config/phantombot/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, roster).unwrap();
     let states = Arc::<Mutex<Vec<Value>>>::default();
     let seen = states.clone();
     home.engine.host_channels(
@@ -235,5 +240,6 @@ fn the_app_listener_refuses_commands_about_the_process() {
     }
     phone.say_as(&phone.v2, "/status");
     wait_for(|| phone.read().len() > 3);
+    assert!(!phone.read().iter().any(|text| text.contains("personas:")));
     assert_eq!(bot.ran(), 0);
 }
