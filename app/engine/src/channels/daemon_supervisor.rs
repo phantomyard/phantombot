@@ -197,7 +197,7 @@ fn listener_tasks<'a>(
                 }
             }
         }
-        let outbound = Mutex::new(outbound);
+        let outbound = Arc::new(Mutex::new(outbound));
         let recent = Mutex::new(super::reactions::RecentOutbound::new());
         // Register/refresh this persona's public profile (NIP-01 kind 0) so the
         // PWA shows a real name and a bot badge, exactly like TS run: published
@@ -305,6 +305,36 @@ fn listener_tasks<'a>(
                 publish_profile(&relays, keys, &content).await
             }
         };
+        // Voice-model control from the app (`voiceModels`): authenticated,
+        // encrypted, never an LLM turn. A `set` updates this runner's `voice`
+        // block for the next turn without a restart.
+        let voice_runner = runner.clone();
+        let voice_persona = persona.clone();
+        let voice_allowed = super::phantomchat_greet::string_list(&channel, "allowed_npubs");
+        let voice_outbound = outbound.clone();
+        let voice_shutdown = daemon.shutdown_signal();
+        let (voice_handler, voice_worker) = super::voice_models::voice_models(
+            voice_persona.clone(),
+            &voice_allowed,
+            keys.clone(),
+            Arc::new(super::voice_models::LiveVoiceModelsHost {
+                persona: voice_persona,
+            }),
+            move |voice: serde_json::Value| voice_runner.apply_voice(voice),
+            move |event: nostr::Event| {
+                let outbound = voice_outbound.clone();
+                let signal = voice_shutdown.clone();
+                async move {
+                    let mut pool = outbound.lock().await;
+                    pool.make_room().await;
+                    let _ = pool.publish_guarded(event, signal).await;
+                }
+            },
+        );
+        let voice = daemon_phantomchat::VoiceControl {
+            handler: voice_handler,
+            worker: Box::pin(voice_worker),
+        };
         tasks.push(
             async move {
                 daemon_phantomchat::listen(
@@ -318,6 +348,7 @@ fn listener_tasks<'a>(
                     &roster.siblings,
                     &self_name,
                     &roster.names,
+                    Some(voice),
                     |message, signal| {
                         let runner = runner.clone();
                         let dir = &dir;

@@ -31,6 +31,7 @@ use super::{
         envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind},
         group_control::{in_any_roster, load_membership},
         ingress::Inbound,
+        local_tools::is_local_tools_rumor,
         media_fetch::{fetch_and_decrypt_blossom, ReqwestMediaFetcher},
         reactions::{parse_reaction_event, ReactionTracker},
         relay_pool::{OutboundRelayPool, Resend},
@@ -41,6 +42,7 @@ use super::{
     },
     reactions::{ChannelReaction, RecentOutbound},
     turn_reply::{ChannelReply, ReplyChannel},
+    voice_models::{is_voice_models_rumor, VoiceModels},
     voice_turn,
 };
 
@@ -274,6 +276,13 @@ impl AdmittedMessage {
     }
 }
 
+/// The app's voice-model control channel: the receive path feeds the handler
+/// and the listener joins the worker (dropping the handler is TS `close()`).
+pub(super) struct VoiceControl {
+    pub handler: VoiceModels,
+    pub worker: std::pin::Pin<Box<dyn Future<Output = ()>>>,
+}
+
 /// Keep relay reception independent of turn execution. Replay, quiet messages,
 /// and live turns share the conversation queue so context is recorded in order.
 /// Reactions run off that queue and off the receive path, gated on trusted
@@ -295,6 +304,7 @@ pub(super) async fn listen<
     siblings: &HashSet<PublicKey>,
     name: &str,
     configured_names: &[String],
+    voice: Option<VoiceControl>,
     run: impl Fn(AdmittedMessage, AbortSignal) -> Turn,
     run_reaction: impl Fn(ChannelReaction) -> Reaction,
     on_first_principal: impl Fn(String) -> TrustPublish,
@@ -309,7 +319,14 @@ where
     let (sender, mut incoming) = mpsc::unbounded_channel();
     let (reaction_sender, mut reactions) = mpsc::unbounded_channel();
     let (trust_sender, mut trust_requests) = mpsc::unbounded_channel::<String>();
+    let (voice_handler, voice_worker) = match voice {
+        Some(control) => (Some(control.handler), Some(control.worker)),
+        None => (None, None),
+    };
     let receive_messages = async move {
+        // The handler lives exactly as long as reception; its drop tells the
+        // worker to finish the request in hand and stop (TS `close()`).
+        let voice_handler = voice_handler;
         receive(
             persona_dir,
             v2,
@@ -321,6 +338,7 @@ where
             siblings,
             name,
             configured_names,
+            voice_handler.as_ref(),
             async |message| {
                 // Shutdown may close the turn queue before the receiver exits.
                 let _ = sender.send(vec![message]);
@@ -374,7 +392,19 @@ where
         }
         Ok(())
     };
-    tokio::try_join!(receive_messages, turns, reaction_turns, trust_turns)?;
+    let voice_worker = async move {
+        if let Some(worker) = voice_worker {
+            worker.await;
+        }
+        Ok::<(), Error>(())
+    };
+    tokio::try_join!(
+        receive_messages,
+        turns,
+        reaction_turns,
+        trust_turns,
+        voice_worker
+    )?;
     Ok(())
 }
 
@@ -391,6 +421,7 @@ pub(super) async fn receive(
     siblings: &HashSet<PublicKey>,
     name: &str,
     configured_names: &[String],
+    voice_models: Option<&VoiceModels>,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
@@ -443,6 +474,24 @@ pub(super) async fn receive(
                     return Ok(());
                 }
             };
+            // App control traffic, never an LLM turn: voice-model settings
+            // (a group-tagged one is dropped unread, channel.ts:425) and the
+            // local PC tools channel (#747), both decided on the tags alone.
+            if is_voice_models_rumor(&rumor.tags) {
+                if !rumor
+                    .tags
+                    .iter()
+                    .any(|tag| tag.first().map(String::as_str) == Some("group"))
+                {
+                    if let Some(handler) = voice_models {
+                        handler.handle(&rumor);
+                    }
+                }
+                return Ok(());
+            }
+            if is_local_tools_rumor(&rumor.tags) {
+                return Ok(());
+            }
             let author = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
             let group = group_id(&rumor);
             let member = match group {
@@ -860,7 +909,8 @@ pub(super) async fn run_live_message(
     let Some(audience) = message.reply_audience() else {
         return Ok(());
     };
-    let text = match prepared_text(runner.config(), runner.persona(), message).await? {
+    let config = runner.config();
+    let text = match prepared_text(&config, runner.persona(), message).await? {
         Some(PreparedText::Prompt(text)) => text,
         // A voice note STT could not reach: answer with the notice instead of
         // running a turn, out the same door a reply would take.
@@ -1348,6 +1398,7 @@ mod tests {
                     &siblings,
                     "Kai",
                     &[],
+                    None,
                     async |message| {
                         seen.push((message.rumor.content, message.tier));
                         if seen.len() == 2 {
@@ -1915,6 +1966,7 @@ mod tests {
                     &siblings,
                     "Kai",
                     &[],
+                    None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -2137,5 +2189,109 @@ mod tests {
         ));
         assert!(text.starts_with("  watch  \n\n[attached: "), "{text}");
         assert!(text.ends_with(".mp4]"), "{text}");
+    }
+
+    fn v2_tagged_dm(
+        from: &Keys,
+        to: &Keys,
+        mut tags: Vec<Vec<String>>,
+        content: &str,
+    ) -> nostr::Event {
+        let now = crate::js::now_ms() as u64;
+        tags.push(vec!["p".into(), to.public_key().to_hex()]);
+        tags.push(crypto::build_ms_tag(now));
+        let sender = V2Context::new(from.clone());
+        let rumor = crypto::create_rumor(from, content, tags, now).unwrap();
+        sender.rewrap(&to.public_key(), &rumor, now).unwrap()
+    }
+
+    #[test]
+    fn voice_model_and_local_tools_rumors_never_dispatch_a_turn() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, sender) = (Keys::generate(), Keys::generate());
+                let sender_hex = sender.public_key().to_hex();
+                let now = crate::js::now_ms() as u64;
+                let control = |tag: [&str; 2]| {
+                    vec![
+                        vec![tag[0].to_string(), tag[1].to_string()],
+                        vec!["control".to_string(), "true".to_string()],
+                    ]
+                };
+                let voice = v2_tagged_dm(
+                    &sender,
+                    &own,
+                    control(super::super::voice_models::VOICE_MODELS_TAG),
+                    &json!({"type": "phantomchat-voice-models", "id": "r1", "method": "get"})
+                        .to_string(),
+                );
+                let local_tools = v2_tagged_dm(
+                    &sender,
+                    &own,
+                    control(["phantomchat-local-tools", "1"]),
+                    "{}",
+                );
+                let plain = v2_dm(&sender, &own, "hello");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    socket.next().await.unwrap().unwrap();
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", voice]),
+                        json!(["EVENT", "inbox", local_tools]),
+                        json!(["EVENT", "inbox", plain]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                });
+
+                let dir = tempfile::tempdir().unwrap();
+                let config = json!({
+                    "nsec": own.secret_key().to_secret_hex(),
+                    "relays": [relay],
+                    "allowed_npubs": [sender_hex],
+                });
+                std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let mut seen = Vec::new();
+                let v2 = V2Context::new(own.clone());
+                let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let run = receive(
+                    dir.path(),
+                    &v2,
+                    &config,
+                    now / 1000,
+                    &own_hex,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &[],
+                    None,
+                    async |message| {
+                        seen.push(message.rumor.content);
+                        let _ = stop.take().unwrap().send(());
+                        Ok(())
+                    },
+                    async |_| Ok(()),
+                    async |_| Ok(()),
+                    async |_, _| Ok(()),
+                    async |_| {},
+                );
+                let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+                assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
+                assert_eq!(seen, ["hello"]);
+            });
     }
 }

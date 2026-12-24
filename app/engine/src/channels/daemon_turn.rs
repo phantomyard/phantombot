@@ -25,7 +25,9 @@ use super::{
 };
 
 pub(super) struct DaemonTurnRunner {
-    config: Config,
+    /// Shared so a voice-model change from the app reaches the next turn
+    /// without a restart (`apply_voice`).
+    config: Mutex<Config>,
     persona: String,
     /// Shared with the slash-command dispatcher: `/harness` reorders the chain
     /// for the next turn exactly as the TypeScript adapter's mutable array does.
@@ -216,7 +218,7 @@ impl DaemonTurnRunner {
             return Err(format!("persona '{persona}' has no usable harnesses"));
         }
         Ok(Self {
-            config,
+            config: Mutex::new(config),
             persona,
             harnesses: Mutex::new(harnesses),
             started_at: crate::js::now_ms(),
@@ -226,7 +228,7 @@ impl DaemonTurnRunner {
     #[cfg(test)]
     pub(super) fn for_tests(config: Config, persona: &str) -> Self {
         Self {
-            config,
+            config: Mutex::new(config),
             persona: persona.to_owned(),
             harnesses: Mutex::new(Vec::new()),
             started_at: crate::js::now_ms(),
@@ -239,18 +241,32 @@ impl DaemonTurnRunner {
 
     /// The persona's agent directory (`personas_dir/<persona>`).
     pub(super) fn persona_dir(&self) -> std::path::PathBuf {
-        self.config.personas_dir.join(&self.persona)
+        self.config_guard().personas_dir.join(&self.persona)
     }
 
-    pub(super) fn config(&self) -> &Config {
-        &self.config
+    /// The loaded config as it stands now, cloned so no guard crosses an await.
+    pub(super) fn config(&self) -> Config {
+        self.config_guard().clone()
+    }
+
+    fn config_guard(&self) -> std::sync::MutexGuard<'_, Config> {
+        self.config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Take the `voice` block the app just wrote (`voiceModels` `set`): the
+    /// next turn and voice-note transcription see it without a restart.
+    pub(super) fn apply_voice(&self, voice: serde_json::Value) {
+        self.config_guard().voice = voice;
     }
 
     /// Redact every withdrawn id for this persona's sender, then drain any
     /// owed cleanup. Opens its own handle: deletes are rare and never ride the
     /// turn path. Failures are logged and never thrown.
     pub(super) fn purge_deleted_messages(&self, sender: &str, message_ids: &[String]) {
-        let memory = match store::open(&self.config.memory_db_path) {
+        let memory_db_path = self.config_guard().memory_db_path.clone();
+        let memory = match store::open(&memory_db_path) {
             Ok(memory) => memory,
             Err(error) => {
                 eprintln!(
@@ -277,7 +293,7 @@ impl DaemonTurnRunner {
     /// commands that mutate it (`/model`, `/chattiness`, `/update`) persist
     /// through their own paths.
     pub(super) fn config_copy(&self) -> Config {
-        self.config.clone()
+        self.config()
     }
 
     /// The chain as it currently stands, for the slash dispatcher to reorder.
@@ -307,7 +323,8 @@ impl DaemonTurnRunner {
                 after_delivery: None,
             });
         }
-        let config = &self.config;
+        let config = self.config();
+        let config = &config;
         let harnesses = self.harnesses_snapshot();
         let agent_dir = config.personas_dir.join(&self.persona);
         let working_dir = crate::paths::home();
@@ -370,10 +387,10 @@ impl DaemonTurnRunner {
         let result = run_channel_turn(request.channel, turn, signal, on_chunk)
             .map_err(|error| format!("{error:?}"))?;
         let after_delivery = if result.succeeded
-            && self.config.durable_facts.is_some_and(|s| s.enabled)
+            && config.durable_facts.is_some_and(|s| s.enabled)
             && !self.harnesses.lock().unwrap().is_empty()
         {
-            let config = self.config.clone();
+            let config = config.clone();
             let persona = self.persona.clone();
             let conversation = request.conversation.to_string();
             let agent_dir = agent_dir.clone();
@@ -411,7 +428,8 @@ impl DaemonTurnRunner {
         if signal.is_aborted() {
             return Ok(None);
         }
-        let config = &self.config;
+        let config = self.config();
+        let config = &config;
         let harnesses = self.harnesses_snapshot();
         let agent_dir = config.personas_dir.join(&self.persona);
         // The SQLite connection is created and consumed on this worker.
@@ -451,18 +469,19 @@ impl DaemonTurnRunner {
     /// one throwaway harness turn with no memory read or write. Any failure
     /// degrades to `Hello 👋` so onboarding never blocks on the model.
     pub fn resolve_greeting(&self, signal: &AbortSignal) -> String {
-        let agent_dir = self.config.personas_dir.join(&self.persona);
+        let config = self.config();
+        let agent_dir = config.personas_dir.join(&self.persona);
         let harnesses = self.harnesses_snapshot();
         super::phantomchat_greet::resolve_greeting(
             &super::phantomchat_greet::GreetingHarness {
                 harnesses: &harnesses,
                 persona: &self.persona,
                 agent_dir: &agent_dir,
-                idle_timeout_ms: self.config.harness_idle_timeout_ms,
-                hard_timeout_ms: Some(self.config.harness_hard_timeout_ms),
-                tool_timeout_ms: self.config.harness_tool_timeout_ms,
-                thinking_timeout_ms: self.config.harness_thinking_timeout_ms,
-                startup_timeout_ms: Some(self.config.harness_startup_timeout_ms),
+                idle_timeout_ms: config.harness_idle_timeout_ms,
+                hard_timeout_ms: Some(config.harness_hard_timeout_ms),
+                tool_timeout_ms: config.harness_tool_timeout_ms,
+                thinking_timeout_ms: config.harness_thinking_timeout_ms,
+                startup_timeout_ms: Some(config.harness_startup_timeout_ms),
             },
             signal,
         )
@@ -488,7 +507,7 @@ mod tests {
             crate::engine_scope::run_in_engine_scope(scope, || crate::config::load(None).unwrap());
         config.memory_db_path = memory_db_path.clone();
         let runner = DaemonTurnRunner {
-            config,
+            config: Mutex::new(config),
             persona: "kai".into(),
             harnesses: Mutex::new(Vec::new()),
             started_at: 0.0,
@@ -727,7 +746,7 @@ mod tests {
                 release: release.clone(),
             });
             let runner = DaemonTurnRunner {
-                config,
+                config: Mutex::new(config),
                 persona: "main".into(),
                 harnesses: Mutex::new(vec![harness]),
                 started_at: 0.0,
@@ -766,5 +785,17 @@ mod tests {
             release.1.notify_all();
             handle.join().unwrap();
         });
+    }
+
+    #[test]
+    fn a_voice_block_from_the_app_reaches_the_next_turn_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = DaemonTurnRunner::for_tests(crate::notify::tests::bare_config(), "kai");
+        runner.apply_voice(serde_json::json!({"provider": "none", "tts": {"model": "m"}}));
+        assert_eq!(
+            runner.config().voice["tts"]["model"],
+            serde_json::json!("m")
+        );
+        let _ = dir;
     }
 }
