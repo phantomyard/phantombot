@@ -62,6 +62,10 @@ pub trait DriverScene {
     /// selected persona, the effects' answers. Called ahead of every dispatch
     /// and every paint.
     fn sync(&mut self, shell: &Shell, now_ms: u64);
+    /// The window's new height: the row budget the next dispatch reads
+    /// (`useTerminalSize()` in TS, which both the render and the key handlers
+    /// read). Called when the terminal is resized.
+    fn resize(&mut self, rows: usize);
     /// Whether the router's persona resolves against the host's list — the
     /// `persona` the view precedence reads.
     fn persona_present(&self) -> bool;
@@ -186,6 +190,7 @@ impl Driver {
                 Some(Wake::Changed) => self.refresh(scene, host, port),
                 Some(Wake::Resize { cols, rows }) => {
                     self.resize(cols, rows);
+                    scene.resize(rows);
                     self.refresh(scene, host, port);
                 }
             }
@@ -392,6 +397,8 @@ mod tests {
         busy: Option<u64>,
         /// The shell's scroll offset, as of the last sync.
         scroll: i64,
+        /// The window's height, as of the last resize.
+        rows: usize,
     }
 
     impl Scene {
@@ -418,6 +425,7 @@ mod tests {
                 system_state: SystemLogState::default(),
                 busy: None,
                 scroll: 0,
+                rows: ROWS,
             }
         }
     }
@@ -428,6 +436,9 @@ mod tests {
             if let Some(chat) = self.chat.as_mut() {
                 chat.input = shell.states.chat.input.text.clone();
             }
+        }
+        fn resize(&mut self, rows: usize) {
+            self.rows = rows;
         }
         fn persona_present(&self) -> bool {
             true
@@ -446,7 +457,7 @@ mod tests {
                 },
                 configure: None,
                 inbox: "/tmp/inbox",
-                rows: ROWS,
+                rows: self.rows,
             }
         }
         fn render_env(&self) -> RenderEnv<'_> {
@@ -522,6 +533,26 @@ mod tests {
 
     fn quit() -> Option<Wake> {
         Some(Wake::Input("\u{11}".to_string()))
+    }
+
+    #[test]
+    fn a_resize_moves_the_scenes_row_budget() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![
+                Some(Wake::Resize {
+                    cols: COLS,
+                    rows: 24,
+                }),
+                quit(),
+            ],
+        );
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        assert_eq!(scene.rows, 24);
+        assert_eq!(scene.dispatch_env().rows, 24);
     }
 
     #[test]

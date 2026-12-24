@@ -291,6 +291,7 @@ pub struct AppScene {
 
     // --- the window and the conversation's inbox ---
     /// Terminal rows — the editor's text window and the log pane's budget.
+    /// Follows the terminal: [`DriverScene::resize`] sets it on a resize.
     rows: usize,
     /// `inboxDir(conversation)` — where a dropped image is stashed.
     inbox: String,
@@ -333,7 +334,8 @@ pub struct AppScene {
 
 impl AppScene {
     /// Mount a scene on the host snapshot the boot loaded: the window's rows
-    /// and the conversation's inbox are fixed for the run.
+    /// start at `rows` and follow the terminal through [`DriverScene::resize`];
+    /// the conversation's inbox is fixed for the run.
     pub fn new(host: HostSnapshot, inbox: impl Into<String>, rows: usize) -> Self {
         let view = dashboard_host(&host, None);
         AppScene {
@@ -380,6 +382,20 @@ impl DriverScene for AppScene {
         self.now_ms = now_ms;
         self.states = shell.states.clone();
         self.spinner = shell.spinner_frame();
+
+        // The chat view's live fields: the typed text and the `^k` inspector
+        // follow the shell's state, and the banner is derived from `host` and
+        // the session's persona on every sync (`App.tsx:2061-2088` recomputes
+        // it every render, so an autostart or ring change repaints it without
+        // reopening the session).
+        if let Some(chat) = self.chat.as_mut() {
+            chat.input.clone_from(&self.states.chat.input.text);
+            chat.show_keys = self.states.chat.show_keys;
+            let persona = self.host.personas.iter().find(|p| p.name == chat.persona);
+            let status = chat_status(persona, &self.host);
+            chat.status = status.status;
+            chat.status_color = status.color;
+        }
 
         // `persona = host.personas.find(p => p.name === personaName) ?? host.personas[0]`
         self.view = dashboard_host(&self.host, shell.effects.service_active());
@@ -430,6 +446,10 @@ impl DriverScene for AppScene {
             filtered_len: filtered_len as i64,
             source_count,
         };
+    }
+
+    fn resize(&mut self, rows: usize) {
+        self.rows = rows;
     }
 
     fn persona_present(&self) -> bool {
@@ -1014,6 +1034,72 @@ mod tests {
         s.sync(&shell, 7_250);
         assert_eq!(s.busy_since(), None);
         assert!(s.render_env().chat_runtime.busy.is_none());
+    }
+
+    #[test]
+    fn typed_text_and_the_key_inspector_reach_the_painted_chat_view() {
+        let mut s = scene(host(vec![persona("alice")]));
+        s.chat = Some(ChatView::new("alice", "channel: preview"));
+        let mut shell = shell_on("alice");
+        shell.states.chat.input.text = "hello box".to_string();
+        shell.states.chat.show_keys = true;
+        s.sync(&shell, 1_000);
+
+        let env = s.render_env();
+        let chat = env.chat.expect("chat view");
+        assert_eq!(chat.input, "hello box");
+        assert!(chat.show_keys);
+    }
+
+    #[test]
+    fn the_chat_banner_follows_the_host_and_its_persona_on_every_sync() {
+        let mut s = scene(host(vec![persona("alice"), persona("bob")]));
+        s.host.personas[0].is_default = true;
+        s.host.personas[0].autostart = false;
+        s.chat = Some(ChatView::new("alice", "channel: preview"));
+        let shell = shell_on("alice");
+        s.sync(&shell, 1_000);
+
+        let chat = s.render_env().chat.expect("chat view");
+        assert_eq!(chat.status, "channel: preview · autostart: off");
+        assert_eq!(chat.status_color, Some(COLOR_BAD));
+
+        // Flipping autostart and the release ring moves the header without
+        // reopening the session.
+        s.host.personas[0].autostart = true;
+        s.host.personas[0].autostart_mode = "login".to_string();
+        s.host.update_channel = "stable".to_string();
+        s.sync(&shell, 2_000);
+
+        let chat = s.render_env().chat.expect("chat view");
+        assert_eq!(chat.status, "channel: stable · autostart: login");
+        assert_eq!(chat.status_color, None);
+    }
+
+    #[test]
+    fn a_resized_window_moves_the_dispatch_row_budget() {
+        let mut s = scene(host(vec![persona("alice")]));
+        let lines: Vec<LogLine> = (0..60)
+            .map(|i| log_line(9_000 + i, Some("tick"), Some("alice"), "tick fired"))
+            .collect();
+        s.logs = Some(LogRead {
+            sources: log_sources::log_sources(log_sources::LogSourcesInput::new(Vec::new())),
+            lines,
+            loading: false,
+        });
+        let shell = shell_on("alice");
+        s.sync(&shell, 1_000);
+        assert_eq!(s.dispatch_env().rows, 40);
+
+        s.resize(24);
+        s.sync(&shell, 2_000);
+        let env = s.dispatch_env();
+        assert_eq!(env.rows, 24);
+        assert_eq!(
+            env.system.body_rows,
+            system::body_rows(60, system::log_view_rows(24) as i64),
+            "the log pane's budget follows the new height"
+        );
     }
 
     #[test]
