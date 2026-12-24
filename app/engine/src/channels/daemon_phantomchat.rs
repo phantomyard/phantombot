@@ -818,8 +818,12 @@ fn phantomchat_inbox_dir(message: &AdmittedMessage) -> std::path::PathBuf {
 /// request has no per-request limit (`BLOSSOM_FETCH_TIMEOUT_MS` is only for
 /// the known-server list); the caller's shared `voice.sttTimeoutMs` budget
 /// bounds the step, and candidates stop once the turn is aborted.
-fn download_media(media: &MediaDescriptor, signal: &AbortSignal) -> Result<Vec<u8>, String> {
-    let mut fetcher = ReqwestMediaFetcher;
+fn download_media(
+    media: &MediaDescriptor,
+    signal: &AbortSignal,
+    deadline: std::time::Instant,
+) -> Result<Vec<u8>, String> {
+    let mut fetcher = ReqwestMediaFetcher::bounded(deadline, signal.clone());
     let aborted = || signal.is_aborted();
     fetch_and_decrypt_blossom(
         &media.url,
@@ -865,8 +869,11 @@ async fn prepare_media(
     signal: &AbortSignal,
 ) -> Result<PreparedText, String> {
     let download_signal = signal.clone();
+    let budget_ms = voice_turn::stt_timeout_ms(config);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(budget_ms.max(1.0) as u64);
     let download: DownloadFn =
-        Arc::new(move |media: &MediaDescriptor| download_media(media, &download_signal));
+        Arc::new(move |media: &MediaDescriptor| download_media(media, &download_signal, deadline));
     prepare_media_with(
         config,
         persona,
@@ -951,23 +958,20 @@ async fn prepare_attachment(
         });
     }
     let dir = phantomchat_inbox_dir(message);
-    let media = media.clone();
+    let name = format!(
+        "{}.{}",
+        media.sha256.chars().take(16).collect::<String>(),
+        ext_for_mime(&media.mime_type, media_kind_label(media.kind))
+    );
+    let path = dir.join(name);
+    let media_for_download = media.clone();
     let budget_ms = voice_turn::stt_timeout_ms(config);
-    let worker = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let data = download(&media)?;
-        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-        let name = format!(
-            "{}.{}",
-            media.sha256.chars().take(16).collect::<String>(),
-            ext_for_mime(&media.mime_type, media_kind_label(media.kind))
-        );
-        let path = dir.join(name);
-        std::fs::write(&path, data).map_err(|error| error.to_string())?;
-        Ok(path.to_string_lossy().into_owned())
-    });
-    // The same overall budget a voice note gets (`voice.sttTimeoutMs`): the
-    // download is not cancelled, only no longer waited for.
-    let saved = match tokio::time::timeout(
+    // The worker only downloads; the file is written only once the bytes came
+    // back inside the budget, so a slow download that missed the budget cannot
+    // leave an unrecorded file in the inbox (TS writes after the await,
+    // server.ts:1555-1567).
+    let worker = tokio::task::spawn_blocking(move || download(&media_for_download));
+    let fetched = match tokio::time::timeout(
         std::time::Duration::from_millis(budget_ms.max(1.0) as u64),
         worker,
     )
@@ -975,6 +979,13 @@ async fn prepare_attachment(
     {
         Ok(joined) => joined.map_err(|error| format!("attachment worker exited: {error}"))?,
         Err(_) => Err(format!("timed out after {budget_ms}ms")),
+    };
+    let saved = match fetched {
+        Ok(data) => std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(&path, data))
+            .map(|_| path.to_string_lossy().into_owned())
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error),
     };
     match saved {
         Ok(path) => {
@@ -2651,8 +2662,14 @@ mod tests {
     fn an_attachment_download_over_budget_falls_back_to_the_caption() {
         let mut config = no_stt_config();
         config.voice = serde_json::json!({ "provider": "none", "sttTimeoutMs": 30.0 });
-        let message = admitted(&"d".repeat(64), "x");
+        // A sender no other test shares, so the inbox scan is not racing the
+        // success-path tests that write into the same conversation's inbox.
+        let message = admitted(&"e".repeat(64), "x");
         let media = media_descriptor(MediaKind::Image, "image/png", None);
+        // The inbox file the download would have written: it must not appear
+        // when the download misses the budget (Robbie's #1167 repro).
+        let orphan = phantomchat_inbox_dir(&message).join("0123456789abcdef.png");
+        let _ = std::fs::remove_file(&orphan);
         let slow: DownloadFn = Arc::new(|_| {
             std::thread::sleep(std::time::Duration::from_millis(400));
             Ok(b"IMG".to_vec())
@@ -2676,6 +2693,14 @@ mod tests {
             .unwrap();
             (prepared, started.elapsed())
         });
+        // Dropping the runtime waits for the blocking download to finish, so
+        // a late write would show up here.
+        drop(runtime);
+        assert!(
+            !orphan.exists(),
+            "a download over budget left {} in the inbox",
+            orphan.display()
+        );
         assert!(
             waited < std::time::Duration::from_millis(350),
             "waited {waited:?} past the 30ms budget"

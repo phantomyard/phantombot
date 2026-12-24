@@ -7,8 +7,11 @@
 //! Blossom only ever sees ciphertext; the key and iv travelled inside the
 //! gift-wrap envelope.
 
+use std::time::{Duration, Instant};
+
 use super::media;
 use crate::channels::blossom_servers::{expand_blossom_fetch_urls, get_blossom_servers};
+use crate::turn::harness::AbortSignal;
 
 const KEY_BYTES: usize = 32;
 const IV_BYTES: usize = 12;
@@ -20,10 +23,30 @@ pub trait MediaFetcher {
     fn get(&mut self, url: &str) -> Result<(u16, Vec<u8>), String>;
 }
 
-/// The real fetch: one HTTPS GET with no per-request limit. The caller
-/// enforces the shared `voice.sttTimeoutMs` budget around the whole download
-/// (`BLOSSOM_FETCH_TIMEOUT_MS` is only for resolving the known-server list).
-pub struct ReqwestMediaFetcher;
+/// How often an in-flight request re-checks the turn's abort signal: the
+/// signal has no wake-up of its own, so the request races a short sleep.
+const ABORT_POLL: Duration = Duration::from_millis(20);
+
+/// The real fetch: one HTTPS GET. With a `deadline`, the request *and its body
+/// read* stop once that instant passes; with an `abort` signal, they stop as
+/// soon as the turn aborts. Both are raced inside the fetcher, so a stalled
+/// server cannot hold the blocking worker past the shared `voice.sttTimeoutMs`
+/// budget (`BLOSSOM_FETCH_TIMEOUT_MS` is only for resolving the known-server
+/// list).
+#[derive(Clone)]
+pub struct ReqwestMediaFetcher {
+    pub deadline: Option<Instant>,
+    pub abort: Option<AbortSignal>,
+}
+
+impl ReqwestMediaFetcher {
+    pub fn bounded(deadline: Instant, abort: AbortSignal) -> Self {
+        Self {
+            deadline: Some(deadline),
+            abort: Some(abort),
+        }
+    }
+}
 
 impl MediaFetcher for ReqwestMediaFetcher {
     fn get(&mut self, url: &str) -> Result<(u16, Vec<u8>), String> {
@@ -35,14 +58,38 @@ impl MediaFetcher for ReqwestMediaFetcher {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        rt.block_on(async {
+        let deadline = self.deadline;
+        let abort = self.abort.clone();
+        rt.block_on(async move {
             let client = reqwest::Client::builder()
                 .build()
                 .map_err(|e| e.to_string())?;
-            let res = client.get(url).send().await.map_err(|e| e.to_string())?;
-            let status = res.status().as_u16();
-            let body = res.bytes().await.map_err(|e| e.to_string())?;
-            Ok((status, body.to_vec()))
+            let work = async {
+                let res = client.get(url).send().await.map_err(|e| e.to_string())?;
+                let status = res.status().as_u16();
+                let body = res.bytes().await.map_err(|e| e.to_string())?;
+                Ok::<(u16, Vec<u8>), String>((status, body.to_vec()))
+            };
+            tokio::pin!(work);
+            loop {
+                if abort.as_ref().is_some_and(|signal| signal.is_aborted()) {
+                    return Err("blossom fetch aborted".to_owned());
+                }
+                let wait = match deadline {
+                    Some(at) => {
+                        let left = at.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            return Err("blossom fetch timed out".to_owned());
+                        }
+                        left.min(ABORT_POLL)
+                    }
+                    None => ABORT_POLL,
+                };
+                tokio::select! {
+                    done = &mut work => return done,
+                    _ = tokio::time::sleep(wait) => {}
+                }
+            }
         })
     }
 }
@@ -439,5 +486,51 @@ mod tests {
             err,
             "blossom fetch failed: https://a.example/x: HTTP 500; https://b.example/x: connection refused; https://c.example/x: sha256 mismatch"
         );
+    }
+
+    /// A listener that accepts one connection and never answers: a stalled
+    /// Blossom server, held open long enough for the client to give up.
+    fn stalled_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(3));
+                drop(stream);
+            }
+        });
+        format!("http://{addr}/x")
+    }
+
+    #[test]
+    fn a_stalled_server_hits_the_deadline_inside_the_fetcher() {
+        let url = stalled_server();
+        let mut fetcher = ReqwestMediaFetcher::bounded(
+            Instant::now() + Duration::from_millis(250),
+            AbortSignal::new(),
+        );
+        let started = Instant::now();
+        let err = fetcher.get(&url).unwrap_err();
+        let waited = started.elapsed();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(waited < Duration::from_millis(1500), "waited {waited:?}");
+    }
+
+    #[test]
+    fn an_aborted_turn_stops_a_stalled_request_before_the_deadline() {
+        let url = stalled_server();
+        let signal = AbortSignal::new();
+        let abort_signal = signal.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            abort_signal.abort();
+        });
+        let mut fetcher =
+            ReqwestMediaFetcher::bounded(Instant::now() + Duration::from_secs(3), signal);
+        let started = Instant::now();
+        let err = fetcher.get(&url).unwrap_err();
+        let waited = started.elapsed();
+        assert!(err.contains("aborted"), "{err}");
+        assert!(waited < Duration::from_secs(1), "waited {waited:?}");
     }
 }
