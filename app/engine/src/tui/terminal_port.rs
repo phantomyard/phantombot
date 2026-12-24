@@ -143,9 +143,21 @@ pub struct TerminalPort {
     /// The stdin reader's pause switch; `None` for an injected port (tests)
     /// or a platform whose reader could not be started.
     stdin: Option<StdinReader>,
+    waker: Sender<Wake>,
 }
 
 impl TerminalPort {
+    /// A sender onto the loop's wake queue, for whatever changes the app from
+    /// outside it (a chat token, a flow's question): send [`Wake::Changed`].
+    pub fn waker(&self) -> Sender<Wake> {
+        self.waker.clone()
+    }
+
+    /// The stdin pause switch, for a prompt borrow while the loop owns the port.
+    pub fn stdin_reader(&self) -> Option<StdinReader> {
+        self.stdin.clone()
+    }
+
     /// Mount the port over the real stdin and stdout: `answers` is the
     /// receiving end [`EngineHost::new`](super::engine_host::EngineHost::new)
     /// returns. Spawns the stdin reader, the answer pump and the resize
@@ -160,8 +172,9 @@ impl TerminalPort {
         let (tx, rx) = mpsc::channel();
         let stdin = spawn_stdin_reader(tx.clone());
         spawn_answer_pump(answers, tx.clone());
-        spawn_resize_watcher(tx);
+        spawn_resize_watcher(tx.clone());
         TerminalPort {
+            waker: tx,
             wakes: rx,
             out: Box::new(io::stdout()),
             stdin,
@@ -174,6 +187,7 @@ impl TerminalPort {
             wakes,
             out,
             stdin: None,
+            waker: mpsc::channel().0,
         }
     }
 
@@ -1326,6 +1340,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let reader = unix_reader::spawn_fd(read_fd, tx).expect("stdin reader");
         let port = TerminalPort {
+            waker: mpsc::channel().0,
             wakes: rx,
             out: Box::new(io::sink()),
             stdin: Some(reader),
@@ -1418,5 +1433,13 @@ mod tests {
     fn losing_the_terminal_is_not_a_resize() {
         assert_eq!(size_change(Some(size(100, 40)), None), None);
         assert_eq!(size_change(None, None), None);
+    }
+
+    #[test]
+    fn a_waker_reaches_the_loops_wait() {
+        let (_host, answers) = mpsc::channel();
+        let mut port = TerminalPort::start(answers);
+        port.waker().send(Wake::Changed).unwrap();
+        assert!(matches!(port.next_wake(Some(1_000)), Some(Wake::Changed)));
     }
 }
