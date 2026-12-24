@@ -220,3 +220,20 @@ fn stopping_the_app_listener_cancels_the_turn_it_runs() {
     phone.home.engine.persona("ana").unwrap().stop_channel();
     assert!(stopping.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn the_app_listener_refuses_commands_about_the_process() {
+    let bot = Arc::new(fake("native"));
+    let phone = phone(&bot);
+    for (command, answer) in [
+        ("/restart", "/restart isn't available in the app"),
+        ("/update", "/update isn't available in the app"),
+        ("/model other", "/model isn't available in the app"),
+    ] {
+        phone.say_as(&phone.v2, command);
+        wait_for(|| phone.read().iter().any(|text| text.contains(answer)));
+    }
+    phone.say_as(&phone.v2, "/status");
+    wait_for(|| phone.read().len() > 3);
+    assert_eq!(bot.ran(), 0);
+}

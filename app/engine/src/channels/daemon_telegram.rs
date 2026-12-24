@@ -14,7 +14,7 @@ use super::{
     backlog::FlushReason,
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
-    daemon_queue::drain_conversations,
+    daemon_queue::{drain_conversations, OneByOne},
     daemon_slash::{self, SlashRequest},
     daemon_turn::DaemonTurnRunner,
     telegram_admission::{Admission, Admitted, Route},
@@ -154,6 +154,8 @@ pub(super) async fn listen(
         &mut messages,
         daemon.wait_for_shutdown(),
         |admitted: &Admitted| conversation_key(&admitted.message.conversation_id),
+        |_| true,
+        OneByOne,
         active,
         |admitted, signal| {
             let turns = turns.clone();
@@ -469,6 +471,8 @@ mod tests {
                 &mut receive,
                 std::future::pending(),
                 |message: &TelegramMessage| conversation_key(&message.conversation_id),
+                |_| true,
+                OneByOne,
                 turns_run,
                 |message, signal| {
                     let reason = &reason;

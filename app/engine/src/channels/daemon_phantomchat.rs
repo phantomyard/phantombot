@@ -24,6 +24,10 @@ use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 use super::{
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
+    daemon_phantomchat_intake::{
+        is_command_for_us, secret_request, with_waiting, CaptionHold, Intake, Queued,
+        SecretMessage, WaitingHandoffs,
+    },
     daemon_queue::drain_conversations,
     daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
     group_catchup::{self, GroupChatState},
@@ -145,14 +149,9 @@ impl SenderAdmission {
     }
 }
 
-fn roster_member(persona_dir: &Path, group: &str, author: &str) -> Result<bool, Error> {
+pub(super) fn roster_member(persona_dir: &Path, group: &str, author: &str) -> Result<bool, Error> {
     let membership = load_membership(persona_dir, group).map_err(|_| Error::Io)?;
-    Ok(membership.is_some_and(|state| {
-        !state.left
-            && state
-                .roster
-                .is_some_and(|members| members.iter().any(|key| key.eq_ignore_ascii_case(author)))
-    }))
+    Ok(membership.is_some_and(|state| state.on_roster(author)))
 }
 
 /// Per-process delete-for-everyone tombstones (TS `deletedKeys`), bounded to
@@ -262,10 +261,23 @@ pub(super) struct AdmittedMessage {
     /// Carried catch-up lines (sender hex, ledger ids) for `reapplyDeletes`
     /// once the turn has persisted.
     pub context_sources: Vec<(String, Vec<String>)>,
+    /// The ids of an attachment this message took in as its caption, so a
+    /// delete that names the file still finds the message.
+    pub absorbed_ids: Vec<String>,
+    /// Phantom handoffs that were waiting behind this one and share its turn,
+    /// ready to follow its own text. Empty for an ordinary message.
+    pub also_waiting: String,
 }
 
 impl AdmittedMessage {
-    fn conversation(&self) -> String {
+    /// Every id its sender could delete it by.
+    pub(super) fn ledger_ids(&self) -> Vec<String> {
+        let mut ids = ledger_ids(&self.rumor.id, &parse_envelope(&self.rumor.content));
+        ids.extend(self.absorbed_ids.iter().cloned());
+        ids
+    }
+
+    pub(super) fn conversation(&self) -> String {
         match group_id(&self.rumor) {
             Some(group) => format!("phantomchat:group:{group}"),
             None => format!("phantomchat:{}", self.rumor.pubkey),
@@ -307,6 +319,12 @@ pub(super) struct VoiceControl {
     pub worker: std::pin::Pin<Box<dyn Future<Output = ()>>>,
 }
 
+/// What the receive path hands on, in the order it happened.
+enum Arrival {
+    Message(AdmittedMessage),
+    Deleted(String, Vec<String>),
+}
+
 /// Keep relay reception independent of turn execution. Replay, quiet messages,
 /// and live turns share the conversation queue so context is recorded in order.
 /// Reactions run off that queue and off the receive path, gated on trusted
@@ -330,6 +348,7 @@ pub(super) async fn listen<
     configured_names: &[String],
     voice: Option<VoiceControl>,
     ledger: Option<Arc<dyn InboundLedger>>,
+    intake: &Intake<'_>,
     run: impl Fn(AdmittedMessage, AbortSignal) -> Turn,
     run_reaction: impl Fn(ChannelReaction) -> Reaction,
     on_first_principal: impl Fn(String) -> TrustPublish,
@@ -341,7 +360,12 @@ where
     TrustPublish: Future<Output = Result<(), String>>,
     Deletion: Future<Output = Result<(), String>>,
 {
-    let (sender, mut incoming) = mpsc::unbounded_channel();
+    let (queue, mut incoming) = mpsc::unbounded_channel::<Vec<Queued>>();
+    let (sender, mut arrivals) = mpsc::unbounded_channel::<Arrival>();
+    let (command_sender, mut commands) = mpsc::unbounded_channel::<Queued>();
+    let (secret_sender, mut secrets) = mpsc::unbounded_channel::<SecretMessage>();
+    let (receipt_sender, mut receipts) = mpsc::unbounded_channel::<(String, String)>();
+    let active = Arc::new(ActiveTurns::new());
     let (reaction_sender, mut reactions) = mpsc::unbounded_channel();
     let (trust_sender, mut trust_requests) = mpsc::unbounded_channel::<String>();
     let (voice_handler, voice_worker) = match voice {
@@ -365,9 +389,10 @@ where
             configured_names,
             voice_handler.as_ref(),
             ledger.as_deref(),
+            |hex| intake.bots.name(hex),
             async |message| {
                 // Shutdown may close the turn queue before the receiver exits.
-                let _ = sender.send(vec![message]);
+                let _ = sender.send(Arrival::Message(message));
                 Ok(())
             },
             async |reaction| {
@@ -378,20 +403,131 @@ where
                 let _ = trust_sender.send(hex);
                 Ok(())
             },
-            async |sender, ids| on_deletion(sender, ids).await.map_err(|_| Error::Io),
+            async |who, ids| {
+                let _ = sender.send(Arrival::Deleted(who.clone(), ids.clone()));
+                on_deletion(who, ids).await.map_err(|_| Error::Io)
+            },
+            async |secret| {
+                let _ = secret_sender.send(secret);
+                Ok(())
+            },
             report,
         )
         .await
     };
+    // Sort arrivals into turns and commands, holding a bare attachment for the
+    // text that explains it. A hold that shutdown catches is dropped: its turn
+    // could not finish.
+    let requeue = queue.clone();
+    let arranging = async move {
+        let mut hold = CaptionHold::new();
+        loop {
+            let due = hold.due();
+            let expired = async {
+                match due {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let ready = tokio::select! {
+                biased;
+                _ = daemon.wait_for_shutdown() => break,
+                arrival = arrivals.recv() => match arrival {
+                    None => break,
+                    Some(Arrival::Deleted(who, ids)) => {
+                        hold.withdraw(&who, &ids);
+                        continue;
+                    }
+                    Some(Arrival::Message(message)) if message.live => hold.accept(message),
+                    // History is context, already taken in: never held.
+                    Some(Arrival::Message(message)) => vec![Queued {
+                        message,
+                        receipts: Vec::new(),
+                        interrupt: false,
+                    }],
+                },
+                () = expired => hold.release_due(),
+            };
+            let mut batch = Vec::new();
+            for mut queued in ready {
+                queued.interrupt &= intake.interrupts(&queued.message);
+                if intake.is_command(&queued.message) {
+                    let _ = command_sender.send(queued);
+                } else {
+                    batch.push(queued);
+                }
+            }
+            if !batch.is_empty() {
+                let _ = queue.send(batch);
+            }
+        }
+        Ok(())
+    };
     let turns = async {
+        // Dropped with the queue, which ends the receipts below.
+        let receipt_sender = receipt_sender;
         drain_conversations(
             &mut incoming,
             daemon.wait_for_shutdown(),
-            AdmittedMessage::conversation,
-            Arc::new(ActiveTurns::new()),
-            run,
+            |queued: &Queued| queued.message.conversation(),
+            |queued| queued.interrupt,
+            WaitingHandoffs(intake),
+            active.clone(),
+            |queued, signal| {
+                let (run, receipt_sender) = (&run, &receipt_sender);
+                async move {
+                    let Queued {
+                        message, receipts, ..
+                    } = queued;
+                    if intake.is_from_phantom(&message).await {
+                        return Ok(());
+                    }
+                    if !message.live {
+                        return run(message, signal).await;
+                    }
+                    if group_id(&message.rumor).is_some() {
+                        let rumor = message.rumor.clone();
+                        return tokio::join!(run(message, signal), intake.learn_group(&rumor)).0;
+                    }
+                    for id in receipts {
+                        let _ = receipt_sender.send((message.rumor.pubkey.clone(), id));
+                    }
+                    run(message, signal).await
+                }
+            },
         )
         .await;
+        Ok(())
+    };
+    // Know the people we already trust before their first message needs it.
+    let known_people = async {
+        intake
+            .bots
+            .resolve(SenderAdmission::new(config).principals)
+            .await;
+        Ok(())
+    };
+    let receipt_answers = async {
+        while let Some((reader, id)) = receipts.recv().await {
+            intake.acknowledge(&reader, &id).await;
+        }
+        Ok(())
+    };
+    // Off the turn queue, so /stop reaches a turn that hangs.
+    let running = active.clone();
+    let command_answers = async move {
+        while let Some(command) = commands.recv().await {
+            if !intake.answer_command(&running, &command.message).await {
+                let _ = requeue.send(vec![command]);
+            }
+        }
+        Ok(())
+    };
+    // Runs until reception ends, so shutdown finishes a secret already sent.
+    let secret_answers = async {
+        while let Some(secret) = secrets.recv().await {
+            intake.store_secret(secret).await;
+        }
         Ok(())
     };
     let reaction_turns = async {
@@ -426,7 +562,12 @@ where
     };
     tokio::try_join!(
         receive_messages,
+        known_people,
+        arranging,
         turns,
+        command_answers,
+        secret_answers,
+        receipt_answers,
         reaction_turns,
         trust_turns,
         voice_worker
@@ -449,10 +590,12 @@ pub(super) async fn receive(
     configured_names: &[String],
     voice_models: Option<&VoiceModels>,
     ledger: Option<&dyn InboundLedger>,
+    profile_name: impl Fn(&str) -> Option<String>,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
     mut on_deletion: impl AsyncFnMut(String, Vec<String>) -> Result<(), Error>,
+    mut on_secret: impl AsyncFnMut(SecretMessage) -> Result<(), Error>,
     report: impl AsyncFnMut(TransportStep),
 ) -> Result<(), Error> {
     // Finish any delete cleanup (index rewrite, inbox file) an earlier run
@@ -525,6 +668,11 @@ pub(super) async fn receive(
             if is_local_tools_rumor(&rumor.tags) {
                 return Ok(());
             }
+            // A delivery receipt is an empty message: nothing to answer, and
+            // nobody's first message to a persona.
+            if js::trim(&rumor.content).is_empty() {
+                return Ok(());
+            }
             let author = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
             let group = group_id(&rumor);
             let member = match group {
@@ -563,6 +711,23 @@ pub(super) async fn receive(
                 }
                 return Ok(());
             }
+            // A secret leaves here, before the catch-up buffer or a turn can
+            // see it. A replayed one must not overwrite a newer value.
+            if let Some(request) = secret_request(&rumor.content, &envelope) {
+                let own = own_hex.eq_ignore_ascii_case(&rumor.pubkey);
+                let left = group.is_some() && group_delivery.is_none();
+                if live && !own && !left && tier != SenderTier::Drop {
+                    on_secret(SecretMessage {
+                        tier,
+                        group: group.is_some(),
+                        rumor_id: rumor.id.clone(),
+                        request,
+                        sender: rumor.pubkey.clone(),
+                    })
+                    .await?;
+                }
+                return Ok(());
+            }
             if envelope == Envelope::Ignored {
                 return Ok(());
             }
@@ -582,13 +747,21 @@ pub(super) async fn receive(
             if ledger.is_some_and(|ledger| ledger.deleted(&rumor.pubkey, &ids).is_some()) {
                 return Ok(());
             }
+            // A command for us is answered beside the turns: it neither uses up
+            // the catch-up context nor becomes part of it.
+            let command = is_command_for_us(&rumor, live, tier, group_delivery.as_ref(), name);
             let (context, context_sources) = match group {
-                Some(group) => {
+                Some(group) if !command => {
                     let conversation = format!("phantomchat:group:{group}");
                     let allowed = admission
                         .lock()
                         .map_err(|_| Error::Io)?
                         .is_principal(&rumor.pubkey);
+                    // Anyone can call their profile "andrew": only a key we
+                    // know from the config or this group's roster is named.
+                    let vouched_name = (allowed || member || siblings.contains(&author))
+                        .then(|| profile_name(&rumor.pubkey))
+                        .flatten();
                     let observed = {
                         let mut states = catchup.lock().map_err(|_| Error::Io)?;
                         observe_group(
@@ -598,6 +771,7 @@ pub(super) async fn receive(
                             own_hex.eq_ignore_ascii_case(&rumor.pubkey),
                             allowed,
                             &rumor.pubkey,
+                            vouched_name,
                             &rumor.content,
                             &ids,
                             group_delivery.as_ref(),
@@ -606,7 +780,7 @@ pub(super) async fn receive(
                     record_group_context(ledger, &conversation, &observed);
                     (observed.context, observed.context_sources)
                 }
-                None => (None, Vec::new()),
+                _ => (None, Vec::new()),
             };
             sink(AdmittedMessage {
                 rumor,
@@ -615,6 +789,8 @@ pub(super) async fn receive(
                 tier,
                 context,
                 context_sources,
+                absorbed_ids: Vec::new(),
+                also_waiting: String::new(),
             })
             .await
         },
@@ -627,9 +803,9 @@ pub(super) async fn receive(
 /// lines' `(sender, ids)` for delete re-checks, and the ledger row for a quiet
 /// line that was just buffered.
 #[derive(Default)]
-struct ObservedGroup {
-    context: Option<String>,
-    context_sources: Vec<(String, Vec<String>)>,
+pub(super) struct ObservedGroup {
+    pub context: Option<String>,
+    pub context_sources: Vec<(String, Vec<String>)>,
     context_ledger: Option<(String, Vec<String>, String)>,
 }
 
@@ -651,19 +827,20 @@ fn record_group_context(
 /// listener observes, mirroring TS `recordGroupHistory` and the group
 /// addressing gate. Returns the preamble for a waking turn.
 #[allow(clippy::too_many_arguments)]
-fn observe_group(
+pub(super) fn observe_group(
     states: &mut HashMap<String, GroupChatState>,
     conversation: &str,
     live: bool,
     own: bool,
     allowed: bool,
     sender: &str,
+    vouched_name: Option<String>,
     content: &str,
     ids: &[String],
     delivery: Option<&LiveGroupDelivery>,
 ) -> ObservedGroup {
     let text = group_catchup::buffer_text(content);
-    let label = group_catchup::sender_label(sender);
+    let label = vouched_name.unwrap_or_else(|| group_catchup::sender_label(sender));
     let sender_key = sender.to_ascii_lowercase();
     if live {
         match delivery {
@@ -854,7 +1031,7 @@ async fn prepared_text(
         }
         _ => Ok(
             message_text(&message.rumor.content).map(|text| PreparedText::Prompt {
-                text: text.into_owned(),
+                text: with_waiting(text.into_owned(), &message.also_waiting),
                 attachment_path: None,
             }),
         ),
@@ -1045,12 +1222,24 @@ pub(super) async fn run_live_message(
             pause_notice: Some(notice),
         }) = &message.group_delivery
         {
-            publish_pause_notice(persona_dir, v2, outbound, &message.rumor, notice, turn).await;
+            // Sent under the daemon's shutdown signal, not this turn's: a
+            // newer message aborting the turn must not cut the notice off
+            // part-way through the member list (TS sends it without a turn
+            // signal, server.ts:1102-1110).
+            publish_pause_notice(
+                persona_dir,
+                v2,
+                outbound,
+                &message.rumor,
+                notice,
+                daemon.shutdown_signal(),
+            )
+            .await;
         }
         return Ok(());
     };
-    let envelope = parse_envelope(&message.rumor.content);
-    let ids = ledger_ids(&message.rumor.id, &envelope);
+    // Includes an attachment this message took in as its caption.
+    let ids = message.ledger_ids();
     // Deleted before it ran: the sender deleted this message for everyone
     // while it waited in the queue. Run no turn for it (TS `handleInner`,
     // server.ts:1298-1306); the after-turn re-check below still covers a
@@ -1233,7 +1422,7 @@ fn live_prompt_suffix(woken_by_phantom: bool) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn publish_reply(
+pub(super) async fn publish_reply(
     persona_dir: &Path,
     v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
@@ -1466,7 +1655,7 @@ async fn announce_unmatched_mentions(
 
 /// Send one direct reply, remembering the rumor id it goes out under so an
 /// inbound kind-7 reaction can be correlated back to the text it targets.
-async fn publish_dm(
+pub(super) async fn publish_dm(
     v2: &V2Context,
     outbound: &Mutex<OutboundRelayPool>,
     recent: &Mutex<RecentOutbound>,
@@ -1593,6 +1782,8 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         };
         assert_eq!(message.reply_audience(), None);
         message.live = true;
@@ -1626,6 +1817,8 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         };
         assert_eq!(message.conversation(), "phantomchat:alice");
         message
@@ -1760,6 +1953,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    |_| None,
                     async |message| {
                         seen.push((message.rumor.content, message.tier));
                         if seen.len() == 2 {
@@ -1770,6 +1964,7 @@ mod tests {
                     async |_| Ok(()),
                     async |_| Ok(()),
                     async |_, _| Ok(()),
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -1972,6 +2167,97 @@ mod tests {
     }
 
     #[test]
+    fn run_live_message_publishes_a_quiet_pause_notice_even_when_the_turn_aborted() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, a] = [(); 2].map(|()| Keys::generate());
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let hex = |keys: &Keys| keys.public_key().to_hex();
+                let roster = [hex(&own), hex(&a)];
+                std::fs::write(
+                    dir.path().join("phantomchat-groups.json"),
+                    serde_json::json!({ "group:room": { "roster": roster } }).to_string(),
+                )
+                .unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let mut pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                pool.hurry_retries(dir.path());
+                let outbound = Mutex::new(pool);
+                let recent = Mutex::new(RecentOutbound::new());
+                let daemon = DaemonLifecycle::acquire(&dir.path().join("run.lock")).unwrap();
+                let runner = Arc::new(DaemonTurnRunner::for_tests(no_stt_config(), "kai"));
+                let notice = "⏸ Paused: 10 phantom handoffs since a human spoke.";
+                let message = AdmittedMessage {
+                    rumor: Rumor {
+                        kind: 14,
+                        created_at: 1,
+                        tags: vec![vec!["group".into(), "room".into()]],
+                        content: "@Kai one more".into(),
+                        pubkey: hex(&a),
+                        id: "message".into(),
+                    },
+                    live: true,
+                    group_delivery: Some(LiveGroupDelivery::Quiet {
+                        pause_notice: Some(notice.into()),
+                    }),
+                    tier: SenderTier::Principal,
+                    context: None,
+                    context_sources: Vec::new(),
+                    absorbed_ids: Vec::new(),
+                    also_waiting: String::new(),
+                };
+                // The turn's own signal is already aborted, as it would be if
+                // a newer message arrived: the notice still goes out.
+                let turn = AbortSignal::new();
+                turn.abort();
+                run_live_message(
+                    &daemon,
+                    runner,
+                    dir.path(),
+                    &V2Context::new(own.clone()),
+                    &outbound,
+                    &recent,
+                    &message,
+                    turn,
+                )
+                .await
+                .unwrap();
+                let mut pool = outbound.into_inner();
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+                let sent = sent.lock().unwrap();
+                let to = |reader: &Keys| {
+                    let mut contents = Vec::new();
+                    for wrap in sent.iter() {
+                        if wrap
+                            .tags
+                            .public_keys()
+                            .any(|key| *key == reader.public_key())
+                        {
+                            let rumor = crypto::unwrap_nip17(wrap, reader).unwrap();
+                            let payload: serde_json::Value =
+                                serde_json::from_str(&rumor.content).unwrap();
+                            contents
+                                .push(payload["content"].as_str().unwrap_or_default().to_owned());
+                        }
+                    }
+                    contents
+                };
+                assert_eq!(to(&a), vec![notice.to_owned()]);
+                assert_eq!(to(&own), vec![notice.to_owned()]);
+            });
+    }
+
+    #[test]
     fn whoever_the_persona_writes_to_can_answer_over_v2() {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2074,6 +2360,8 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         };
         assert!(!message.woken_by_phantom());
         message.group_delivery = Some(LiveGroupDelivery::Wake {
@@ -2231,6 +2519,7 @@ mod tests {
                 false,
                 true,
                 "aabbccddeeff",
+                None,
                 "hello Kai",
                 &[],
                 Some(&quiet),
@@ -2246,6 +2535,7 @@ mod tests {
                 false,
                 true,
                 "aabbccddeeff",
+                None,
                 r#"{"type":"voice"}"#,
                 &[],
                 Some(&quiet),
@@ -2263,6 +2553,7 @@ mod tests {
             false,
             true,
             "112233445566",
+            None,
             "@Kai hi",
             &[],
             Some(&wake),
@@ -2280,6 +2571,7 @@ mod tests {
                 false,
                 true,
                 "112233445566",
+                None,
                 "@Kai again",
                 &[],
                 Some(&wake),
@@ -2301,6 +2593,7 @@ mod tests {
             false,
             false,
             "aabbccddeeff",
+            None,
             "stranger",
             &[],
             None,
@@ -2314,6 +2607,7 @@ mod tests {
             false,
             true,
             "aabbccddeeff",
+            None,
             "from history",
             &[],
             None,
@@ -2327,6 +2621,7 @@ mod tests {
             true,
             false,
             "001122334455",
+            None,
             "our earlier reply",
             &[],
             None,
@@ -2346,6 +2641,7 @@ mod tests {
                 false,
                 true,
                 "aabbccddeeff",
+                None,
                 "@Kai",
                 &[],
                 Some(&wake),
@@ -2368,6 +2664,7 @@ mod tests {
             false,
             true,
             "aabbccdd",
+            None,
             "hello Kai",
             &ids,
             Some(&quiet),
@@ -2446,6 +2743,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    |_| None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -2457,6 +2755,7 @@ mod tests {
                         deletions.push((who, ids));
                         Ok(())
                     },
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -2467,6 +2766,26 @@ mod tests {
                     [(sender_hex, vec!["app-1".to_string(), "app-2".to_string()])]
                 );
             });
+    }
+
+    #[test]
+    fn a_turn_reads_the_handoffs_that_waited_behind_its_message() {
+        let mut message = admitted("aa", "@kai first");
+        message.also_waiting = "\n\n@kai second".into();
+        let prepared = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(prepared_text(
+                &crate::notify::tests::bare_config(),
+                "kai",
+                &message,
+                &AbortSignal::new(),
+            ));
+        let Ok(Some(PreparedText::Prompt { text, .. })) = prepared else {
+            panic!("a text message has a prompt");
+        };
+        assert!(text.starts_with("[Queued phantom handoffs"), "{text}");
+        assert!(text.ends_with("@kai first\n\n@kai second"), "{text}");
     }
 
     fn admitted(sender_hex: &str, content: &str) -> AdmittedMessage {
@@ -2484,6 +2803,8 @@ mod tests {
             tier: SenderTier::Principal,
             context: None,
             context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         }
     }
 
@@ -2821,6 +3142,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    |_| None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -2829,6 +3151,7 @@ mod tests {
                     async |_| Ok(()),
                     async |_| Ok(()),
                     async |_, _| Ok(()),
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -3049,6 +3372,7 @@ mod tests {
                     &[],
                     None,
                     Some(&ledger),
+                    |_| None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -3057,6 +3381,7 @@ mod tests {
                     async |_| Ok(()),
                     async |_| Ok(()),
                     async |_, _| Ok(()),
+                    async |_| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -3085,6 +3410,7 @@ mod tests {
             false,
             true,
             "aabbccddeeff",
+            None,
             "hello Kai",
             &ids,
             Some(&quiet),
@@ -3116,6 +3442,7 @@ mod tests {
             false,
             true,
             "112233445566",
+            None,
             "@Kai hi",
             &[],
             Some(&wake),

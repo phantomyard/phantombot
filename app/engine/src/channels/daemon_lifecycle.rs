@@ -33,7 +33,7 @@ impl DaemonLifecycle {
     fn new(lock: Option<LockHandle>) -> Self {
         let shutdown = AbortSignal::new();
         Self {
-            lock: lock,
+            lock,
             listener_shutdown: watch::channel(false).0,
             workers: Mutex::new(TurnWorkers::new(shutdown.clone())),
             shutdown,

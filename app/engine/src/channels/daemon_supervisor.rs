@@ -11,6 +11,7 @@ use std::{
 };
 
 use futures_util::{future::LocalBoxFuture, stream::FuturesUnordered, FutureExt};
+use nostr::nips::nip19::ToBech32;
 use serde_json::Value;
 use tokio::{
     sync::{mpsc, Mutex},
@@ -21,6 +22,7 @@ use super::{
     daemon_facts,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat,
+    daemon_phantomchat_intake::{BotProfiles, Intake},
     daemon_plan::{prepare_daemon, DaemonPlan},
     daemon_telegram,
     daemon_turn::DaemonTurnRunner,
@@ -28,6 +30,7 @@ use super::{
         channel_keys, channel_relays,
         crypto::V2Context,
         group_roster,
+        relay_catchup::RelayCatchUp,
         relay_pool::{OutboundRelayPool, ReadbackTiming},
         transport::TransportStep,
     },
@@ -350,6 +353,8 @@ pub(super) fn phantomchat_tasks<'a>(
     let self_name = persona.clone();
     let own_hex = keys.public_key().to_hex();
     let v2 = V2Context::new(keys.clone());
+    let own_npub = keys.public_key().to_bech32().ok();
+    let profile_lookup = RelayCatchUp::new(channel_relays(&channel), keys.clone()).ok();
     // A first-use trust commit republishes the profile so the PWA learns
     // the principal that just locked the persona.
     let trust_relays = channel_relays(&channel);
@@ -401,6 +406,18 @@ pub(super) fn phantomchat_tasks<'a>(
     };
     tasks.push(
         async move {
+            let intake = Intake {
+                daemon,
+                runner: runner.clone(),
+                persona_dir: &dir,
+                v2: &v2,
+                outbound: &outbound,
+                recent: &recent,
+                bots: BotProfiles::new(&own_hex, &roster.siblings, profile_lookup),
+                self_name: &self_name,
+                other_names: &roster.names,
+                npub: own_npub,
+            };
             daemon_phantomchat::listen(
                 daemon,
                 &dir,
@@ -414,6 +431,7 @@ pub(super) fn phantomchat_tasks<'a>(
                 &roster.names,
                 Some(voice),
                 Some(runner.clone() as Arc<dyn daemon_phantomchat::InboundLedger>),
+                &intake,
                 |message, signal| {
                     let runner = runner.clone();
                     let dir = &dir;
