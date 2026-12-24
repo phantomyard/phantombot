@@ -76,15 +76,20 @@ fn app_message_id(rumor: &Rumor, envelope: &Envelope) -> Option<String> {
     }
 }
 
-/// The words of a message: its text, or a file's caption, without any
-/// card-action marker line (`channel.ts:702`).
-fn words(envelope: &Envelope) -> &str {
-    let raw = match envelope {
+/// The words of a message as sent: its text, or a file's caption, with any
+/// card-action marker line still on it.
+fn raw_words(envelope: &Envelope) -> &str {
+    match envelope {
         Envelope::Plain(text) | Envelope::Text { content: text, .. } => text,
         Envelope::Media { caption, .. } => caption,
         Envelope::Delete { .. } | Envelope::Ignored => "",
-    };
-    crate::channels::openui::strip_card_action(raw)
+    }
+}
+
+/// The words of a message: its text, or a file's caption, without any
+/// card-action marker line (`channel.ts:702`).
+fn words(envelope: &Envelope) -> &str {
+    crate::channels::openui::strip_card_action(raw_words(envelope))
 }
 
 /// `isControlCommand`: any `/…` line in a direct chat; in a group only the
@@ -273,7 +278,12 @@ impl CaptionHold {
             let mut receipts: Vec<String> = view.message_id.into_iter().collect();
             if let Some(Some(attachment)) = attachment {
                 receipts.extend(also.into_iter().flatten());
-                message = with_attachment(message, attachment, &view.text);
+                // The caption is the carrier's own raw text, marker included:
+                // TS keeps `cardAction` as a field across the merge, so
+                // `prepared_text` still has to see the marker here
+                // (`channel.ts:702`, `server.ts:1591`).
+                let caption = raw_words(&parse_envelope(&message.rumor.content)).to_owned();
+                message = with_attachment(message, attachment, &caption);
             }
             let follower = options.is_some_and(|options| !options.interrupt);
             queued.push(Queued {

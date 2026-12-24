@@ -1217,9 +1217,9 @@ fn render_card_action(prepared: PreparedText, action: Option<openui::CardAction>
             text: openui::render_card_action_message(&text, &action),
             attachment_path,
         },
-        PreparedText::Notice(notice) => {
-            PreparedText::Notice(openui::render_card_action_message(&notice, &action))
-        }
+        // A notice is the sender's own message, not turn input: TS answers
+        // those before the action render (`server.ts:1524-1545`).
+        notice @ PreparedText::Notice(_) => notice,
     }
 }
 
@@ -4195,6 +4195,69 @@ mod tests {
     }
 
     #[test]
+    fn a_card_press_after_a_held_file_keeps_its_action_in_the_joined_caption() {
+        // Robbie's finding on 98b3497: the caption hold fills the carrier's
+        // text from `words()`, so the marker was stripped before the join and
+        // `prepared_text` saw no action. The caption now comes from the
+        // carrier's raw envelope, marker included (`channel.ts:702`).
+        let marker = openui::encode_card_action_marker(&[
+            ("v".to_string(), serde_json::json!(1)),
+            ("kind".to_string(), serde_json::json!("button")),
+            ("action".to_string(), serde_json::json!("promote")),
+        ]);
+        let metadata = serde_json::json!({
+            "url": "https://blossom.example/abc", "sha256": "ab".repeat(32),
+            "keyHex": "cd".repeat(32), "ivHex": "ef".repeat(12),
+            "mediaType": "image", "mimeType": "image/png",
+            "size": MAX_ATTACHMENT_BYTES + 1.0,
+        });
+        let file = serde_json::json!({
+            "type": "image", "id": "f1", "content": metadata.to_string(),
+        })
+        .to_string();
+        let press = serde_json::json!({
+            "type": "text", "id": "t1",
+            "content": format!("promote it\n\n{marker}"),
+        })
+        .to_string();
+        let sender = "c".repeat(64);
+        let mut held = admitted(&sender, &file);
+        held.rumor.id = "1".repeat(64);
+        let mut carrier = admitted(&sender, &press);
+        carrier.rumor.id = "2".repeat(64);
+        let mut hold = CaptionHold::new();
+        assert!(hold.accept(held).is_empty());
+        let queued = hold.accept(carrier);
+        assert_eq!(queued.len(), 1);
+        let joined = &queued[0].message;
+        let envelope = parse_envelope(&joined.rumor.content);
+        assert!(
+            matches!(envelope, Envelope::Media { .. }),
+            "{}",
+            joined.rumor.content
+        );
+        let prepared = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(prepared_text(
+                &no_stt_config(),
+                "kai",
+                joined,
+                &AbortSignal::new(),
+            ))
+            .unwrap()
+            .unwrap();
+        let text = prompt(prepared);
+        assert!(!text.contains("openui-action"), "{text}");
+        assert!(text.starts_with("promote it\n\n[sent a image"), "{text}");
+        assert!(
+            text.contains("[Card action: the sender pressed the button with action \"promote\""),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_turn_reads_the_handoffs_that_waited_behind_its_message() {
         let mut message = admitted("aa", "@kai first");
         message.also_waiting = "\n\n@kai second".into();
@@ -4329,19 +4392,22 @@ mod tests {
     #[test]
     fn prepared_text_reads_a_voice_note_envelope_and_sends_the_notice() {
         let config = no_stt_config();
-        let content = serde_json::json!({
-            "type": "voice",
-            "content": serde_json::json!({
-                "url": "https://blossom.example/abc",
-                "sha256": "a".repeat(64),
-                "key": "b".repeat(64),
-                "iv": "c".repeat(24),
-                "mediaType": "voice",
-                "mimeType": "audio/ogg",
-            }).to_string(),
-        })
-        .to_string();
-        let message = admitted(&"d".repeat(64), &content);
+        let envelope = |caption: &str| {
+            serde_json::json!({
+                "type": "voice",
+                "content": serde_json::json!({
+                    "url": "https://blossom.example/abc",
+                    "sha256": "a".repeat(64),
+                    "key": "b".repeat(64),
+                    "iv": "c".repeat(24),
+                    "mediaType": "voice",
+                    "mimeType": "audio/ogg",
+                    "caption": caption,
+                }).to_string(),
+            })
+            .to_string()
+        };
+        let message = admitted(&"d".repeat(64), &envelope(""));
         let signal = crate::turn::harness::AbortSignal::new();
         let prepared = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -4349,8 +4415,29 @@ mod tests {
             .block_on(prepared_text(&config, "kai", &message, &signal))
             .unwrap()
             .unwrap();
+        let PreparedText::Notice(plain) = prepared else {
+            panic!("a voice note without STT sends a notice");
+        };
+        assert!(plain.contains("`phantombot voice`"));
+        // A notice is the sender's own message: a card marker on the caption
+        // is not rendered into it (`server.ts:1524-1545` returns first).
+        let marker = openui::encode_card_action_marker(&[
+            ("v".to_string(), serde_json::json!(1)),
+            ("kind".to_string(), serde_json::json!("button")),
+            ("action".to_string(), serde_json::json!("stop")),
+        ]);
+        let marked = admitted(&"d".repeat(64), &envelope(&format!("stop\n\n{marker}")));
+        let prepared = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(prepared_text(&config, "kai", &marked, &signal))
+            .unwrap()
+            .unwrap();
         match prepared {
-            PreparedText::Notice(notice) => assert!(notice.contains("`phantombot voice`")),
+            PreparedText::Notice(notice) => {
+                assert_eq!(notice, plain);
+                assert!(!notice.contains("Card action"), "{notice}");
+            }
             PreparedText::Prompt { text, .. } => panic!("unexpected prompt: {text}"),
         }
     }
