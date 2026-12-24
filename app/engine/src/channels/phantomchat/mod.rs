@@ -4,6 +4,7 @@ pub mod control_link;
 pub mod crypto;
 pub mod envelope;
 pub mod group_control;
+pub mod group_notice;
 pub mod group_requests;
 pub mod ingress;
 pub mod local_tools;

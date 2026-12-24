@@ -26,10 +26,12 @@ use super::{
     daemon_queue::drain_conversations,
     daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
     group_catchup::{self, GroupChatState},
+    group_context::{self, MemberKind},
     phantomchat::{
         crypto::{self, Rumor, V2Context},
         envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind},
         group_control::{in_any_roster, load_membership},
+        group_notice,
         ingress::Inbound,
         local_tools::is_local_tools_rumor,
         media_fetch::{fetch_and_decrypt_blossom, ReqwestMediaFetcher},
@@ -923,6 +925,7 @@ pub(super) async fn run_live_message(
                 &message.rumor,
                 notice,
                 turn,
+                None,
             )
             .await;
         }
@@ -938,6 +941,7 @@ pub(super) async fn run_live_message(
     let conversation = message.conversation();
     let woken_by_phantom = message.woken_by_phantom();
     let prompt_suffix = live_prompt_suffix(woken_by_phantom);
+    let self_name = runner.persona().to_owned();
     dispatch(
         daemon,
         runner,
@@ -956,15 +960,20 @@ pub(super) async fn run_live_message(
             prompt_suffix,
         },
         |text, effective| {
-            publish_reply(
-                persona_dir,
-                v2,
-                outbound,
-                recent,
-                &message.rumor,
-                text,
-                effective,
-            )
+            let self_name = self_name.clone();
+            async move {
+                publish_reply(
+                    persona_dir,
+                    v2,
+                    outbound,
+                    recent,
+                    &message.rumor,
+                    text,
+                    effective,
+                    Some(&self_name),
+                )
+                .await
+            }
         },
     )
     .await
@@ -1038,6 +1047,7 @@ fn live_prompt_suffix(woken_by_phantom: bool) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn publish_reply(
     persona_dir: &Path,
     v2: &V2Context,
@@ -1046,43 +1056,78 @@ async fn publish_reply(
     inbound: &Rumor,
     text: String,
     effective: AbortSignal,
+    self_name: Option<&str>,
 ) -> Result<(), String> {
     if effective.is_aborted() {
         return Ok(());
     }
-    let now = crate::js::now_ms() as u64;
-    let group = if let Some(group) = group_id(inbound) {
-        let Some(membership) = load_membership(persona_dir, group)
-            .map_err(|error| error.to_string())?
-            .filter(|membership| !membership.left)
-        else {
-            return Ok(());
-        };
-        let mut recipients = Vec::new();
-        for member in membership.live_members() {
-            let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
-            if member != v2.keys().public_key() && !recipients.contains(&member) {
-                recipients.push(member);
-            }
-        }
-        if recipients.is_empty() {
-            return Ok(());
-        }
-        let payload = serde_json::json!({
-            "content": text, "type": "text",
-            "id": format!("grp-{now}-{:06x}", rand::random::<u32>() & 0x00ff_ffff),
-            "timestamp": now,
-        });
-        crypto::wrap_group(v2.keys(), &recipients, payload.to_string(), group, now)
-            .map_err(|error| format!("{error:?}"))?
-    } else {
+    let Some(group) = group_id(inbound) else {
         let sender = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
         return publish_dm(v2, outbound, recent, &sender.to_hex(), &text, effective).await;
     };
+    let Some(membership) = load_membership(persona_dir, group)
+        .map_err(|error| error.to_string())?
+        .filter(|membership| !membership.left)
+    else {
+        return Ok(());
+    };
+    let member_hexes: Vec<String> = membership
+        .live_members()
+        .iter()
+        .map(|member| member.to_ascii_lowercase())
+        .collect();
+    let mut recipients = Vec::new();
+    for member in membership.live_members() {
+        let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
+        if member != v2.keys().public_key() && !recipients.contains(&member) {
+            recipients.push(member);
+        }
+    }
+    if recipients.is_empty() {
+        return Ok(());
+    }
+    send_group_text(v2, outbound, group, &recipients, &text, effective.clone()).await?;
+    if let Some(self_name) = self_name {
+        if !effective.is_aborted() {
+            publish_unmatched_notice(
+                persona_dir,
+                v2,
+                outbound,
+                group,
+                &member_hexes,
+                &recipients,
+                self_name,
+                &text,
+                effective,
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
+
+/// Publish one text to every live group member: the reply itself, and the
+/// "nobody here by that name" notice that may follow it.
+async fn send_group_text(
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    group: &str,
+    recipients: &[PublicKey],
+    text: &str,
+    effective: AbortSignal,
+) -> Result<(), String> {
+    let now = crate::js::now_ms() as u64;
+    let payload = serde_json::json!({
+        "content": text, "type": "text",
+        "id": format!("grp-{now}-{:06x}", rand::random::<u32>() & 0x00ff_ffff),
+        "timestamp": now,
+    });
+    let wrapped = crypto::wrap_group(v2.keys(), recipients, payload.to_string(), group, now)
+        .map_err(|error| format!("{error:?}"))?;
     let mut outbound = outbound.lock().await;
     // The last wrap is the persona's own copy: losing it loses no message.
-    let mut seals = group.member_seals.into_iter();
-    for event in group.wraps {
+    let mut seals = wrapped.member_seals.into_iter();
+    for event in wrapped.wraps {
         if effective.is_aborted() {
             break;
         }
@@ -1104,6 +1149,73 @@ async fn publish_reply(
         sent.map_err(|error| format!("{error:?}"))?;
     }
     Ok(())
+}
+
+/// `sendTextReply`'s team-group check (`server.ts:2377-2387`): an @name in
+/// the reply that matches no member is reported in the group at once. Only a
+/// team group (another phantom on the roster) is checked, as `holdFinal()`
+/// does. Best effort: a lookup or publish failure is logged, never failing
+/// the reply.
+#[allow(clippy::too_many_arguments)]
+async fn publish_unmatched_notice(
+    persona_dir: &Path,
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    group: &str,
+    member_hexes: &[String],
+    recipients: &[PublicKey],
+    self_name: &str,
+    text: &str,
+    effective: AbortSignal,
+) {
+    let Some(channel) = super::phantomchat::load_channel_config(persona_dir) else {
+        return;
+    };
+    let own_hex = v2.keys().public_key().to_hex();
+    let members =
+        group_notice::group_members(&channel, v2.keys(), &own_hex, self_name, member_hexes).await;
+    announce_unmatched_mentions(
+        v2, outbound, group, recipients, self_name, &members, text, effective,
+    )
+    .await;
+}
+
+/// Publish the notice for @names in `text` that match nobody. Only a team
+/// group (another phantom on the roster) is checked, as TS `holdFinal()` does.
+#[allow(clippy::too_many_arguments)]
+async fn announce_unmatched_mentions(
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    group: &str,
+    recipients: &[PublicKey],
+    self_name: &str,
+    members: &[group_context::GroupMember],
+    text: &str,
+    effective: AbortSignal,
+) {
+    if !members
+        .iter()
+        .any(|member| member.kind == MemberKind::Phantom)
+    {
+        return;
+    }
+    let Some((vain, notice)) = group_notice::reply_notice(text, members) else {
+        return;
+    };
+    log::warn(
+        "phantomchat: mention matches no group member",
+        &[
+            ("persona", serde_json::json!(self_name)),
+            ("group", serde_json::json!(group)),
+            ("names", serde_json::json!(vain)),
+        ],
+    );
+    if let Err(error) = send_group_text(v2, outbound, group, recipients, &notice, effective).await {
+        log::warn(
+            "phantomchat: mention notice failed",
+            &[("error", serde_json::json!(error))],
+        );
+    }
 }
 
 /// Send one direct reply, remembering the rumor id it goes out under so an
@@ -1470,6 +1582,7 @@ mod tests {
                     &inbound,
                     "reply".into(),
                     AbortSignal::new(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -2292,6 +2405,87 @@ mod tests {
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
                 assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
                 assert_eq!(seen, ["hello"]);
+            });
+    }
+
+    #[test]
+    fn an_unmatched_mention_in_a_team_group_reply_posts_the_notice() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+        use crate::channels::group_context::{GroupMember, MemberKind};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, peer] = [(); 2].map(|()| Keys::generate());
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                let outbound = Mutex::new(pool);
+                let v2 = V2Context::new(own.clone());
+                let recipients = [peer.public_key()];
+                let member = |name: &str, kind: MemberKind, fallback: &str| GroupMember {
+                    name: Some(name.to_string()),
+                    kind,
+                    fallback: fallback.to_string(),
+                };
+                let members = vec![
+                    member("lena", MemberKind::Self_, "aaaaaaaa\u{2026}"),
+                    member("Andrew", MemberKind::Principal, "bbbbbbbb\u{2026}"),
+                    member("Kai", MemberKind::Phantom, "cccccccc\u{2026}"),
+                ];
+                announce_unmatched_mentions(
+                    &v2,
+                    &outbound,
+                    "room",
+                    &recipients,
+                    "lena",
+                    &members,
+                    "PR is up. Please review. @kaiwork",
+                    AbortSignal::new(),
+                )
+                .await;
+                {
+                    let mut pool = outbound.lock().await;
+                    pool.flush().await.unwrap();
+                    pool.finish_retries().await;
+                }
+                let events = sent.lock().unwrap().clone();
+                let texts: Vec<String> = events
+                    .iter()
+                    .filter(|wrap| {
+                        wrap.tags
+                            .public_keys()
+                            .any(|key| *key == peer.public_key())
+                    })
+                    .map(|wrap| {
+                        let rumor = crypto::unwrap_nip17(wrap, &peer).unwrap();
+                        let payload: Value = serde_json::from_str(&rumor.content).unwrap();
+                        payload["content"].as_str().unwrap().to_string()
+                    })
+                    .collect();
+                assert_eq!(
+                    texts,
+                    ["\u{26A0}\u{FE0F} Nobody in this group is called \"kaiwork\", so that mention woke no one. Phantoms here: Kai."]
+                );
+                // A reply that mentions a real member posts nothing.
+                let before = sent.lock().unwrap().len();
+                announce_unmatched_mentions(
+                    &v2,
+                    &outbound,
+                    "room",
+                    &recipients,
+                    "lena",
+                    &members,
+                    "Over to you @Andrew",
+                    AbortSignal::new(),
+                )
+                .await;
+                assert_eq!(sent.lock().unwrap().len(), before);
             });
     }
 }
