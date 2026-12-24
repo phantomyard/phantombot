@@ -8,7 +8,7 @@
 //! text into a [`Canvas`]; the goldens `app/tui-frames/configure.txt` and
 //! `configure-identity-row.txt` (100x40) are the contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::dashboard::scroll_window;
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec, FRAME_CHROME_ROWS};
 use super::layout::truncate;
@@ -131,25 +131,29 @@ pub fn description_lines(desc: &str, body_columns: usize) -> usize {
     wrap_description(desc, description_width(body_columns)).len()
 }
 
-/// The badge a probe line yields: verdict words come from the `/status`
-/// value itself ("gemini embeddings OK", "telegram ERR (401 Unauthorized)").
-fn probe_badge(value: Option<&str>, ok_label: &str) -> String {
+/// The badge a probe line yields, text and colour together — `probeBadge`
+/// in `PersonaDetail.tsx` returns `{ badge, badgeColor }` for the same
+/// reason: one reader, so the words and the colour cannot drift apart.
+fn probe_badge(value: Option<&str>, ok_label: &str) -> (String, Style) {
+    // `/status` prints "none" for a provider explicitly set to none, and a
+    // probe line that begins "off" is a setting deliberately switched off —
+    // both mean "not set up", the yellow badge.
     let Some(value) = value else {
-        return "optional".to_string();
+        return ("optional".to_string(), warn_style());
     };
     if value == "none" || value.starts_with("off") {
-        return "optional".to_string();
+        return ("optional".to_string(), warn_style());
     }
     if value.contains("no key") {
-        return format!("{GLYPH_WARN} no key");
+        return (format!("{GLYPH_WARN} no key"), warn_style());
     }
     if value.contains("ERR") {
-        return format!("{GLYPH_BAD} error");
+        return (format!("{GLYPH_BAD} error"), bad_style());
     }
     if value.contains("WARN") {
-        return format!("{GLYPH_WARN} warning");
+        return (format!("{GLYPH_WARN} warning"), warn_style());
     }
-    format!("{GLYPH_OK} {ok_label}")
+    (format!("{GLYPH_OK} {ok_label}"), ok_style())
 }
 
 struct RowData {
@@ -157,6 +161,8 @@ struct RowData {
     label: &'static str,
     desc: String,
     badge: String,
+    /// `badgeColor ?? theme.dim` on the row's `MenuItem`.
+    badge_style: Style,
     height: usize,
 }
 
@@ -185,6 +191,7 @@ fn row(
     label: &'static str,
     desc: &str,
     badge: String,
+    badge_style: Style,
     body_columns: usize,
 ) -> RowData {
     RowData {
@@ -192,6 +199,7 @@ fn row(
         label,
         desc: desc.to_string(),
         badge,
+        badge_style,
         height: description_lines(desc, body_columns),
     }
 }
@@ -225,11 +233,21 @@ fn build_blocks(
     } else {
         "off".to_string()
     };
+    // `badgeColor`: ok when it starts, red on the default phantom with
+    // nothing starting it (loud on purpose), dim on any other phantom.
+    let autostart_style = if p.autostart {
+        ok_style()
+    } else if p.is_default {
+        bad_style()
+    } else {
+        dim_style()
+    };
     blocks.push(Block::Row(row(
         "⏻",
         "Autostart",
         autostart_desc,
         autostart_badge,
+        autostart_style,
         body_columns,
     )));
     blocks.push(Block::Row(row(
@@ -241,6 +259,7 @@ fn build_blocks(
             "the only phantom on this host, so it is the default"
         },
         if p.is_default { "yes" } else { "no" }.to_string(),
+        dim_style(),
         body_columns,
     )));
     blocks.push(Block::Row(row(
@@ -252,6 +271,7 @@ fn build_blocks(
             "host-only setting; run the TUI as the host operator to change it"
         },
         p.release_channel.clone(),
+        dim_style(),
         body_columns,
     )));
 
@@ -267,6 +287,11 @@ fn build_blocks(
         } else {
             format!("{GLYPH_OK} configured")
         },
+        if p.identity_missing {
+            bad_style()
+        } else {
+            ok_style()
+        },
         body_columns,
     )));
     let brain_badge = if gathering {
@@ -278,11 +303,19 @@ fn build_blocks(
     } else {
         format!("{GLYPH_BAD} not found")
     };
+    let brain_style = if gathering {
+        dim_style()
+    } else if p.brain_configured && p.resolved_harness.is_some() {
+        ok_style()
+    } else {
+        bad_style()
+    };
     blocks.push(Block::Row(row(
         "◉",
         "Brain",
         "which model and harness power this phantom",
         brain_badge,
+        brain_style,
         body_columns,
     )));
 
@@ -304,64 +337,82 @@ fn build_blocks(
     } else {
         "optional".to_string()
     };
+    let channels_style = if gathering {
+        dim_style()
+    } else if channel_parts.iter().any(|s| s.contains("ERR")) {
+        bad_style()
+    } else if !channel_parts.is_empty() {
+        ok_style()
+    } else {
+        warn_style()
+    };
     blocks.push(Block::Row(row(
         "◎",
         "Chat Channels",
         "the chat surfaces this phantom answers on",
         channels_badge,
+        channels_style,
         body_columns,
     )));
-    let probe = |key: &str, ok: &str| -> String {
+    // While `/status` is still gathering the cells read `…` in `theme.dim`.
+    let probe = |key: &str, ok: &str| -> (String, Style) {
         if gathering {
-            "…".to_string()
+            ("…".to_string(), dim_style())
         } else {
             probe_badge(line(status, key), ok)
         }
     };
+    let (memory_badge, memory_style) = probe("memory", "healthy");
     blocks.push(Block::Row(row(
         "◆",
         "Memory",
         "the long-term memory database",
-        probe("memory", "healthy"),
+        memory_badge,
+        memory_style,
         body_columns,
     )));
+    let (voice_badge, voice_style) = probe("voice", "configured");
     blocks.push(Block::Row(row(
         "◈",
         "Voice",
         "spoken replies, text-to-speech",
-        probe("voice", "configured"),
+        voice_badge,
+        voice_style,
         body_columns,
     )));
     // The description the height estimate uses is the one the screen paints
     // ("recommended…"); the TSX measures with "optional…" — both wrap to the
     // same row count at the recorded width.
+    let (jev_badge, jev_style) = probe("decision model", "configured");
     blocks.push(Block::Row(row(
         "◍",
         "Decision Model",
         "recommended typed-decision model for the judge and brain-swap router",
-        probe("decision model", "configured"),
+        jev_badge,
+        jev_style,
         body_columns,
     )));
-    let mcp_badge = match p.mcp_servers {
-        None => "…".to_string(),
-        Some(0) => "optional".to_string(),
-        Some(n) => format!("{GLYPH_OK} {n}"),
+    let (mcp_badge, mcp_style) = match p.mcp_servers {
+        None => ("…".to_string(), dim_style()),
+        Some(0) => ("optional".to_string(), warn_style()),
+        Some(n) => (format!("{GLYPH_OK} {n}"), ok_style()),
     };
     blocks.push(Block::Row(row(
         "⬡",
         "MCP Servers",
         "external tool servers this phantom can call",
         mcp_badge,
+        mcp_style,
         body_columns,
     )));
 
     blocks
 }
 
-fn put_right(canvas: &mut Canvas, x: usize, y: usize, width: usize, text: &str) {
+fn put_right(canvas: &mut Canvas, x: usize, y: usize, width: usize, text: &str, style: Style) {
     let clipped = truncate(text, width);
     let len = clipped.chars().count();
-    canvas.put(x + width.saturating_sub(len), y, &clipped);
+    canvas.put_styled(x + width.saturating_sub(len), y, &clipped, style);
 }
 
 /// Render the settings screen into a fresh `cols` x `rows` canvas.
@@ -418,9 +469,9 @@ pub fn render_configure(view: &ConfigureView, cols: usize, rows: usize) -> Canva
     // Framed header: rule, dim column labels, rule.
     rule(&mut canvas, &body, y);
     y += 1;
-    canvas.put(left + 6, y, "setting");
-    canvas.put(left + 22, y, "description");
-    put_right(&mut canvas, left + width - 13, y, 13, "state");
+    canvas.put_styled(left + 6, y, "setting", dim_style());
+    canvas.put_styled(left + 22, y, "description", dim_style());
+    put_right(&mut canvas, left + width - 13, y, 13, "state", dim_style());
     y += 1;
     rule(&mut canvas, &body, y);
     y += 1;
@@ -430,7 +481,7 @@ pub fn render_configure(view: &ConfigureView, cols: usize, rows: usize) -> Canva
     } else {
         " ".to_string()
     };
-    canvas.put(left, y, &above_text);
+    canvas.put_styled(left, y, &above_text, dim_style());
     y += 1;
 
     let badge_x = left + width - 13;
@@ -439,15 +490,52 @@ pub fn render_configure(view: &ConfigureView, cols: usize, rows: usize) -> Canva
             Block::Rule => rule(&mut canvas, &body, y),
             Block::Row(r) => {
                 let selected = ROWS[cursor] == r.label_key();
-                if selected {
-                    canvas.put(left, y, GLYPH_SELECTED);
-                }
-                canvas.put(left + 4, y, r.icon);
-                canvas.put(left + 6, y, &truncate(r.label, LABEL_COLS));
+                // Selectable: accent+bold pointer on the current row, gray
+                // otherwise (`color={selected ? theme.accent : "gray"}`).
+                canvas.put_styled(
+                    left,
+                    y,
+                    if selected { GLYPH_SELECTED } else { " " },
+                    selectable_pointer_style(selected),
+                );
+                // MenuItem's icon is accent on the current row, dim otherwise.
+                canvas.put_styled(
+                    left + 4,
+                    y,
+                    r.icon,
+                    if selected {
+                        accent_style()
+                    } else {
+                        dim_style()
+                    },
+                );
+                // The label: bold accent when current, terminal default when
+                // not (`color={selected ? theme.accent : undefined}`).
+                canvas.put_styled(
+                    left + 6,
+                    y,
+                    &truncate(r.label, LABEL_COLS),
+                    if selected {
+                        accent_style().bold()
+                    } else {
+                        Style::new()
+                    },
+                );
+                // The description cell is `<Text color={theme.dim}>`, wrapped.
                 for (i, line) in wrap_description(&r.desc, desc_width).iter().enumerate() {
-                    canvas.put(left + 22, y + i, &truncate(line, desc_width));
+                    canvas.put_styled(left + 22, y + i, &truncate(line, desc_width), dim_style());
                 }
-                put_right(&mut canvas, badge_x, y, 13, &r.badge);
+                put_right(&mut canvas, badge_x, y, 13, &r.badge, r.badge_style);
+                // Selectable's fill across the row and the accent selection
+                // bar's own cell, painted under the text it already styled.
+                if selected {
+                    // Selectable's outer Box carries the fill across its full
+                    // height, so a wrapped row fills every continuation line.
+                    for dy in 0..r.height {
+                        canvas.paint_bg(left, y + dy, width, COLOR_ROW);
+                    }
+                    canvas.paint_bg(left + 2, y, 1, COLOR_ACCENT);
+                }
             }
         }
         y += block.height();
@@ -462,17 +550,24 @@ pub fn render_configure(view: &ConfigureView, cols: usize, rows: usize) -> Canva
     } else {
         " ".to_string()
     };
-    canvas.put(left, bottom_y, &below_text);
+    canvas.put_styled(left, bottom_y, &below_text, dim_style());
     rule(&mut canvas, &body, bottom_y + 1);
-    canvas.put(left, bottom_y + 3, "STATUS");
+    // `<Text color={theme.accent} bold>STATUS</Text>`, then the telemetry
+    // lines: ok mark, plain label, dim detail — `StatusLine` in the TSX.
+    canvas.put_styled(left, bottom_y + 3, "STATUS", accent_style().bold());
     if view.status.is_none() {
-        canvas.put(left, bottom_y + 4, "gathering…");
+        canvas.put_styled(left, bottom_y + 4, "gathering…", dim_style());
     } else {
         for (i, (label, detail)) in status_rows.iter().enumerate() {
             let ly = bottom_y + 4 + i;
-            canvas.put(left, ly, GLYPH_OK);
-            canvas.put(left + 2, ly, &truncate(label, 14));
-            canvas.put(left + 16, ly, &truncate(detail, width.saturating_sub(16)));
+            canvas.put_styled(left, ly, GLYPH_OK, ok_style());
+            canvas.put_styled(left + 2, ly, &truncate(label, 14), Style::new());
+            canvas.put_styled(
+                left + 16,
+                ly,
+                &truncate(detail, width.saturating_sub(16)),
+                dim_style(),
+            );
         }
     }
 
@@ -727,22 +822,145 @@ mod tests {
 
     #[test]
     fn probe_badges_read_the_status_words() {
-        assert_eq!(probe_badge(None, "healthy"), "optional");
-        assert_eq!(probe_badge(Some("none"), "configured"), "optional");
-        assert_eq!(probe_badge(Some("off (keyword)"), "configured"), "optional");
-        assert_eq!(probe_badge(Some("gemini no key"), "configured"), "⚠ no key");
+        let badge = |v: Option<&str>, ok: &str| probe_badge(v, ok).0;
+        assert_eq!(badge(None, "healthy"), "optional");
+        assert_eq!(badge(Some("none"), "configured"), "optional");
+        assert_eq!(badge(Some("off (keyword)"), "configured"), "optional");
+        assert_eq!(badge(Some("gemini no key"), "configured"), "⚠ no key");
         assert_eq!(
-            probe_badge(Some("telegram ERR (401 Unauthorized)"), "configured"),
+            badge(Some("telegram ERR (401 Unauthorized)"), "configured"),
             "✗ error"
         );
+        assert_eq!(badge(Some("voice WARN slow"), "configured"), "⚠ warning");
         assert_eq!(
-            probe_badge(Some("voice WARN slow"), "configured"),
-            "⚠ warning"
-        );
-        assert_eq!(
-            probe_badge(Some("okf active (local keyword + link-graph)"), "healthy"),
+            badge(Some("okf active (local keyword + link-graph)"), "healthy"),
             "✓ healthy"
         );
+    }
+
+    #[test]
+    fn probe_badge_colours_follow_the_verdict() {
+        // "not set up" (absent, none, off) and soft warnings are `theme.warn`;
+        // a hard error is `theme.bad`; a healthy probe is `theme.ok`.
+        assert_eq!(probe_badge(None, "healthy").1, warn_style());
+        assert_eq!(probe_badge(Some("none"), "configured").1, warn_style());
+        assert_eq!(
+            probe_badge(Some("off (keyword)"), "configured").1,
+            warn_style()
+        );
+        assert_eq!(
+            probe_badge(Some("gemini no key"), "configured").1,
+            warn_style()
+        );
+        assert_eq!(
+            probe_badge(Some("voice WARN slow"), "configured").1,
+            warn_style()
+        );
+        assert_eq!(
+            probe_badge(Some("telegram ERR (401 Unauthorized)"), "configured").1,
+            bad_style()
+        );
+        assert_eq!(
+            probe_badge(Some("okf active (local keyword + link-graph)"), "healthy").1,
+            ok_style()
+        );
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_settings_table_and_status_block() {
+        let canvas = render_at(0);
+        let lines: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let row = |needle: &str| -> String {
+            lines
+                .iter()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("no row with {needle}"))
+                .clone()
+        };
+
+        // The framed header's column labels sit in `theme.dim`.
+        assert!(row("setting").contains("\x1b[0;90msetting"));
+        assert!(row("description").contains("\x1b[0;90mdescription"));
+        assert!(row("state").contains("\x1b[0;90mstate"));
+
+        // The selected Autostart row (fixture: default + autostart true):
+        // accent+bold pointer, the accent selection bar, the blackBright
+        // row fill under every cell, bold accent label, dim description and
+        // the ok badge.
+        let autostart = row("Autostart");
+        assert!(
+            autostart.contains("\x1b[0;1;36;100m▸"),
+            "pointer: {autostart}"
+        );
+        assert!(autostart.contains("\x1b[0;46m "), "bar: {autostart}");
+        assert!(autostart.contains("\x1b[0;36;100m⏻"), "icon: {autostart}");
+        assert!(
+            autostart.contains("\x1b[0;1;36;100mAutostart"),
+            "label: {autostart}"
+        );
+        assert!(
+            autostart.contains("\x1b[0;90;100mstart with the machine"),
+            "desc: {autostart}"
+        );
+        assert!(
+            autostart.contains("\x1b[0;32;100mlogin"),
+            "badge: {autostart}"
+        );
+
+        // An unselected configured row: gray pointer and dim icon, the label
+        // left on the terminal default (not white), dim description, ok
+        // badge, and no row fill.
+        let identity = row("Identity");
+        assert!(identity.contains("\x1b[0;90m◐"), "icon: {identity}");
+        assert!(identity.contains("\x1b[0m Identity"), "label: {identity}");
+        assert!(
+            identity.contains("\x1b[0;90mthe persona files"),
+            "desc: {identity}"
+        );
+        assert!(
+            identity.contains("\x1b[0;32m✓ configured"),
+            "badge: {identity}"
+        );
+        assert!(!identity.contains("100m"), "not filled: {identity}");
+
+        // Verdict colours: the brain has no resolved harness (bad), the
+        // voice probe reads "none" and an unset channel list is "optional"
+        // (warn), memory is healthy (ok), and 0 MCP servers is "optional".
+        assert!(row("Brain").contains("\x1b[0;31m✗ not found"));
+        assert!(row("Chat Channels").contains("\x1b[0;33moptional"));
+        assert!(row("Memory").contains("\x1b[0;32m✓ healthy"));
+        assert!(row("Voice").contains("\x1b[0;33moptional"));
+        assert!(row("MCP Servers").contains("\x1b[0;33moptional"));
+
+        // The STATUS block: accent+bold heading, ok marks, plain labels and
+        // dim details.
+        assert!(row("STATUS").contains("\x1b[0;1;36mSTATUS"));
+        let memory_line = row("okf active");
+        assert!(memory_line.contains("\x1b[0;32m✓"), "mark: {memory_line}");
+        assert!(
+            memory_line.contains("\x1b[0m memory"),
+            "label: {memory_line}"
+        );
+        assert!(
+            memory_line.contains("\x1b[0;90mokf active"),
+            "detail: {memory_line}"
+        );
+    }
+
+    #[test]
+    fn the_selected_row_fill_covers_a_wrapped_row() {
+        // Cursor on Decision Model at 100x40: its description wraps onto a
+        // second line, and Selectable's outer Box fills the whole row height.
+        let canvas = render_at(8);
+        let lines: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let top = lines
+            .iter()
+            .position(|l| l.contains("Decision Model"))
+            .expect("Decision Model row");
+        assert!(lines[top].contains("100m"), "row: {}", lines[top]);
+        let cont = &lines[top + 1];
+        assert!(cont.contains("router"), "continuation: {cont}");
+        assert!(cont.contains("100m"), "continuation fill: {cont}");
     }
 
     #[test]
