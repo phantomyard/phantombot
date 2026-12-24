@@ -382,7 +382,9 @@ impl Iterator for ChannelIter {
 /// returns a `done` chunk mid-stream only contributes its meta.
 pub fn run_harness_process(spec: HarnessProcessSpec) -> ChunkStream {
     let (tx, rx) = mpsc::channel::<HarnessChunk>();
-    thread::spawn(move || run_worker(spec, tx));
+    thread::spawn(crate::engine_scope::inherit_scope(move || {
+        run_worker(spec, tx)
+    }));
     Box::new(ChannelIter { rx })
 }
 
@@ -443,7 +445,7 @@ fn run_worker(mut spec: HarnessProcessSpec, tx: Sender<HarnessChunk>) {
             .on_stderr_line
             .take()
             .map(|f| Arc::new(f) as Arc<dyn Fn(&str) + Send + Sync>);
-        thread::spawn(move || {
+        thread::spawn(crate::engine_scope::inherit_scope(move || {
             match on_stderr_line {
                 Some(cb) => drain_stderr(
                     proc,
@@ -469,7 +471,7 @@ fn run_worker(mut spec: HarnessProcessSpec, tx: Sender<HarnessChunk>) {
                 ),
             }
             let _ = stderr_done_tx.send(());
-        });
+        }));
     }
     let await_stderr_drained = || {
         // Bounded wait: a stray grandchild holding the stderr fd must not hang

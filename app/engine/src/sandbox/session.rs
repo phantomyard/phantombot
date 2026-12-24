@@ -651,7 +651,9 @@ pub fn create_security_session(options: SecuritySessionOptions) -> Result<Securi
     let thread_token = token;
     let thread = thread::Builder::new()
         .name("security-session".to_string())
-        .spawn(move || serve(listener, &thread_state, &thread_token, &thread_closed))
+        .spawn(crate::engine_scope::inherit_scope(move || {
+            serve(listener, &thread_state, &thread_token, &thread_closed)
+        }))
         .map_err(|e| e.to_string())?;
 
     Ok(SecuritySession {

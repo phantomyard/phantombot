@@ -85,6 +85,18 @@ pub fn run_in_engine_scope<T>(scope: EngineScope, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Carry this thread's scope into the thread that runs `f`:
+/// `thread::spawn(inherit_scope(..))`. TypeScript's `AsyncLocalStorage` follows
+/// async work by itself; a thread-local does not, and work that lost its scope
+/// would read and write the host's own phantombot install.
+pub fn inherit_scope<T>(f: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let scope = current_engine_scope();
+    move || match scope {
+        Some(scope) => run_in_engine_scope(scope, f),
+        None => f(),
+    }
+}
+
 /// The active scope's log sink (`currentEngineScope()?.logSink`).
 pub(crate) fn scoped_log_sink() -> Option<LogSink> {
     SCOPES.with(|s| s.borrow().last().and_then(|x| x.log_sink.clone()))
@@ -221,6 +233,20 @@ mod tests {
             assert_eq!(scoped_data_home().as_deref(), Some("/outer/data"));
         });
         assert!(current_engine_scope().is_none());
+    }
+
+    #[test]
+    fn a_thread_gets_the_scope_only_when_it_inherits_it() {
+        run_in_engine_scope(scope("a"), || {
+            assert!(std::thread::spawn(scoped_data_home)
+                .join()
+                .unwrap()
+                .is_none());
+            let inherited = std::thread::spawn(inherit_scope(scoped_data_home));
+            assert_eq!(inherited.join().unwrap().as_deref(), Some("/a/data"));
+        });
+        let outside = std::thread::spawn(inherit_scope(in_engine_scope));
+        assert!(!outside.join().unwrap());
     }
 
     #[test]

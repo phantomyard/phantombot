@@ -57,7 +57,7 @@ pub(crate) mod daemon_supervisor;
 #[allow(dead_code)]
 mod daemon_telegram;
 #[allow(dead_code)]
-mod daemon_turn;
+pub(crate) mod daemon_turn;
 #[allow(dead_code)]
 mod telegram_admission;
 #[allow(dead_code)]
