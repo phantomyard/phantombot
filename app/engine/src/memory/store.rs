@@ -266,6 +266,27 @@ impl SqliteMemoryStore {
         rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
     }
 
+    /// `deletePersona`: drop every row `persona` owns, in one transaction, from
+    /// every table that has a `persona` column. Returns the rows deleted.
+    pub fn delete_persona(&self, persona: &str) -> Result<usize> {
+        let tx = self.immediate()?;
+        let tables: Vec<String> = tx
+            .prepare(
+                "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c
+                 WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND c.name = 'persona'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut deleted = 0;
+        for table in tables {
+            let table = table.replace('"', "\"\"");
+            let sql = format!("DELETE FROM \"{table}\" WHERE persona = ?");
+            deleted += tx.execute(&sql, [persona])?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     /// `upsertDurableFact`.
     pub fn upsert_durable_fact(
         &self,
