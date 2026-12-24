@@ -5,12 +5,14 @@
 //! hand-off, and it never blocks:
 //!
 //! - [`start_jobs`] turns the [`Job`]s the shell drained into START calls on
-//!   an [`EffectsHost`]. Every host call returns at once and runs its work
-//!   OFF the event loop — the `/status` probes reach the network (5 s
-//!   deadline), a session open can hang, a doctor run takes seconds. In
-//!   `App.tsx` all of them are async off the render path, so the settings
-//!   screen paints `…`, chat paints `opening <persona>…` and stays `^q`
-//!   quittable, and the doctor screen paints `running checks...`.
+//!   an [`EffectsHost`]. Every host call except `open_session` returns at once
+//!   and runs its work OFF the event loop — the `/status` probes reach the
+//!   network (5 s deadline), a doctor run takes seconds — so the settings
+//!   screen paints `…`, the doctor screen paints `running checks...` and the
+//!   app stays `^q` quittable. `open_session` is the documented exception: it
+//!   runs on the calling thread and the FRAME IS FROZEN while it runs (chat
+//!   paints `opening <persona>…` before the call, `App.tsx`'s async open has
+//!   no thread-free equivalent — see [`super::engine_host`]).
 //! - [`apply_answer`] takes what came back as a [`HostAnswer`] — carrying the
 //!   token of the request that started it — applies it to [`AppEffects`], and
 //!   returns the notices the app must show. One function, so the state can
@@ -32,8 +34,13 @@ use super::status::StatusRows;
 
 /// The host side of the effects hand-off: START the work, answer LATER.
 ///
-/// Every method returns at once. How the work runs off the loop (a thread, a
-/// worker, a polled subprocess) is the host's business; the answer comes back
+/// Every method returns at once, with ONE exception: `open_session` may block
+/// the calling thread for the whole open (config load, sqlite seed, harness
+/// resolution) — its answer is queued before it returns and the frame does
+/// not paint meanwhile. The chat session is single-threaded by design, so the
+/// open cannot run on a worker; see [`super::engine_host`]. The other starts
+/// return at once: how the work runs off the loop (a thread, a worker, a
+/// polled subprocess) is the host's business, and the answer comes back
 /// through [`apply_answer`] as a [`HostAnswer`] carrying the request's token.
 ///
 /// `&mut self` because the host owns the sessions it opens: `open_session`
@@ -46,7 +53,8 @@ pub trait EffectsHost {
     /// `openChat({config, persona, workingDir, stderr})`: START opening the
     /// chat session for `persona` and hold it under `token`. Answer later
     /// with [`HostAnswer::SessionOpened`] — `Err` is the message the notice
-    /// carries (`could not open <persona>: <message>`).
+    /// carries (`could not open <persona>: <message>`). A host may do the
+    /// open on the calling thread (the frame is frozen until it returns).
     fn open_session(&mut self, token: u64, persona: &str);
 
     /// `chat.close()`: close the session open `token` produced — that exact

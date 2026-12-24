@@ -18,11 +18,18 @@
 //! single-threaded by design (`TranscriptStore` holds `Rc` messages and
 //! `Box<dyn Fn()>` listeners, and a turn never crosses threads — see
 //! [`super::chat_session`]), so the session cannot be built on a worker thread
-//! and handed back. The open runs on the calling thread and the `SessionOpened`
-//! answer is queued straight away, as the TS promise settles: the frame before
-//! the call (`opening <persona>…`) has already been painted, and the work is
-//! the same `loadConfigForPersona` + `openChat` the TS event loop runs on its
-//! own single thread between awaits.
+//! and handed back. The open runs on the calling thread — the FRAME IS FROZEN
+//! for the whole open (config load, sqlite seed, harness resolution) — and the
+//! `SessionOpened` answer is queued straight away, as the TS promise settles:
+//! the frame before the call (`opening <persona>…`) has already been painted,
+//! and the work is the same `loadConfigForPersona` + `openChat` the TS event
+//! loop runs on its own single thread between awaits.
+//!
+//! Harness stderr goes to the log pane, never onto the frame: the host hands
+//! every open a writer into the [`LogSink`] the mount gave
+//! [`crate::log_sink::set_log_sink`] (`App.tsx`'s
+//! `{ write: chunk => logBuffer.push(chunk) }`). It is the host's sink, so a
+//! re-resolve inside a turn lands there too, not just the open.
 //!
 //! The engine itself is behind [`EffectBackend`] so the host's threading,
 //! tokens and answers are pinned by tests without touching the network, the
@@ -319,8 +326,9 @@ impl EffectsHost for EngineHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-    use std::time::Duration;
+    use std::sync::mpsc::TryRecvError;
+    use std::sync::{Condvar, Mutex};
+    use std::time::{Duration, Instant};
 
     /// One answer, waiting at most a couple of seconds: a worker thread that
     /// never answers has wedged the host, which is what these tests are for.
@@ -333,6 +341,41 @@ mod tests {
         Arc::new(|_| {})
     }
 
+    /// A latch the fake parks on until the test releases it, so a host that
+    /// ran the effect on the calling thread cannot pass: the call would block
+    /// here and the answer would already be queued before the release.
+    #[derive(Default)]
+    struct Gate {
+        open: Mutex<bool>,
+        cv: Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Gate::default())
+        }
+
+        /// Block until released, at most a few seconds: a worker the test
+        /// never releases must not hang the whole test run.
+        fn wait(&self) {
+            let mut open = self.open.lock().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !*open {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return;
+                }
+                let (guard, _) = self.cv.wait_timeout(open, left).unwrap();
+                open = guard;
+            }
+        }
+
+        fn release(&self) {
+            *self.open.lock().unwrap() = true;
+            self.cv.notify_all();
+        }
+    }
+
     /// A backend whose four effects return scripted results and record the
     /// calls it saw.
     struct FakeBackend {
@@ -342,6 +385,8 @@ mod tests {
         status: Mutex<Result<StatusRows, String>>,
         service: Option<bool>,
         doctor_err: Option<String>,
+        /// When set, `gather_status` and `run_doctor` park here first.
+        gate: Mutex<Option<Arc<Gate>>>,
     }
 
     impl FakeBackend {
@@ -353,6 +398,7 @@ mod tests {
                 status: Mutex::new(Ok(vec![("phantom".to_string(), "alice · v1".to_string())])),
                 service: Some(true),
                 doctor_err: Some("no doctor in the fake".to_string()),
+                gate: Mutex::new(None),
             }
         }
 
@@ -446,6 +492,10 @@ mod tests {
                 "status {persona} {}",
                 chain.map(|c| c.join(",")).unwrap_or_default()
             ));
+            let gate = self.gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.wait();
+            }
             self.status.lock().unwrap().clone()
         }
 
@@ -456,6 +506,10 @@ mod tests {
 
         fn run_doctor(&self, persona: &str) -> Result<Box<DoctorReport>, String> {
             self.calls.lock().unwrap().push(format!("doctor {persona}"));
+            let gate = self.gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.wait();
+            }
             Err(self.doctor_err.clone().unwrap_or_else(|| "ok".to_string()))
         }
     }
@@ -556,10 +610,17 @@ mod tests {
     #[test]
     fn gather_status_runs_off_the_calling_thread_and_answers_its_token() {
         let b = backend();
+        let gate = Gate::new();
+        *b.gate.lock().unwrap() = Some(Arc::clone(&gate));
         let (mut host, rx) = EngineHost::with_backend(b.clone(), quiet());
-        // The call RETURNS before the answer: nothing has been sent yet (the
-        // worker may not have run), and the loop keeps painting either way.
+        // The call RETURNS while the worker is still parked in the backend:
+        // an effect run on the calling thread would block here instead.
         host.gather_status(11, "phantom", Some(&["claude".to_string()]));
+        assert!(
+            matches!(rx.try_recv(), Err(TryRecvError::Empty)),
+            "the answer must wait for the worker, not land before release"
+        );
+        gate.release();
         match next_answer(&rx) {
             HostAnswer::StatusRows { token, result } => {
                 assert_eq!(token, 11);
@@ -602,8 +663,17 @@ mod tests {
     #[test]
     fn run_doctor_runs_off_the_calling_thread_and_answers_its_token() {
         let b = backend();
+        let gate = Gate::new();
+        *b.gate.lock().unwrap() = Some(Arc::clone(&gate));
         let (mut host, rx) = EngineHost::with_backend(b.clone(), quiet());
+        // The call RETURNS while the worker is still parked in the backend:
+        // an effect run on the calling thread would block here instead.
         host.run_doctor(21, "phantom");
+        assert!(
+            matches!(rx.try_recv(), Err(TryRecvError::Empty)),
+            "the answer must wait for the worker, not land before release"
+        );
+        gate.release();
         match next_answer(&rx) {
             HostAnswer::DoctorReport { token, result } => {
                 assert_eq!(token, 21);
