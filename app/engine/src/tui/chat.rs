@@ -14,12 +14,17 @@
 
 use std::rc::Rc;
 
+use std::collections::BTreeMap;
+
 use super::canvas::Canvas;
 use super::chrome::FrameVariant;
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
+use super::image_drop;
 use super::layout::truncate_ellipsis;
 use super::markdown;
-use super::prompt_box;
+use super::prompt_box::{self, PromptState};
+use super::slash;
+use super::stable_input::InkKey;
 use super::theme::*;
 
 /// The type-ahead never eats more than this many rows (`MAX_COMMAND_HINTS`).
@@ -312,6 +317,435 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     canvas
 }
 
+// ---------------------------------------------------------------------------
+// Chat screen key handling (`Chat.tsx`'s `useInput`)
+// ---------------------------------------------------------------------------
+
+/// `CHAT_CHROME_ROWS` in `Chat.tsx`: the rows the chrome takes inside the
+/// frame (header, gap, activity, input box, footer, slack).
+pub const CHAT_CHROME_ROWS: usize = 8;
+
+/// The goal column of a run of ↑↓, valid only while the box is EXACTLY as
+/// the last vertical move left it (`goalRef` in `Chat.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalColumn {
+    pub text: String,
+    pub cursor: usize,
+    pub goal: usize,
+}
+
+/// A run of typed text that may turn out to be a dropped image
+/// (`dropRunRef` in `Chat.tsx`): the box before the run's first chunk, the
+/// box right after its last chunk, and the text typed since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropRun {
+    pub before: PromptState,
+    pub after: PromptState,
+    pub text: String,
+}
+
+/// The Chat screen's `useState` + `useRef` set that its `useInput` reads and
+/// writes (`Chat.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatKeyState {
+    pub input: PromptState,
+    /// Rows scrolled UP from the live bottom; 0 = following the newest line.
+    pub scroll: i64,
+    /// ^k raw key inspector is open.
+    pub show_keys: bool,
+    /// `pageRef`: transcript rows on screen, written by the host each render.
+    pub page: i64,
+    /// `promptWidthRef`: the width the box is wrapped to, written by the host
+    /// each render.
+    pub prompt_width: usize,
+    pub goal: Option<GoalColumn>,
+    /// `imagesRef`: dropped images by token number, cleared on send.
+    pub images: BTreeMap<usize, String>,
+    pub drop_run: Option<DropRun>,
+}
+
+impl Default for ChatKeyState {
+    fn default() -> Self {
+        ChatKeyState {
+            input: prompt_box::prompt_state(""),
+            scroll: 0,
+            show_keys: false,
+            // `pageRef = useRef(10)`, `promptWidthRef = useRef(8)`.
+            page: 10,
+            prompt_width: 8,
+            goal: None,
+            images: BTreeMap::new(),
+            drop_run: None,
+        }
+    }
+}
+
+/// What a keypress on the Chat screen asks the caller to do
+/// (`Chat.tsx`'s `useInput`: `session.abortTurn`, `onQuit`, `onSettings`,
+/// `sendBox`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatKeyAction {
+    /// ^c — `session.abortTurn("stop")`; it never quits.
+    Abort,
+    /// ^q — `onQuit()`.
+    Quit,
+    /// ^s — `onSettings()`.
+    Settings,
+    /// `sendBox(text)`: `text` is the trimmed box (a command is checked on
+    /// it), `attached` is that text with its `[attached: …]` lines
+    /// (`withAttachedImages`). The held images are cleared either way.
+    Send { text: String, attached: String },
+}
+
+/// `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// Whether a chunk is plain text that goes into the box as typed
+/// (`isPlainText` in `Chat.tsx`): no key with a meaning of its own, no
+/// modifier and no line break. Only such chunks join a drop run (#729).
+pub fn is_plain_text(input: &str, key: &InkKey) -> bool {
+    !input.is_empty()
+        && !input.chars().any(|c| c == '\r' || c == '\n')
+        && !key.ctrl
+        && !key.meta
+        && !key.super_
+        && !key.hyper
+        && !key.return_
+        && !key.escape
+        && !key.tab
+        && !key.backspace
+        && !key.delete
+        && !key.up_arrow
+        && !key.down_arrow
+        && !key.left_arrow
+        && !key.right_arrow
+        && !key.page_up
+        && !key.page_down
+        && !key.home
+        && !key.end
+}
+
+/// `scrollBy(rows)` in `Chat.tsx`: clamp at the live bottom (0).
+fn scroll_by(state: &mut ChatKeyState, rows: i64) {
+    state.scroll = state.scroll.saturating_add(rows).max(0);
+}
+
+/// `/\r\n?/g` → `"\n"`: CRLF and lone CR both normalise to LF.
+fn normalise_newlines(chunk: &str) -> String {
+    let mut out = String::with_capacity(chunk.len());
+    let mut chars = chunk.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `/^(.+)\n$/` in JavaScript: a non-empty body on ONE line followed by a
+/// single trailing newline (`.` never matches a line terminator).
+fn batched_enter(normalised: &str) -> Option<&str> {
+    let body = normalised.strip_suffix('\n')?;
+    if body.is_empty() {
+        return None;
+    }
+    if body
+        .chars()
+        .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+    {
+        return None;
+    }
+    Some(body)
+}
+
+/// `settleDropRun()` in `Chat.tsx`: judge a settled run of typed text as a
+/// dropped-image path list and swap it for `[Image #n]` tokens. Returns
+/// whether the box changed.
+///
+/// A run the box has moved on from since (its last state is no longer what
+/// is in the box) is dropped, never applied.
+pub fn settle_drop_run(state: &mut ChatKeyState, inbox: &str) -> bool {
+    let Some(run) = state.drop_run.take() else {
+        return false;
+    };
+    // Something else changed the box since: nothing safe to swap.
+    if state.input != run.after {
+        return false;
+    }
+    let Some(stashed) = image_drop::stash_dropped_images(&run.text, inbox) else {
+        return false;
+    };
+    let mut tokens: Vec<String> = Vec::with_capacity(stashed.len());
+    for path in stashed {
+        let n = image_drop::next_image_number(&state.images);
+        state.images.insert(n, path);
+        tokens.push(image_drop::image_token(n));
+    }
+    state.input = prompt_box::insert_at_cursor(&run.before, &format!("{} ", tokens.join(" ")));
+    true
+}
+
+/// `typeText(chunk)` in `Chat.tsx`: type plain text into the box, as part of
+/// the current drop run (the host runs the settle timer for `DROP_SETTLE_MS`).
+fn type_text(state: &mut ChatKeyState, chunk: &str) {
+    let joins = state
+        .drop_run
+        .as_ref()
+        .is_some_and(|run| state.input == run.after);
+    // A run the box has moved on from is judged (and found stale) first; the
+    // settle finds `input != run.after` and drops it without touching the box.
+    let before = match &state.drop_run {
+        Some(run) if joins => run.before.clone(),
+        _ => state.input.clone(),
+    };
+    if state.drop_run.is_some() && !joins {
+        state.drop_run = None;
+    }
+    let after = prompt_box::insert_at_cursor(&state.input, chunk);
+    state.input = after.clone();
+    let text = match &state.drop_run {
+        Some(run) if joins => format!("{}{chunk}", run.text),
+        _ => chunk.to_string(),
+    };
+    state.drop_run = Some(DropRun {
+        before,
+        after,
+        text,
+    });
+}
+
+/// `sendBox(text)` in `Chat.tsx`: the box's images are taken (and cleared)
+/// and attached to the text. The caller checks `command_name(text)` for the
+/// command branch.
+fn send_box(state: &mut ChatKeyState, text: &str) -> ChatKeyAction {
+    let images = std::mem::take(&mut state.images);
+    ChatKeyAction::Send {
+        text: text.to_string(),
+        attached: image_drop::with_attached_images(text, &images),
+    }
+}
+
+/// Apply one keypress exactly as `Chat.tsx`'s `useInput` does.
+///
+/// `input` and `key` are Ink's `(char, key)` arguments (`keypress::decode_input`
+/// produces them). `inbox` is `inboxDir(conversation)` — where a dropped image
+/// is stashed when its run settles.
+pub fn apply_key(
+    state: &mut ChatKeyState,
+    input: &str,
+    key: &InkKey,
+    inbox: &str,
+) -> Option<ChatKeyAction> {
+    // Any key but plain text ends the run of typed text, so a drop is judged
+    // BEFORE the key acts: Enter right after a drop sends the image, a
+    // Backspace deletes from its token (#729).
+    if !is_plain_text(input, key) {
+        settle_drop_run(state, inbox);
+    }
+    // ^c interrupts the TURN, it never quits. Reason "stop", the same one
+    // `/stop` uses.
+    if key.ctrl && input == "c" {
+        return Some(ChatKeyAction::Abort);
+    }
+    if key.ctrl && input == "q" {
+        return Some(ChatKeyAction::Quit);
+    }
+    if key.ctrl && input == "s" {
+        return Some(ChatKeyAction::Settings);
+    }
+    if key.ctrl && input == "k" {
+        state.show_keys = !state.show_keys;
+        return None;
+    }
+    // Scrolling works WHILE A TURN IS RUNNING, so it sits above any `busy`
+    // gate. `page = Math.max(1, pageRef.current - 1)`.
+    let page = (state.page - 1).max(1);
+    if key.page_up {
+        scroll_by(state, page);
+        return None;
+    }
+    if key.page_down {
+        scroll_by(state, -page);
+        return None;
+    }
+    if key.shift && key.up_arrow {
+        scroll_by(state, 1);
+        return None;
+    }
+    if key.shift && key.down_arrow {
+        scroll_by(state, -1);
+        return None;
+    }
+    if key.home {
+        scroll_by(state, MAX_SAFE_INTEGER);
+        return None;
+    }
+    if key.end {
+        scroll_by(state, -MAX_SAFE_INTEGER);
+        return None;
+    }
+    // Tab completes a half-typed command. Only there: anywhere else a tab is
+    // a literal character the user meant to type.
+    if key.tab && !key.shift {
+        let completed = slash::complete_command(&state.input.text);
+        if completed != state.input.text {
+            state.input = prompt_box::prompt_state(&completed);
+        }
+        return None;
+    }
+    // Shift/Ctrl/Alt+Enter inserts a newline instead of sending.
+    if key.return_ && (key.shift || key.ctrl || key.meta) {
+        state.input = prompt_box::insert_at_cursor(&state.input, "\n");
+        return None;
+    }
+    if key.return_ {
+        let text = crate::js::trim(&state.input.text).to_string();
+        if text.is_empty() {
+            return None;
+        }
+        state.input = prompt_box::prompt_state("");
+        return Some(send_box(state, &text));
+    }
+    // ↑↓ move the cursor between the box's VISUAL rows, keeping the goal
+    // column across short rows (#667); only from the first/last row do they
+    // fall through to scrolling the transcript one line. While the transcript
+    // is scrolled away from the live end, ↑↓ keep scrolling it. ^p/^n are the
+    // same keys, Emacs-style (#677).
+    let ctrl_p = key.ctrl && input == "p";
+    let ctrl_n = key.ctrl && input == "n";
+    if key.up_arrow || key.down_arrow || ctrl_p || ctrl_n {
+        let dir: i64 = if key.up_arrow || ctrl_p { -1 } else { 1 };
+        if state.scroll > 0 {
+            state.goal = None;
+            scroll_by(state, -dir);
+            return None;
+        }
+        let goal = state
+            .goal
+            .as_ref()
+            .filter(|run| run.text == state.input.text && run.cursor == state.input.cursor)
+            .map(|run| run.goal);
+        let moved = if dir < 0 {
+            prompt_box::cursor_up(&state.input, state.prompt_width, goal)
+        } else {
+            prompt_box::cursor_down(&state.input, state.prompt_width, goal)
+        };
+        match moved {
+            None => {
+                state.goal = None;
+                scroll_by(state, -dir);
+            }
+            Some(mv) => {
+                state.goal = Some(GoalColumn {
+                    text: mv.state.text.clone(),
+                    cursor: mv.state.cursor,
+                    goal: mv.goal,
+                });
+                state.input = mv.state;
+            }
+        }
+        return None;
+    }
+    // Word moves (#677): Alt-b/f where Option/Alt is sent as Esc, Alt-←/→
+    // where it arrives as a modified arrow. Above plain ←→.
+    let word = if !key.ctrl && key.meta {
+        input.to_lowercase()
+    } else {
+        String::new()
+    };
+    if (key.meta && key.left_arrow) || word == "b" {
+        state.input = prompt_box::cursor_word_left(&state.input);
+        return None;
+    }
+    if (key.meta && key.right_arrow) || word == "f" {
+        state.input = prompt_box::cursor_word_right(&state.input);
+        return None;
+    }
+    // Deletes (#725): each mirrors a move. Alt-Backspace sits ABOVE the plain
+    // Backspace branch: Ink reports ESC DEL as `delete` with `meta`.
+    if word == "d" {
+        state.input = prompt_box::delete_word_right(&state.input);
+        return None;
+    }
+    if key.meta && (key.backspace || key.delete) {
+        state.input = prompt_box::delete_word_left(&state.input);
+        return None;
+    }
+    // ←→ and ^b/^f move the cursor one character inside the box.
+    if key.left_arrow || (key.ctrl && input == "b") {
+        state.input = prompt_box::cursor_left(&state.input);
+        return None;
+    }
+    if key.right_arrow || (key.ctrl && input == "f") {
+        state.input = prompt_box::cursor_right(&state.input);
+        return None;
+    }
+    // ^a/^e: start/end of the current line.
+    if key.ctrl && input == "a" {
+        state.input = prompt_box::cursor_line_start(&state.input);
+        return None;
+    }
+    if key.ctrl && input == "e" {
+        state.input = prompt_box::cursor_line_end(&state.input);
+        return None;
+    }
+    // ^w / ^u / ^d.
+    if key.ctrl && input == "w" {
+        state.input = prompt_box::delete_whitespace_word_left(&state.input);
+        return None;
+    }
+    if key.ctrl && input == "u" {
+        state.input = prompt_box::delete_to_line_start(&state.input);
+        return None;
+    }
+    if key.ctrl && input == "d" {
+        state.input = prompt_box::delete_at_cursor(&state.input);
+        return None;
+    }
+    if key.backspace || key.delete {
+        // Both names mean BACKSPACE here (Ink names 0x7f `delete`); forward
+        // delete is ^d.
+        state.input = prompt_box::backspace_at_cursor(&state.input);
+        return None;
+    }
+    if !input.is_empty() && !key.ctrl && !key.meta {
+        // A bare \n chunk (ctrl+J, some terminals' shift/alt+enter) is a
+        // newline in the box, never a submit.
+        if input == "\n" {
+            state.input = prompt_box::insert_at_cursor(&state.input, "\n");
+            return None;
+        }
+        if input.chars().any(|c| c == '\r' || c == '\n') {
+            let normalised = normalise_newlines(input);
+            // text + ONE trailing newline is a fast typist's batched Enter
+            // (#509) — a SUBMIT, but only when the cursor is at the END: a
+            // cursor mid-text makes it a paste.
+            let at_end = state.input.cursor >= prompt_box::grapheme_count(&state.input.text);
+            if let Some(body) = batched_enter(&normalised).filter(|_| at_end) {
+                let text = crate::js::trim(&format!("{}{body}", state.input.text)).to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                state.input = prompt_box::prompt_state("");
+                return Some(send_box(state, &text));
+            }
+            // Anything with INTERIOR newlines is a paste: in chat a paste is
+            // NEVER a submit — the whole block lands in the box.
+            state.input = prompt_box::insert_at_cursor(&state.input, &normalised);
+            return None;
+        }
+        // A dropped file arrives as the path the terminal typed for it, over
+        // one read or several (#729); the run is judged once it goes quiet.
+        type_text(state, input);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +907,1011 @@ mod tests {
         assert_eq!(canvas20.line(2), " Terminal too narrow");
         assert!(too_narrow_in(20, FrameVariant::Bare));
         assert!(!too_narrow_in(24, FrameVariant::Bare));
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    const INBOX: &str = "/tmp/pb-chat-key-tests-inbox";
+
+    fn press(state: &mut ChatKeyState, input: &str, key: InkKey) -> Option<ChatKeyAction> {
+        apply_key(state, input, &key, INBOX)
+    }
+
+    fn typed(state: &mut ChatKeyState, input: &str) {
+        let key = InkKey::default();
+        assert_eq!(apply_key(state, input, &key, INBOX), None);
+    }
+
+    fn at(text: &str, cursor: usize) -> ChatKeyState {
+        ChatKeyState {
+            input: PromptState {
+                text: text.to_string(),
+                cursor,
+            },
+            ..ChatKeyState::default()
+        }
+    }
+
+    // ----------------------------------------------------------- ctrl keys
+
+    #[test]
+    fn ctrl_c_aborts_the_turn_and_never_quits() {
+        let mut state = ChatKeyState::default();
+        assert_eq!(
+            press(
+                &mut state,
+                "c",
+                InkKey {
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            Some(ChatKeyAction::Abort)
+        );
+        assert_eq!(
+            press(
+                &mut state,
+                "q",
+                InkKey {
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            Some(ChatKeyAction::Quit)
+        );
+        assert_eq!(
+            press(
+                &mut state,
+                "s",
+                InkKey {
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            Some(ChatKeyAction::Settings)
+        );
+        assert!(!state.show_keys);
+        assert_eq!(
+            press(
+                &mut state,
+                "k",
+                InkKey {
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            None
+        );
+        assert!(state.show_keys);
+        assert_eq!(
+            press(
+                &mut state,
+                "k",
+                InkKey {
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            None
+        );
+        assert!(!state.show_keys);
+    }
+
+    #[test]
+    fn paging_and_scroll_keys_clamp_at_the_live_bottom() {
+        let mut state = ChatKeyState::default();
+        // `Math.max(1, pageRef.current - 1)` with page = 10.
+        press(
+            &mut state,
+            "",
+            InkKey {
+                page_up: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 9);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                page_up: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 18);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                page_down: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 9);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                shift: true,
+                down_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 8);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                shift: true,
+                up_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 9);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                page_down: true,
+                ..Default::default()
+            },
+        );
+        press(
+            &mut state,
+            "",
+            InkKey {
+                page_down: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 0);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                home: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, MAX_SAFE_INTEGER);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                end: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 0);
+        // A one-row page still scrolls by one, never zero.
+        state.page = 1;
+        press(
+            &mut state,
+            "",
+            InkKey {
+                page_up: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 1);
+    }
+
+    #[test]
+    fn scrolling_stays_live_after_a_resize_through_state_page() {
+        let mut state = ChatKeyState {
+            page: 41,
+            ..ChatKeyState::default()
+        };
+        press(
+            &mut state,
+            "",
+            InkKey {
+                page_up: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 40);
+    }
+
+    // ------------------------------------------------------------- tab
+
+    #[test]
+    fn tab_completes_a_half_typed_command_only() {
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("/stat"),
+            ..ChatKeyState::default()
+        };
+        my_tab(&mut state);
+        assert_eq!(state.input.text, "/status ");
+        assert_eq!(state.input.cursor, 8);
+        // Nothing to add: unchanged.
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("/h"),
+            ..ChatKeyState::default()
+        };
+        my_tab(&mut state);
+        assert_eq!(state.input.text, "/h");
+        // Shift+Tab is a literal tab (left for the App to handle); not in the
+        // handler's branch, so the box is untouched.
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("/stat"),
+            ..ChatKeyState::default()
+        };
+        let key = InkKey {
+            tab: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(press(&mut state, "", key), None);
+        assert_eq!(state.input.text, "/stat");
+    }
+
+    fn my_tab(state: &mut ChatKeyState) {
+        let key = InkKey {
+            tab: true,
+            ..Default::default()
+        };
+        assert_eq!(press(state, "", key), None);
+    }
+
+    // ------------------------------------------------------- enter / return
+
+    #[test]
+    fn plain_return_sends_the_trimmed_box_and_clears_it() {
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("  hi there  "),
+            ..ChatKeyState::default()
+        };
+        let key = InkKey {
+            return_: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            press(&mut state, "", key),
+            Some(ChatKeyAction::Send {
+                text: "hi there".to_string(),
+                attached: "hi there".to_string()
+            })
+        );
+        assert_eq!(state.input, prompt_box::prompt_state(""));
+    }
+
+    #[test]
+    fn plain_return_on_an_empty_box_does_nothing() {
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("   "),
+            ..ChatKeyState::default()
+        };
+        let key = InkKey {
+            return_: true,
+            ..Default::default()
+        };
+        assert_eq!(press(&mut state, "", key), None);
+        // The box keeps what the user typed: the TS returns before clearing.
+        assert_eq!(state.input.text, "   ");
+    }
+
+    #[test]
+    fn modified_return_inserts_a_newline_instead_of_sending() {
+        for key in [
+            InkKey {
+                return_: true,
+                shift: true,
+                ..Default::default()
+            },
+            InkKey {
+                return_: true,
+                ctrl: true,
+                ..Default::default()
+            },
+            InkKey {
+                return_: true,
+                meta: true,
+                ..Default::default()
+            },
+        ] {
+            let mut state = ChatKeyState {
+                input: prompt_box::prompt_state("a"),
+                ..ChatKeyState::default()
+            };
+            assert_eq!(press(&mut state, "", key), None);
+            assert_eq!(state.input.text, "a\n");
+            assert_eq!(state.input.cursor, 2);
+        }
+    }
+
+    // ---------------------------------------------------------- arrow keys
+
+    #[test]
+    fn arrow_keys_walk_the_box_rows_and_fall_through_to_scrolling() {
+        // One row: ↑ falls through and scrolls the transcript by one.
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("ab"),
+            ..ChatKeyState::default()
+        };
+        press(
+            &mut state,
+            "",
+            InkKey {
+                up_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 1);
+        // While scrolled away, ↑ keeps scrolling instead of jumping in.
+        press(
+            &mut state,
+            "",
+            InkKey {
+                up_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 2);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                down_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 1);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                down_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 0);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                down_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 0);
+
+        // Two logical rows: ↑ moves the cursor to the row above and carries
+        // the goal column back down.
+        let mut state = at("a\nb", 3);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                up_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scroll, 0);
+        // ↑ keeps the column it started from (1), the end of the short row.
+        assert_eq!(state.input.cursor, 1);
+        assert!(state.goal.is_some());
+        press(
+            &mut state,
+            "",
+            InkKey {
+                down_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 3);
+    }
+
+    #[test]
+    fn ctrl_p_and_ctrl_n_are_the_same_keys() {
+        let mut state = at("a\nb", 3);
+        press(
+            &mut state,
+            "p",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 1);
+        press(
+            &mut state,
+            "n",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 3);
+    }
+
+    // -------------------------------------------------------- word and edit
+
+    #[test]
+    fn word_moves_and_deletes_follow_the_alt_bindings() {
+        let meta = InkKey {
+            meta: true,
+            ..Default::default()
+        };
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("hello world"),
+            ..ChatKeyState::default()
+        };
+        press(&mut state, "b", meta);
+        assert_eq!(state.input.cursor, 6);
+        press(&mut state, "b", meta);
+        assert_eq!(state.input.cursor, 0);
+        press(&mut state, "f", meta);
+        assert_eq!(state.input.cursor, 5);
+        // Alt-← / Alt-→ are the same moves as modified arrows.
+        press(
+            &mut state,
+            "",
+            InkKey {
+                meta: true,
+                left_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 0);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                meta: true,
+                right_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 5);
+        // Alt-Backspace deletes the word left; Alt-d deletes right.
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("foo bar"),
+            ..ChatKeyState::default()
+        };
+        press(
+            &mut state,
+            "",
+            InkKey {
+                meta: true,
+                backspace: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.text, "foo ");
+        // Alt-d deletes from the cursor forward; at the end of the line there
+        // is nothing to delete (as in TS).
+        let mut state = at("foo bar", 0);
+        press(&mut state, "d", meta);
+        assert_eq!(state.input.text, " bar");
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("foo bar"),
+            ..ChatKeyState::default()
+        };
+        press(&mut state, "d", meta);
+        assert_eq!(state.input.text, "foo bar");
+        // Meta+Delete is Alt-Backspace, NOT a plain backspace.
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("foo bar"),
+            ..ChatKeyState::default()
+        };
+        press(
+            &mut state,
+            "",
+            InkKey {
+                meta: true,
+                delete: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.text, "foo ");
+    }
+
+    #[test]
+    fn arrows_and_ctrl_bf_move_one_character() {
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("abc"),
+            ..ChatKeyState::default()
+        };
+        press(
+            &mut state,
+            "",
+            InkKey {
+                left_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 2);
+        press(
+            &mut state,
+            "b",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 1);
+        press(
+            &mut state,
+            "f",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 2);
+        press(
+            &mut state,
+            "",
+            InkKey {
+                right_arrow: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 3);
+        // ctrl+b with meta is not a word move; it stays the plain cursor move.
+        press(
+            &mut state,
+            "b",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 2);
+    }
+
+    #[test]
+    fn ctrl_a_and_e_go_to_the_line_edges_then_the_whole_input() {
+        let mut state = at("one\ntwo", 7);
+        press(
+            &mut state,
+            "a",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 4);
+        press(
+            &mut state,
+            "a",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 0);
+        press(
+            &mut state,
+            "e",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 3);
+        press(
+            &mut state,
+            "e",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.cursor, 7);
+    }
+
+    #[test]
+    fn ctrl_w_u_d_and_backspace_delete_as_the_box_promise() {
+        // ^w: back to the previous whitespace — a path goes in one press.
+        let mut state = ChatKeyState {
+            input: prompt_box::prompt_state("look /a/b/c"),
+            ..ChatKeyState::default()
+        };
+        press(
+            &mut state,
+            "w",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.text, "look ");
+        // ^u: back to the line start.
+        let mut state = at("one\ntwo", 7);
+        press(
+            &mut state,
+            "u",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.text, "one\n");
+        // ^d: the character under the cursor.
+        let mut state = at("abc", 1);
+        press(
+            &mut state,
+            "d",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.input,
+            PromptState {
+                text: "ac".into(),
+                cursor: 1
+            }
+        );
+        // Plain Backspace AND Ink's `delete` (0x7f) both delete back.
+        for key in [
+            InkKey {
+                backspace: true,
+                ..Default::default()
+            },
+            InkKey {
+                delete: true,
+                ..Default::default()
+            },
+        ] {
+            let mut state = ChatKeyState {
+                input: prompt_box::prompt_state("ab"),
+                ..ChatKeyState::default()
+            };
+            press(&mut state, "", key);
+            assert_eq!(state.input.text, "a");
+        }
+    }
+
+    // -------------------------------------------------------- plain typing
+
+    #[test]
+    fn plain_text_goes_into_the_box_as_typed() {
+        let mut state = ChatKeyState::default();
+        typed(&mut state, "h");
+        typed(&mut state, "i");
+        assert_eq!(state.input.text, "hi");
+        assert_eq!(state.input.cursor, 2);
+        // Ctrl or meta turns even a letter into something else: not typed.
+        press(
+            &mut state,
+            "x",
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        press(
+            &mut state,
+            "x",
+            InkKey {
+                meta: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.input.text, "hi");
+    }
+
+    #[test]
+    fn a_bare_newline_chunk_is_a_newline_never_a_submit() {
+        let mut state = ChatKeyState::default();
+        typed(&mut state, "\n");
+        assert_eq!(state.input.text, "\n");
+        assert_eq!(state.input.cursor, 1);
+    }
+
+    #[test]
+    fn text_plus_one_trailing_newline_is_a_batched_enter_submit() {
+        let mut state = at("hel", 3);
+        let send = press(&mut state, "lo\n", InkKey::default());
+        assert_eq!(
+            send,
+            Some(ChatKeyAction::Send {
+                text: "hello".to_string(),
+                attached: "hello".to_string()
+            })
+        );
+        assert_eq!(state.input, prompt_box::prompt_state(""));
+        // CRLF normalises to LF before the batch check.
+        let mut state = ChatKeyState::default();
+        assert_eq!(
+            press(&mut state, "hi\r\n", InkKey::default()),
+            Some(ChatKeyAction::Send {
+                text: "hi".to_string(),
+                attached: "hi".to_string()
+            })
+        );
+        // A cursor mid-text makes it a paste, never a submit.
+        let mut state = at("hel", 1);
+        assert_eq!(press(&mut state, "lo\n", InkKey::default()), None);
+        assert_eq!(state.input.text, "hlo\nel");
+    }
+
+    #[test]
+    fn interior_newlines_are_a_paste_and_never_a_submit() {
+        let mut state = ChatKeyState::default();
+        assert_eq!(press(&mut state, "a\nb", InkKey::default()), None);
+        assert_eq!(state.input.text, "a\nb");
+        assert_eq!(state.input.cursor, 3);
+        // \r\n inside a block normalises to \n too.
+        let mut state = ChatKeyState::default();
+        assert_eq!(press(&mut state, "a\r\nb\r\nc", InkKey::default()), None);
+        assert_eq!(state.input.text, "a\nb\nc");
+        // Two trailing newlines fail `^(.+)\n$`: the whole block lands.
+        let mut state = ChatKeyState::default();
+        assert_eq!(press(&mut state, "a\n\n", InkKey::default()), None);
+        assert_eq!(state.input.text, "a\n\n");
+        // Whitespace-only batch: the trim leaves nothing, no send, no clear.
+        let mut state = ChatKeyState::default();
+        assert_eq!(press(&mut state, "   \n", InkKey::default()), None);
+        assert_eq!(state.input.text, "");
+    }
+
+    #[test]
+    fn is_plain_text_matches_the_ts_predicate() {
+        assert!(is_plain_text("a", &InkKey::default()));
+        assert!(is_plain_text(" ", &InkKey::default()));
+        assert!(!is_plain_text("", &InkKey::default()));
+        assert!(!is_plain_text("a\n", &InkKey::default()));
+        assert!(!is_plain_text("a\r", &InkKey::default()));
+        for key in [
+            InkKey {
+                ctrl: true,
+                ..Default::default()
+            },
+            InkKey {
+                meta: true,
+                ..Default::default()
+            },
+            InkKey {
+                super_: true,
+                ..Default::default()
+            },
+            InkKey {
+                hyper: true,
+                ..Default::default()
+            },
+            InkKey {
+                return_: true,
+                ..Default::default()
+            },
+            InkKey {
+                escape: true,
+                ..Default::default()
+            },
+            InkKey {
+                tab: true,
+                ..Default::default()
+            },
+            InkKey {
+                backspace: true,
+                ..Default::default()
+            },
+            InkKey {
+                delete: true,
+                ..Default::default()
+            },
+            InkKey {
+                up_arrow: true,
+                ..Default::default()
+            },
+            InkKey {
+                down_arrow: true,
+                ..Default::default()
+            },
+            InkKey {
+                left_arrow: true,
+                ..Default::default()
+            },
+            InkKey {
+                right_arrow: true,
+                ..Default::default()
+            },
+            InkKey {
+                page_up: true,
+                ..Default::default()
+            },
+            InkKey {
+                page_down: true,
+                ..Default::default()
+            },
+            InkKey {
+                home: true,
+                ..Default::default()
+            },
+            InkKey {
+                end: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(!is_plain_text("a", &key), "{key:?}");
+        }
+        // Shift is NOT part of the predicate: shift+letter is still text.
+        assert!(is_plain_text(
+            "A",
+            &InkKey {
+                shift: true,
+                ..Default::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn newline_normalisation_and_the_batch_regex() {
+        assert_eq!(normalise_newlines("a\r\nb\rc\nd"), "a\nb\nc\nd");
+        assert_eq!(batched_enter("hello\n"), Some("hello"));
+        assert_eq!(batched_enter("\n"), None);
+        assert_eq!(batched_enter("a\nb\n"), None);
+        assert_eq!(batched_enter("hello"), None);
+        // `.` excludes U+2028/U+2029 as well.
+        assert_eq!(batched_enter("a\u{2028}b\n"), None);
+    }
+
+    // --------------------------------------------------------- dropped images
+
+    #[test]
+    fn a_dropped_image_path_settles_into_a_token_on_the_next_key() {
+        let dir = tempdir().unwrap();
+        let shot = dir.path().join("shot.png");
+        std::fs::write(&shot, "pixels").unwrap();
+        let path = shot.to_string_lossy().into_owned();
+        let inbox = dir.path().join("inbox");
+        let inbox = inbox.to_string_lossy().into_owned();
+
+        let mut state = ChatKeyState::default();
+        // The path arrives over several reads, like a real drop.
+        for chunk in path.as_bytes().chunks(3) {
+            let chunk = std::str::from_utf8(chunk).unwrap();
+            assert_eq!(
+                apply_key(&mut state, chunk, &InkKey::default(), &inbox),
+                None
+            );
+        }
+        assert_eq!(state.input.text, path);
+        assert!(state.drop_run.is_some());
+        assert!(state.images.is_empty());
+
+        // Enter settles FIRST, then sends the token with its attachment.
+        let send = apply_key(
+            &mut state,
+            "",
+            &InkKey {
+                return_: true,
+                ..Default::default()
+            },
+            &inbox,
+        );
+        match send {
+            Some(ChatKeyAction::Send { text, attached }) => {
+                assert_eq!(text, "[Image #1]");
+                assert!(attached.starts_with("[Image #1]\n\n[attached: "));
+                let dest = attached
+                    .trim_start_matches("[Image #1]\n\n[attached: ")
+                    .trim_end_matches(']');
+                assert!(std::path::Path::new(dest).is_file());
+            }
+            other => panic!("want Send, got {other:?}"),
+        }
+        assert_eq!(state.input, prompt_box::prompt_state(""));
+        // The images went with the send: the next drop is #1 again.
+        assert!(state.images.is_empty());
+        assert!(state.drop_run.is_none());
+    }
+
+    #[test]
+    fn backspace_after_a_drop_settles_first_and_deletes_from_the_token() {
+        let dir = tempdir().unwrap();
+        let shot = dir.path().join("shot.png");
+        std::fs::write(&shot, "pixels").unwrap();
+        let path = shot.to_string_lossy().into_owned();
+        let inbox = dir.path().join("inbox");
+        let inbox = inbox.to_string_lossy().into_owned();
+
+        let mut state = ChatKeyState::default();
+        assert_eq!(
+            apply_key(&mut state, &path, &InkKey::default(), &inbox),
+            None
+        );
+        // Backspace is not plain text: the run settles, then the key acts on
+        // the token it became.
+        assert_eq!(
+            apply_key(
+                &mut state,
+                "",
+                &InkKey {
+                    backspace: true,
+                    ..Default::default()
+                },
+                &inbox,
+            ),
+            None
+        );
+        assert_eq!(state.input.text, "[Image #1]");
+        assert_eq!(state.images.len(), 1);
+        assert!(state.drop_run.is_none());
+    }
+
+    #[test]
+    fn plain_text_that_is_not_an_image_stays_text() {
+        let dir = tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
+        let inbox = inbox.to_string_lossy().into_owned();
+        let mut state = ChatKeyState::default();
+        assert_eq!(
+            apply_key(&mut state, "hello", &InkKey::default(), &inbox),
+            None
+        );
+        assert!(state.drop_run.is_some());
+        let send = apply_key(
+            &mut state,
+            "",
+            &InkKey {
+                return_: true,
+                ..Default::default()
+            },
+            &inbox,
+        );
+        assert_eq!(
+            send,
+            Some(ChatKeyAction::Send {
+                text: "hello".to_string(),
+                attached: "hello".to_string()
+            })
+        );
+        assert!(state.images.is_empty());
+    }
+
+    #[test]
+    fn a_stale_run_is_dropped_and_never_rewrites_the_box() {
+        let mut state = ChatKeyState::default();
+        let before = prompt_box::prompt_state("");
+        let after = prompt_box::prompt_state("x");
+        state.input = prompt_box::prompt_state("moved on");
+        state.drop_run = Some(DropRun {
+            before,
+            after,
+            text: "/tmp/whatever.png".to_string(),
+        });
+        assert!(!settle_drop_run(&mut state, INBOX));
+        assert_eq!(state.input.text, "moved on");
+        assert!(state.drop_run.is_none());
+        // No run at all is a no-op.
+        assert!(!settle_drop_run(&mut state, INBOX));
+    }
+
+    #[test]
+    fn dropped_image_tokens_attach_in_number_order_and_are_dropped_when_deleted() {
+        let mut state = ChatKeyState::default();
+        let images: BTreeMap<usize, String> = [
+            (1, "/inbox/a.png".to_string()),
+            (2, "/inbox/b.png".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        state.images = images;
+        state.input = prompt_box::prompt_state("see [Image #2]");
+        let send = press(
+            &mut state,
+            "",
+            InkKey {
+                return_: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            send,
+            Some(ChatKeyAction::Send {
+                text: "see [Image #2]".to_string(),
+                attached: "see [Image #2]\n\n[attached: /inbox/b.png]".to_string(),
+            })
+        );
+        assert!(state.images.is_empty());
     }
 }
