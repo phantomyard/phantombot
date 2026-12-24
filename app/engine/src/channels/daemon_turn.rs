@@ -51,7 +51,7 @@ pub(super) struct DaemonTurn<'a> {
 /// instinct is disabled in config). Durable-fact extraction is deliberately
 /// NOT here: TS fires it out of band, and a channel turn runs it only after
 /// the reply has been delivered (see [`DaemonTurnOutcome`]).
-struct TurnHooks<'a> {
+pub(crate) struct TurnHooks<'a> {
     retriever: Option<Box<RetrieveFn<'a>>>,
     turn_indexer: Option<Box<dyn Fn()>>,
     fact_puller: Option<Box<PullFactsFn<'a>>>,
@@ -83,7 +83,7 @@ impl PostDelivery {
 
 /// Run the durable-fact extractor for one evicted conversation window. Opens
 /// its own SQLite handle on the extraction thread.
-fn extract_durable_facts(
+pub(crate) fn extract_durable_facts(
     config: &Config,
     persona: &str,
     conversation: &str,
@@ -110,7 +110,7 @@ fn extract_durable_facts(
     }
 }
 
-fn build_turn_hooks<'a>(
+pub(crate) fn build_turn_hooks<'a>(
     config: &'a Config,
     persona: &'a str,
     conversation: &'a str,
@@ -196,7 +196,7 @@ fn build_turn_hooks<'a>(
 
 /// Apply the hooks to one turn. Split out so a test pins that none of the
 /// three is ever left unset (and that extraction stays out of `TurnInput`).
-fn apply_turn_hooks<'a>(turn: &mut TurnInput<'a>, hooks: &'a TurnHooks<'a>) {
+pub(crate) fn apply_turn_hooks<'a>(turn: &mut TurnInput<'a>, hooks: &'a TurnHooks<'a>) {
     turn.retrieve = hooks.retriever.as_deref();
     turn.index_turns = hooks.turn_indexer.as_deref();
     turn.pull_facts = hooks.fact_puller.as_deref();

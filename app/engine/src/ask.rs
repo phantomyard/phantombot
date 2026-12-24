@@ -136,7 +136,7 @@ pub struct RunAskInput<'a> {
     pub err: &'a mut dyn Write,
 }
 
-fn turn_error_message(e: &TurnError) -> String {
+pub(crate) fn turn_error_message(e: &TurnError) -> String {
     match e {
         // `PersonaNotFoundError: no SOUL.md, BOOT.md or IDENTITY.md` — the TS
         // loadPersona message.

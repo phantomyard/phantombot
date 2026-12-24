@@ -203,7 +203,7 @@ impl KillCoordinator {
         let timer_shared = Arc::clone(&shared);
         let timer_target = Arc::clone(&opts.target);
         let timer_harness = harness_id.clone();
-        let timer = thread::spawn(move || {
+        let timer = thread::spawn(crate::engine_scope::inherit_scope(move || {
             let (lock, cv) = &*timer_shared;
             loop {
                 let s = lock.lock().unwrap();
@@ -274,7 +274,7 @@ impl KillCoordinator {
                 };
                 let _ = cv.wait_timeout(s, wait).unwrap();
             }
-        });
+        }));
         KillCoordinator {
             shared,
             target,

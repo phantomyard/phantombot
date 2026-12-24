@@ -1028,15 +1028,26 @@ pub(crate) fn search_action(input: &SearchInput) -> Option<i32> {
         Ok(t) => t,
         Err(code) => return Some(code),
     };
-    let ix_path = index_path(&persona);
-    if let Err(e) = refresh_for_search(&ix_path, &dir, &cfg.memory_db, &persona) {
+    Some(search_persona(&cfg, &persona, &dir, input))
+}
+
+/// The search itself, on a config already loaded: prints the JSON answer and
+/// returns the exit code.
+pub(crate) fn search_persona(
+    cfg: &config::SearchConfig,
+    persona: &str,
+    dir: &std::path::Path,
+    input: &SearchInput,
+) -> i32 {
+    let ix_path = index_path(persona);
+    if let Err(e) = refresh_for_search(&ix_path, dir, &cfg.memory_db, persona) {
         cli::show_thrown(&format!("memory index refresh failed: {e}"));
-        return Some(1);
+        return 1;
     }
     let query = input.query.as_str();
     let scope = input.scope.as_deref().unwrap_or("all");
     let hits = index::open(&ix_path).and_then(|ix| {
-        let vector = match vector_space(&ix, &cfg)? {
+        let vector = match vector_space(&ix, cfg)? {
             None => None,
             Some(space) => match embed::embed_text(&cfg.embeddings, false, query) {
                 Ok(vec) => Some((space, vec)),
@@ -1048,17 +1059,17 @@ pub(crate) fn search_action(input: &SearchInput) -> Option<i32> {
                 }
             },
         };
-        find(&ix, &cfg, query, scope, input.limit, vector)
+        find(&ix, cfg, query, scope, input.limit, vector)
     });
     let Some(hits) = hits else {
         cli::show_thrown(&format!(
             "the memory index could not be read: {}",
             ix_path.display()
         ));
-        return Some(1);
+        return 1;
     };
-    out(&json::output(&persona, query, &hits));
-    Some(0)
+    out(&json::output(persona, query, &hits));
+    0
 }
 
 /// The space to search vectors in: `Some(None)` when there is no query

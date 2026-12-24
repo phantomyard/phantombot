@@ -83,7 +83,9 @@ impl TaskCapabilityServer {
         });
         let thread = thread::Builder::new()
             .name("task-capability".to_string())
-            .spawn(move || serve(listener, &state))
+            .spawn(crate::engine_scope::inherit_scope(move || {
+                serve(listener, &state)
+            }))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             descriptor,
@@ -147,10 +149,10 @@ fn serve(listener: TcpListener, state: &Arc<ServerState>) {
                 let conn_active = Arc::clone(&active);
                 let spawned = thread::Builder::new()
                     .name("task-capability-conn".to_string())
-                    .spawn(move || {
+                    .spawn(crate::engine_scope::inherit_scope(move || {
                         handle_connection(stream, &state);
                         conn_active.fetch_sub(1, Ordering::SeqCst);
-                    });
+                    }));
                 if spawned.is_err() {
                     active.fetch_sub(1, Ordering::SeqCst);
                 }

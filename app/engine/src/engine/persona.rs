@@ -71,7 +71,7 @@ impl<'a> Persona<'a> {
         &self.name
     }
 
-    fn run<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(super) fn run<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         self.engine.run(Some(&self.name), f)
     }
 

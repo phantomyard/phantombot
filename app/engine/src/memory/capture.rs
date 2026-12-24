@@ -64,11 +64,15 @@ pub(crate) fn capture(a: &Capture) -> Option<i32> {
         Ok(t) => t,
         Err(code) => return Some(code),
     };
+    Some(capture_for(&cfg, &persona, &dir, a))
+}
 
+/// The capture itself, on a config already loaded; returns the exit code.
+pub(crate) fn capture_for(cfg: &SearchConfig, persona: &str, dir: &Path, a: &Capture) -> i32 {
     let text = crate::js::trim(&a.text).to_string();
     if text.is_empty() {
         err("memory capture: empty text\n");
-        return Some(2);
+        return 2;
     }
     let tags: Vec<String> = a
         .tags
@@ -78,7 +82,7 @@ pub(crate) fn capture(a: &Capture) -> Option<i32> {
         .collect();
     if tags.is_empty() {
         err("memory capture: at least one --tag is required\n");
-        return Some(2);
+        return 2;
     }
     for tag in &tags {
         if tag_to_drawer(tag).is_none() {
@@ -86,7 +90,7 @@ pub(crate) fn capture(a: &Capture) -> Option<i32> {
                 "memory capture: unknown tag '{tag}'. Valid tags: {}\n",
                 valid_tags().join(", ")
             ));
-            return Some(2);
+            return 2;
         }
     }
 
@@ -97,9 +101,9 @@ pub(crate) fn capture(a: &Capture) -> Option<i32> {
 
     let wrote = write_journal_entry(
         &cfg.memory_db,
-        &dir,
+        dir,
         &AppendJournal {
-            persona: persona.clone(),
+            persona: persona.to_owned(),
             date: date.clone(),
             content: text.clone(),
             tags: tags.clone(),
@@ -113,28 +117,28 @@ pub(crate) fn capture(a: &Capture) -> Option<i32> {
     if !wrote {
         // The table refused the write: append markdown instead, so a capture
         // that reaches neither layer is not lost (the heartbeat absorbs it).
-        fallback_markdown(&dir, &date, &tags, &text, &iso);
+        fallback_markdown(dir, &date, &tags, &text, &iso);
     }
 
     // Record the capture so the nudge counter and `doctor` can see it.
     let logged = store::open(&cfg.memory_db)
         .map_err(|e| e.to_string())
         .and_then(|st| {
-            st.append_capture(&persona, &conversation, &tags)
+            st.append_capture(persona, &conversation, &tags)
                 .map_err(|e| e.to_string())
         });
     if let Err(e) = logged {
         show_thrown(&e);
-        return Some(1);
+        return 1;
     }
 
-    index_after_capture(&cfg, &persona, &dir);
+    index_after_capture(cfg, persona, dir);
 
     out(&format!(
         "memory capture: tags={} conv={conversation} persona={persona} ok\n",
         tags.join(",")
     ));
-    Some(0)
+    0
 }
 
 /// `TAG_TO_DRAWER` keys, sorted — the valid-tag list in the error message.

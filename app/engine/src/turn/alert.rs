@@ -416,10 +416,10 @@ impl HarnessAlerter {
     /// The send thread is abandoned on timeout, fire-and-forget.
     fn with_deadline(&self, send: AlertSender, message: String, persona: Option<String>) {
         let (tx, rx) = mpsc::channel::<()>();
-        std::thread::spawn(move || {
+        std::thread::spawn(crate::engine_scope::inherit_scope(move || {
             send(&message, persona.as_deref());
             let _ = tx.send(());
-        });
+        }));
         let _ = rx.recv_timeout(Duration::from_millis(self.send_timeout_ms));
     }
 

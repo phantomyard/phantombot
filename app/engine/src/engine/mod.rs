@@ -8,27 +8,27 @@
 //! host's own phantombot install.
 //!
 //! Here so far: opening a root, `personas.*`, and per persona `configure`,
-//! `brain`, `brainCheck`, `platformModels` and `secrets.*`. Turns and the hosted
-//! PhantomChat channel are the next slices. They have to join
-//! [`Engine::delete_persona`] (stop them first) and [`Persona::configure`]
-//! (restart a running channel).
+//! `brain`, `brainCheck`, `platformModels`, `secrets.*`, `memory.*`, `turn`,
+//! `askJson` and `decide`. The hosted PhantomChat channel is the next slice. It
+//! has to join [`Engine::delete_persona`] and [`Engine::close`] (stop it first)
+//! and [`Persona::configure`] (restart it when it runs).
 
 mod configure;
+mod memory;
 mod persona;
+mod turn;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use serde_json::{json, Map, Value};
 
 pub use persona::{NativeBrainInfo, Persona};
+pub use turn::{EngineEvent, StructuredResult, Tools, TurnOptions, TurnResult};
 
 use crate::{
     config::{self, Config},
@@ -80,17 +80,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn closed() -> EngineError {
+    EngineError::new(EngineErrorCode::EngineClosed, "engine is closed")
+}
+
 /// `Engine`.
 pub struct Engine {
     root: PathBuf,
     scope: EngineScope,
     lock: Mutex<LockHandle>,
-    closed: AtomicBool,
+    active: Arc<turn::Active>,
     deleting: Mutex<BTreeSet<String>>,
     /// One per persona, held while its files change. TypeScript has a single
     /// thread; here two calls could otherwise interleave a read and a write of
     /// one config.toml, or write into a directory that is being deleted.
     writes: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    /// Runs every turn instead of the configured chain.
+    #[cfg(test)]
+    harnesses: Mutex<Option<Vec<Arc<dyn crate::turn::harness::Harness>>>>,
 }
 
 impl Engine {
@@ -139,9 +146,11 @@ impl Engine {
             root,
             scope,
             lock: Mutex::new(lock),
-            closed: AtomicBool::new(false),
+            active: Arc::default(),
             deleting: Mutex::default(),
             writes: Mutex::default(),
+            #[cfg(test)]
+            harnesses: Mutex::default(),
         })
     }
 
@@ -149,23 +158,22 @@ impl Engine {
         &self.root
     }
 
-    /// Release the root. Later calls fail with `engine_closed`.
+    /// Cancel the running turns, wait for them to unwind, and release the root.
+    /// Later calls fail with `engine_closed`.
     pub fn close(&self) {
-        if !self.closed.swap(true, Ordering::SeqCst) {
+        if self.active.close() {
+            self.active.stop_all();
             lock(&self.lock).release();
         }
     }
 
     pub fn closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.active.closed()
     }
 
     fn assert_open(&self) -> Result<()> {
         if self.closed() {
-            return Err(EngineError::new(
-                EngineErrorCode::EngineClosed,
-                "engine is closed",
-            ));
+            return Err(closed());
         }
         Ok(())
     }
@@ -242,8 +250,8 @@ impl Engine {
 
     /// `personas.delete(name)`: remove a persona for good: its directory
     /// (identity, vault, config, memory files), its search index and every row
-    /// it owns in the memory database. Its npub cannot be recovered. `false`
-    /// when there was no such persona.
+    /// it owns in the memory database. Its running turns are cancelled first.
+    /// Its npub cannot be recovered. `false` when there was no such persona.
     pub fn delete_persona(&self, name: &str) -> Result<bool> {
         if !valid_persona_name(name) {
             return Err(about(
@@ -261,6 +269,8 @@ impl Engine {
             ));
         }
         let _done = Deleting { engine: self, name };
+        // Its turns would write rows for a persona about to vanish.
+        self.active.stop_persona(name);
         self.change(name, || delete_files(name))
     }
 }

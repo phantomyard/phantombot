@@ -26,6 +26,7 @@ use super::SandboxSecrets;
 use crate::browser_broker::TurnBrowser;
 use crate::browser_daemon::BUSY_MESSAGE;
 use crate::browser_worker::{live_turn_browser, LiveBrokerHost};
+use crate::engine_scope::{in_engine_scope, scoped_child_env, HOST_LOCATION_ENV};
 use crate::turn::harness::AbortSignal;
 use crate::vault::{identity, store::Vault};
 
@@ -159,7 +160,15 @@ pub fn run_self_command(argv: &[String], timeout_ms: u64) -> (i32, String) {
     let Some((bin, args)) = argv.split_first() else {
         return (1, String::new());
     };
-    let spawned = Command::new(bin)
+    let mut command = Command::new(bin);
+    // An app's persona lives under the app's roots, not the host's.
+    if in_engine_scope() {
+        HOST_LOCATION_ENV.iter().for_each(|name| {
+            command.env_remove(name);
+        });
+        command.envs(scoped_child_env());
+    }
+    let spawned = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
