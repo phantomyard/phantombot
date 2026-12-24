@@ -359,6 +359,8 @@ fn listener_tasks<'a>(
                     other_names: &roster.names,
                     npub: own_npub,
                     catchup: catchup.clone(),
+                    card_caps: Default::default(),
+                    activity_caps: Default::default(),
                 };
                 daemon_phantomchat::listen(
                     daemon,

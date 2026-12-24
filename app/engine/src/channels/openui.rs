@@ -73,6 +73,14 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// `hasOpenUiCap(rumor.tags)` over the rumor's own tag list: the capability a
+/// sending app advertises on the INNER (encrypted) kind-14 rumor.
+pub fn has_open_ui_cap_tags(tags: &[Vec<String>]) -> bool {
+    tags.iter().any(|t| {
+        t.first().map(String::as_str) == Some("caps") && t.iter().skip(1).any(|v| v == OPENUI_CAP)
+    })
+}
+
 /// Does this rumor say the sending app can draw v1 cards?
 ///
 /// `tags` is the rumor's tag list as JSON (an array of arrays); anything that is

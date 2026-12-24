@@ -165,6 +165,7 @@ struct PhantomChat {
     signal: AbortSignal,
     outgoing: mpsc::UnboundedSender<Outgoing>,
     cards: bool,
+    activity: bool,
 }
 
 impl PhantomChat {
@@ -216,10 +217,13 @@ impl LiveChannel for PhantomChat {
     }
 
     fn hold_final(&self) -> bool {
-        self.room.teammates().is_some_and(|teammates| {
-            let mut teammates = teammates.iter();
-            teammates.any(|key| self.room.bots.is_bot(&key.to_hex()))
-        })
+        // TS `holdFinal()`: the activity bubble holds every segment; a team
+        // group with another phantom holds a potential handoff whole.
+        self.activity
+            || self.room.teammates().is_some_and(|teammates| {
+                let mut teammates = teammates.iter();
+                teammates.any(|key| self.room.bots.is_bot(&key.to_hex()))
+            })
     }
 
     fn is_whole_handoff(&self, text: &str) -> bool {
@@ -308,6 +312,7 @@ impl Worker {
             signal: signal.clone(),
             outgoing: self.outgoing.clone(),
             cards: apps.cards,
+            activity: apps.activity,
         });
         let live = LiveReply::start(
             chat.clone(),

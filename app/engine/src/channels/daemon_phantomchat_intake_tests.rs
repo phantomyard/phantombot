@@ -678,6 +678,8 @@ fn only_a_message_meant_for_us_interrupts() {
             other_names: &[],
             npub: None,
             catchup: Catchup::default(),
+            card_caps: StdMutex::default(),
+            activity_caps: StdMutex::default(),
         };
         let wake = |woken_by_phantom| Some(LiveGroupDelivery::Wake { woken_by_phantom });
         let quiet = Some(LiveGroupDelivery::Quiet { pause_notice: None });
@@ -794,6 +796,8 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         other_names: &[],
         npub: None,
         catchup: catchup.clone(),
+        card_caps: StdMutex::default(),
+        activity_caps: StdMutex::default(),
     };
     let queued = |from: &Keys, content: &str, over_budget: bool| {
         let words = words(&parse_envelope(content)).to_owned();

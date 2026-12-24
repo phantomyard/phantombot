@@ -61,7 +61,10 @@ fn media_kind(content: &str) -> Option<String> {
 /// label for bare media like `[voice]`. Empty when there is nothing to say.
 pub fn buffer_text(content: &str) -> String {
     let text = match super::phantomchat::transport::message_text(content) {
-        Some(text) => text.trim().to_owned(),
+        // A card action marker is the app's plumbing, not the person's words
+        // (TS strips it in the transport, channel.ts:702, before the message
+        // reaches the catch-up buffer or a turn).
+        Some(text) => super::openui::extract_card_action(text.trim()).0,
         None => String::new(),
     };
     if text.encode_utf16().count() > GROUP_BUFFER_TEXT_MAX {
@@ -194,6 +197,19 @@ mod tests {
         assert_eq!(buffer_text(r#"{"type":"gif"}"#), "[file]");
         assert_eq!(buffer_text(r#"{"type":"presence-ping"}"#), "");
         assert_eq!(buffer_text("   "), "");
+    }
+
+    #[test]
+    fn buffer_text_keeps_a_card_action_marker_out_of_the_room() {
+        let marker = crate::channels::openui::encode_card_action_marker(&[(
+            "v".to_string(),
+            serde_json::json!(1),
+        )]);
+        assert_eq!(
+            buffer_text(&format!("Stopped the job\n{marker}")),
+            "Stopped the job"
+        );
+        assert_eq!(buffer_text(&marker), "");
     }
 
     #[test]
