@@ -30,7 +30,7 @@
 //! overlaps the next row; the Rust layout instead lays each visual line in
 //! sequence (the documented Ink wrap, without the overlap).
 
-use super::canvas::{Canvas, Style};
+use super::canvas::{Canvas, Color, Style};
 use super::editor_buffer::{
     clamp_view, editor_backspace, editor_delete, editor_from_text, editor_insert,
     editor_insert_newline, editor_is_dirty, editor_move, editor_text, editor_viewport,
@@ -382,14 +382,43 @@ fn draw_menu_row(
     item: FileEditorMenu,
     selected: bool,
 ) {
+    // `Selectable`: the pointer is accent+bold when current, gray otherwise.
+    canvas.put_styled(
+        left,
+        y,
+        if selected { GLYPH_SELECTED } else { " " },
+        selectable_pointer_style(selected),
+    );
+    // `MenuItem`: icon accent when selected, dim otherwise.
+    canvas.put_styled(
+        left + 4,
+        y,
+        item.icon(),
+        if selected {
+            accent_style()
+        } else {
+            dim_style()
+        },
+    );
+    // `MenuItem`: label bold accent on the selected row, default colour
+    // otherwise (`color={selected ? theme.accent : undefined}`).
+    let label_style = if selected {
+        accent_style().bold()
+    } else {
+        Style::new()
+    };
+    canvas.put_styled(left + 6, y, &truncate_to(item.label(), 16), label_style);
     if selected {
-        canvas.put(left, y, GLYPH_SELECTED);
-    }
-    canvas.put(left + 4, y, item.icon());
-    canvas.put(left + 6, y, &truncate_to(item.label(), 16));
-    if selected {
-        // ` ↵ ` right-aligned; its last cell is the row's last column.
-        canvas.put(left + width - 3, y, " ↵ ");
+        // The `fullWidth` Selectable row fill spans the whole row.
+        canvas.paint_bg(left, y, width, COLOR_ROW);
+        // ` ↵ ` right-aligned, reversed in the bar accent: theme.accent
+        // background with black text. Its last cell is the row's last column.
+        canvas.put_styled(
+            left + width - 3,
+            y,
+            " ↵ ",
+            Style::new().bg(COLOR_ACCENT).fg(Color::Black),
+        );
     }
 }
 
@@ -421,11 +450,20 @@ pub fn render_file_editor(
             footer: &FOOTER_BACK,
         };
         let body = draw_frame(&mut canvas, rows, &spec, version);
-        let line = match &state.load_error {
-            Some(err) => format!("cannot read {filename}: {err}"),
-            None => format!("loading {filename}…"),
-        };
-        canvas.put(body.left, body.top, &line);
+        match &state.load_error {
+            Some(err) => canvas.put_styled(
+                body.left,
+                body.top,
+                &format!("cannot read {filename}: {err}"),
+                bad_style(),
+            ),
+            None => canvas.put_styled(
+                body.left,
+                body.top,
+                &format!("loading {filename}…"),
+                dim_style(),
+            ),
+        }
         return canvas;
     };
 
@@ -495,7 +533,12 @@ pub fn render_file_editor(
         let offset = if state.menu_open { MENU.len() + 1 } else { 0 };
         let err_y = body.top + text_height + offset;
         if err_y < body.bottom {
-            canvas.put(body.left, err_y, &format!("save failed: {err}"));
+            canvas.put_styled(
+                body.left,
+                err_y,
+                &format!("save failed: {err}"),
+                warn_style(),
+            );
         }
     }
 
@@ -949,6 +992,49 @@ mod tests {
             assert_eq!(row.chars().nth(x).unwrap_or(' '), want, "column {n}");
             state.apply_key(FileEditorKey::RightArrow, 35);
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_editor_parts() {
+        // Loading is dim; a read failure is bad.
+        let loading = render(&FileEditorState::loading(), "SOUL.md");
+        assert!(loading.ansi_line(2).contains("\x1b[0;90mloading SOUL.md…"));
+        let failed = render(
+            &FileEditorState::load_failed("EACCES: permission denied"),
+            "locked.md",
+        );
+        assert!(failed
+            .ansi_line(2)
+            .contains("\x1b[0;31mcannot read locked.md: EACCES: permission denied"));
+
+        // A dirty buffer with the exit menu open and a failed save.
+        let mut state = FileEditorState::loaded("x\n");
+        state.apply_key(FileEditorKey::Char("Z".to_string()), 35);
+        state.apply_key(FileEditorKey::CtrlS, 35);
+        state.save_failed("EACCES: permission denied");
+        state.apply_key(FileEditorKey::Escape, 35);
+        let canvas = render(&state, "RO.md");
+
+        // The selected menu row: the full-width blackBright fill under the
+        // accent bold pointer, the accent icon, the bold accent label, and the
+        // reversed accent hint.
+        let selected = canvas.ansi_line(33);
+        assert!(selected.contains("\x1b[0;1;36;100m▸"));
+        assert!(selected.contains("\x1b[0;36;100m✓"));
+        assert!(selected.contains("\x1b[0;1;36;100mSave & exit"));
+        assert!(selected.contains("\x1b[0;30;46m ↵ \x1b[0m"));
+
+        // An unselected menu row: gray pointer, dim icon, plain label.
+        let other = canvas.ansi_line(34);
+        assert!(other.contains("\x1b[0;90m "));
+        assert!(other.contains("\x1b[0;90m✗"));
+        assert!(other.contains("\x1b[0m Discard changes"));
+        assert!(!other.contains("0;37m"));
+
+        // The save failure is warn.
+        assert!(canvas
+            .ansi_line(36)
+            .contains("\x1b[0;33msave failed: EACCES: permission denied"));
     }
 
     #[test]
