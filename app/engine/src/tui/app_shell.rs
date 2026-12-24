@@ -55,7 +55,7 @@
 use super::app::{Router, RouterOptions, Screen, View};
 use super::app_dispatch::{self, DispatchEnv, HostCommand, ScreenStates};
 use super::app_effects::{AppEffects, Job};
-use super::brain_test::{self, BrainTestStage};
+use super::brain_test::{self, BrainTestStage, BrainTestState};
 use super::chat;
 use super::image_drop::DROP_SETTLE_MS;
 use super::keypress::{self, InputParser};
@@ -375,6 +375,15 @@ impl Shell {
             self.states.chat.scroll = 0;
             self.states.chat.goal = None;
             push_render(steps);
+        }
+        // A parked brain test is a fresh screen (`key={seq}` remounts it):
+        // its overlay state is created here as `app_dispatch::sync_overlays`
+        // creates it on a key, so a probe already in flight arms the spinner
+        // without waiting for one.
+        if self.router.brain_test().is_none() {
+            self.states.overlay.brain_test = None;
+        } else if self.states.overlay.brain_test.is_none() {
+            self.states.overlay.brain_test = Some(BrainTestState::testing());
         }
         self.sync_drop_run(env, now_ms);
         self.sync_clocks(env, now_ms, turn_since);
@@ -760,7 +769,6 @@ mod tests {
         let mut sh = shell(&env);
         sh.router
             .park_brain_test(BrainTestRequest::new("robbie", "claude"));
-        sh.states.overlay.brain_test = Some(brain_test::BrainTestState::testing());
         assert_eq!(sh.router.view(true), View::BrainTest);
         sh.sync(&env, T0, None);
         // Only the spinner runs: no elapsed clock on the brain test screen.
