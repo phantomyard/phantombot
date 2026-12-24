@@ -42,6 +42,11 @@ pub enum Wake {
     Input(String),
     /// A background job's answer from the host.
     Answer(HostAnswer),
+    /// The host's data moved without a key or a job: a chat token or tool
+    /// step, a turn that ended, a refreshed snapshot.
+    Changed,
+    /// The window was resized.
+    Resize { cols: usize, rows: usize },
 }
 
 /// What the loop reads from the app's loaded data: the host's snapshots and
@@ -52,6 +57,11 @@ pub enum Wake {
 /// is the [`Shell`]'s; everything here is what the host loaded from outside
 /// it.
 pub trait DriverScene {
+    /// Bring the scene in step with the loop's own state before it is read:
+    /// the typed text, the cursors, the scroll offset, the open question, the
+    /// selected persona, the effects' answers. Called ahead of every dispatch
+    /// and every paint.
+    fn sync(&mut self, shell: &Shell, now_ms: u64);
     /// Whether the router's persona resolves against the host's list — the
     /// `persona` the view precedence reads.
     fn persona_present(&self) -> bool;
@@ -72,7 +82,7 @@ pub trait DriverHost: EffectsHost {
     /// settings row's flow, the doctor run, …). The render that follows is
     /// the loop's, never the command's: the visible state is painted from
     /// the shell's state, as React re-renders after a handler.
-    fn command(&mut self, command: HostCommand);
+    fn command(&mut self, shell: &mut Shell, command: HostCommand);
 }
 
 /// The outside world: the clock, the terminal, the job answers.
@@ -148,6 +158,7 @@ impl Driver {
                 None => {}
                 Some(Wake::Input(chunk)) => {
                     let now = port.now_ms();
+                    scene.sync(&self.shell, now);
                     let busy = scene.busy_since();
                     let steps = {
                         let env = scene.dispatch_env();
@@ -170,23 +181,40 @@ impl Driver {
                     // the doctor finished) and snap the viewport: re-sync
                     // before the repaint. A repaint of an unchanged frame
                     // writes nothing (the writer diffs it away).
-                    let now = port.now_ms();
-                    let busy = scene.busy_since();
-                    let mut steps = {
-                        let env = scene.dispatch_env();
-                        self.shell.sync(&env, now, busy)
-                    };
-                    steps.push(Step::Render);
-                    if !self.perform(scene, host, port, steps) {
-                        return 0;
-                    }
+                    self.refresh(scene, host, port);
+                }
+                Some(Wake::Changed) => self.refresh(scene, host, port),
+                Some(Wake::Resize { cols, rows }) => {
+                    self.resize(cols, rows);
+                    self.refresh(scene, host, port);
                 }
             }
         }
     }
 
-    fn tick(&mut self, scene: &dyn DriverScene, port: &mut dyn DriverPort) -> Vec<Step> {
+    /// Re-sync the clocks and the viewport from the host's data, then paint.
+    fn refresh(
+        &mut self,
+        scene: &mut dyn DriverScene,
+        host: &mut dyn DriverHost,
+        port: &mut dyn DriverPort,
+    ) {
         let now = port.now_ms();
+        scene.sync(&self.shell, now);
+        let busy = scene.busy_since();
+        let mut steps = {
+            let env = scene.dispatch_env();
+            self.shell.sync(&env, now, busy)
+        };
+        if steps.is_empty() {
+            steps.push(Step::Render);
+        }
+        self.perform(scene, host, port, steps);
+    }
+
+    fn tick(&mut self, scene: &mut dyn DriverScene, port: &mut dyn DriverPort) -> Vec<Step> {
+        let now = port.now_ms();
+        scene.sync(&self.shell, now);
         let busy = scene.busy_since();
         let env = scene.dispatch_env();
         self.shell.tick(&env, now, busy)
@@ -203,7 +231,7 @@ impl Driver {
         for step in steps {
             match step {
                 Step::Quit => return false,
-                Step::Host(command) => host.command(command),
+                Step::Host(command) => host.command(&mut self.shell, command),
                 Step::Render => self.paint(scene, host, port),
             }
         }
@@ -225,6 +253,8 @@ impl Driver {
         port: &mut dyn DriverPort,
     ) {
         loop {
+            let now = port.now_ms();
+            scene.sync(&self.shell, now);
             let frame = {
                 let env = scene.render_env();
                 app_render::render_frame(
@@ -346,7 +376,7 @@ mod tests {
     }
 
     impl DriverHost for Host {
-        fn command(&mut self, command: HostCommand) {
+        fn command(&mut self, _shell: &mut Shell, command: HostCommand) {
             self.commands.push(command);
         }
     }
@@ -360,6 +390,8 @@ mod tests {
         system_state: SystemLogState,
         /// `TurnState::busy_since` — the turn in flight, when one is running.
         busy: Option<u64>,
+        /// The shell's scroll offset, as of the last sync.
+        scroll: i64,
     }
 
     impl Scene {
@@ -385,11 +417,18 @@ mod tests {
                 keys_state: KeysState::default(),
                 system_state: SystemLogState::default(),
                 busy: None,
+                scroll: 0,
             }
         }
     }
 
     impl DriverScene for Scene {
+        fn sync(&mut self, shell: &Shell, _now_ms: u64) {
+            self.scroll = shell.states.chat.scroll;
+            if let Some(chat) = self.chat.as_mut() {
+                chat.input = shell.states.chat.input.text.clone();
+            }
+        }
         fn persona_present(&self) -> bool {
             true
         }
@@ -416,7 +455,10 @@ mod tests {
                 host: &self.host,
                 persona: self.host.personas.first(),
                 chat: self.chat.as_ref(),
-                chat_runtime: ChatRuntime::default(),
+                chat_runtime: ChatRuntime {
+                    scroll: self.scroll,
+                    ..ChatRuntime::default()
+                },
                 configure: None,
                 configure_status: None,
                 keys: None,
@@ -638,5 +680,69 @@ mod tests {
             Some("could not open robbie: boom")
         );
         assert_eq!(driver.shell.router.session_persona(), None);
+    }
+
+    /// Twenty messages: taller than the transcript window.
+    fn tall_scene() -> Scene {
+        use crate::tui::transcript_store::{ChatMessage, ChatRole};
+        let mut scene = chat_scene();
+        let view = scene.chat.as_mut().unwrap();
+        view.messages = (0..60)
+            .map(|i| {
+                std::rc::Rc::new(ChatMessage::new(
+                    ChatRole::User,
+                    format!("message {i}"),
+                    0.0,
+                ))
+            })
+            .collect();
+        scene
+    }
+
+    #[test]
+    fn typed_text_reaches_the_painted_frame() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![opened(), Some(Wake::Input("hello".to_string())), quit()],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert_eq!(driver.shell.states.chat.input.text, "hello");
+        assert!(port.written.last().unwrap().contains("hello"));
+    }
+
+    #[test]
+    fn page_up_scrolls_the_transcript_and_stays_scrolled() {
+        let mut scene = tall_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![opened(), Some(Wake::Input("\u{1b}[5~".to_string())), quit()],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        assert!(driver.shell.states.chat.scroll > 0);
+    }
+
+    #[test]
+    fn a_chat_token_and_a_resize_wake_the_loop() {
+        let mut scene = tall_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![
+                opened(),
+                Some(Wake::Changed),
+                Some(Wake::Resize { cols: 80, rows: 24 }),
+                quit(),
+            ],
+        );
+        let mut driver = mounted();
+        driver.run(&mut scene, &mut host, &mut port);
+        // Opening frame, chat frame, resized frame; the unchanged wake is
+        // diffed away.
+        assert_eq!(port.written.len(), 3);
     }
 }
