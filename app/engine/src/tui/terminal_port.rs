@@ -20,8 +20,20 @@
 //! - **raw mode**: the terminal must hand over every keypress as a byte (^c
 //!   included) and stop echoing it; [`RawMode`] is the guard that puts the
 //!   saved settings back on drop. On Unix it is libuv's raw mode — exactly
-//!   what Node's `setRawMode(true)` applies — and on Windows it is the console
-//!   mode pair plus virtual-terminal processing for the frame's ANSI.
+//!   what Node's `setRawMode(true)` applies: `UV_TTY_MODE_RAW` keeps `OPOST`
+//!   and sets `ONLCR`, so a plain `\n` written while raw (a panic message, a
+//!   child's stderr) still returns the carriage (only `UV_TTY_MODE_IO` clears
+//!   `OPOST`) — and on Windows it is the console mode pair plus virtual
+//!   terminal input/processing for the frame's ANSI.
+//! - **the prompt borrow**: [`StdinReader::pause`] / [`StdinReader::resume`]
+//!   (wrapped as [`TerminalPort::pause_stdin`] / [`TerminalPort::resume_stdin`])
+//!   are `setForwarding(false)` / `setForwarding(true)` in `stdinTap.ts`.
+//!   While paused the reader holds NO read on stdin at all, so whatever
+//!   borrows the terminal (an in-process prompt, `$EDITOR`, a child process)
+//!   is the only reader of those bytes; `pause` returns only once the reader
+//!   has parked. The loop waits on stdin and a wake-up signal TOGETHER (a
+//!   self-pipe on Unix, an event on Windows), never inside a read that would
+//!   have to be interrupted.
 //!
 //! Deliberately no signal ownership and no screen brackets: the boot bracket
 //! (`super::boot`) and the prompt borrow (`super::stdin`) decide those, and
@@ -29,8 +41,9 @@
 //!
 //! [`EngineHost`]: super::engine_host::EngineHost
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use super::app_host::HostAnswer;
@@ -116,6 +129,9 @@ impl Utf8Queue {
 pub struct TerminalPort {
     wakes: Receiver<Wake>,
     out: Box<dyn Write + Send>,
+    /// The stdin reader's pause switch; `None` for an injected port (tests)
+    /// or a platform whose reader could not be started.
+    stdin: Option<StdinReader>,
 }
 
 impl TerminalPort {
@@ -126,18 +142,41 @@ impl TerminalPort {
     /// loop still ticks on its deadlines).
     pub fn start(answers: Receiver<HostAnswer>) -> Self {
         let (tx, rx) = mpsc::channel();
-        spawn_stdin_reader(tx.clone());
+        let stdin = spawn_stdin_reader(tx.clone());
         spawn_answer_pump(answers, tx.clone());
         spawn_resize_watcher(tx);
         TerminalPort {
             wakes: rx,
             out: Box::new(io::stdout()),
+            stdin,
         }
     }
 
     /// The port over an injected wake channel and sink (tests).
     pub fn over(wakes: Receiver<Wake>, out: Box<dyn Write + Send>) -> Self {
-        TerminalPort { wakes, out }
+        TerminalPort {
+            wakes,
+            out,
+            stdin: None,
+        }
+    }
+
+    /// `setForwarding(false)`: stop reading stdin and return only once the
+    /// reader is off the fd. Whatever borrows the terminal next (a prompt,
+    /// `$EDITOR`, a child) is then its only reader; bytes typed meanwhile
+    /// stay in the terminal until [`TerminalPort::resume_stdin`].
+    pub fn pause_stdin(&self) {
+        if let Some(reader) = &self.stdin {
+            reader.pause();
+        }
+    }
+
+    /// `setForwarding(true)`: read stdin again (a no-op when the reader never
+    /// started, or is not paused).
+    pub fn resume_stdin(&self) {
+        if let Some(reader) = &self.stdin {
+            reader.resume();
+        }
     }
 }
 
@@ -168,30 +207,467 @@ impl DriverPort for TerminalPort {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The stdin reader's pause switch
+// ---------------------------------------------------------------------------
+
+/// `setForwarding(false)` / `setForwarding(true)` (`stdinTap.ts`): the switch
+/// the prompt borrow pulls so its own reader is not competing with ours.
+///
+/// A flag checked BETWEEN reads does not do: the thread would already be
+/// blocked inside a read when the borrow starts. The reader therefore waits
+/// on stdin and a wake-up signal together ([`Wakeup`]), and [`StdinReader::pause`]
+/// only returns once the reader has parked — off the stdin fd entirely.
+#[derive(Clone)]
+pub struct StdinReader {
+    gate: Arc<dyn Switch>,
+}
+
+impl StdinReader {
+    /// Stop reading stdin; returns once the reader is parked. Bytes arriving
+    /// while paused stay unread until [`StdinReader::resume`].
+    pub fn pause(&self) {
+        self.gate.pause();
+    }
+
+    /// Read stdin again; returns once the reader is back on the fd.
+    pub fn resume(&self) {
+        self.gate.resume();
+    }
+}
+
+/// The object-safe half of [`Gate`] so [`StdinReader`] names no platform type.
+trait Switch: Send + Sync {
+    fn pause(&self);
+    fn resume(&self);
+}
+
+/// The wake-up channel the reader blocks on while parked: a self-pipe on
+/// Unix, an auto-reset event on Windows. `signal` runs on the loop thread
+/// (`pause`/`resume`) and must never block; `wait` blocks the reader until one
+/// signal arrived.
+trait Wakeup: Send + Sync + 'static {
+    fn signal(&self);
+    fn wait(&self);
+}
+
+#[derive(Debug, Default)]
+struct ReaderState {
+    want_paused: bool,
+    /// The reader is parked (or about to park): it holds no read on stdin.
+    parked: bool,
+}
+
+/// The pause protocol, shared by both platforms: the state under one mutex,
+/// the acknowledgement the caller waits on, and the platform wake-up.
+struct Gate<W: Wakeup> {
+    wakeup: W,
+    state: Mutex<ReaderState>,
+    parked_cv: Condvar,
+}
+
+impl<W: Wakeup> Gate<W> {
+    fn new(wakeup: W) -> Self {
+        Gate {
+            wakeup,
+            state: Mutex::new(ReaderState::default()),
+            parked_cv: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReaderState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Called at the top of every loop iteration and after a wake-up: parks
+    /// here while a pause is requested. Returns `true` when the reader was
+    /// parked and has just been resumed (the loop re-checks and goes on).
+    fn gate(&self) -> bool {
+        let mut st = self.lock();
+        if !st.want_paused {
+            if st.parked {
+                st.parked = false;
+                self.parked_cv.notify_all();
+            }
+            return false;
+        }
+        st.parked = true;
+        self.parked_cv.notify_all();
+        drop(st);
+        // Block on the wake-up channel only: nothing reads stdin until a
+        // resume signal lands.
+        self.wakeup.wait();
+        true
+    }
+
+    fn wakeup(&self) -> &W {
+        &self.wakeup
+    }
+}
+
+impl<W: Wakeup> Switch for Gate<W> {
+    fn pause(&self) {
+        let mut st = self.lock();
+        if st.want_paused && st.parked {
+            return;
+        }
+        st.want_paused = true;
+        self.wakeup.signal();
+        while !st.parked {
+            st = self.parked_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn resume(&self) {
+        let mut st = self.lock();
+        if !st.want_paused {
+            return;
+        }
+        st.want_paused = false;
+        self.wakeup.signal();
+        while st.parked {
+            st = self.parked_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
 /// Read stdin on its own thread and send each decoded chunk as
-/// [`Wake::Input`]: the `data` listener Node attaches in the TUI.
-fn spawn_stdin_reader(tx: Sender<Wake>) {
-    let spawned = std::thread::Builder::new()
-        .name("tui-stdin".to_string())
-        .spawn(move || {
-            let mut stdin = io::stdin();
-            let mut queue = Utf8Queue::new();
-            let mut buf = [0u8; READ_CHUNK];
-            loop {
-                match stdin.read(&mut buf) {
-                    // EOF, or a read error: the terminal is gone.
-                    Ok(0) | Err(_) => return,
-                    Ok(n) => {
-                        if let Some(chunk) = queue.push(&buf[..n]) {
-                            if tx.send(Wake::Input(chunk)).is_err() {
-                                return;
-                            }
-                        }
-                    }
+/// [`Wake::Input`]: the `data` listener Node attaches in the TUI. Returns the
+/// pause switch, or `None` when the reader could not be started.
+#[cfg(unix)]
+fn spawn_stdin_reader(tx: Sender<Wake>) -> Option<StdinReader> {
+    unix_reader::spawn(tx)
+}
+
+#[cfg(windows)]
+fn spawn_stdin_reader(tx: Sender<Wake>) -> Option<StdinReader> {
+    windows_reader::spawn(tx)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn spawn_stdin_reader(_tx: Sender<Wake>) -> Option<StdinReader> {
+    None
+}
+
+/// Unix: `poll` on stdin and a self-pipe, then `libc::read` straight off the
+/// fd (never `io::stdin()`, whose lock and buffer a borrower would collide
+/// with).
+#[cfg(unix)]
+mod unix_reader {
+    use std::io;
+    use std::os::unix::io::RawFd;
+    use std::sync::mpsc::Sender;
+    use std::sync::Arc;
+
+    use super::{Gate, StdinReader, Utf8Queue, Wake, Wakeup, READ_CHUNK};
+
+    /// The self-pipe: the reader polls stdin and `fd` together; `signal`
+    /// writes one byte, `wait` reads it back.
+    pub struct WakePipe {
+        read: RawFd,
+        write: RawFd,
+    }
+
+    impl WakePipe {
+        fn new() -> io::Result<Self> {
+            let mut fds = [0 as RawFd; 2];
+            // SAFETY: `fds` has room for the two descriptors `pipe` writes.
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `fds[1]` is a valid descriptor; F_GETFL/F_SETFL only
+            // read and set its flags. The write side must never block a
+            // caller of `pause`/`resume` (the loop thread).
+            unsafe {
+                let flags = libc::fcntl(fds[1], libc::F_GETFL);
+                if flags >= 0 {
+                    libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
                 }
             }
-        });
-    drop(spawned);
+            Ok(WakePipe {
+                read: fds[0],
+                write: fds[1],
+            })
+        }
+
+        fn fd(&self) -> RawFd {
+            self.read
+        }
+    }
+
+    impl Wakeup for WakePipe {
+        fn signal(&self) {
+            let byte = 1u8;
+            // SAFETY: `write` is a non-blocking descriptor; one byte.
+            unsafe {
+                libc::write(self.write, &byte as *const u8 as *const _, 1);
+            }
+        }
+
+        fn wait(&self) {
+            let mut byte = 0u8;
+            loop {
+                // SAFETY: `read` is the blocking end of our own pipe.
+                let n = unsafe { libc::read(self.read, &mut byte as *mut u8 as *mut _, 1) };
+                if n >= 0 {
+                    return;
+                }
+                // A signal interrupting the wait is retried; anything else
+                // (a closed pipe) unblocks the caller.
+                if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn spawn(tx: Sender<Wake>) -> Option<StdinReader> {
+        spawn_fd(libc::STDIN_FILENO, tx)
+    }
+
+    /// The reader over an explicit fd: tests hand it a pipe.
+    pub fn spawn_fd(fd: RawFd, tx: Sender<Wake>) -> Option<StdinReader> {
+        let wakeup = WakePipe::new().ok()?;
+        let gate = Arc::new(Gate::new(wakeup));
+        let control = Arc::clone(&gate);
+        let spawned = std::thread::Builder::new()
+            .name("tui-stdin".to_string())
+            .spawn(move || run(fd, tx, control));
+        spawned.ok()?;
+        Some(StdinReader { gate })
+    }
+
+    fn run(fd: RawFd, tx: Sender<Wake>, gate: Arc<Gate<WakePipe>>) {
+        let mut queue = Utf8Queue::new();
+        let mut buf = [0u8; READ_CHUNK];
+        loop {
+            // Parked while paused: no read is held on stdin.
+            if gate.gate() {
+                continue;
+            }
+            let mut fds = [
+                libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: gate.wakeup().fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: two initialised pollfd entries, no timeout.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            if fds[1].revents != 0 {
+                // A pause or resume signal: consume its byte, then re-check
+                // the gate at the top of the loop.
+                gate.wakeup().wait();
+                continue;
+            }
+            if fds[0].revents == 0 {
+                continue;
+            }
+            // SAFETY: the fd is readable and `buf` is READ_CHUNK bytes; read
+            // straight from the fd (no std lock or buffer in the way).
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut _, buf.len()) };
+            if n < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            // EOF, or a hangup: the terminal is gone.
+            if n == 0 {
+                return;
+            }
+            if let Some(chunk) = queue.push(&buf[..n as usize]) {
+                if tx.send(Wake::Input(chunk)).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Windows: `WaitForMultipleObjects` on the console input handle and an
+/// auto-reset event, then `ReadConsoleW` directly.
+#[cfg(windows)]
+mod windows_reader {
+    use std::ffi::c_void;
+    use std::io;
+    use std::sync::mpsc::Sender;
+    use std::sync::Arc;
+
+    use super::{Gate, StdinReader, Wake, Wakeup, READ_CHUNK};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn CreateEventW(
+            attrs: *mut c_void,
+            manual_reset: i32,
+            initial: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn SetEvent(event: *mut c_void) -> i32;
+        fn WaitForSingleObject(event: *mut c_void, ms: u32) -> u32;
+        fn WaitForMultipleObjects(
+            count: u32,
+            handles: *const *mut c_void,
+            wait_all: i32,
+            ms: u32,
+        ) -> u32;
+        fn ReadConsoleW(
+            input: *mut c_void,
+            buf: *mut u16,
+            n: u32,
+            read: *mut u32,
+            control: *mut c_void,
+        ) -> i32;
+    }
+
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const INFINITE: u32 = u32::MAX;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    /// The console input handle, carried into the reader thread.
+    struct ConsoleInput(*mut c_void);
+
+    // SAFETY: the console input handle is valid from any thread.
+    unsafe impl Send for ConsoleInput {}
+
+    /// An auto-reset event standing in for the wake pipe.
+    pub struct EventWake {
+        event: *mut c_void,
+    }
+
+    // SAFETY: a kernel event handle is valid from any thread.
+    unsafe impl Send for EventWake {}
+    unsafe impl Sync for EventWake {}
+
+    impl EventWake {
+        fn new() -> io::Result<Self> {
+            // SAFETY: null attributes and name = the default unnamed event.
+            let event = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(EventWake { event })
+        }
+
+        fn handle(&self) -> *mut c_void {
+            self.event
+        }
+    }
+
+    impl Wakeup for EventWake {
+        fn signal(&self) {
+            // SAFETY: `event` is a live event handle.
+            unsafe {
+                SetEvent(self.event);
+            }
+        }
+
+        fn wait(&self) {
+            // SAFETY: `event` is a live event handle.
+            unsafe {
+                WaitForSingleObject(self.event, INFINITE);
+            }
+        }
+    }
+
+    pub fn spawn(tx: Sender<Wake>) -> Option<StdinReader> {
+        // SAFETY: the standard input handle; a null or INVALID_HANDLE_VALUE
+        // result means there is no console to read.
+        let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        if input.is_null() || input as isize == -1 {
+            return None;
+        }
+        let wakeup = EventWake::new().ok()?;
+        let gate = Arc::new(Gate::new(wakeup));
+        let control = Arc::clone(&gate);
+        let input = ConsoleInput(input);
+        let spawned = std::thread::Builder::new()
+            .name("tui-stdin".to_string())
+            .spawn(move || run(input, tx, control));
+        spawned.ok()?;
+        Some(StdinReader { gate })
+    }
+
+    fn run(input: ConsoleInput, tx: Sender<Wake>, gate: Arc<Gate<EventWake>>) {
+        // A high surrogate that ended one read waits for its low half in the
+        // next.
+        let mut pending: Option<u16> = None;
+        let mut buf = [0u16; READ_CHUNK];
+        loop {
+            if gate.gate() {
+                continue;
+            }
+            let handles = [input.0, gate.wakeup().handle()];
+            // SAFETY: two live handles, `wait_all` = 0 (any one), no timeout.
+            let ready = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+            if ready == WAIT_OBJECT_0 {
+                let mut n: u32 = 0;
+                // SAFETY: `input` is the console input handle, `buf` has
+                // READ_CHUNK entries. A null input-control block is what
+                // keeps ^Z an ordinary character: std's own console read
+                // passes CTRL_Z_MASK and reports a zero-length read (which it
+                // calls EOF) when ^Z is pressed.
+                let ok = unsafe {
+                    ReadConsoleW(
+                        input.0,
+                        buf.as_mut_ptr(),
+                        READ_CHUNK as u32,
+                        &mut n,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    return;
+                }
+                if n == 0 {
+                    // A console event (a resize, say), not input: wait again.
+                    continue;
+                }
+                let text = utf16_chunk(&buf[..n as usize], &mut pending);
+                if !text.is_empty() && tx.send(Wake::Input(text)).is_err() {
+                    return;
+                }
+            } else if ready == WAIT_OBJECT_0 + 1 {
+                // The wake event: pause/resume, re-checked at the loop top.
+                continue;
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Console input is UTF-16: pair its surrogates and hold back a trailing
+    /// high surrogate until the next read completes it, as `StringDecoder`
+    /// does for bytes. An unpaired surrogate becomes U+FFFD.
+    fn utf16_chunk(units: &[u16], pending: &mut Option<u16>) -> String {
+        let mut all: Vec<u16> = Vec::with_capacity(units.len() + 1);
+        if let Some(high) = pending.take() {
+            all.push(high);
+        }
+        all.extend_from_slice(units);
+        if let Some(&last) = all.last() {
+            if (0xD800..=0xDBFF).contains(&last) {
+                *pending = Some(last);
+                all.pop();
+            }
+        }
+        char::decode_utf16(all)
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect()
+    }
 }
 
 /// Forward the host's job answers onto the wake queue. The answer channel
@@ -283,7 +759,12 @@ mod tty {
     /// Put stdin in raw mode: the rules libuv applies for
     /// `uv_tty_set_mode(UV_TTY_MODE_RAW)` — what Node's `setRawMode(true)`
     /// does. No line buffering, no echo, no signal generation (^c arrives as
-    /// a byte like every other key), no input or output translation.
+    /// a byte like every other key), no input translation.
+    ///
+    /// The output side is libuv's RAW rule, not IO's: `OPOST` stays and
+    /// `ONLCR` is turned ON, so a plain `\n` written while raw (a panic
+    /// message, a child's stderr) still returns the carriage instead of
+    /// staircasing. Only `UV_TTY_MODE_IO` makes the tty fully raw.
     pub fn enter_raw_mode() -> io::Result<RawMode> {
         let mut saved: libc::termios = unsafe { std::mem::zeroed() };
         // SAFETY: tcgetattr fills `saved` for the stdin fd.
@@ -293,7 +774,7 @@ mod tty {
         let mut raw = saved;
         raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN);
         raw.c_iflag &= !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
-        raw.c_oflag &= !libc::OPOST;
+        raw.c_oflag |= libc::ONLCR;
         raw.c_cflag |= libc::CS8;
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
@@ -444,7 +925,16 @@ mod tty {
         }
         // SAFETY: `input` is the standard input handle.
         if unsafe { SetConsoleMode(input, raw) } == 0 {
-            return Err(io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            // The output mode was already changed above: put it back before
+            // reporting the failure, or the caller has no guard to drop.
+            if output_ok {
+                // SAFETY: `output` is the standard output handle.
+                unsafe {
+                    SetConsoleMode(output, output_mode);
+                }
+            }
+            return Err(err);
         }
         Ok(RawMode {
             input,
@@ -591,6 +1081,72 @@ mod tests {
         }
         drop(answers_tx);
         pump.join().unwrap();
+    }
+
+    // --- the stdin reader's pause switch ---------------------------------
+
+    #[cfg(unix)]
+    fn input_pipe() -> (std::os::unix::io::RawFd, std::os::unix::io::RawFd) {
+        let mut fds = [0 as std::os::unix::io::RawFd; 2];
+        // SAFETY: `fds` has room for the two descriptors `pipe` writes.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        (fds[0], fds[1])
+    }
+
+    #[cfg(unix)]
+    fn pipe_write(fd: std::os::unix::io::RawFd, bytes: &[u8]) {
+        // SAFETY: `fd` is the open write end of the test pipe.
+        let n = unsafe { libc::write(fd, bytes.as_ptr() as *const _, bytes.len()) };
+        assert_eq!(n as usize, bytes.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn input_sent_while_paused_stays_unread_until_resume() {
+        let (read_fd, write_fd) = input_pipe();
+        let (tx, rx) = mpsc::channel();
+        let reader = unix_reader::spawn_fd(read_fd, tx).expect("stdin reader");
+        reader.pause();
+        // Typed while the reader is parked: nothing is read from the fd.
+        pipe_write(write_fd, b"typed\n");
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        // Resumed: what waited on the fd arrives as the next chunk.
+        reader.resume();
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Wake::Input(chunk)) => assert_eq!(chunk, "typed\n"),
+            other => panic!("expected the paused input after resume, got {other:?}"),
+        }
+        // And the reader is live again.
+        pipe_write(write_fd, b"after\n");
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Wake::Input(chunk)) => assert_eq!(chunk, "after\n"),
+            other => panic!("expected the resumed input, got {other:?}"),
+        }
+        // Closing the writer ends the reader at EOF (the fd is read once
+        // more; the pipe's read side is owned by the test after the thread
+        // returns).
+        // SAFETY: `write_fd` is this test's descriptor.
+        unsafe { libc::close(write_fd) };
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pause_is_acknowledged_even_when_already_paused_and_resume_is_idempotent() {
+        let (read_fd, write_fd) = input_pipe();
+        let (tx, rx) = mpsc::channel();
+        let reader = unix_reader::spawn_fd(read_fd, tx).expect("stdin reader");
+        reader.pause();
+        reader.pause();
+        pipe_write(write_fd, b"x");
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        reader.resume();
+        reader.resume();
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Wake::Input(chunk)) => assert_eq!(chunk, "x"),
+            other => panic!("expected input after a single resume, got {other:?}"),
+        }
+        // SAFETY: `write_fd` is this test's descriptor.
+        unsafe { libc::close(write_fd) };
     }
 
     // --- the write path ---------------------------------------------------
