@@ -355,6 +355,9 @@ mod tests {
 
     #[test]
     fn audit_logs_a_from_to_entry_when_persona_changes() {
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = TempDir::new("audit");
         let path = dir.path().join("state.json");
         // Isolate the audit log next to this state file.
@@ -387,6 +390,9 @@ mod tests {
 
     #[test]
     fn audit_does_not_log_a_noop_write() {
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = TempDir::new("noop");
         let path = dir.path().join("state.json");
         save_state_in(
@@ -413,6 +419,9 @@ mod tests {
 
     #[test]
     fn corrupt_state_does_not_block_a_repair_write() {
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = TempDir::new("corrupt");
         let path = dir.path().join("state.json");
         fs::write(&path, "{ this is not valid json").unwrap();
@@ -444,6 +453,9 @@ mod tests {
 
     #[test]
     fn audit_log_follows_the_state_file_path() {
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = TempDir::new("auditpath");
         let path = dir.path().join("state.json");
         assert_eq!(audit_path_for(&path), dir.path().join("state-audit.log"));
@@ -451,6 +463,9 @@ mod tests {
 
     #[test]
     fn empty_audit_env_falls_back_to_the_state_file_path() {
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = TempDir::new("auditempty");
         let path = dir.path().join("state.json");
         std::env::set_var("PHANTOMBOT_STATE_AUDIT", "");
