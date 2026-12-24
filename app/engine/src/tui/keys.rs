@@ -15,9 +15,9 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
-use super::layout::{put_cell, resolve_row, truncate};
+use super::layout::{put_cell_styled, resolve_row, truncate};
 use super::theme::*;
 
 /// One native harness chain entry whose instance reads its own vault key
@@ -308,11 +308,11 @@ pub fn render_keys(
     let width = body.width;
     let mut y = body.top;
 
-    // Header row: name 46% | set 14% | used by (flexGrow 1).
+    // Header row: name 46% | set 14% | used by (flexGrow 1), all `theme.dim`.
     let head = columns(width as f64);
-    put_cell(&mut canvas, left, y, head[0], "name");
-    put_cell(&mut canvas, left, y, head[1], "set");
-    put_cell(&mut canvas, left, y, head[2], "used by");
+    put_cell_styled(&mut canvas, left, y, head[0], "name", dim_style());
+    put_cell_styled(&mut canvas, left, y, head[1], "set", dim_style());
+    put_cell_styled(&mut canvas, left, y, head[2], "used by", dim_style());
     y += 1;
 
     // Rows: a Selectable row is [glyph + margin][content], and the content's
@@ -324,16 +324,44 @@ pub fn render_keys(
             break;
         }
         let selected = state.cursor == i as i64;
-        canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
-        put_cell(&mut canvas, left + 2, y, row_cols[0], &row.name);
-        put_cell(
+        canvas.put_styled(
+            left,
+            y,
+            if selected { GLYPH_SELECTED } else { " " },
+            selectable_pointer_style(selected),
+        );
+        // `bold={selected} color={selected ? "whiteBright" : undefined}` —
+        // an unselected name carries NO fg colour, so it renders in the
+        // terminal's default colour (`row_label_style(false)` would write
+        // `white`, which is only right for Choose/Confirm/SearchList).
+        let name_style = if selected {
+            row_label_style(true)
+        } else {
+            Style::new()
+        };
+        put_cell_styled(&mut canvas, left + 2, y, row_cols[0], &row.name, name_style);
+        // `color={row.set ? theme.ok : theme.warn}`.
+        put_cell_styled(
             &mut canvas,
             left + 2,
             y,
             row_cols[1],
             if row.set { GLYPH_OK } else { GLYPH_BAD },
+            if row.set { ok_style() } else { warn_style() },
         );
-        put_cell(&mut canvas, left + 2, y, row_cols[2], &row.used_by);
+        put_cell_styled(
+            &mut canvas,
+            left + 2,
+            y,
+            row_cols[2],
+            &row.used_by,
+            dim_style(),
+        );
+        // Selectable's fill spans the full row (`fullWidth`) UNDER the text
+        // it already styled.
+        if selected {
+            canvas.paint_bg(left, y, width, COLOR_ROW);
+        }
         y += 1;
     }
 
@@ -347,20 +375,21 @@ pub fn render_keys(
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &truncate(&line, width));
+            canvas.put_styled(left, y, &truncate(&line, width), warn_style());
             y += 1;
         }
     }
 
     y += 1; // marginTop 1
     if y < body.bottom {
-        canvas.put(
+        canvas.put_styled(
             left,
             y,
             &truncate(
                 "Values are never displayed. Setting one prompts in a masked field.",
                 width,
             ),
+            dim_style(),
         );
     }
 
@@ -736,6 +765,37 @@ mod tests {
                 (38, " ✎ ↵ Set ✗ x Unset ← esc Back"),
             ],
         );
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_vault_table() {
+        let canvas = render_keys(&alice(), &KeysState::default(), VERSION, 100, 40);
+        // Column headers are dim.
+        let head = canvas.ansi_line(2);
+        assert!(head.contains("\x1b[0;90mname"));
+        assert!(head.contains("\x1b[0;90mset"));
+        assert!(head.contains("\x1b[0;90mused by"));
+        // The selected row: the full-width blackBright fill, the accent bold
+        // pointer, the bold whiteBright name, the warn glyph and the dim use.
+        let selected = canvas.ansi_line(3);
+        assert!(selected.contains("\x1b[0;1;36;100m▸"));
+        assert!(selected.contains("\x1b[0;1;97;100mELEVENLABS_API_KEY"));
+        assert!(selected.contains("\x1b[0;33;100m✗"));
+        assert!(selected.contains("\x1b[0;90;100mvoice"));
+        // The fill reaches the right edge of the body (the row ends styled).
+        assert!(selected.ends_with(" \x1b[0m"));
+        // An unselected set row: the name is the terminal default colour (no
+        // fg SGR, Ink's `color={undefined}`), green ok glyph, dim use.
+        let set_row = canvas.ansi_line(6);
+        assert!(set_row.contains("\x1b[0m PHANTOMBOT_PI_API_KEY"));
+        assert!(!set_row.contains("0;37m"));
+        assert!(set_row.contains("\x1b[0;32m✓"));
+        assert!(set_row.contains("\x1b[0;90mharness: native"));
+        // The missing-credentials block is warn, the hint line dim.
+        assert!(canvas.ansi_line(9).contains("\x1b[0;33m⚠"));
+        assert!(canvas
+            .ansi_line(12)
+            .contains("\x1b[0;90mValues are never displayed."));
     }
 
     #[test]
