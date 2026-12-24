@@ -187,6 +187,19 @@ pub fn put_cell(canvas: &mut Canvas, left: usize, y: usize, slot: Slot, text: &s
     canvas.put(left + slot.x, y, &truncate(text, slot.width));
 }
 
+/// Draw `text` clipped to the box `[x, x + width)` with a style — the styled
+/// twin of [`put_cell`], for a `<Text color=…>` inside a percentage column.
+pub fn put_cell_styled(
+    canvas: &mut Canvas,
+    left: usize,
+    y: usize,
+    slot: Slot,
+    text: &str,
+    style: super::canvas::Style,
+) {
+    canvas.put_styled(left + slot.x, y, &truncate(text, slot.width), style);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
