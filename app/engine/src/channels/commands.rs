@@ -25,6 +25,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::channels::backlog::stop_note_text;
+use crate::channels::phantomchat::one_shot::RelayOneShotSend;
 use crate::config::harness_reconcile::{pi_engine_for, PiEngine};
 use crate::config::persona_config::{set_in, update_config_toml};
 use crate::config::pi_models::{list_pi_models, PiModel, PiModelsRunner, ProcessPiModelsRunner};
@@ -35,7 +36,7 @@ use crate::config::{ClaudeHarness, Config, Harnesses, PiHarness};
 use crate::format::{format_elapsed_seconds, truncate_line};
 use crate::js;
 use crate::lifecycle_broadcast::{
-    impending_restart_message, pending_lifecycle_path, plan_lifecycle_broadcast,
+    http_transport, impending_restart_message, pending_lifecycle_path, plan_lifecycle_broadcast,
     send_lifecycle_broadcast_bounded, write_pending_lifecycle, BoundedLifecycleBroadcastInput,
     LifecycleAccount, PendingLifecycle, PlanLifecycleBroadcastInput, TransportFactory,
     HEADS_UP_TIMEOUT_MS,
@@ -571,8 +572,12 @@ fn announce_impending_restart(ctx: &mut SlashCommandContext<'_>, command: &str) 
     send_lifecycle_broadcast_bounded(BoundedLifecycleBroadcastInput {
         recipients,
         message,
-        create_transport: ctx.create_telegram_transport.clone(),
-        send_phantomchat: None,
+        create_transport: Some(
+            ctx.create_telegram_transport
+                .clone()
+                .unwrap_or_else(|| Arc::new(http_transport)),
+        ),
+        send_phantomchat: Some(Arc::new(RelayOneShotSend)),
         timeout_ms: HEADS_UP_TIMEOUT_MS,
     });
 }
@@ -2308,6 +2313,47 @@ mod dispatcher_tests {
         assert_eq!(record.origin_persona, "lena");
         // single-persona /restart still records the origin for the post-restart line
         assert_eq!(record.personas, vec!["lena".to_string()]);
+    }
+
+    /// No seam set: the heads-up goes to the sibling's real relay, before the
+    /// restart.
+    #[test]
+    fn restart_warns_a_phantomchat_sibling_over_its_own_relay() {
+        let _serial = crate::lifecycle_lock::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::lifecycle_lock::reset_lifecycle_lock();
+
+        let (_d, mem) = temp_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(".pending-lifecycle.json");
+        let mut cfg = config_at(dir.path().join("c.toml"), dir.path().join("personas"));
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        relay.set_nonblocking(true).unwrap();
+        let (kai, owner) = (nostr::Keys::generate(), nostr::Keys::generate());
+        let accounts = [LifecycleAccount::Phantomchat {
+            persona: "kai".into(),
+            secret_key: kai.secret_key().to_secret_bytes().to_vec(),
+            relays: vec![format!("ws://{}", relay.local_addr().unwrap())],
+            recipient_hexes: vec![owner.public_key().to_hex()],
+        }];
+        let running = vec!["lena".to_string(), "kai".to_string()];
+        let dialled = std::cell::Cell::new(false);
+        let mut restart = || {
+            dialled.set(relay.accept().is_ok());
+            Ok(())
+        };
+        let mut h = default_chain();
+        let mut ctx = base_ctx(&mem, &mut h);
+        ctx.persona = "lena".into();
+        ctx.config = Some(&mut cfg);
+        ctx.running_personas = Some(&running);
+        ctx.lifecycle_accounts = Some(&accounts);
+        ctx.pending_lifecycle_path = Some(&marker);
+        ctx.restart = Some(&mut restart);
+        let r = run("/restart", &mut ctx).unwrap();
+        run_after_send(r.after_send.unwrap(), &mut ctx);
+        assert!(dialled.get());
     }
 
     #[test]

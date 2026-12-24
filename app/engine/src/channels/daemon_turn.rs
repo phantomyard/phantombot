@@ -20,6 +20,7 @@ use crate::{
 };
 
 use super::{
+    daemon_startup::Fleet,
     reactions::{run_reaction_turn, ChannelReaction, ReactionTurnInput},
     turn_reply::{run_channel_turn, ChannelReply, ReplyChannel},
 };
@@ -34,6 +35,8 @@ pub(super) struct DaemonTurnRunner {
     harnesses: Mutex<Vec<Arc<dyn Harness>>>,
     /// Wall-clock ms when this runner started (`serverStartedAt`).
     started_at: f64,
+    /// Every persona this process serves, for the slash commands.
+    fleet: Option<Arc<Fleet>>,
 }
 
 pub(super) struct DaemonTurn<'a> {
@@ -231,6 +234,7 @@ impl DaemonTurnRunner {
             persona,
             harnesses: Mutex::new(harnesses),
             started_at: crate::js::now_ms(),
+            fleet: None,
         }
     }
 
@@ -241,7 +245,17 @@ impl DaemonTurnRunner {
             persona: persona.to_owned(),
             harnesses: Mutex::new(Vec::new()),
             started_at: crate::js::now_ms(),
+            fleet: None,
         }
+    }
+
+    pub(super) fn with_fleet(mut self, fleet: Arc<Fleet>) -> Self {
+        self.fleet = Some(fleet);
+        self
+    }
+
+    pub(super) fn fleet(&self) -> Option<&Fleet> {
+        self.fleet.as_deref()
     }
 
     pub(super) fn persona(&self) -> &str {
@@ -598,6 +612,7 @@ mod tests {
             crate::engine_scope::run_in_engine_scope(scope, || crate::config::load(None).unwrap());
         config.memory_db_path = memory_db_path.clone();
         let runner = DaemonTurnRunner {
+            fleet: None,
             config: Mutex::new(config),
             persona: "kai".into(),
             harnesses: Mutex::new(Vec::new()),
@@ -837,6 +852,7 @@ mod tests {
                 release: release.clone(),
             });
             let runner = DaemonTurnRunner {
+                fleet: None,
                 config: Mutex::new(config),
                 persona: "main".into(),
                 harnesses: Mutex::new(vec![harness]),
@@ -909,6 +925,7 @@ mod tests {
             persona: "kai".into(),
             harnesses: Mutex::new(Vec::new()),
             started_at: 0.0,
+            fleet: None,
         };
         super::super::daemon_phantomchat::InboundLedger::record(
             &runner,

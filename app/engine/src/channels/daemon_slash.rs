@@ -87,8 +87,8 @@ pub(super) fn handle(
             started_at: runner.started_at(),
             active_turn: active_turn.as_mut(),
             config: Some(&mut config),
-            running_personas: None,
-            lifecycle_accounts: None,
+            running_personas: runner.fleet().map(|f| f.running.as_slice()),
+            lifecycle_accounts: runner.fleet().map(|f| f.accounts.as_slice()),
             service_control: None,
             bot_username: request.bot_username,
             flush_backlog: flush,
@@ -143,8 +143,8 @@ pub(super) fn run_after(
         started_at: runner.started_at(),
         active_turn: None,
         config: Some(&mut config),
-        running_personas: None,
-        lifecycle_accounts: None,
+        running_personas: runner.fleet().map(|f| f.running.as_slice()),
+        lifecycle_accounts: runner.fleet().map(|f| f.accounts.as_slice()),
         service_control: None,
         bot_username: request.bot_username,
         flush_backlog: None,
@@ -232,6 +232,28 @@ mod tests {
         let reply = handle(&runner, &mut request).unwrap().expect("handled");
         assert!(reply.text.contains("/stop"), "help text: {}", reply.text);
         assert!(reply.after_send.is_none());
+    }
+
+    #[test]
+    fn status_lists_the_personas_this_process_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("memory.sqlite");
+        let status = |runner: DaemonTurnRunner| {
+            let mut flush = || 0u64;
+            let mut request = request("telegram:42", "/status", true, &mut flush);
+            handle(&runner, &mut request)
+                .unwrap()
+                .expect("handled")
+                .text
+        };
+        let names = "personas: kai (you), lena";
+        assert!(!status(runner(dir.path(), &db)).contains(names));
+        let fleet = crate::channels::daemon_startup::Fleet {
+            running: vec!["kai".into(), "lena".into()],
+            accounts: Vec::new(),
+        };
+        let text = status(runner(dir.path(), &db).with_fleet(Arc::new(fleet)));
+        assert!(text.contains(names), "{text}");
     }
 
     #[test]

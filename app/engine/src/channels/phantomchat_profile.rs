@@ -187,6 +187,17 @@ pub fn display_name(persona: &str) -> String {
     }
 }
 
+/// The start-up line `run` prints once a kind-0 profile publish succeeds
+/// (`src/cli/run.ts`: `published profile '<Name>' (bot, <version>)`), on the
+/// first publish and on the republish after a first-use trust commit.
+pub fn published_line(persona: &str) -> String {
+    format!(
+        "  [phantomchat:{persona}] published profile '{}' (bot, {})",
+        display_name(persona),
+        crate::version::VERSION
+    )
+}
+
 /// Sign this identity's NIP-01 kind-0 profile event: replaceable, no tags.
 pub fn profile_event(keys: &Keys, content: &str, created_at: u64) -> Result<Event, String> {
     EventBuilder::new(Kind::Metadata, content)
@@ -421,6 +432,18 @@ mod tests {
         assert_eq!(display_name("kai"), "Kai");
         assert_eq!(display_name("some one"), "Some one");
         assert_eq!(display_name(""), "");
+    }
+
+    #[test]
+    fn published_line_names_the_display_name_and_build_version() {
+        assert_eq!(
+            published_line("lena"),
+            "  [phantomchat:lena] published profile 'Lena' (bot, 0.1.0-dev)"
+        );
+        assert_eq!(
+            published_line("kai"),
+            "  [phantomchat:kai] published profile 'Kai' (bot, 0.1.0-dev)"
+        );
     }
 
     #[test]

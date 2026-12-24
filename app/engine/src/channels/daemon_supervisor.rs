@@ -24,7 +24,7 @@ use super::{
     daemon_phantomchat,
     daemon_phantomchat_intake::{BotProfiles, HoldNotices, Intake},
     daemon_plan::{prepare_daemon, DaemonPlan},
-    daemon_telegram,
+    daemon_startup, daemon_telegram,
     daemon_turn::DaemonTurnRunner,
     phantomchat::{
         channel_keys, channel_relays,
@@ -36,9 +36,12 @@ use super::{
     },
     phantomchat_profile::{
         allowed_principal_hexes, channel_profile_content, display_name, publish_profile,
+        published_line,
     },
 };
-use crate::{config::Config, log, p2p, run_lock::LockConflict, turn::harness::AbortSignal};
+use crate::{
+    config::Config, log, p2p, run_lock::LockConflict, run_startup, turn::harness::AbortSignal,
+};
 
 /// Direct wraps kept while the channel is busy with earlier ones.
 const DIRECT_WRAPS: usize = 256;
@@ -97,24 +100,73 @@ pub(crate) async fn run(one_shot: bool) -> Result<(), DaemonError> {
     .await
 }
 
-/// Startup work that runs once the run lock is held and before any listener
-/// starts. Item 12's `run_startup::after_lock` (host maintenance: stale update
-/// artifacts, Windows boot schema, memory store, restart notify) plugs in here.
-fn after_lock(_plan: &DaemonPlan) -> Result<(), String> {
+/// [`crate::run_startup`] and then [`daemon_startup`], once the run lock is
+/// held and before any listener starts. On its own thread: its Telegram and PhantomChat sends each start a
+/// runtime, which panics on a thread that is already driving one.
+fn after_lock(plan: &mut DaemonPlan) -> Result<(), String> {
+    let mut config = plan
+        .configs
+        .get(&plan.default_persona)
+        .cloned()
+        .ok_or_else(|| format!("no host config for '{}'", plan.default_persona))?;
+    let roster = roster(plan);
+    let step = std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut out = std::io::stdout();
+            run_startup::after_lock(&mut config, &roster, &mut out);
+            daemon_startup::prepare_channels(
+                plan,
+                &daemon_startup::Network {
+                    fetch_relays: &super::relays_source::fetch_canonical_relays,
+                    back_online: &daemon_startup::back_online,
+                },
+                &mut out,
+                &mut std::io::stderr(),
+            );
+        })
+        .join()
+    });
+    if step.is_err() {
+        // No startup step may keep the daemon down; the panic is on stderr.
+        crate::log::warn("run: a startup step panicked", &[]);
+    }
     Ok(())
+}
+
+fn roster(plan: &DaemonPlan) -> run_startup::Roster {
+    let mut persona_configs: Vec<(String, Config)> = plan
+        .configs
+        .iter()
+        .filter(|(name, _)| **name != plan.default_persona)
+        .map(|(name, config)| (name.clone(), config.clone()))
+        .collect();
+    persona_configs.sort_by(|a, b| a.0.cmp(&b.0));
+    run_startup::Roster {
+        telegram: plan
+            .telegram
+            .iter()
+            .map(|l| run_startup::TelegramListener {
+                persona: l.persona.clone(),
+                source: l.source.clone(),
+                account: l.account.clone(),
+            })
+            .collect(),
+        phantomchat: plan.phantomchat.iter().map(|(p, _, _)| p.clone()).collect(),
+        persona_configs,
+    }
 }
 
 async fn run_with(
     lock_path: &Path,
     one_shot: bool,
     mut warn: impl FnMut(String),
-    after_lock: impl FnOnce(&DaemonPlan) -> Result<(), String>,
+    after_lock: impl FnOnce(&mut DaemonPlan) -> Result<(), String>,
 ) -> Result<(), DaemonError> {
     // Plan and validate every listener before taking the lock: same order as
     // TS runRun, so a config error surfaces even while another instance runs.
-    let plan = prepare_daemon(&mut warn)?;
+    let mut plan = prepare_daemon(&mut warn)?;
     let daemon = DaemonLifecycle::acquire(lock_path).map_err(DaemonError::AlreadyRunning)?;
-    if let Err(error) = after_lock(&plan) {
+    if let Err(error) = after_lock(&mut plan) {
         return Err(DaemonError::Failed(error));
     }
     let tasks = listener_tasks(&daemon, plan, one_shot).map_err(DaemonError::Failed)?;
@@ -127,13 +179,14 @@ fn listener_tasks<'a>(
     one_shot: bool,
 ) -> Result<ListenerTasks<'a>, String> {
     let tasks = ListenerTasks::new();
+    let fleet = Arc::new(daemon_startup::Fleet::of(&plan));
     for listener in plan.telegram {
         let config = plan
             .configs
             .get(&listener.persona)
             .cloned()
             .ok_or_else(|| format!("telegram: no config for '{}'", listener.persona))?;
-        let runner = Arc::new(turn_runner(config, &listener.persona)?);
+        let runner = Arc::new(turn_runner(config, &listener.persona)?.with_fleet(fleet.clone()));
         let account = listener.account;
         tasks.push(
             async move { daemon_telegram::listen(daemon, runner, &account, one_shot).await }
@@ -150,7 +203,7 @@ fn listener_tasks<'a>(
         // as TS runRun's runnablePhantomchatPersonas does — it must never
         // stop the other listeners.
         let runner = match turn_runner(config.clone(), &persona) {
-            Ok(runner) => Arc::new(runner),
+            Ok(runner) => Arc::new(runner.with_fleet(fleet.clone())),
             Err(_) => {
                 eprintln!(
                     "warning: phantomchat persona '{persona}' has no usable harnesses — skipping"
@@ -282,10 +335,12 @@ pub(super) fn phantomchat_tasks<'a>(
     let profile_persona = persona.clone();
     tasks.push(
         async move {
-            if let Err(error) =
-                publish_profile(&profile_relays, profile_keys, &profile_content).await
-            {
-                eprintln!("phantomchat[{profile_persona}]: profile publish failed: {error}");
+            match publish_profile(&profile_relays, profile_keys, &profile_content).await {
+                Ok(()) if hosted => {}
+                Ok(()) => println!("{}", published_line(&profile_persona)),
+                Err(error) => {
+                    eprintln!("phantomchat[{profile_persona}]: profile publish failed: {error}");
+                }
             }
             Ok(())
         }
@@ -359,11 +414,13 @@ pub(super) fn phantomchat_tasks<'a>(
     // the principal that just locked the persona.
     let trust_relays = channel_relays(&channel);
     let trust_keys = keys.clone();
+    let trust_persona = persona.clone();
     let trust_name = name;
     let trust_update_channel = update_channel.clone();
     let on_first_principal = move |principal_hex: String| {
         let relays = trust_relays.clone();
         let keys = trust_keys.clone();
+        let persona = trust_persona.clone();
         let name = trust_name.clone();
         let update_channel = trust_update_channel.clone();
         async move {
@@ -371,7 +428,11 @@ pub(super) fn phantomchat_tasks<'a>(
             let principals = [principal_hex];
             let content =
                 channel_profile_content(&name, hosted, &bot_hex, &update_channel, &principals);
-            publish_profile(&relays, keys, &content).await
+            let result = publish_profile(&relays, keys, &content).await;
+            if result.is_ok() && !hosted {
+                println!("{}", published_line(&persona));
+            }
+            result
         }
     };
     // Voice-model control from the app (`voiceModels`): authenticated,
