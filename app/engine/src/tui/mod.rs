@@ -41,6 +41,7 @@ pub mod doctor;
 pub mod doctor_report;
 pub mod driver;
 pub mod editor_buffer;
+pub mod engine_host;
 pub mod entry;
 pub mod file_editor;
 pub mod frame;
