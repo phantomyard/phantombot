@@ -13,7 +13,6 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::KeyCipher;
@@ -68,23 +67,16 @@ impl KeyCipher for AppKeyCipher {
     }
 }
 
-/// The first line the shell sends: `{"hello":{"appKey":"<base64>"|null}}`.
-/// `None` when the value is not a hello; the inner key is `None` without a
-/// usable keystore key.
-pub fn parse_hello(value: &Value) -> Option<Option<Zeroizing<Vec<u8>>>> {
-    let hello = value.as_object()?.get("hello")?;
-    let key = hello["appKey"]
-        .as_str()
-        .and_then(|raw| STANDARD.decode(raw).ok())
-        .map(Zeroizing::new)
-        .filter(|key| key.len() == 32);
-    Some(key)
+/// The app key as the shell keeps it in the keystore: base64 of 32 bytes.
+/// Anything else counts as no key.
+pub fn decode_app_key(raw: Option<&str>) -> Option<Zeroizing<Vec<u8>>> {
+    let key = Zeroizing::new(STANDARD.decode(raw?).ok()?);
+    (key.len() == 32).then_some(key)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn cipher(byte: u8) -> AppKeyCipher {
         AppKeyCipher::new(Some(&[byte; 32]))
@@ -135,15 +127,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_shell_hello() {
+    fn only_a_32_byte_key_counts() {
         let key = [9u8; 32];
-        let hello = |app_key: Value| parse_hello(&json!({"hello": {"appKey": app_key}}));
-        assert_eq!(
-            hello(json!(STANDARD.encode(key))).unwrap().unwrap()[..],
-            key
-        );
-        assert!(hello(Value::Null).unwrap().is_none());
-        assert!(hello(json!("c2hvcnQ=")).unwrap().is_none());
-        assert!(parse_hello(&json!({"id": 1, "method": "info"})).is_none());
+        let raw = STANDARD.encode(key);
+        assert_eq!(decode_app_key(Some(&raw)).unwrap()[..], key);
+        for bad in [None, Some("c2hvcnQ="), Some("not base64")] {
+            assert!(decode_app_key(bad).is_none());
+        }
     }
 }

@@ -14,6 +14,7 @@
 //! and [`Persona::configure`] (restart it when it runs).
 
 mod configure;
+pub mod dispatch;
 mod memory;
 mod persona;
 mod turn;

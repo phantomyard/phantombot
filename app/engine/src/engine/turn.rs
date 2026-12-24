@@ -374,11 +374,15 @@ impl Persona<'_> {
             .engine
             .begin(&self.name, signal, true)
             .map_err(refused)?;
-        self.run(|| {
+        let entered = Cell::new(false);
+        let result = self.run(|| {
+            entered.set(true);
             let (config, harnesses) = self.runtime().map_err(refused)?;
             let toolless = self.check_chain(options, &harnesses).map_err(refused)?;
             self.run_chain(options, signal, on_event, config, harnesses, toolless)
-        })
+        });
+        // The engine closed after `begin` let this turn in.
+        result.map_err(|e| if entered.get() { e } else { refused(e) })
     }
 
     /// Config and harness chain.
