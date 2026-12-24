@@ -135,6 +135,15 @@ pub struct GroupMembership {
 impl GroupMembership {
     /// Members eligible for live addressing. An explicit empty roster still
     /// supersedes legacy observations.
+    pub fn on_roster(&self, key: &str) -> bool {
+        !self.left
+            && self.roster.as_deref().is_some_and(|members| {
+                members
+                    .iter()
+                    .any(|member| member.eq_ignore_ascii_case(key))
+            })
+    }
+
     pub fn live_members(&self) -> &[String] {
         if self.left {
             return &[];

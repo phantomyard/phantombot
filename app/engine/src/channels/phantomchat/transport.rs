@@ -534,6 +534,20 @@ impl RelayTransport {
             }
             return Ok(None);
         }
+        // A phantom may only wake a phantom of the team its principal put
+        // together. The bot flag is the sender's own claim, and answering any
+        // bot would let two of them keep each other going.
+        if phantom_name.is_some()
+            && !load_membership(persona_dir, group_id)
+                .map_err(|_| Error::Io)?
+                .is_some_and(|state| state.on_roster(&rumor.pubkey))
+        {
+            return Ok(Some(HandoffDecision {
+                wake: false,
+                pause_notice: None,
+                woken_by_phantom: false,
+            }));
+        }
         Ok(Some(roster.address_live_message(
             state,
             &text,
