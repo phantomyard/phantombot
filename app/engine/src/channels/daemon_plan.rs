@@ -156,16 +156,21 @@ pub(crate) fn prepare_daemon(mut warn: impl FnMut(String)) -> Result<DaemonPlan,
     })
 }
 
-fn resolve_host_harness_bins(mut host: Config, warn: &mut impl FnMut(String)) -> Config {
+fn resolve_host_harness_bins(host: Config, warn: &mut impl FnMut(String)) -> Config {
     let path_env = std::env::var("PATH").unwrap_or_default();
     let resolved = resolve_harness_bins_for_config(&host, &path_env);
     if let Some(message) = crate::config::harness_availability::missing_warning(&resolved.missing) {
         for line in message.lines() {
             warn(line.to_string());
         }
+        warn("Phantombot will keep running; harness turns using these binaries will fail until doctor/config repairs them.".into());
     }
-    host = resolved.config;
-    host
+    let bins = resolved.bins.into_iter().map(|(id, bin)| (id, Some(bin)));
+    if let Err(error) = crate::state::save_harness_bins(&bins.collect()) {
+        // Only a cache for the next start: the paths are already in `config`.
+        warn(format!("could not save the harness paths: {error}"));
+    }
+    resolved.config
 }
 
 /// Startup harness guards from `runRun`: refuse to boot with an empty global
@@ -345,6 +350,7 @@ default_persona = "main"
 autostart_personas = ["other"]
 [harnesses.claude]
 model = "host-model"
+bin = "/bin/sh"
 [channels.telegram]
 token = "host-bot"
 [channels.telegram.personas.other]
@@ -376,6 +382,8 @@ token = "other-bot"
         assert_eq!(plan.phantomchat[0].0, "other");
         assert_eq!(plan.configs["other"].harnesses.claude.model, "other-model");
         assert_eq!(plan.configs["main"].harnesses.claude.model, "host-model");
+        let state = std::fs::read_to_string(data_home.join("phantombot/state.json")).unwrap();
+        assert!(state.contains(r#""claude": "/bin/sh""#), "{state}");
         let migrated = std::fs::read_to_string(other_dir.join("config.toml")).unwrap();
         assert!(migrated.contains("other-bot"));
         assert_eq!(
