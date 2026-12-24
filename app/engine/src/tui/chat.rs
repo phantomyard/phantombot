@@ -1208,11 +1208,27 @@ mod tests {
     fn the_ansi_frame_styles_the_key_inspector() {
         let mut view = bob();
         view.show_keys = true;
-        view.raw_keys = vec!["\x1b".to_string()];
+        // The real `RawKeyFeed` keeps each chunk JSON-escaped, so the
+        // inspector's entries are text, not control bytes.
+        view.raw_keys = vec!["\\x1b".to_string()];
         let canvas = render_chat(&view, VERSION, 100, 40);
         let all = canvas.ansi_screen();
         assert!(all.contains("\x1b[0;90mKEY INSPECTOR"), "{all:?}");
-        assert!(all.contains("\x1b[0;36m  \x1b"), "{all:?}");
+        assert!(all.contains("\x1b[0;36m  \\x1b"), "{all:?}");
+    }
+
+    #[test]
+    fn an_escape_sequence_in_a_message_never_reaches_the_terminal() {
+        // Ink strips control codes from every `<Text>`: `ESC [ 2 J` in a reply
+        // can no longer clear the header, the messages or the input box.
+        let mut view = bob();
+        view.messages = vec![assistant("hi \x1b[2J there", 9, 30)];
+        let canvas = render_chat(&view, VERSION, 100, 40);
+        let all = canvas.ansi_screen();
+        let screen = canvas.screen();
+        assert!(screen.contains("[2J there"), "{screen:?}");
+        assert!(!screen.contains('\x1b'), "{screen:?}");
+        assert!(!all.contains("\x1b[2J"), "{all:?}");
     }
 
     #[test]

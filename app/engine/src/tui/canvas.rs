@@ -198,6 +198,10 @@ impl Canvas {
 
     /// Write `text` at `(x, y)` in `style`, clipped at the right edge and the
     /// canvas. Every written cell carries the same style.
+    ///
+    /// A control character (an escape, a tab) is drawn as a space: Ink strips
+    /// them from every `<Text>`, and a cell holding one would otherwise reach
+    /// the terminal as a command. One cell per character, so no caller moves.
     pub fn put_styled(&mut self, x: usize, y: usize, text: &str, style: Style) {
         let Some(row) = self.rows.get_mut(y) else {
             return;
@@ -207,7 +211,8 @@ impl Canvas {
             if col >= self.cols {
                 break;
             }
-            row[col] = Cell { ch: c, style };
+            let ch = if c.is_control() { ' ' } else { c };
+            row[col] = Cell { ch, style };
         }
     }
 
@@ -333,6 +338,21 @@ mod tests {
         assert_eq!(c.line(0), "   ab");
         c.put(0, 5, "off");
         assert_eq!(c.height(), 2);
+    }
+
+    #[test]
+    fn control_characters_are_drawn_as_spaces() {
+        // The bytes stay a cell each and reach the screen as blanks: an ESC in
+        // a message must not become a terminal command, and a tab must not
+        // move the rest of its row.
+        let mut c = Canvas::new(10, 1);
+        c.put(0, 0, "\x1b[2Jhi");
+        assert_eq!(c.line(0), " [2Jhi");
+        assert!(!c.ansi_line(0).contains('\x1b'));
+        let mut c = Canvas::new(10, 1);
+        c.put(0, 0, "a\tb");
+        assert_eq!(c.line(0), "a b");
+        assert!(!c.ansi_line(0).contains('\t'));
     }
 
     #[test]
