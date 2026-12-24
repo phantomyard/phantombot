@@ -30,7 +30,10 @@ use super::{
     commands::{slash_command_target, AfterSend},
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
-    daemon_phantomchat::{publish_dm, publish_reply, roster_member, AdmittedMessage, SenderTier},
+    daemon_phantomchat::{
+        forget_quiet_line, publish_dm, publish_reply, roster_member, AdmittedMessage, Catchup,
+        SenderTier,
+    },
     daemon_phantomchat_live::Speech,
     daemon_queue::Batching,
     daemon_slash::{self, SlashRequest},
@@ -48,10 +51,7 @@ use super::{
         transport::{group_id, LiveGroupDelivery},
     },
     reactions::RecentOutbound,
-    routing::{
-        format_group_context_line, match_at_mentions, match_persona_names, sanitize_envelope_field,
-        GROUP_BUFFER_MAX,
-    },
+    routing::{match_at_mentions, match_persona_names, sanitize_envelope_field, GROUP_BUFFER_MAX},
     vault_secret::{
         parse_secret_command, parse_secret_envelope, secret_name_refusal, secret_note_turns,
         secret_value_refusal, store_vault_secret, SecretVault, StoreVaultSecretResult,
@@ -308,10 +308,8 @@ fn with_attachment(
     };
     text.absorbed_ids = attachment.ledger_ids();
     text.rumor.content = file.to_string();
-    text.context = match (attachment.context, text.context.take()) {
-        (Some(before), Some(after)) => Some(format!("{before}\n\n{after}")),
-        (before, after) => before.or(after),
-    };
+    // The preamble is taken at turn start, so only any carried line sources
+    // ride along; the attachment's lines are handled by the same take.
     text.context_sources.extend(attachment.context_sources);
     text
 }
@@ -344,7 +342,7 @@ impl Batching<Queued> for WaitingHandoffs<'_> {
     fn fold(&self, first: Queued, along: Vec<Queued>) -> Queued {
         let messages = along.into_iter().map(|queued| queued.message).collect();
         Queued {
-            message: with_handoffs(first.message, messages, &self.0.bots),
+            message: with_handoffs(first.message, messages, &self.0.bots, &self.0.catchup),
             ..first
         }
     }
@@ -371,12 +369,12 @@ fn with_handoffs(
     mut first: AdmittedMessage,
     along: Vec<AdmittedMessage>,
     bots: &BotProfiles,
+    catchup: &Catchup,
 ) -> AdmittedMessage {
     let chatter = along.iter().filter(|also| !is_text_handoff(also)).count();
     // The same bound the catch-up lines have. A handoff is never dropped.
     let mut excess = chatter.saturating_sub(GROUP_BUFFER_MAX);
-    let mut shown = HashSet::new();
-    let mut unseen = Vec::new();
+    let conversation = first.conversation();
     for also in along {
         let short = group_catchup::sender_label(&also.rumor.pubkey);
         // Only trusted members of this group's roster share a turn, so the
@@ -385,18 +383,11 @@ fn with_handoffs(
             .name(&also.rumor.pubkey)
             .unwrap_or_else(|| short.clone());
         let from = sanitize_envelope_field(&label);
+        // A person may still delete this message while the turn runs.
+        first
+            .context_sources
+            .push((also.rumor.pubkey.clone(), also.ledger_ids()));
         if is_text_handoff(&also) {
-            // Its catch-up lines are what was said since the handoff before it:
-            // mostly the chatter already shown here.
-            let context = also.context.unwrap_or_default();
-            // A person may still delete one of those lines.
-            first.context_sources.extend(also.context_sources);
-            let lines = context.lines().skip(1).filter(|line| *line != "]");
-            unseen.extend(
-                lines
-                    .filter(|line| !shown.contains(*line))
-                    .map(str::to_owned),
-            );
             let envelope = parse_envelope(&also.rumor.content);
             first.also_waiting += &format!(
                 "\n\n[From {from}, a phantom member of this team group (not your principal).]\n\n{}",
@@ -405,9 +396,14 @@ fn with_handoffs(
             continue;
         }
         let text = group_catchup::buffer_text(&also.rumor.content);
-        // The name may have been learned after the catch-up line was kept.
-        shown.insert(format_group_context_line(&short, &text));
-        shown.insert(format_group_context_line(&label, &text));
+        // A chatter message buffered as a quiet line would repeat in the
+        // preamble taken at turn start: it is named here instead.
+        forget_quiet_line(
+            catchup,
+            &conversation,
+            &also.rumor.pubkey,
+            &also.ledger_ids(),
+        );
         if excess > 0 {
             excess -= 1;
             continue;
@@ -415,19 +411,6 @@ fn with_handoffs(
         first.also_waiting += &format!(
             "\n\n[{from}, a phantom member of this team group, also said without mentioning you. Context: it may be part of a handoff around it.]\n\n{text}"
         );
-    }
-    if !unseen.is_empty() {
-        let lines = unseen.join("\n");
-        first.context = Some(match first.context.take() {
-            // Continue the same block: it ends with a line holding the bracket.
-            Some(before) => format!(
-                "{}\n{lines}\n]",
-                before.strip_suffix("\n]").unwrap_or(&before)
-            ),
-            None => format!(
-                "[Recent group messages you saw but didn't reply to, for context:\n{lines}\n]"
-            ),
-        });
     }
     first
 }
@@ -563,6 +546,9 @@ pub(super) struct Intake<'a> {
     pub other_names: &'a [String],
     /// Our own address, for `/status`.
     pub npub: Option<String>,
+    /// Per-conversation catch-up buffers, shared with every turn: a waking
+    /// message takes its preamble at turn start.
+    pub catchup: Catchup,
 }
 
 #[cfg(test)]
@@ -591,6 +577,7 @@ impl<'a> Intake<'a> {
             self_name: "kai",
             other_names: &[],
             npub: None,
+            catchup: Catchup::default(),
         }
     }
 }

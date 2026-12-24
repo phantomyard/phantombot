@@ -53,6 +53,11 @@ use super::{
     voice_turn,
 };
 
+/// Per-conversation catch-up buffers shared by each turn's queue slot, where
+/// a quiet line is recorded and a waking turn takes its preamble at turn
+/// start (TS `handleInner`, server.ts:1414-1431).
+pub(super) type Catchup = Arc<std::sync::Mutex<HashMap<String, GroupChatState>>>;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SenderTier {
     Principal,
@@ -255,11 +260,15 @@ pub(super) struct AdmittedMessage {
     pub live: bool,
     pub group_delivery: Option<LiveGroupDelivery>,
     pub tier: SenderTier,
-    /// Catch-up preamble for a waking group turn: what this bot saw but did
-    /// not answer since its last turn there.
-    pub context: Option<String>,
-    /// Carried catch-up lines (sender hex, ledger ids) for `reapplyDeletes`
-    /// once the turn has persisted.
+    /// Group sender label (vouched profile name, else the short hex): the
+    /// team-group speaker line and this message's catch-up buffer entry.
+    pub sender_label: Option<String>,
+    /// Sender is an allow-listed principal: a replayed message from one opens
+    /// a group's catch-up buffer.
+    pub allowed: bool,
+    /// Carried `(sender hex, ledger ids)` for `reapplyDeletes` once the turn
+    /// has persisted: lines folded in from other queued messages (handoff
+    /// chatter, an attachment) whose text is part of this turn.
     pub context_sources: Vec<(String, Vec<String>)>,
     /// The ids of an attachment this message took in as its caption, so a
     /// delete that names the file still finds the message.
@@ -389,6 +398,7 @@ where
             configured_names,
             voice_handler.as_ref(),
             ledger.as_deref(),
+            &intake.catchup,
             |hex| intake.bots.name(hex),
             |group| intake.take_own_handoffs(group),
             async |message| {
@@ -591,6 +601,7 @@ pub(super) async fn receive(
     configured_names: &[String],
     voice_models: Option<&VoiceModels>,
     ledger: Option<&dyn InboundLedger>,
+    catchup: &Catchup,
     profile_name: impl Fn(&str) -> Option<String>,
     take_own_handoffs: impl FnMut(&str) -> u64,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
@@ -607,8 +618,6 @@ pub(super) async fn receive(
     }
     // Transport callbacks run serially but share first-use admission state.
     let admission = std::sync::Mutex::new(SenderAdmission::new(config));
-    // Per-conversation catch-up buffers, in-memory for this listener's lifetime.
-    let catchup = std::sync::Mutex::new(HashMap::<String, GroupChatState>::new());
     // Delete-for-everyone tombstones, in-process for this listener's lifetime.
     let deleted = std::sync::Mutex::new(DeletedKeys::new());
     let mut tracker = ReactionTracker::new();
@@ -753,9 +762,11 @@ pub(super) async fn receive(
             // A command for us is answered beside the turns: it neither uses up
             // the catch-up context nor becomes part of it.
             let command = is_command_for_us(&rumor, live, tier, group_delivery.as_ref(), name);
-            let (context, context_sources) = match group {
-                Some(group) if !command => {
-                    let conversation = format!("phantomchat:group:{group}");
+            // The group is observed when its message's turn slot is processed
+            // (`run_live_message`, TS `handleInner`), so only the label and
+            // allow-list fact it needs are settled here.
+            let (sender_label, allowed) = match group {
+                Some(_) if !command => {
                     let allowed = admission
                         .lock()
                         .map_err(|_| Error::Io)?
@@ -765,33 +776,20 @@ pub(super) async fn receive(
                     let vouched_name = (allowed || member || siblings.contains(&author))
                         .then(|| profile_name(&rumor.pubkey))
                         .flatten();
-                    let observed = {
-                        let mut states = catchup.lock().map_err(|_| Error::Io)?;
-                        observe_group(
-                            &mut states,
-                            &conversation,
-                            live,
-                            own_hex.eq_ignore_ascii_case(&rumor.pubkey),
-                            allowed,
-                            &rumor.pubkey,
-                            vouched_name,
-                            &rumor.content,
-                            &ids,
-                            group_delivery.as_ref(),
-                        )
-                    };
-                    record_group_context(ledger, &conversation, &observed);
-                    (observed.context, observed.context_sources)
+                    let label =
+                        vouched_name.unwrap_or_else(|| group_catchup::sender_label(&rumor.pubkey));
+                    (Some(label), allowed)
                 }
-                _ => (None, Vec::new()),
+                _ => (None, false),
             };
             sink(AdmittedMessage {
                 rumor,
                 live,
                 group_delivery,
                 tier,
-                context,
-                context_sources,
+                sender_label,
+                allowed,
+                context_sources: Vec::new(),
                 absorbed_ids: Vec::new(),
                 also_waiting: String::new(),
             })
@@ -802,13 +800,11 @@ pub(super) async fn receive(
     .await
 }
 
-/// What observing one group message produced: the wake preamble, the carried
-/// lines' `(sender, ids)` for delete re-checks, and the ledger row for a quiet
-/// line that was just buffered.
+/// What observing one group message produced: the ledger row for a quiet
+/// line that was just buffered (and, for a replay, nothing else). A waking
+/// message takes its preamble at turn start instead.
 #[derive(Default)]
 pub(super) struct ObservedGroup {
-    pub context: Option<String>,
-    pub context_sources: Vec<(String, Vec<String>)>,
     context_ledger: Option<(String, Vec<String>, String)>,
 }
 
@@ -828,7 +824,9 @@ fn record_group_context(
 
 /// Keep the catch-up buffer for one group conversation in step with what the
 /// listener observes, mirroring TS `recordGroupHistory` and the group
-/// addressing gate. Returns the preamble for a waking turn.
+/// addressing gate. A quiet line is buffered when its message's queue slot
+/// is processed; a waking message takes its preamble at turn start
+/// ([`take_wake_context`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observe_group(
     states: &mut HashMap<String, GroupChatState>,
@@ -854,19 +852,13 @@ pub(super) fn observe_group(
                 state.record_quiet(label, text, Some(&sender_key), ids);
                 ObservedGroup {
                     context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
-                    ..Default::default()
                 }
             }
-            Some(LiveGroupDelivery::Wake { .. }) => {
-                let state = states.entry(conversation.to_owned()).or_default();
-                let (context, context_sources) = state.take_context_with_sources();
-                state.record_replied(label, text);
-                ObservedGroup {
-                    context,
-                    context_sources,
-                    context_ledger: None,
-                }
-            }
+            // The message and its preamble are taken when its turn starts
+            // (`run_live_message`), never on arrival: a message the queue
+            // drops or stops (deleted, shut down) then consumes no lines, and
+            // a line deleted while it waited never reaches the model.
+            Some(LiveGroupDelivery::Wake { .. }) => ObservedGroup::default(),
             None => ObservedGroup::default(),
         }
     } else if own {
@@ -888,8 +880,61 @@ pub(super) fn observe_group(
         }
         ObservedGroup {
             context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
-            ..Default::default()
         }
+    }
+}
+
+/// Take the catch-up preamble for a waking group turn at the moment the turn
+/// starts (TS `handleInner`, server.ts:1414-1431): drop every buffered line a
+/// sender has deleted, hand the undelivered lines to this turn, mark the
+/// buffer delivered and record this message itself as answered so it is never
+/// replayed into a later preamble.
+///
+/// `deleted` answers "is this line's sender/id tombstoned" (the persisted
+/// ledger: a delete that landed before the line reached the buffer, or while
+/// the message waited for its turn).
+pub(super) fn take_wake_context(
+    catchup: &Catchup,
+    conversation: &str,
+    deleted: impl Fn(&str, &[String]) -> bool,
+    sender_label: &str,
+    content: &str,
+) -> (Option<String>, Vec<(String, Vec<String>)>) {
+    let Ok(mut states) = catchup.lock() else {
+        return (None, Vec::new());
+    };
+    let state = states.entry(conversation.to_owned()).or_default();
+    state
+        .buffer
+        .retain(|entry| match (&entry.sender, entry.ids.is_empty()) {
+            (Some(sender), false) => !deleted(sender, &entry.ids),
+            _ => true,
+        });
+    let (context, sources) = state.take_context_with_sources();
+    state.record_replied(sender_label, group_catchup::buffer_text(content));
+    (context, sources)
+}
+
+/// Drop one specific sender's buffered catch-up line from the shared state:
+/// a folded handoff chatter message is carried as its own prompt block and
+/// must not appear a second time in the preamble.
+pub(super) fn forget_quiet_line(
+    catchup: &Catchup,
+    conversation: &str,
+    sender: &str,
+    ids: &[String],
+) {
+    let Ok(mut states) = catchup.lock() else {
+        return;
+    };
+    if let Some(state) = states.get_mut(conversation) {
+        state.buffer.retain(|entry| {
+            !(entry
+                .sender
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(sender))
+                && entry.ids.iter().any(|id| ids.contains(id)))
+        });
     }
 }
 
@@ -1220,41 +1265,98 @@ pub(super) async fn run_live_message(
         ..
     } = *intake;
     let runner = intake.runner.clone();
+    let catchup = &intake.catchup;
+    // Includes an attachment this message took in as its caption.
+    let ids = message.ledger_ids();
+    let conversation = message.conversation();
+    // Deleted before it ran: the sender deleted this message for everyone
+    // while it waited in the queue. It runs no turn and is never observed
+    // (TS `handleInner` checks this before the group gate,
+    // server.ts:1298-1306); the after-turn re-check below still covers a
+    // delete that lands while the turn is running.
+    let tombstoned = InboundLedger::deleted(&*runner, &message.rumor.pubkey, &ids).is_some();
+    // Group messages are observed here, in queue order (TS `handleInner`):
+    // a quiet line joins the catch-up buffer as its message is processed and
+    // a replay marks history seen. A waking turn takes its preamble below.
+    if !tombstoned && group_id(&message.rumor).is_some() {
+        let own = v2
+            .keys()
+            .public_key()
+            .to_hex()
+            .eq_ignore_ascii_case(&message.rumor.pubkey);
+        let observed = {
+            let mut states = catchup
+                .lock()
+                .map_err(|_| "catch-up state poisoned".to_string())?;
+            observe_group(
+                &mut states,
+                &conversation,
+                message.live,
+                own,
+                message.allowed,
+                &message.rumor.pubkey,
+                message.sender_label.clone(),
+                &message.rumor.content,
+                &ids,
+                message.group_delivery.as_ref(),
+            )
+        };
+        record_group_context(Some(&*runner), &conversation, &observed);
+    }
     let Some(audience) = message.reply_audience() else {
         // A quiet group message that spent the phantom-handoff budget carries
         // the one pause notice (`server.ts:1102`): send it to the group out of
         // band, never as a turn.
-        if let Some(LiveGroupDelivery::Quiet {
-            pause_notice: Some(notice),
-        }) = &message.group_delivery
-        {
-            // Sent under the daemon's shutdown signal, not this turn's: a
-            // newer message aborting the turn must not cut the notice off
-            // part-way through the member list (TS sends it without a turn
-            // signal, server.ts:1102-1110).
-            publish_pause_notice(
-                persona_dir,
-                v2,
-                outbound,
-                &message.rumor,
-                notice,
-                daemon.shutdown_signal(),
-            )
-            .await;
+        if !tombstoned {
+            if let Some(LiveGroupDelivery::Quiet {
+                pause_notice: Some(notice),
+            }) = &message.group_delivery
+            {
+                // Sent under the daemon's shutdown signal, not this turn's: a
+                // newer message aborting the turn must not cut the notice off
+                // part-way through the member list (TS sends it without a turn
+                // signal, server.ts:1102-1110).
+                publish_pause_notice(
+                    persona_dir,
+                    v2,
+                    outbound,
+                    &message.rumor,
+                    notice,
+                    daemon.shutdown_signal(),
+                )
+                .await;
+            }
         }
         return Ok(());
     };
-    // Includes an attachment this message took in as its caption.
-    let ids = message.ledger_ids();
-    // Deleted before it ran: the sender deleted this message for everyone
-    // while it waited in the queue. Run no turn for it (TS `handleInner`,
-    // server.ts:1298-1306); the after-turn re-check below still covers a
-    // delete that lands while the turn is running.
-    if InboundLedger::deleted(&*runner, &message.rumor.pubkey, &ids).is_some() {
+    if tombstoned {
         return Ok(());
     }
+    // The catch-up preamble is taken here, at turn start, not on arrival: a
+    // line its sender deleted since it was buffered is dropped, and a message
+    // the queue drops before its turn consumes no lines. This message is
+    // recorded as answered so no later turn replays it.
+    let (context, carried) = match message.group_delivery {
+        Some(LiveGroupDelivery::Wake { .. }) => {
+            let fallback = group_catchup::sender_label(&message.rumor.pubkey);
+            let label = message.sender_label.as_deref().unwrap_or(&fallback);
+            take_wake_context(
+                catchup,
+                &conversation,
+                |who, ids| InboundLedger::deleted(&*runner, who, ids).is_some(),
+                label,
+                &message.rumor.content,
+            )
+        }
+        _ => (None, Vec::new()),
+    };
     let sender = message.rumor.pubkey.clone();
-    let context_sources = message.context_sources.clone();
+    // Lines taken now, plus any folded in at queue time (handoff chatter, an
+    // attachment): every one is re-checked for deletes after the turn.
+    let context_sources: Vec<(String, Vec<String>)> = carried
+        .into_iter()
+        .chain(message.context_sources.iter().cloned())
+        .collect();
     let reapply_runner = runner.clone();
     let block_sender = sender.clone();
     let block_ids = ids.clone();
@@ -1283,7 +1385,7 @@ pub(super) async fn run_live_message(
                 }
                 None => return Ok(()),
             };
-        let conversation = message.conversation();
+        let conversation = conversation.clone();
         // Note where the message's own text block lands before the turn runs
         // (hash only), so a later delete-for-everyone can redact it: TS
         // records the message block before the speaker label and catch-up
@@ -1299,7 +1401,7 @@ pub(super) async fn run_live_message(
         );
         let prompt = live_prompt(
             &text,
-            message.context.as_deref(),
+            context.as_deref(),
             None,
             message.tier == SenderTier::Relay,
         );
@@ -1805,7 +1907,8 @@ mod tests {
             live: false,
             group_delivery: None,
             tier: SenderTier::Principal,
-            context: None,
+            sender_label: None,
+            allowed: false,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
             also_waiting: String::new(),
@@ -1840,7 +1943,8 @@ mod tests {
             live: false,
             group_delivery: None,
             tier: SenderTier::Principal,
-            context: None,
+            sender_label: None,
+            allowed: false,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
             also_waiting: String::new(),
@@ -1965,6 +2069,7 @@ mod tests {
                 let mut seen = Vec::new();
                 let v2 = V2Context::new(own.clone());
                 let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let catchup = Catchup::default();
                 let run = receive(
                     dir.path(),
                     &v2,
@@ -1978,6 +2083,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    &catchup,
                     |_| None,
                     |_| 0,
                     async |message| {
@@ -2235,7 +2341,8 @@ mod tests {
                         pause_notice: Some(notice.into()),
                     }),
                     tier: SenderTier::Principal,
-                    context: None,
+                    sender_label: None,
+                    allowed: false,
                     context_sources: Vec::new(),
                     absorbed_ids: Vec::new(),
                     also_waiting: String::new(),
@@ -2375,7 +2482,8 @@ mod tests {
                 woken_by_phantom: false,
             }),
             tier: SenderTier::Principal,
-            context: None,
+            sender_label: None,
+            allowed: false,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
             also_waiting: String::new(),
@@ -2487,10 +2595,11 @@ mod tests {
 
     #[test]
     fn quiet_group_messages_become_the_next_wakes_context_once() {
-        let mut states = HashMap::new();
+        let catchup = Catchup::default();
         let conversation = "phantomchat:group:room";
         let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
-        assert_eq!(
+        for content in ["hello Kai", r#"{"type":"voice"}"#] {
+            let mut states = catchup.lock().unwrap();
             observe_group(
                 &mut states,
                 conversation,
@@ -2499,50 +2608,22 @@ mod tests {
                 true,
                 "aabbccddeeff",
                 None,
-                "hello Kai",
+                content,
                 &[],
                 Some(&quiet),
-            )
-            .context,
-            None
-        );
-        assert_eq!(
-            observe_group(
-                &mut states,
-                conversation,
-                true,
-                false,
-                true,
-                "aabbccddeeff",
-                None,
-                r#"{"type":"voice"}"#,
-                &[],
-                Some(&quiet),
-            )
-            .context,
-            None
-        );
+            );
+        }
+        // Nothing is taken on arrival: the wake takes its preamble at turn
+        // start.
+        assert!(catchup.lock().unwrap()[conversation]
+            .buffer
+            .iter()
+            .all(|entry| !entry.delivered));
         let wake = LiveGroupDelivery::Wake {
             woken_by_phantom: false,
         };
-        let context = observe_group(
-            &mut states,
-            conversation,
-            true,
-            false,
-            true,
-            "112233445566",
-            None,
-            "@Kai hi",
-            &[],
-            Some(&wake),
-        )
-        .context;
-        assert_eq!(
-            context.as_deref(),
-            Some("[Recent group messages you saw but didn't reply to, for context:\naabbccdd…: hello Kai\naabbccdd…: ［voice］\n]")
-        );
-        assert_eq!(
+        {
+            let mut states = catchup.lock().unwrap();
             observe_group(
                 &mut states,
                 conversation,
@@ -2551,13 +2632,37 @@ mod tests {
                 true,
                 "112233445566",
                 None,
-                "@Kai again",
+                "@Kai hi",
                 &[],
                 Some(&wake),
+            );
+        }
+        let (context, sources) =
+            take_wake_context(&catchup, conversation, |_, _| false, "11223344…", "@Kai hi");
+        assert_eq!(
+            context.as_deref(),
+            Some("[Recent group messages you saw but didn't reply to, for context:\naabbccdd…: hello Kai\naabbccdd…: ［voice］\n]")
+        );
+        assert!(sources.is_empty());
+        // The wake message itself is recorded as answered: neither it nor the
+        // lines repeat in the next turn's preamble.
+        assert_eq!(
+            take_wake_context(
+                &catchup,
+                conversation,
+                |_, _| false,
+                "11223344…",
+                "@Kai again"
             )
-            .context,
+            .0,
             None
         );
+        let states = catchup.lock().unwrap();
+        assert_eq!(states[conversation].buffer.len(), 4);
+        assert!(states[conversation]
+            .buffer
+            .iter()
+            .all(|entry| entry.delivered));
     }
 
     #[test]
@@ -2609,10 +2714,12 @@ mod tests {
             .buffer
             .iter()
             .all(|entry| entry.delivered));
+        let catchup = Arc::new(std::sync::Mutex::new(states));
         let wake = LiveGroupDelivery::Wake {
             woken_by_phantom: true,
         };
-        assert_eq!(
+        {
+            let mut states = catchup.lock().unwrap();
             observe_group(
                 &mut states,
                 conversation,
@@ -2624,9 +2731,63 @@ mod tests {
                 "@Kai",
                 &[],
                 Some(&wake),
-            )
-            .context,
+            );
+        }
+        // Every replayed line was marked delivered, so the wake has nothing
+        // to catch up on.
+        assert_eq!(
+            take_wake_context(&catchup, conversation, |_, _| false, "AABBCCDD…", "@Kai").0,
             None
+        );
+    }
+
+    #[test]
+    fn a_deleted_catchup_line_never_reaches_the_wake_preamble() {
+        let catchup = Catchup::default();
+        let conversation = "phantomchat:group:room";
+        let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
+        {
+            let mut states = catchup.lock().unwrap();
+            observe_group(
+                &mut states,
+                conversation,
+                true,
+                false,
+                true,
+                "aabbccddeeff",
+                None,
+                "gone",
+                &["m1".to_string()],
+                Some(&quiet),
+            );
+            observe_group(
+                &mut states,
+                conversation,
+                true,
+                false,
+                true,
+                "aabbccddeeff",
+                None,
+                "kept",
+                &["m2".to_string()],
+                Some(&quiet),
+            );
+        }
+        let (context, sources) = take_wake_context(
+            &catchup,
+            conversation,
+            |who, ids| who.eq_ignore_ascii_case("aabbccddeeff") && ids.iter().any(|id| id == "m1"),
+            "11223344…",
+            "@Kai hi",
+        );
+        let context = context.expect("preamble");
+        assert!(
+            context.contains("kept") && !context.contains("gone"),
+            "{context}"
+        );
+        assert_eq!(
+            sources,
+            vec![("aabbccddeeff".to_string(), vec!["m2".to_string()])]
         );
     }
 
@@ -2709,6 +2870,7 @@ mod tests {
                 let mut deletions = Vec::new();
                 let v2 = V2Context::new(own.clone());
                 let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let catchup = Catchup::default();
                 let run = receive(
                     dir.path(),
                     &v2,
@@ -2722,6 +2884,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    &catchup,
                     |_| None,
                     |_| 0,
                     async |message| {
@@ -2781,7 +2944,8 @@ mod tests {
             live: true,
             group_delivery: None,
             tier: SenderTier::Principal,
-            context: None,
+            sender_label: None,
+            allowed: false,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
             also_waiting: String::new(),
@@ -3109,6 +3273,7 @@ mod tests {
                 let mut seen = Vec::new();
                 let v2 = V2Context::new(own.clone());
                 let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let catchup = Catchup::default();
                 let run = receive(
                     dir.path(),
                     &v2,
@@ -3122,6 +3287,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    &catchup,
                     |_| None,
                     |_| 0,
                     async |message| {
@@ -3340,6 +3506,7 @@ mod tests {
                 };
                 let v2 = V2Context::new(own.clone());
                 let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let catchup = Catchup::default();
                 let run = receive(
                     dir.path(),
                     &v2,
@@ -3353,6 +3520,7 @@ mod tests {
                     &[],
                     None,
                     Some(&ledger),
+                    &catchup,
                     |_| None,
                     |_| 0,
                     async |message| {
@@ -3430,10 +3598,11 @@ mod tests {
             Some(&wake),
         );
         record_group_context(Some(&ledger), conversation, &observed);
+        let catchup = Arc::new(std::sync::Mutex::new(states));
+        let (context, sources) =
+            take_wake_context(&catchup, conversation, |_, _| false, "11223344…", "@Kai hi");
+        assert!(context.is_some());
         assert_eq!(ledger.records.lock().unwrap().len(), 1);
-        assert_eq!(
-            observed.context_sources,
-            vec![("aabbccddeeff".to_string(), ids)]
-        );
+        assert_eq!(sources, vec![("aabbccddeeff".to_string(), ids)]);
     }
 }

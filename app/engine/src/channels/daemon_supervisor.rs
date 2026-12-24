@@ -420,6 +420,7 @@ pub(super) fn phantomchat_tasks<'a>(
                 self_name: &self_name,
                 other_names: &roster.names,
                 npub: own_npub,
+                catchup: daemon_phantomchat::Catchup::default(),
             };
             daemon_phantomchat::listen(
                 daemon,
