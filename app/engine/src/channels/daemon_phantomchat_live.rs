@@ -456,6 +456,7 @@ pub(super) async fn answer(
             &message.rumor,
             intake.self_name,
             &text,
+            &intake.unmatched,
             signal,
         )
         .await;

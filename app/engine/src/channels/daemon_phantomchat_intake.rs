@@ -534,6 +534,9 @@ pub(super) struct Intake<'a> {
     /// Requests this phantom made to teammates, per group, that the group's
     /// handoff budget has not counted yet.
     pub own_handoffs: StdMutex<HashMap<String, u64>>,
+    /// Names this phantom's last reply in a team group @mentioned in vain,
+    /// told to its next turn there (`unmatched`, server.ts:581).
+    pub unmatched: StdMutex<HashMap<String, Vec<String>>>,
     pub self_name: &'a str,
     /// Names configured for other phantoms on this host.
     pub other_names: &'a [String],
@@ -567,6 +570,7 @@ impl<'a> Intake<'a> {
             turns: Arc::default(),
             speech: Speech::default(),
             own_handoffs: StdMutex::default(),
+            unmatched: StdMutex::default(),
             self_name: "kai",
             other_names: &[],
             npub: None,
@@ -584,6 +588,19 @@ impl Intake<'_> {
     pub fn take_own_handoffs(&self, group: &str) -> u64 {
         let mut sent = self.own_handoffs.lock().unwrap_or_else(|e| e.into_inner());
         sent.remove(group).unwrap_or_default()
+    }
+
+    /// Remember the names a reply just @mentioned in vain, for this
+    /// conversation's next turn (`unmatched.set`, server.ts:2381).
+    pub fn note_unmatched(&self, conversation: &str, names: Vec<String>) {
+        let mut unmatched = self.unmatched.lock().unwrap_or_else(|e| e.into_inner());
+        unmatched.insert(conversation.to_owned(), names);
+    }
+
+    /// Take them for the turn now starting (`unmatched.get` then `delete`).
+    pub fn take_unmatched(&self, conversation: &str) -> Option<Vec<String>> {
+        let mut unmatched = self.unmatched.lock().unwrap_or_else(|e| e.into_inner());
+        unmatched.remove(conversation)
     }
 
     pub fn is_command(&self, message: &AdmittedMessage) -> bool {

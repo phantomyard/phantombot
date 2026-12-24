@@ -2,7 +2,9 @@
 use super::{
     crypto::V2Context,
     envelope::{parse_envelope, Envelope},
-    group_control::{addressed_members, classify, load_membership, note_roster, persist_control},
+    group_control::{
+        addressed_members, classify, group_name, load_membership, note_roster, persist_control,
+    },
     inbox_filter,
     ingress::{Inbound, Ingress},
     relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
@@ -698,14 +700,33 @@ impl RelayTransport {
             async |inbound| {
                 if let Inbound::Message { rumor, live } = &inbound {
                     if let Some(control) = classify(rumor, *live, rumor.pubkey == own_key) {
-                        if control.membership.is_some()
+                        let named = group_name(rumor);
+                        if (control.membership.is_some() || named.is_some())
                             && configured_principal(persona_dir, &rumor.pubkey)
                             && is_human(&rumor.pubkey).await?
                             // The relay lookup can outlast an edit to the trust list.
                             && configured_principal(persona_dir, &rumor.pubkey)
                         {
-                            persist_control(persona_dir, control, Some(&rumor.pubkey), &own_key)
+                            if control.membership.is_some() {
+                                persist_control(
+                                    persona_dir,
+                                    control,
+                                    Some(&rumor.pubkey),
+                                    &own_key,
+                                )
                                 .map_err(|_| Error::Io)?;
+                            }
+                            // A naming control states the group's name (and on
+                            // a create its class) as well as its membership.
+                            if let Some(named) = named {
+                                crate::channels::group_state::record_group_name(
+                                    persona_dir,
+                                    &named.group_id,
+                                    &named.name,
+                                    rumor.created_at as f64,
+                                    named.kind,
+                                );
+                            }
                         }
                         return Ok(());
                     }

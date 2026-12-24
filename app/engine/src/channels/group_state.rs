@@ -11,6 +11,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use icu_properties::props::GeneralCategory;
 use icu_properties::CodePointMapData;
@@ -65,6 +66,10 @@ struct GroupState {
     nudged_name: Option<String>,
     /// The admin removed THIS phantom from the group.
     left: bool,
+    /// The admin deleted the group for everyone (`group_delete`): written by
+    /// `group_control` alongside the membership it also keeps here and carried
+    /// back unchanged so this store never erases it on a rewrite.
+    deleted_at: Option<f64>,
     /// Persisted member order, as a JS object keeps it: a spread update keeps
     /// an existing key's position and appends a new one, and a destructuring
     /// delete drops the position too. Only the file bytes depend on it.
@@ -368,6 +373,9 @@ fn load_state(raw: &Json) -> GroupState {
     if matches!(get("left"), Some(Json::Bool(true))) {
         st.left = true;
     }
+    if let Some(at) = get("deletedAt").and_then(finite_number) {
+        st.deleted_at = Some(at);
+    }
     // The TS load rebuilds each entry as one object literal, so a freshly
     // loaded state always carries the fields in that literal's order.
     if st.name.is_some() {
@@ -470,6 +478,9 @@ fn state_json(st: &GroupState) -> Json {
             fields.push((field.to_string(), v));
         }
     }
+    if let Some(at) = st.deleted_at {
+        fields.push(("deletedAt".to_string(), Json::Num(at)));
+    }
     Json::Obj(fields)
 }
 
@@ -496,6 +507,35 @@ fn same_times(a: Option<&[(String, f64)]>, b: Option<&[(String, f64)]>) -> bool 
 pub struct GroupStateStore {
     groups: Vec<(String, GroupState)>,
     path: PathBuf,
+}
+
+/// Serialises read-modify-write cycles on the persona's group-state file. The
+/// transport updates membership from the receive task while a turn worker
+/// records the name, the seen list and the turn count; without one lock, a
+/// writer could put back a stale snapshot of the other's fields.
+pub(crate) static GROUP_STATE_WRITE: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lock_group_state() -> std::sync::MutexGuard<'static, ()> {
+    GROUP_STATE_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Record the name and class a principal's naming control states
+/// (`noteGroupName`, server.ts:575-582). `at` is the control's `created_at` in
+/// unix SECONDS, the unit `set_name` orders by.
+pub fn record_group_name(
+    persona_dir: &Path,
+    group_id: &str,
+    name: &str,
+    at: f64,
+    kind: Option<GroupKind>,
+) {
+    let _guard = lock_group_state();
+    let conversation = format!("phantomchat:group:{group_id}");
+    let mut store = GroupStateStore::new(persona_dir);
+    store.set_name(&conversation, name, at);
+    if let Some(kind) = kind {
+        store.set_kind(&conversation, kind);
+    }
 }
 
 impl GroupStateStore {
@@ -1168,6 +1208,58 @@ mod tests {
         store.set_nudged_name("group:g", "Ops");
         assert_eq!(store.nudged_name("group:g"), Some("Ops"));
         assert!(!missing.join(GROUP_STATE_FILE).exists());
+    }
+
+    #[test]
+    fn record_group_name_stores_name_and_class_by_control_time() {
+        let dir = tempfile::tempdir().unwrap();
+        record_group_name(
+            dir.path(),
+            "g1",
+            "Ops",
+            1_700_000_000.0,
+            Some(GroupKind::Session),
+        );
+        {
+            let store = GroupStateStore::new(dir.path());
+            assert_eq!(store.name("group:g1"), Some("Ops"));
+            assert_eq!(store.kind("group:g1"), Some(GroupKind::Session));
+        }
+        // An older control never overrides a newer name; the class has no
+        // ordering (TS `noteGroupName` calls `setKind` whenever a create states
+        // one), so a late create does state it, and a control with no class
+        // leaves it alone.
+        record_group_name(
+            dir.path(),
+            "g1",
+            "Old",
+            1_600_000_000.0,
+            Some(GroupKind::Group),
+        );
+        {
+            let store = GroupStateStore::new(dir.path());
+            assert_eq!(store.name("group:g1"), Some("Ops"));
+            assert_eq!(store.kind("group:g1"), Some(GroupKind::Group));
+        }
+        record_group_name(dir.path(), "g1", "Ops 2", 1_700_000_100.0, None);
+        let store = GroupStateStore::new(dir.path());
+        assert_eq!(store.name("group:g1"), Some("Ops 2"));
+        assert_eq!(store.kind("group:g1"), Some(GroupKind::Group));
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_deleted_at_group_control_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(GROUP_STATE_FILE),
+            r#"{"group:g1":{"seen":["aa"],"roster":["aa"],"left":true,"deletedAt":1700000000000}}"#,
+        )
+        .unwrap();
+        let mut store = GroupStateStore::new(dir.path());
+        store.clear_left("group:g1");
+        let text = fs::read_to_string(dir.path().join(GROUP_STATE_FILE)).unwrap();
+        assert!(text.contains("\"deletedAt\":1700000000000"), "{text}");
+        assert!(!text.contains("\"left\""), "{text}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Group control classification before turn routing.
 use super::crypto::Rumor;
+use crate::channels::group_state::{lock_group_state, GroupKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, io, path::Path};
@@ -17,6 +18,7 @@ pub fn persist_control(
     if principal.is_none() || control.membership.is_none() {
         return Ok(());
     }
+    let _guard = lock_group_state();
 
     let path = persona_dir.join(GROUP_STATE_FILE);
     let mut groups = read_groups(&path)?;
@@ -95,6 +97,51 @@ fn stored_membership(
         .map(serde_json::from_value)
         .transpose()
         .map_err(io::Error::other)
+}
+
+/// `groupNameFromControl` (channel.ts:187-207): the name a group control
+/// states for its own group, and on a create its class.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GroupName {
+    pub group_id: String,
+    pub name: String,
+    pub kind: Option<GroupKind>,
+}
+
+const NAMING_CONTROLS: [&str; 3] = ["group_create", "group_add_member", "group_info_update"];
+
+/// The name a group control rumor states, if it states one for its own group.
+pub fn group_name(rumor: &Rumor) -> Option<GroupName> {
+    let group_id = rumor
+        .tags
+        .iter()
+        .find(|tag| tag.first().is_some_and(|name| name == "group"))?
+        .get(1)?
+        .clone();
+    if group_id.is_empty() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&rumor.content).ok()?;
+    let kind = value["type"].as_str()?;
+    if !NAMING_CONTROLS.contains(&kind) || value["groupId"].as_str()? != group_id {
+        return None;
+    }
+    let name = value["groupName"].as_str()?;
+    if crate::js::trim(name).is_empty() {
+        return None;
+    }
+    let class = (kind == "group_create").then(|| {
+        if value["groupKind"] == "session" {
+            GroupKind::Session
+        } else {
+            GroupKind::Group
+        }
+    });
+    Some(GroupName {
+        group_id,
+        name: name.to_string(),
+        kind: class,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -416,6 +463,68 @@ mod tests {
         );
         assert!(reopened.left);
         assert!(reopened.roster.is_none());
+    }
+
+    #[test]
+    fn a_naming_control_states_the_groups_name_and_class() {
+        let rumor = |content: Value| Rumor {
+            kind: 14,
+            created_at: 100,
+            tags: vec![vec!["group".into(), "room".into()], vec!["control".into()]],
+            content: content.to_string(),
+            pubkey: String::new(),
+            id: String::new(),
+        };
+        let named = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_create",
+            "groupName": "Ops", "groupKind": "session",
+        })))
+        .unwrap();
+        assert_eq!(
+            named,
+            GroupName {
+                group_id: "room".into(),
+                name: "Ops".into(),
+                kind: Some(GroupKind::Session),
+            }
+        );
+        // Only a create states the class; an add or an info update carries the
+        // name alone (groupKind absent = a group).
+        let named = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_create",
+            "groupName": "Team", "groupKind": "group",
+        })))
+        .unwrap();
+        assert_eq!(named.kind, Some(GroupKind::Group));
+        let update = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_info_update", "groupName": "Ops 2",
+        })))
+        .unwrap();
+        assert_eq!(update.name, "Ops 2");
+        assert_eq!(update.kind, None);
+        let add = group_name(&rumor(json!({
+            "groupId": "room", "type": "group_add_member", "groupName": "Ops 3",
+        })))
+        .unwrap();
+        assert_eq!(add.name, "Ops 3");
+        assert_eq!(add.kind, None);
+        // Nothing named, an empty name, another group, or a non-naming control.
+        assert!(group_name(&rumor(
+            json!({"groupId": "room", "type": "group_add_member"})
+        ))
+        .is_none());
+        assert!(group_name(&rumor(json!({
+            "groupId": "room", "type": "group_info_update", "groupName": "   ",
+        })))
+        .is_none());
+        assert!(group_name(&rumor(json!({
+            "groupId": "other", "type": "group_info_update", "groupName": "X",
+        })))
+        .is_none());
+        assert!(group_name(&rumor(json!({
+            "groupId": "room", "type": "group_remove_member", "groupName": "X",
+        })))
+        .is_none());
     }
 
     #[test]
