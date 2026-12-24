@@ -29,6 +29,8 @@
 //! service manager or a doctor run.
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -38,6 +40,7 @@ use super::chat_session::{open_chat, ChatSession, OpenChatInput};
 use super::doctor::DoctorReport;
 use super::snapshot;
 use super::status::{self, StatusInput, StatusRows};
+use crate::log_sink::LogSink;
 
 /// The engine work behind the host's calls.
 ///
@@ -48,8 +51,14 @@ use super::status::{self, StatusInput, StatusRows};
 pub trait EffectBackend: Send + Sync + 'static {
     /// `openChat({config, persona, workingDir, stderr})`: open the chat
     /// session for `persona`. Called on the host's thread (see the module
-    /// docs); `working_dir` is the launch cwd (`props.workingDir`).
-    fn open(&self, persona: &str, working_dir: Option<PathBuf>) -> Result<ChatSession, String>;
+    /// docs); `working_dir` is the launch cwd (`props.workingDir`) and
+    /// `stderr` is where the harness writes: the log pane, never the frame.
+    fn open(
+        &self,
+        persona: &str,
+        working_dir: Option<PathBuf>,
+        stderr: Box<dyn Write>,
+    ) -> Result<ChatSession, String>;
 
     /// `gatherStatus({persona, chain})`: the live `/status` rows, with the
     /// probes the slash command prints.
@@ -67,7 +76,12 @@ pub trait EffectBackend: Send + Sync + 'static {
 pub struct SystemBackend;
 
 impl EffectBackend for SystemBackend {
-    fn open(&self, persona: &str, working_dir: Option<PathBuf>) -> Result<ChatSession, String> {
+    fn open(
+        &self,
+        persona: &str,
+        working_dir: Option<PathBuf>,
+        stderr: Box<dyn Write>,
+    ) -> Result<ChatSession, String> {
         // `loadConfigForPersona(personaName)` → `openChat`: the config is the
         // persona's own layer, the same one the turn runs against.
         let config = crate::config::load_for_persona(persona).map_err(|e| e.to_string())?;
@@ -75,9 +89,7 @@ impl EffectBackend for SystemBackend {
             config,
             persona: persona.to_string(),
             history_limit: None,
-            // The harness chain is resolved against the live filesystem inside
-            // `open_chat`, as `run` and `ask` do.
-            stderr: None,
+            stderr: Some(stderr),
             working_dir,
             memory: None,
             harnesses: None,
@@ -87,6 +99,9 @@ impl EffectBackend for SystemBackend {
     }
 
     fn gather_status(&self, persona: &str, chain: Option<&[String]>) -> Result<StatusRows, String> {
+        // `load_for_persona`, not TS `loadConfig(persona)`: this is the layer
+        // the live turn runs against (host harness bins applied), so the
+        // `(unavailable)` marker always agrees with what a turn would start.
         let config = crate::config::load_for_persona(persona).map_err(|e| e.to_string())?;
         let mut probes = |config: &crate::config::Config, persona: &str| {
             crate::channels::status_probes::gather_status_probes_live(config, persona)
@@ -116,6 +131,16 @@ impl EffectBackend for SystemBackend {
         // A finding (code 1) is still a report: what the JSON document says is
         // what the screen paints. Only an unreadable document is an error.
         let _ = crate::doctor_cli::run_doctor(input, &mut out, &mut err);
+        if out.is_empty() {
+            // No document at all: `run_doctor` wrote why to `err` (a config
+            // that does not parse, an unknown persona). TS throws that message
+            // into the notice; a JSON error about empty input says nothing.
+            let why = String::from_utf8_lossy(&err);
+            let why = why.trim();
+            if !why.is_empty() {
+                return Err(why.strip_prefix("doctor: ").unwrap_or(why).to_string());
+            }
+        }
         let json = String::from_utf8_lossy(&out);
         super::doctor_report::from_cli_json(&json).map(Box::new)
     }
@@ -124,6 +149,23 @@ impl EffectBackend for SystemBackend {
 /// The answer a worker thread that could not be spawned sends, so a screen
 /// waiting on `…` or `running checks...` is never left waiting forever.
 const SPAWN_FAILED: &str = "could not start a worker thread";
+
+/// The answer of a worker whose work panicked: TS catches any throw here.
+const WORKER_PANICKED: &str = "the check stopped unexpectedly";
+
+/// Harness stderr into the log pane (`{ write: chunk => logBuffer.push(chunk) }`).
+struct SinkWriter(LogSink);
+
+impl Write for SinkWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (self.0)(&String::from_utf8_lossy(buf));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// The production [`EffectsHost`]: the engine behind the app's effects.
 pub struct EngineHost {
@@ -135,17 +177,24 @@ pub struct EngineHost {
     sessions: HashMap<u64, ChatSession>,
     /// The launch cwd turns run in (issue #575): passed to every open.
     working_dir: Option<PathBuf>,
+    /// The log pane: where every session's harness stderr goes.
+    log: LogSink,
 }
 
 impl EngineHost {
     /// The host over the real engine. Returns the host and the receiving end
     /// of its answers: the loop drains that receiver for [`HostAnswer`]s.
-    pub fn new() -> (Self, Receiver<HostAnswer>) {
-        Self::with_backend(Arc::new(SystemBackend))
+    /// `log` is the log pane's sink, the same one the mount gives
+    /// [`crate::log_sink::set_log_sink`].
+    pub fn new(log: LogSink) -> (Self, Receiver<HostAnswer>) {
+        Self::with_backend(Arc::new(SystemBackend), log)
     }
 
     /// The host over an injected backend (tests).
-    pub fn with_backend(backend: Arc<dyn EffectBackend>) -> (Self, Receiver<HostAnswer>) {
+    pub fn with_backend(
+        backend: Arc<dyn EffectBackend>,
+        log: LogSink,
+    ) -> (Self, Receiver<HostAnswer>) {
         let (tx, rx) = mpsc::channel();
         (
             EngineHost {
@@ -153,6 +202,7 @@ impl EngineHost {
                 answers: tx,
                 sessions: HashMap::new(),
                 working_dir: None,
+                log,
             },
             rx,
         )
@@ -174,20 +224,24 @@ impl EngineHost {
 }
 
 /// Run `work` on its own thread and send its answer on `answers`. A thread
-/// that cannot be spawned answers at once with `failed()` instead.
+/// that cannot be spawned answers at once with `failed(..)`, and so does work
+/// that panics: a screen is never left on `…` or `running checks...`.
 fn off_loop(
     answers: &Sender<HostAnswer>,
     work: impl FnOnce() -> HostAnswer + Send + 'static,
-    failed: impl FnOnce() -> HostAnswer,
+    failed: impl Fn(&str) -> HostAnswer + Clone + Send + 'static,
 ) {
     let tx = answers.clone();
+    let panicked = failed.clone();
     let spawned = std::thread::Builder::new()
         .name("tui-effect".to_string())
         .spawn(move || {
-            let _ = tx.send(work());
+            let answer =
+                catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| panicked(WORKER_PANICKED));
+            let _ = tx.send(answer);
         });
     if spawned.is_err() {
-        let _ = answers.send(failed());
+        let _ = answers.send(failed(SPAWN_FAILED));
     }
 }
 
@@ -198,7 +252,8 @@ impl EffectsHost for EngineHost {
         if let Some(mut old) = self.sessions.remove(&token) {
             old.close();
         }
-        let result = match self.backend.open(persona, self.working_dir.clone()) {
+        let stderr = Box::new(SinkWriter(Arc::clone(&self.log)));
+        let result = match self.backend.open(persona, self.working_dir.clone(), stderr) {
             Ok(session) => {
                 self.sessions.insert(token, session);
                 Ok(())
@@ -228,9 +283,9 @@ impl EffectsHost for EngineHost {
                 token,
                 result: backend.gather_status(&persona, chain.as_deref()),
             },
-            move || HostAnswer::StatusRows {
+            move |why| HostAnswer::StatusRows {
                 token,
-                result: Err(SPAWN_FAILED.to_string()),
+                result: Err(why.to_string()),
             },
         );
     }
@@ -240,7 +295,7 @@ impl EffectsHost for EngineHost {
         off_loop(
             &self.answers,
             move || HostAnswer::ServiceProbed(backend.probe_service()),
-            || HostAnswer::ServiceProbed(None),
+            |_| HostAnswer::ServiceProbed(None),
         );
     }
 
@@ -253,9 +308,9 @@ impl EffectsHost for EngineHost {
                 token,
                 result: backend.run_doctor(&persona),
             },
-            move || HostAnswer::DoctorReport {
+            move |why| HostAnswer::DoctorReport {
                 token,
-                result: Err(SPAWN_FAILED.to_string()),
+                result: Err(why.to_string()),
             },
         );
     }
@@ -272,6 +327,10 @@ mod tests {
     fn next_answer(rx: &Receiver<HostAnswer>) -> HostAnswer {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("an answer within 5s")
+    }
+
+    fn quiet() -> LogSink {
+        Arc::new(|_| {})
     }
 
     /// A backend whose four effects return scripted results and record the
@@ -303,7 +362,12 @@ mod tests {
     }
 
     impl EffectBackend for FakeBackend {
-        fn open(&self, persona: &str, working_dir: Option<PathBuf>) -> Result<ChatSession, String> {
+        fn open(
+            &self,
+            persona: &str,
+            working_dir: Option<PathBuf>,
+            stderr: Box<dyn Write>,
+        ) -> Result<ChatSession, String> {
             self.calls
                 .lock()
                 .unwrap()
@@ -364,7 +428,7 @@ mod tests {
                 config,
                 persona: persona.to_string(),
                 history_limit: None,
-                stderr: Some(Box::new(Vec::new())),
+                stderr: Some(stderr),
                 working_dir,
                 memory: Some(memory),
                 harnesses: Some(Vec::new()),
@@ -413,7 +477,7 @@ mod tests {
     #[test]
     fn open_session_holds_the_session_and_answers_with_its_token() {
         let b = backend();
-        let (mut host, rx) = EngineHost::with_backend(b.clone());
+        let (mut host, rx) = EngineHost::with_backend(b.clone(), quiet());
         host.open_session(7, "phantom");
         match next_answer(&rx) {
             HostAnswer::SessionOpened {
@@ -435,7 +499,7 @@ mod tests {
     fn a_session_that_cannot_open_answers_the_error_and_holds_nothing() {
         let mut fake = FakeBackend::new();
         fake.open_err = Some("permission denied".to_string());
-        let (mut host, rx) = EngineHost::with_backend(Arc::new(fake));
+        let (mut host, rx) = EngineHost::with_backend(Arc::new(fake), quiet());
         host.open_session(3, "phantom");
         match next_answer(&rx) {
             HostAnswer::SessionOpened {
@@ -455,7 +519,7 @@ mod tests {
     #[test]
     fn close_session_only_closes_the_token_it_names() {
         let b = backend();
-        let (mut host, rx) = EngineHost::with_backend(b);
+        let (mut host, rx) = EngineHost::with_backend(b, quiet());
         host.open_session(1, "phantom");
         host.open_session(2, "phantom");
         let _ = next_answer(&rx);
@@ -471,7 +535,7 @@ mod tests {
     #[test]
     fn reopening_under_the_same_token_replaces_the_held_session() {
         let b = backend();
-        let (mut host, rx) = EngineHost::with_backend(b);
+        let (mut host, rx) = EngineHost::with_backend(b, quiet());
         host.open_session(4, "phantom");
         let _ = next_answer(&rx);
         host.open_session(4, "phantom");
@@ -482,17 +546,17 @@ mod tests {
     #[test]
     fn the_working_dir_is_the_launch_cwd() {
         let b = backend();
-        let (host, rx) = EngineHost::with_backend(b);
+        let (host, rx) = EngineHost::with_backend(b.clone(), quiet());
         let mut host = host.with_working_dir(Some(PathBuf::from("/tmp/somewhere")));
         host.open_session(1, "phantom");
         let _ = next_answer(&rx);
-        assert_eq!(host.working_dir, Some(PathBuf::from("/tmp/somewhere")));
+        assert_eq!(b.calls(), vec!["open phantom true"]);
     }
 
     #[test]
     fn gather_status_runs_off_the_calling_thread_and_answers_its_token() {
         let b = backend();
-        let (mut host, rx) = EngineHost::with_backend(b.clone());
+        let (mut host, rx) = EngineHost::with_backend(b.clone(), quiet());
         // The call RETURNS before the answer: nothing has been sent yet (the
         // worker may not have run), and the loop keeps painting either way.
         host.gather_status(11, "phantom", Some(&["claude".to_string()]));
@@ -513,7 +577,7 @@ mod tests {
     fn a_failing_gather_answers_the_error_and_not_a_blank_reading() {
         let b = backend();
         *b.status.lock().unwrap() = Err("no config".to_string());
-        let (mut host, rx) = EngineHost::with_backend(b);
+        let (mut host, rx) = EngineHost::with_backend(b, quiet());
         host.gather_status(12, "phantom", None);
         match next_answer(&rx) {
             HostAnswer::StatusRows { token, result } => {
@@ -527,7 +591,7 @@ mod tests {
     #[test]
     fn probe_service_answers_the_service_state() {
         let b = backend();
-        let (mut host, rx) = EngineHost::with_backend(b);
+        let (mut host, rx) = EngineHost::with_backend(b, quiet());
         host.probe_service();
         match next_answer(&rx) {
             HostAnswer::ServiceProbed(active) => assert_eq!(active, Some(true)),
@@ -538,7 +602,7 @@ mod tests {
     #[test]
     fn run_doctor_runs_off_the_calling_thread_and_answers_its_token() {
         let b = backend();
-        let (mut host, rx) = EngineHost::with_backend(b.clone());
+        let (mut host, rx) = EngineHost::with_backend(b.clone(), quiet());
         host.run_doctor(21, "phantom");
         match next_answer(&rx) {
             HostAnswer::DoctorReport { token, result } => {
@@ -548,5 +612,70 @@ mod tests {
             other => panic!("expected DoctorReport, got {other:?}"),
         }
         assert_eq!(b.calls(), vec!["doctor phantom"]);
+    }
+
+    /// Run `f` as a host whose `config.toml` is `config` and nothing else.
+    fn with_config<T>(config: &str, f: impl FnOnce() -> T) -> T {
+        let dir = tempfile::tempdir().unwrap();
+        let home = |name: &str| {
+            let home = dir.path().join(name);
+            std::fs::create_dir_all(home.join("phantombot")).unwrap();
+            home.to_str().unwrap().to_string()
+        };
+        let scope = crate::engine_scope::EngineScope {
+            config_home: home("config"),
+            data_home: home("data"),
+            state_home: home("state"),
+            log_sink: Some(quiet()),
+            persona: None,
+        };
+        std::fs::write(dir.path().join("config/phantombot/config.toml"), config).unwrap();
+        crate::engine_scope::run_in_engine_scope(scope, f)
+    }
+
+    #[test]
+    fn harness_warnings_go_to_the_log_pane_not_onto_the_frame() {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let into = Arc::clone(&seen);
+        let (mut host, rx) =
+            EngineHost::new(Arc::new(move |chunk| into.lock().unwrap().push_str(chunk)));
+        with_config(
+            "[harnesses]\nchain = [\"claude\"]\n[harnesses.claude]\nbin = \"/nope/claude\"\n",
+            || host.open_session(1, "phantom"),
+        );
+        match next_answer(&rx) {
+            HostAnswer::SessionOpened { result, .. } => assert_eq!(result, Ok(())),
+            other => panic!("expected SessionOpened, got {other:?}"),
+        }
+        let seen = seen.lock().unwrap();
+        assert!(seen.contains("claude"), "log pane got: {seen:?}");
+    }
+
+    #[test]
+    fn a_doctor_that_cannot_load_the_config_says_why() {
+        let message = with_config("this is not toml", || {
+            SystemBackend.run_doctor("phantom").unwrap_err()
+        });
+        assert!(message.contains("config.toml"), "{message}");
+    }
+
+    #[test]
+    fn work_that_panics_still_answers() {
+        let (tx, rx) = mpsc::channel();
+        off_loop(
+            &tx,
+            || panic!("boom"),
+            |why| HostAnswer::DoctorReport {
+                token: 5,
+                result: Err(why.to_string()),
+            },
+        );
+        match next_answer(&rx) {
+            HostAnswer::DoctorReport { token, result } => {
+                assert_eq!(token, 5);
+                assert_eq!(result.err().as_deref(), Some(WORKER_PANICKED));
+            }
+            other => panic!("expected DoctorReport, got {other:?}"),
+        }
     }
 }
