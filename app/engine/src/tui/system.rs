@@ -7,10 +7,11 @@
 
 use super::canvas::Canvas;
 use super::frame::{draw_footer_text, draw_frame, rule, FooterKey, FrameSpec, FRAME_CHROME_ROWS};
-use super::layout::{pct_row, put_cell, resolve_row, truncate};
+use super::layout::{pct_row, put_cell, resolve_row, truncate_ellipsis, wrap_text};
 use super::log_buffer::LogLine;
 use super::log_sources::LogSource;
 use super::log_viewport::{max_offset, nudge_offset, tail_viewport};
+use super::markdown::text_width;
 use super::theme::*;
 use crate::cli::js_number_string;
 use crate::js;
@@ -839,6 +840,27 @@ const PERSONA_PCT: f64 = 0.14;
 /// The time cell: `HH:MM:SS` plus the space the screen puts before the level.
 const TIME_COLS: usize = 9;
 
+/// Collapse embedded line breaks to ` ⏎ ` so a value stored in a cell cannot
+/// open a second terminal row (`Frame.tsx`'s notice slot does the same:
+/// `replace(/[\r\n\u2028\u2029]+/g, " ⏎ ")`). Log messages, personas,
+/// locations and commands can all carry one.
+fn one_row(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_break = false;
+    for ch in text.chars() {
+        if matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+            if !in_break {
+                out.push_str(" ⏎ ");
+            }
+            in_break = true;
+        } else {
+            in_break = false;
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Render the System screen's logs tab (`tab === "logs"` in `System.tsx`)
 /// into a fresh `cols` x `rows` canvas.
 ///
@@ -897,32 +919,40 @@ pub fn render_system_logs(
 
     // LOGS heading with the filter reading right-aligned.
     canvas.put(left, y, "LOGS");
+    let needle = if state.text.is_empty() {
+        "—".to_string()
+    } else {
+        one_row(&state.text)
+    };
     let filter = format!(
         "filter: {} {}",
-        if state.text.is_empty() {
-            "—"
-        } else {
-            state.text.as_str()
-        },
+        needle,
         if state.search_focused {
             "◂ typing"
         } else {
             "(/ to search)"
         }
     );
-    let filter_len = filter.chars().count();
+    // The needle is user-typed, so it can be longer than the row; clip it to
+    // the columns left of the heading's own space so it never writes over
+    // `LOGS` or past the body edge (Ink's `overflow="hidden"`).
+    let filter_room = width.saturating_sub("LOGS".len() + 2).max(1);
+    let filter = truncate_ellipsis(&filter, filter_room);
+    let filter_len = text_width(&filter);
     canvas.put(left + width.saturating_sub(filter_len), y, &filter);
     y += 1;
 
-    // Where the bytes live, always shown (`glyph.up` leads the row).
-    let location = format!("{} {}", GLYPH_UP, source.location);
+    // Where the bytes live, always shown (`glyph.up` leads the row). Data text
+    // is flattened to one row and cut with an ellipsis, the way Ink's
+    // `wrap="truncate"` renders it.
+    let location = one_row(&format!("{} {}", GLYPH_UP, source.location));
     if y < body.bottom {
-        canvas.put(left, y, &truncate(&location, width));
+        canvas.put(left, y, &truncate_ellipsis(&location, width));
     }
     y += 1;
     if !source.command.is_empty() && y < body.bottom {
-        let command = format!("  full stream: {}", source.command);
-        canvas.put(left, y, &truncate(&command, width));
+        let command = one_row(&format!("  full stream: {}", source.command));
+        canvas.put(left, y, &truncate_ellipsis(&command, width));
         y += 1;
     }
     if y < body.bottom {
@@ -932,7 +962,7 @@ pub fn render_system_logs(
 
     if view.above > 0 && y < body.bottom {
         let marker = format!("▲ {} older — ↑/pgup, home for oldest", view.above);
-        canvas.put(left, y, &marker);
+        canvas.put(left, y, &truncate_ellipsis(&marker, width));
         y += 1;
     }
 
@@ -946,12 +976,24 @@ pub fn render_system_logs(
                     source.id.as_str()
                 )
             };
-            canvas.put(left, y, &text);
-            y += 1;
+            // Ink word-wraps the hint onto as many rows as the body holds.
+            for row in wrap_text(&one_row(&text), width) {
+                if y >= body.bottom {
+                    break;
+                }
+                canvas.put(left, y, &row);
+                y += 1;
+            }
         }
     } else {
         // A log row: the clock (9), the level (6), the persona (14% of the
         // body) and the message filling the rest.
+        //
+        // Deliberate difference from the TypeScript box tree: the clock and
+        // level cells keep their fixed widths here. Ink lets them shrink and
+        // wrap onto a second row when the message is wide (`01:04:2` / `5`);
+        // the window counts one row per line, so keeping them fixed reads
+        // better and matches the row budget.
         let slots = pct_row(
             width as f64,
             (TIME_COLS + LEVEL_COLS) as f64,
@@ -965,23 +1007,27 @@ pub fn render_system_logs(
                 break;
             }
             canvas.put(left, y, &format!("{} ", time_of(line.at)));
-            canvas.put(left + TIME_COLS, y, &truncate(&line.level, LEVEL_COLS));
+            canvas.put(
+                left + TIME_COLS,
+                y,
+                &truncate_ellipsis(&one_row(&line.level), LEVEL_COLS),
+            );
             canvas.put(
                 left + persona_slot.x,
                 y,
-                &truncate(
-                    line.persona.as_deref().unwrap_or("host"),
+                &truncate_ellipsis(
+                    &one_row(line.persona.as_deref().unwrap_or("host")),
                     persona_slot.width,
                 ),
             );
-            canvas.put(msg_x, y, &truncate(&line.msg, msg_w));
+            canvas.put(msg_x, y, &truncate_ellipsis(&one_row(&line.msg), msg_w));
             y += 1;
         }
     }
 
     if view.below > 0 && y < body.bottom {
         let marker = format!("▼ {} newer — ↓/pgdn, end to follow live", view.below);
-        canvas.put(left, y, &marker);
+        canvas.put(left, y, &truncate_ellipsis(&marker, width));
     }
 
     canvas
@@ -989,6 +1035,7 @@ pub fn render_system_logs(
 
 #[cfg(test)]
 mod tests {
+    use super::super::layout::truncate;
     use super::*;
     use std::path::PathBuf;
 
@@ -2229,14 +2276,129 @@ mod tests {
             40,
         );
         let time = localtime::local_clock_hms(LOG_NOW as i64 - 1_000);
+        // Ink's `wrap="truncate"` marks the cut with an ellipsis.
         let want = format!(
-            " {time} {:<6}{:<14}{}",
+            " {time} {:<6}{:<14}{}…",
             "error",
-            "a-very-long-pe",
-            "x".repeat(69)
+            "a-very-long-p…",
+            "x".repeat(68)
         );
         assert_eq!(canvas.line(5), want);
         assert_eq!(canvas.line(5).chars().count(), 99);
+    }
+
+    #[test]
+    fn logs_message_with_a_line_break_stays_on_one_row() {
+        // A `tasks` excerpt or an audit note can carry a newline; it must not
+        // open a second terminal row inside the frame's row budget.
+        let lines = vec![
+            log_line(
+                LOG_NOW as i64 - 2_000,
+                "info",
+                "first\nsecond",
+                Some("tick"),
+                Some("alice"),
+                "",
+            ),
+            log_line(
+                LOG_NOW as i64 - 1_000,
+                "info",
+                "after",
+                Some("tick"),
+                Some("alice"),
+                "",
+            ),
+        ];
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &lines,
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        assert!(canvas.line(5).contains("alice"), "{}", canvas.line(5));
+        assert!(
+            canvas.line(5).ends_with("first ⏎ second"),
+            "{}",
+            canvas.line(5)
+        );
+        assert!(!canvas.line(5).contains('\n'));
+        assert!(canvas.line(6).ends_with("after"), "{}", canvas.line(6));
+    }
+
+    #[test]
+    fn logs_location_and_command_clip_with_an_ellipsis() {
+        let mut source = logs_fixture_source(&"y".repeat(120));
+        source.location = format!("{}z", "q".repeat(120));
+        let canvas = render_system_logs(
+            &source,
+            &fixture_lines(),
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        let location = canvas.line(3);
+        assert!(location.ends_with('…'), "{location}");
+        assert_eq!(location.chars().count(), 99);
+        let command = canvas.line(4);
+        assert!(command.starts_with("   full stream: y"), "{command}");
+        assert!(command.ends_with('…'), "{command}");
+        assert_eq!(command.chars().count(), 99);
+    }
+
+    #[test]
+    fn logs_empty_state_wraps_at_eighty_columns() {
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &[],
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            80,
+            40,
+        );
+        let row5 = canvas.line(5);
+        let row6 = canvas.line(6);
+        assert!(row5.starts_with(" No lines from session"), "{row5}");
+        assert!(!row6.is_empty(), "the hint continues on the next row");
+        let joined = format!("{row5} {row6}")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            joined,
+            "No lines from session match these filters. 's' cycles source, 't' widens the time window."
+        );
+        assert!(canvas.line(7).is_empty());
+    }
+
+    #[test]
+    fn logs_filter_line_never_overwrites_the_heading() {
+        let state = SystemLogState {
+            text: "w".repeat(200),
+            ..logs_state()
+        };
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &fixture_lines(),
+            &state,
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        let row = canvas.line(2);
+        assert!(row.starts_with(" LOGS  filter: w"), "{row}");
+        assert!(row.ends_with('…'), "{row}");
+        assert!(row.chars().count() <= 99, "{}", row.chars().count());
     }
 
     #[test]
