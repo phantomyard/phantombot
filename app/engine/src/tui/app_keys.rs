@@ -16,6 +16,7 @@ use super::brain_test::BrainTestKey;
 use super::choose::ChooseKey;
 use super::configure::ConfigureKey;
 use super::confirm::ConfirmKey;
+use super::create_persona::CreatePersonaKey;
 use super::dashboard::DashboardKey;
 use super::doctor::DoctorKey;
 use super::file_editor::FileEditorKey;
@@ -25,6 +26,7 @@ use super::mcp::McpKey;
 use super::multi_choose::MultiChooseKey;
 use super::new_persona::NewPersonaKey;
 use super::search_list::SearchListKey;
+use super::system::SystemKey;
 use super::wizard::WizardKey;
 
 /// The router's global `useInput` pair (`InputKey` in `app.rs`) from one
@@ -454,6 +456,90 @@ pub fn brain_test(decoded: &DecodedInput) -> BrainTestKey {
     }
 }
 
+/// `CreatePersona.tsx`'s `useStableInput`: the same key class the wizard's
+/// steps share (`wizard()`): `ctrl+q`, `esc`, `↵`, backspace, delete, ↑/↓,
+/// space, and a plain chunk as text.
+pub fn create_persona(decoded: &DecodedInput) -> CreatePersonaKey {
+    let key = &decoded.key;
+    if key.ctrl && decoded.input == "q" {
+        return CreatePersonaKey::CtrlQ;
+    }
+    if key.escape {
+        return CreatePersonaKey::Escape;
+    }
+    if key.return_ {
+        return CreatePersonaKey::Return;
+    }
+    if key.backspace {
+        return CreatePersonaKey::Backspace;
+    }
+    if key.delete {
+        return CreatePersonaKey::Delete;
+    }
+    if key.up_arrow {
+        return CreatePersonaKey::UpArrow;
+    }
+    if key.down_arrow {
+        return CreatePersonaKey::DownArrow;
+    }
+    if decoded.input == " " {
+        return CreatePersonaKey::Space;
+    }
+    if !decoded.input.is_empty() && !key.ctrl && !key.meta {
+        return CreatePersonaKey::Char(decoded.input.clone());
+    }
+    CreatePersonaKey::Other
+}
+
+/// `System.tsx`'s `useInput`: `esc`, `tab`, the log-scroll keys (↑ ↓ PgUp
+/// PgDn Home End), backspace / delete, `↵`, and finally a printable chunk
+/// carrying Ink's `ctrl`/`meta` flags (the screen ignores them for text
+/// entry, but the toggle keys `o` / `l` compare the whole chunk either way).
+pub fn system(decoded: &DecodedInput) -> SystemKey {
+    let key = &decoded.key;
+    if key.escape {
+        return SystemKey::Escape;
+    }
+    if key.tab {
+        return SystemKey::Tab;
+    }
+    if key.up_arrow {
+        return SystemKey::UpArrow;
+    }
+    if key.down_arrow {
+        return SystemKey::DownArrow;
+    }
+    if key.page_up {
+        return SystemKey::PageUp;
+    }
+    if key.page_down {
+        return SystemKey::PageDown;
+    }
+    if key.home {
+        return SystemKey::Home;
+    }
+    if key.end {
+        return SystemKey::End;
+    }
+    if key.backspace {
+        return SystemKey::Backspace;
+    }
+    if key.delete {
+        return SystemKey::Delete;
+    }
+    if key.return_ {
+        return SystemKey::Return;
+    }
+    if !decoded.input.is_empty() {
+        return SystemKey::Char {
+            ch: decoded.input.clone(),
+            ctrl: key.ctrl,
+            meta: key.meta,
+        };
+    }
+    SystemKey::Other
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::keypress::decode_input;
@@ -589,6 +675,66 @@ mod tests {
         assert_eq!(wizard(&d("\u{1b}[B")), WizardKey::DownArrow);
         assert_eq!(wizard(&d(" ")), WizardKey::Space);
         assert_eq!(wizard(&d("name")), WizardKey::Char("name".to_string()));
+    }
+
+    #[test]
+    fn create_persona_maps_the_shared_step_keys() {
+        assert_eq!(create_persona(&d("\u{11}")), CreatePersonaKey::CtrlQ);
+        assert_eq!(create_persona(&d("\u{1b}")), CreatePersonaKey::Escape);
+        assert_eq!(create_persona(&d("\r")), CreatePersonaKey::Return);
+        assert_eq!(create_persona(&d("\u{8}")), CreatePersonaKey::Backspace);
+        assert_eq!(create_persona(&d("\u{7f}")), CreatePersonaKey::Delete);
+        assert_eq!(create_persona(&d("\u{1b}[A")), CreatePersonaKey::UpArrow);
+        assert_eq!(create_persona(&d("\u{1b}[B")), CreatePersonaKey::DownArrow);
+        assert_eq!(create_persona(&d(" ")), CreatePersonaKey::Space);
+        assert_eq!(
+            create_persona(&d("identity")),
+            CreatePersonaKey::Char("identity".to_string())
+        );
+        // ctrl+letter is a modifier, never typed text.
+        assert_eq!(create_persona(&d("\u{1}")), CreatePersonaKey::Other);
+    }
+
+    #[test]
+    fn system_maps_the_log_keys_and_keeps_ctrl_and_meta_on_characters() {
+        assert_eq!(system(&d("\u{1b}")), SystemKey::Escape);
+        assert_eq!(system(&d("\t")), SystemKey::Tab);
+        assert_eq!(system(&d("\u{1b}[A")), SystemKey::UpArrow);
+        assert_eq!(system(&d("\u{1b}[B")), SystemKey::DownArrow);
+        assert_eq!(system(&d("\u{1b}[5~")), SystemKey::PageUp);
+        assert_eq!(system(&d("\u{1b}[6~")), SystemKey::PageDown);
+        assert_eq!(system(&d("\u{1b}[H")), SystemKey::Home);
+        assert_eq!(system(&d("\u{1b}[F")), SystemKey::End);
+        assert_eq!(system(&d("\u{8}")), SystemKey::Backspace);
+        assert_eq!(system(&d("\u{7f}")), SystemKey::Delete);
+        assert_eq!(system(&d("\r")), SystemKey::Return);
+        assert_eq!(
+            system(&d("v")),
+            SystemKey::Char {
+                ch: "v".to_string(),
+                ctrl: false,
+                meta: false
+            }
+        );
+        // ctrl+l reaches the screen with the flag set (the screen decides).
+        assert_eq!(
+            system(&d("\u{c}")),
+            SystemKey::Char {
+                ch: "l".to_string(),
+                ctrl: true,
+                meta: false
+            }
+        );
+        // A paste chunk stays whole.
+        assert_eq!(
+            system(&d("logs")),
+            SystemKey::Char {
+                ch: "logs".to_string(),
+                ctrl: false,
+                meta: false
+            }
+        );
+        assert_eq!(system(&d("\u{1b}[15~")), SystemKey::Other);
     }
 
     #[test]
