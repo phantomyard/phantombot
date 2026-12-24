@@ -394,6 +394,7 @@ where
             configured_names,
             voice_handler.as_ref(),
             ledger.as_deref(),
+            |hex| intake.bots.name(hex),
             async |message| {
                 // Shutdown may close the turn queue before the receiver exits.
                 let _ = sender.send(Arrival::Message(message));
@@ -594,6 +595,7 @@ pub(super) async fn receive(
     configured_names: &[String],
     voice_models: Option<&VoiceModels>,
     ledger: Option<&dyn InboundLedger>,
+    profile_name: impl Fn(&str) -> Option<String>,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
@@ -759,6 +761,11 @@ pub(super) async fn receive(
                         .lock()
                         .map_err(|_| Error::Io)?
                         .is_principal(&rumor.pubkey);
+                    // Anyone can call their profile "andrew": only a key we
+                    // know from the config or this group's roster is named.
+                    let vouched_name = (allowed || member || siblings.contains(&author))
+                        .then(|| profile_name(&rumor.pubkey))
+                        .flatten();
                     let observed = {
                         let mut states = catchup.lock().map_err(|_| Error::Io)?;
                         observe_group(
@@ -768,6 +775,7 @@ pub(super) async fn receive(
                             own_hex.eq_ignore_ascii_case(&rumor.pubkey),
                             allowed,
                             &rumor.pubkey,
+                            vouched_name,
                             &rumor.content,
                             &ids,
                             group_delivery.as_ref(),
@@ -830,12 +838,13 @@ pub(super) fn observe_group(
     own: bool,
     allowed: bool,
     sender: &str,
+    vouched_name: Option<String>,
     content: &str,
     ids: &[String],
     delivery: Option<&LiveGroupDelivery>,
 ) -> ObservedGroup {
     let text = group_catchup::buffer_text(content);
-    let label = group_catchup::sender_label(sender);
+    let label = vouched_name.unwrap_or_else(|| group_catchup::sender_label(sender));
     let sender_key = sender.to_ascii_lowercase();
     if live {
         match delivery {
@@ -1948,6 +1957,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    |_| None,
                     async |message| {
                         seen.push((message.rumor.content, message.tier));
                         if seen.len() == 2 {
@@ -2511,6 +2521,7 @@ mod tests {
                 false,
                 true,
                 "aabbccddeeff",
+                None,
                 "hello Kai",
                 &[],
                 Some(&quiet),
@@ -2526,6 +2537,7 @@ mod tests {
                 false,
                 true,
                 "aabbccddeeff",
+                None,
                 r#"{"type":"voice"}"#,
                 &[],
                 Some(&quiet),
@@ -2543,6 +2555,7 @@ mod tests {
             false,
             true,
             "112233445566",
+            None,
             "@Kai hi",
             &[],
             Some(&wake),
@@ -2560,6 +2573,7 @@ mod tests {
                 false,
                 true,
                 "112233445566",
+                None,
                 "@Kai again",
                 &[],
                 Some(&wake),
@@ -2581,6 +2595,7 @@ mod tests {
             false,
             false,
             "aabbccddeeff",
+            None,
             "stranger",
             &[],
             None,
@@ -2594,6 +2609,7 @@ mod tests {
             false,
             true,
             "aabbccddeeff",
+            None,
             "from history",
             &[],
             None,
@@ -2607,6 +2623,7 @@ mod tests {
             true,
             false,
             "001122334455",
+            None,
             "our earlier reply",
             &[],
             None,
@@ -2626,6 +2643,7 @@ mod tests {
                 false,
                 true,
                 "aabbccddeeff",
+                None,
                 "@Kai",
                 &[],
                 Some(&wake),
@@ -2648,6 +2666,7 @@ mod tests {
             false,
             true,
             "aabbccdd",
+            None,
             "hello Kai",
             &ids,
             Some(&quiet),
@@ -2726,6 +2745,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    |_| None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -3123,6 +3143,7 @@ mod tests {
                     &[],
                     None,
                     None,
+                    |_| None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());

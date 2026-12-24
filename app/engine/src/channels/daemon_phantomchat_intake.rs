@@ -42,7 +42,7 @@ use super::{
     phantomchat::{
         crypto::{self, Rumor, V2Context},
         envelope::{parse_envelope, Envelope, MediaKind},
-        relay_catchup::RelayCatchUp,
+        relay_catchup::{RelayCatchUp, RelayProfile},
         relay_pool::OutboundRelayPool,
         transport::{group_id, LiveGroupDelivery},
     },
@@ -342,7 +342,7 @@ impl Batching<Queued> for WaitingHandoffs<'_> {
     fn fold(&self, first: Queued, along: Vec<Queued>) -> Queued {
         let messages = along.into_iter().map(|queued| queued.message).collect();
         Queued {
-            message: with_handoffs(first.message, messages),
+            message: with_handoffs(first.message, messages, &self.0.bots),
             ..first
         }
     }
@@ -364,14 +364,23 @@ fn is_text_handoff(message: &AdmittedMessage) -> bool {
         )
 }
 
-fn with_handoffs(mut first: AdmittedMessage, along: Vec<AdmittedMessage>) -> AdmittedMessage {
+fn with_handoffs(
+    mut first: AdmittedMessage,
+    along: Vec<AdmittedMessage>,
+    bots: &BotProfiles,
+) -> AdmittedMessage {
     let chatter = along.iter().filter(|also| !is_text_handoff(also)).count();
     // The same bound the catch-up lines have. A handoff is never dropped.
     let mut excess = chatter.saturating_sub(GROUP_BUFFER_MAX);
     let mut shown = HashSet::new();
     let mut unseen = Vec::new();
     for also in along {
-        let label = group_catchup::sender_label(&also.rumor.pubkey);
+        let short = group_catchup::sender_label(&also.rumor.pubkey);
+        // Only the allowlist, a configured sibling or this group's roster makes
+        // a message part of a shared turn, so its sender may be named.
+        let label = bots
+            .name(&also.rumor.pubkey)
+            .unwrap_or_else(|| short.clone());
         let from = sanitize_envelope_field(&label);
         if is_text_handoff(&also) {
             // Its catch-up lines are what was said since the handoff before it:
@@ -391,6 +400,8 @@ fn with_handoffs(mut first: AdmittedMessage, along: Vec<AdmittedMessage>) -> Adm
             continue;
         }
         let text = group_catchup::buffer_text(&also.rumor.content);
+        // The name may have been learned after the catch-up line was kept.
+        shown.insert(format_group_context_line(&short, &text));
         shown.insert(format_group_context_line(&label, &text));
         if excess > 0 {
             excess -= 1;
@@ -425,13 +436,13 @@ pub(super) fn with_waiting(text: String, also_waiting: &str) -> String {
     format!("{WAITING_HANDOFFS}\n\n{text}{also_waiting}")
 }
 
-/// Which senders are phantoms: configured siblings, and anyone whose public
-/// profile carries the bot flag. Lookups are cached for five minutes.
+/// Public profiles: what senders are called, and which are phantoms (configured
+/// siblings, and anyone whose profile carries the bot flag). Lookups are cached for five minutes.
 pub(super) struct BotProfiles {
     own: String,
     siblings: HashSet<String>,
     lookup: Option<RelayCatchUp>,
-    fetched: StdMutex<HashMap<String, (Instant, bool)>>,
+    fetched: StdMutex<HashMap<String, (Instant, RelayProfile)>>,
 }
 
 impl BotProfiles {
@@ -444,7 +455,7 @@ impl BotProfiles {
         }
     }
 
-    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Instant, bool)>> {
+    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Instant, RelayProfile)>> {
         self.fetched
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -454,7 +465,18 @@ impl BotProfiles {
         let hex = hex.to_lowercase();
         hex == self.own
             || self.siblings.contains(&hex)
-            || self.cache().get(&hex).is_some_and(|(_, bot)| *bot)
+            || self
+                .cache()
+                .get(&hex)
+                .is_some_and(|(_, profile)| profile.bot)
+    }
+
+    /// What a profile calls its owner. Self-asserted: for vouched keys only.
+    pub fn name(&self, hex: &str) -> Option<String> {
+        let cache = self.cache();
+        let name = cache.get(&hex.to_lowercase())?.1.name.as_deref()?;
+        let name = crate::js::trim(name);
+        (!name.is_empty()).then(|| name.to_owned())
     }
 
     pub async fn resolve(&self, hexes: impl IntoIterator<Item = String>) {
@@ -475,16 +497,16 @@ impl BotProfiles {
         if due.is_empty() {
             return;
         }
-        let found = lookup.profiles(due.iter().copied()).await;
+        let mut found = lookup.profiles(due.iter().copied()).await;
         let mut cache = self.cache();
         for key in due {
             let hex = key.to_hex();
             // A profile no relay returned keeps the answer we had.
-            let bot = found.get(&key).map_or_else(
-                || cache.get(&hex).is_some_and(|(_, bot)| *bot),
-                |profile| profile.bot,
-            );
-            cache.insert(hex, (Instant::now(), bot));
+            let profile = found
+                .remove(&key)
+                .or_else(|| cache.get(&hex).map(|(_, profile)| profile.clone()))
+                .unwrap_or_default();
+            cache.insert(hex, (Instant::now(), profile));
         }
     }
 }

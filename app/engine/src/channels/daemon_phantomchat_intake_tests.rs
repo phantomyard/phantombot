@@ -149,6 +149,8 @@ struct Chat {
     channel: Value,
     /// Every turn that started, and how each ended.
     turns: Arc<StdMutex<Vec<String>>>,
+    /// The catch-up lines those turns were given.
+    contexts: Arc<StdMutex<Vec<String>>>,
 }
 
 impl Chat {
@@ -169,6 +171,7 @@ impl Chat {
             dir,
             channel,
             turns: Arc::default(),
+            contexts: Arc::default(),
         }
     }
 
@@ -232,6 +235,10 @@ impl Chat {
             &intake,
             |message, signal| {
                 let turns = self.turns.clone();
+                self.contexts
+                    .lock()
+                    .unwrap()
+                    .extend(message.context.clone());
                 async move {
                     let envelope = parse_envelope(&message.rumor.content);
                     let kind = if matches!(envelope, Envelope::Media { .. }) {
@@ -321,9 +328,16 @@ fn run(test: impl std::future::Future<Output = ()>) {
 }
 
 fn profile(of: &Keys, bot: bool) -> Event {
-    EventBuilder::new(Kind::Metadata, json!({"name": "x", "bot": bot}).to_string())
-        .sign_with_keys(of)
-        .unwrap()
+    named(of, "x", bot)
+}
+
+fn named(of: &Keys, name: &str, bot: bool) -> Event {
+    EventBuilder::new(
+        Kind::Metadata,
+        json!({"name": name, "bot": bot}).to_string(),
+    )
+    .sign_with_keys(of)
+    .unwrap()
 }
 
 #[test]
@@ -686,14 +700,19 @@ enum Said {
 /// Queue `said` behind a running turn of lena's, then let the turn end. Returns
 /// each later turn's text with its catch-up lines, chosen by the real routing.
 async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String> {
-    let chat = Chat::owned().await;
     let (person, kai, omar) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let profiles = vec![named(&kai, " KAI ", true), named(&omar, "OMAR", true)];
+    let chat = Chat::new(profiles, |owner| json!({"allowed_npubs": [owner]})).await;
     let daemon = DaemonLifecycle::acquire(&chat.dir.path().join("run.lock")).unwrap();
     let v2 = V2Context::new(chat.phantom.clone());
     let relays = vec![chat.relay.url.clone()];
+    let lookup = RelayCatchUp::new(relays.clone(), chat.phantom.clone()).ok();
     let pool = OutboundRelayPool::new(relays, chat.phantom.clone(), ReadbackTiming::default());
     let siblings = HashSet::from([kai.public_key(), omar.public_key()]);
     let own = chat.phantom.public_key().to_hex();
+    let bots = BotProfiles::new(&own, &siblings, lookup);
+    bots.resolve([&kai, &omar].map(|keys| keys.public_key().to_hex()))
+        .await;
     let intake = Intake {
         daemon: &daemon,
         runner: Arc::new(DaemonTurnRunner::for_tests(
@@ -704,7 +723,7 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         v2: &v2,
         outbound: &Mutex::new(pool.unwrap()),
         recent: &Mutex::new(RecentOutbound::new()),
-        bots: BotProfiles::new(&own, &siblings, None),
+        bots,
         self_name: "lena",
         other_names: &[],
         npub: None,
@@ -730,6 +749,10 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
             false,
             !phantom,
             &rumor.pubkey,
+            // Omar's profile arrived only after his lines were kept.
+            (from == &kai)
+                .then(|| intake.bots.name(&rumor.pubkey))
+                .flatten(),
             content,
             std::slice::from_ref(&rumor.id),
             Some(&delivery),
@@ -802,14 +825,15 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
         },
     )
     .await;
-    // The senders' keys are random; their names make the text readable.
+    // Kai has to be named already. Omar's kept lines and the person, who has no
+    // profile, carry a short key.
     let label = |keys: &Keys| group_catchup::sender_label(&keys.public_key().to_hex());
     turns
         .into_inner()
         .into_iter()
         .map(|turn| {
-            turn.replace(&label(&kai), "KAI")
-                .replace(&label(&omar), "OMAR")
+            assert!(!turn.contains(&label(&kai)), "{turn}");
+            turn.replace(&label(&omar), "OMAR")
                 .replace(&label(&person), "PERSON")
         })
         .collect()
@@ -891,5 +915,45 @@ fn chatter_in_a_shared_turn_is_bounded_and_handoffs_are_not() {
         assert_eq!(turn.matches("also said without").count(), GROUP_BUFFER_MAX);
         assert!(!turn.contains("line 1.") && turn.contains("line 2."));
         assert!(turn.contains("@lena first") && turn.ends_with("@lena last"));
+    });
+}
+
+#[test]
+fn catch_up_lines_name_only_people_we_can_vouch_for() {
+    run(async {
+        for owned in [true, false] {
+            // The sender calls itself Andrew. Without an allowlist or a roster
+            // that is only a claim.
+            let (owner, lena) = (Keys::generate(), Keys::generate());
+            let profiles = vec![named(&owner, "Andrew", false), named(&lena, "Lena", true)];
+            let trust = |owner: &str| match owned {
+                true => json!({"allowed_npubs": [owner]}),
+                false => json!({}),
+            };
+            let mut chat = Chat::new(profiles, |_| trust(&owner.public_key().to_hex())).await;
+            chat.owner = owner;
+            chat.while_listening(async {
+                let lena = lena.public_key().to_hex();
+                let group = [["group", "room"], ["p", &lena]];
+                for (id, words) in [
+                    ("app-1", "kai, hello"),
+                    ("app-2", "lena, look at this"),
+                    ("app-3", "kai, go"),
+                ] {
+                    let (event, _) = wrap(&chat.owner, &chat.phantom, &text(id, words), &group);
+                    chat.relay.deliver([event]);
+                    until(words, || chat.turns().iter().any(|turn| turn == words)).await;
+                    // The profiles are looked up beside the first turn.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            })
+            .await;
+            let short = group_catchup::sender_label(&chat.owner.public_key().to_hex());
+            let name = if owned { "Andrew" } else { short.as_str() };
+            let contexts = chat.contexts.lock().unwrap().clone();
+            assert_eq!(contexts.len(), 1, "{contexts:?}");
+            let line = format!("\n{name}: lena, look at this\n");
+            assert!(contexts[0].contains(&line), "{contexts:?}");
+        }
     });
 }
