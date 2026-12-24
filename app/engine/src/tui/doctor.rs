@@ -23,6 +23,22 @@ pub enum Platform {
     Unsupported,
 }
 
+impl Platform {
+    /// `currentPlatform()` in `src/lib/platform.ts`: the OS this binary runs
+    /// on, narrowed to the four the TUI branches on.
+    pub fn current() -> Platform {
+        if cfg!(target_os = "linux") {
+            Platform::Linux
+        } else if cfg!(target_os = "macos") {
+            Platform::Darwin
+        } else if cfg!(target_os = "windows") {
+            Platform::Windows
+        } else {
+            Platform::Unsupported
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Ok,
