@@ -28,6 +28,7 @@ use crate::config::Config;
 use crate::js;
 use crate::log::{self, Level};
 use crate::paths;
+use crate::telegram_send::{HttpTelegramSender, ReqwestTelegramHttp};
 
 /* -------------------------------------------------------------------------- *
  * Planning (pure)
@@ -328,8 +329,7 @@ pub fn back_online_message(command: &str, version: &str) -> String {
  * Sending (best-effort applier)
  * -------------------------------------------------------------------------- */
 
-/// `TelegramTransport`: one bot token's `sendMessage`. The production HTTP
-/// transport is not ported yet (R5/R9); inject a fake in tests.
+/// `TelegramTransport`: one bot token's `sendMessage`.
 pub trait TelegramTransport: Send + Sync {
     fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String>;
 }
@@ -345,11 +345,26 @@ pub trait PhantomchatOneShotSend: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// `createTransport`: one bot token -> its transport (`HttpTelegramTransport`
-/// in TS; the production HTTP transport is not ported yet). `Send + Sync` so
-/// the bounded heads-up fan-out can run it on a worker thread.
+/// `createTransport`: one bot token -> its transport ([`http_transport`] in
+/// production). `Send + Sync` so the bounded heads-up fan-out can run it on a
+/// worker thread.
 pub type TransportFactory<'a> =
     dyn Fn(&str) -> Result<Box<dyn TelegramTransport>, String> + Send + Sync + 'a;
+
+/// `new HttpTelegramTransport(token)`: the real Bot API.
+pub fn http_transport(token: &str) -> Result<Box<dyn TelegramTransport>, String> {
+    struct Http(String);
+    impl TelegramTransport for Http {
+        fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
+            HttpTelegramSender {
+                token: self.0.clone(),
+                http: &ReqwestTelegramHttp,
+            }
+            .send_message(chat_id, text)
+        }
+    }
+    Ok(Box::new(Http(token.to_string())))
+}
 
 /// `sendPhantomchat`: the shared one-shot sender seam.
 pub type PhantomchatSender<'a> = dyn PhantomchatOneShotSend + 'a;
@@ -357,11 +372,10 @@ pub type PhantomchatSender<'a> = dyn PhantomchatOneShotSend + 'a;
 pub struct SendLifecycleBroadcastInput<'a> {
     pub recipients: &'a [BroadcastRecipient],
     pub message: &'a str,
-    /// Test seam / transport factory. `None` = the Telegram transport is not
-    /// available (not ported yet): each chat id counts as failed, the TS
+    /// `None` = no Telegram transport: each chat id counts as failed, the TS
     /// constructor-throw branch.
     pub create_transport: Option<&'a TransportFactory<'a>>,
-    /// Test seam for the PhantomChat half. `None` counts each hex as failed.
+    /// `None` counts each hex as failed.
     pub send_phantomchat: Option<&'a PhantomchatSender<'a>>,
 }
 
@@ -417,7 +431,7 @@ pub fn send_lifecycle_broadcast(input: &SendLifecycleBroadcastInput<'_>) -> Send
                         Some(send) => {
                             send.send(&pc.secret_key, &pc.relays, recipient_hex, input.message)
                         }
-                        None => Err("phantomchat one-shot send not ported yet".to_string()),
+                        None => Err("no phantomchat sender".to_string()),
                     };
                     match res {
                         Ok(()) => sent += 1,
@@ -446,7 +460,7 @@ pub fn send_lifecycle_broadcast(input: &SendLifecycleBroadcastInput<'_>) -> Send
                 let transport: Result<Box<dyn TelegramTransport>, String> =
                     match input.create_transport {
                         Some(create) => create(&tg.token),
-                        None => Err("telegram transport not ported yet".to_string()),
+                        None => Err("no telegram transport".to_string()),
                     };
                 let transport = match transport {
                     Ok(t) => t,

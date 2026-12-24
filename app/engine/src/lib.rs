@@ -247,6 +247,7 @@ fn dispatch(args: &[String]) -> Option<i32> {
         }
         "persona" if contract_route("setup") => Some(persona_cli::run(rest)),
         "doctor" if contract_route("setup") => Some(doctor_cli::run(rest)),
+        "run" if contract_route("setup") => Some(run_cli::run(rest)),
         _ => None,
     }
 }

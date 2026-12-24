@@ -16,9 +16,8 @@
 //!     bins, so oneshots spawn the same absolute paths the daemon does (#181
 //!     §1).
 //!
-//! Persistence into `state.json` (`saveHarnessBins`) and the process-group
-//! bin-dir record live in modules not yet ported; `resolve_harness_bins_*`
-//! return the resolved map for the caller to persist.
+//! `resolve_harness_bins_for_config` also records the resolved folders for the
+//! harness children's PATH; saving the paths in `state.json` is the caller's.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -530,7 +529,7 @@ pub struct ResolvedHarnessBins {
     pub config: Config,
     pub missing: Vec<HarnessAvailability>,
     /// Resolved absolute paths keyed for `state.json harness_bins`
-    /// (the caller persists these; `saveHarnessBins` is not ported yet).
+    /// (the caller persists these with [`crate::state::save_harness_bins`]).
     pub bins: BTreeMap<String, String>,
 }
 
@@ -557,7 +556,9 @@ pub fn resolve_harness_bins_from_checks(
 /// against the live filesystem, rewrite the bins, and report the missing.
 pub fn resolve_harness_bins_for_config(config: &Config, path_env: &str) -> ResolvedHarnessBins {
     let checks = check_configured_harnesses(config, path_env);
-    resolve_harness_bins_from_checks(config, &checks)
+    let resolved = resolve_harness_bins_from_checks(config, &checks);
+    crate::turn::child_path::record_harness_bin_dirs(resolved.bins.values());
+    resolved
 }
 
 /// The stderr warning `resolveHarnessBinsForConfig` writes for missing bins.

@@ -12,6 +12,7 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use crate::turn::child_path::harness_child_env;
 use crate::turn::killer::KillTarget;
 use crate::turn::runner::{ExitInfo, HarnessProcess};
 use crate::turn::windows_job::{self, WindowsJob};
@@ -43,7 +44,8 @@ impl SpawnedProcess {
 /// Spawn a command in a new session with piped stdio (`spawnInNewSession`).
 ///
 /// `cwd` defaults to inherited; env is passed explicitly (the caller has
-/// already built the filtered, persona-scoped map).
+/// already built the filtered, persona-scoped map) and only its PATH is widened
+/// here, see [`harness_child_env`].
 pub fn spawn_in_new_session(
     argv: &[String],
     cwd: Option<&std::path::Path>,
@@ -58,7 +60,7 @@ pub fn spawn_in_new_session(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_clear()
-        .envs(env);
+        .envs(harness_child_env(bin, env));
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
