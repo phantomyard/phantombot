@@ -121,8 +121,8 @@ impl AskBlock {
         AskBlock::Para(vec![Span::plain(text)])
     }
 
-    /// The block's plain text (example cards included), as the caller's
-    /// Choose/MultiChoose description slot sees it.
+    /// The block's plain text (example cards included), for the flows that
+    /// carry a description as a string.
     pub fn plain_text(&self) -> String {
         match self {
             AskBlock::Para(spans) => span_text(spans),
@@ -250,6 +250,21 @@ fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
 pub enum AskDescription {
     Plain(String),
     Blocks(Vec<AskBlock>),
+}
+
+impl AskDescription {
+    /// The description's words without styling: a plain string as-is, blocks
+    /// joined by newlines.
+    pub fn plain_text(&self) -> String {
+        match self {
+            AskDescription::Plain(text) => text.clone(),
+            AskDescription::Blocks(blocks) => blocks
+                .iter()
+                .map(AskBlock::plain_text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
 }
 
 /// One question: title, guidance, hint, masking and starting value.
@@ -531,7 +546,9 @@ fn draw_example(
             let mut x = left + 3;
             for run in line {
                 canvas.put_styled(x, y, &run.text, run.style());
-                x += markdown::text_width(&run.text);
+                // The canvas holds one character per cell: advance by the
+                // characters written, not their display columns.
+                x += run.text.chars().count();
             }
             canvas.put_styled(x, y, &format!("{pad}  "), Style::new());
         }
@@ -540,6 +557,75 @@ fn draw_example(
     }
     canvas.put_styled(left, y, &format!("╰{bar}╯"), border);
     y + 1
+}
+
+/// Draw a description slot at `(left, y)` — the plain dim string or the
+/// styled guidance blocks — clipped below `bottom`, returning the row below.
+///
+/// `plain_margin` adds the one-row gap `Ask.tsx` gives a string description
+/// (`marginBottom={typeof description === "string" ? 1 : 0}`); the Choose and
+/// MultiChoose screens carry no such margin.
+pub fn draw_description(
+    canvas: &mut Canvas,
+    left: usize,
+    mut y: usize,
+    width: usize,
+    bottom: usize,
+    description: &AskDescription,
+    plain_margin: bool,
+) -> usize {
+    match description {
+        AskDescription::Plain(text) => {
+            for line in wrap_text(text, width) {
+                if y >= bottom {
+                    break;
+                }
+                canvas.put_styled(left, y, &line, dim_style());
+                y += 1;
+            }
+            if plain_margin {
+                y += 1;
+            }
+        }
+        AskDescription::Blocks(blocks) => {
+            for block in blocks {
+                match block {
+                    AskBlock::Para(spans) => {
+                        for line in wrap_spans(spans, width) {
+                            if y >= bottom {
+                                break;
+                            }
+                            let mut x = left;
+                            for run in &line {
+                                canvas.put_styled(x, y, &run.text, run.style());
+                                // One character per canvas cell.
+                                x += run.text.chars().count();
+                            }
+                            y += 1;
+                        }
+                    }
+                    AskBlock::Dim(text) => {
+                        for line in wrap_text(text, width) {
+                            if y >= bottom {
+                                break;
+                            }
+                            canvas.put_styled(left, y, &line, dim_style());
+                            y += 1;
+                        }
+                    }
+                    AskBlock::Example { label, rows: lines } => {
+                        // ExampleBox: marginTop 1, marginBottom 1.
+                        y += 1;
+                        if y < bottom {
+                            y = draw_example(canvas, left, y, width, label, lines);
+                        }
+                        y += 1;
+                    }
+                }
+            }
+        }
+    }
+    y
 }
 
 /// Render the input screen into a fresh `cols` x `rows` canvas.
@@ -577,57 +663,10 @@ pub fn render_ask(
     canvas.put_styled(left, y, &request.title, Style::new().bold());
     y += 1;
 
-    match &request.description {
-        Some(AskDescription::Plain(text)) => {
-            // A string description is `<Text color={theme.dim}>`; the block
-            // form carries its own node-level colours.
-            for line in wrap_text(text, width) {
-                if y >= body.bottom {
-                    break;
-                }
-                canvas.put_styled(left, y, &line, dim_style());
-                y += 1;
-            }
-            // A plain string description carries its own bottom margin 1.
-            y += 1;
-        }
-        Some(AskDescription::Blocks(blocks)) => {
-            for block in blocks {
-                match block {
-                    AskBlock::Para(spans) => {
-                        for line in wrap_spans(spans, width) {
-                            if y >= body.bottom {
-                                break;
-                            }
-                            let mut x = left;
-                            for run in &line {
-                                canvas.put_styled(x, y, &run.text, run.style());
-                                x += markdown::text_width(&run.text);
-                            }
-                            y += 1;
-                        }
-                    }
-                    AskBlock::Dim(text) => {
-                        for line in wrap_text(text, width) {
-                            if y >= body.bottom {
-                                break;
-                            }
-                            canvas.put_styled(left, y, &line, dim_style());
-                            y += 1;
-                        }
-                    }
-                    AskBlock::Example { label, rows: lines } => {
-                        // ExampleBox: marginTop 1, marginBottom 1.
-                        y += 1;
-                        if y < body.bottom {
-                            y = draw_example(&mut canvas, left, y, width, label, lines);
-                        }
-                        y += 1;
-                    }
-                }
-            }
-        }
-        None => {}
+    if let Some(description) = &request.description {
+        // A string description is `<Text color={theme.dim}>` with marginBottom
+        // 1; the block form carries its own node-level colours and margins.
+        y = draw_description(&mut canvas, left, y, width, body.bottom, description, true);
     }
 
     if let Some(hint) = &request.hint {
@@ -798,6 +837,32 @@ mod tests {
                 "You are configuring \x1b[0;1;36mcarol\x1b[0m (\x1b[0;3ma patient tutor\x1b[0m). How should \x1b[0;1;36mcarol\x1b[0m write and speak?"
             ),
             "accent-bold name and italic identity in the tone question: {ansi}"
+        );
+    }
+
+    #[test]
+    fn a_wide_character_run_keeps_the_prose_after_it_contiguous() {
+        // The canvas holds one character per cell, so a styled run advances
+        // the cursor by the characters it wrote, not their display columns.
+        let request = AskRequest {
+            title: "Default Tone".to_string(),
+            description: Some(tone_description("carol", "日本語-ボット")),
+            hint: None,
+            masked: false,
+            initial: None,
+            allow_empty: false,
+        };
+        let state = AskState::for_request(&request);
+        let canvas = render_ask(&request, &state, false, false, VERSION, 100, 40);
+        let row = (0..40)
+            .map(|y| canvas.line(y))
+            .find(|l| l.contains("You are configuring"))
+            .expect("the tone guidance paragraph is drawn");
+        assert!(
+            row.contains(
+                "You are configuring carol (日本語-ボット). How should carol write and speak?"
+            ),
+            "the wide identity run leaves no gap before the following prose: {row}"
         );
     }
 

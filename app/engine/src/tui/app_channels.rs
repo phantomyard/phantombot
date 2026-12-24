@@ -17,6 +17,7 @@ use super::app_settings::{
     channels_failed, channels_notice, channels_prompt, channels_saved, PhantomchatChannelInfo,
     TelegramChannelInfo,
 };
+use super::ask::AskDescription;
 use super::channels_flow::{
     configure_phantomchat, configure_telegram, ChannelsDeps, ChannelsQuestions, ChoiceOption,
     ChooseInput, ConfirmInput, Consequence, PhantomchatDeps,
@@ -31,7 +32,7 @@ use crate::services::lifecycle::ServiceControl;
 fn choose_input(request: ChooseRequest) -> ChooseInput {
     ChooseInput {
         title: request.title,
-        description: request.description,
+        description: request.description.map(|d| d.plain_text()),
         initial: request.initial,
         options: request
             .options
@@ -284,8 +285,10 @@ mod tests {
         let picker = &q.seen_choices[0];
         assert_eq!(picker.title, "Chat channel for lena");
         assert_eq!(
-            picker.description.as_deref(),
-            Some("which chat surface this phantom answers on")
+            picker.description,
+            Some(AskDescription::Plain(
+                "which chat surface this phantom answers on".to_string()
+            ))
         );
         assert_eq!(
             picker
