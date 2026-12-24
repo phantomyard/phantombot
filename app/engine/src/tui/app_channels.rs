@@ -17,7 +17,6 @@ use super::app_settings::{
     channels_failed, channels_notice, channels_prompt, channels_saved, PhantomchatChannelInfo,
     TelegramChannelInfo,
 };
-use super::ask::AskDescription;
 use super::channels_flow::{
     configure_phantomchat, configure_telegram, ChannelsDeps, ChannelsQuestions, ChoiceOption,
     ChooseInput, ConfirmInput, Consequence, PhantomchatDeps,
@@ -285,10 +284,8 @@ mod tests {
         let picker = &q.seen_choices[0];
         assert_eq!(picker.title, "Chat channel for lena");
         assert_eq!(
-            picker.description,
-            Some(AskDescription::Plain(
-                "which chat surface this phantom answers on".to_string()
-            ))
+            picker.description.as_deref(),
+            Some("which chat surface this phantom answers on")
         );
         assert_eq!(
             picker
