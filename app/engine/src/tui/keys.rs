@@ -15,7 +15,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use super::canvas::{Canvas, Color};
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::{put_cell_styled, resolve_row, truncate};
 use super::theme::*;
@@ -330,15 +330,16 @@ pub fn render_keys(
             if selected { GLYPH_SELECTED } else { " " },
             selectable_pointer_style(selected),
         );
-        // `bold={selected} color={selected ? "whiteBright" : undefined}`.
-        put_cell_styled(
-            &mut canvas,
-            left + 2,
-            y,
-            row_cols[0],
-            &row.name,
-            row_label_style(selected),
-        );
+        // `bold={selected} color={selected ? "whiteBright" : undefined}` —
+        // an unselected name carries NO fg colour, so it renders in the
+        // terminal's default colour (`row_label_style(false)` would write
+        // `white`, which is only right for Choose/Confirm/SearchList).
+        let name_style = if selected {
+            row_label_style(true)
+        } else {
+            Style::new()
+        };
+        put_cell_styled(&mut canvas, left + 2, y, row_cols[0], &row.name, name_style);
         // `color={row.set ? theme.ok : theme.warn}`.
         put_cell_styled(
             &mut canvas,
@@ -359,7 +360,7 @@ pub fn render_keys(
         // Selectable's fill spans the full row (`fullWidth`) UNDER the text
         // it already styled.
         if selected {
-            canvas.paint_bg(left, y, width, Color::BlackBright);
+            canvas.paint_bg(left, y, width, COLOR_ROW);
         }
         y += 1;
     }
@@ -783,9 +784,11 @@ mod tests {
         assert!(selected.contains("\x1b[0;90;100mvoice"));
         // The fill reaches the right edge of the body (the row ends styled).
         assert!(selected.ends_with(" \x1b[0m"));
-        // An unselected set row: white name, green ok glyph, dim use.
+        // An unselected set row: the name is the terminal default colour (no
+        // fg SGR, Ink's `color={undefined}`), green ok glyph, dim use.
         let set_row = canvas.ansi_line(6);
-        assert!(set_row.contains("\x1b[0;37mPHANTOMBOT_PI_API_KEY"));
+        assert!(set_row.contains("\x1b[0m PHANTOMBOT_PI_API_KEY"));
+        assert!(!set_row.contains("0;37m"));
         assert!(set_row.contains("\x1b[0;32m✓"));
         assert!(set_row.contains("\x1b[0;90mharness: native"));
         // The missing-credentials block is warn, the hint line dim.

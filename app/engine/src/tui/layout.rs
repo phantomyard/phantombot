@@ -14,7 +14,7 @@
 //! Screens that stretch to fit (`alignSelf: flex-start`, e.g. a list row) do
 //! not shrink; their children take their full percentage bases.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::markdown;
 
 /// One child placed in a row: its left edge and its clipped text width, in
@@ -184,7 +184,7 @@ fn byte_at(s: &str, n: usize) -> usize {
 /// Draw `text` clipped to the box `[x, x + width)` on `canvas` row `y`,
 /// offset by the frame's body origin (`left` = 1 for the bare frame).
 pub fn put_cell(canvas: &mut Canvas, left: usize, y: usize, slot: Slot, text: &str) {
-    canvas.put(left + slot.x, y, &truncate(text, slot.width));
+    put_cell_styled(canvas, left, y, slot, text, Style::new());
 }
 
 /// Draw `text` clipped to the box `[x, x + width)` with a style — the styled
@@ -195,7 +195,7 @@ pub fn put_cell_styled(
     y: usize,
     slot: Slot,
     text: &str,
-    style: super::canvas::Style,
+    style: Style,
 ) {
     canvas.put_styled(left + slot.x, y, &truncate(text, slot.width), style);
 }
