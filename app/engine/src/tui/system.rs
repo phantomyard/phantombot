@@ -356,6 +356,7 @@ pub fn render_system_overview(
             "sampled {}",
             short_time(Some(&snapshot.captured_at))
         )),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -902,6 +903,7 @@ pub fn render_system_logs(
     let spec = FrameSpec {
         title: &["phantombot", "system", "logs"],
         status: Some(status),
+        status_color: None,
         footer: &[],
     };
     let mut canvas = Canvas::new(cols, rows);

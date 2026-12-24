@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use std::collections::BTreeMap;
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Color};
 use super::chrome::FrameVariant;
 use super::frame::{draw_frame, rule, Body, FooterKey, FrameSpec};
 use super::image_drop;
@@ -76,6 +76,9 @@ pub struct ChatView {
     pub persona: String,
     /// Title-bar status: release ring and autostart state.
     pub status: String,
+    /// Loud-state override for the status text (`autostart: off` on the
+    /// default phantom renders red; everything else keeps the dim bar).
+    pub status_color: Option<Color>,
     pub messages: Vec<Rc<ChatMessage>>,
     /// What is typed in the prompt box.
     pub input: String,
@@ -90,6 +93,7 @@ impl ChatView {
         ChatView {
             persona: persona.to_string(),
             status: status.to_string(),
+            status_color: None,
             messages: Vec::new(),
             input: String::new(),
             show_keys: false,
@@ -262,6 +266,7 @@ pub fn chat_metrics(view: &ChatView, cols: usize, rows: usize) -> ChatMetrics {
     let spec = FrameSpec {
         title: &[view.persona.as_str()],
         status: Some(view.status.clone()),
+        status_color: view.status_color,
         footer: &CHAT_FOOTER,
     };
     let body = draw_frame(&mut scratch, rows, &spec, "");
@@ -283,6 +288,7 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     let spec = FrameSpec {
         title: &[view.persona.as_str()],
         status: Some(view.status.clone()),
+        status_color: view.status_color,
         footer: &CHAT_FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -911,6 +917,23 @@ mod tests {
             ..bob()
         };
         assert_eq!(chat_metrics(&wrapped, 100, 40).page, 28);
+    }
+
+    #[test]
+    fn a_loud_chat_banner_paints_the_status_red() {
+        // `App.tsx` passes `statusColor=theme.bad` for the default phantom
+        // with autostart off; the status text turns red on the bar fill.
+        let mut view = bob();
+        view.status_color = Some(Color::Red);
+        let canvas = render_chat(&view, VERSION, 100, 40);
+        let line = canvas.ansi_line(0);
+        assert!(line.contains("\x1b[0;31;100m channel: stable · autostart: off\x1b[0;30;100m "));
+        // Plain frames are unaffected by the colour override.
+        assert_frame(&canvas, "chat-empty");
+        let quiet = bob();
+        assert!(!render_chat(&quiet, VERSION, 100, 40)
+            .ansi_line(0)
+            .contains("\x1b[0;31;100m"));
     }
 
     #[test]

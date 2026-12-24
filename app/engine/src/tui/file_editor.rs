@@ -417,6 +417,7 @@ pub fn render_file_editor(
         let spec = FrameSpec {
             title: &title,
             status: None,
+            status_color: None,
             footer: &FOOTER_BACK,
         };
         let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -441,6 +442,7 @@ pub fn render_file_editor(
     let spec = FrameSpec {
         title: &title,
         status: Some(status),
+        status_color: None,
         footer: &footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

@@ -374,6 +374,13 @@ pub fn render_brain_test(
     let spec = FrameSpec {
         title: &title_refs,
         status: Some(stage.status().to_string()),
+        // `BrainTest.tsx`: green on a pass, red on a failure, the dim bar
+        // while the probe is still in flight.
+        status_color: match stage {
+            BrainTestStage::Success { .. } => Some(COLOR_OK),
+            BrainTestStage::Failure { .. } => Some(COLOR_BAD),
+            BrainTestStage::Testing => None,
+        },
         footer,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);
@@ -545,6 +552,40 @@ mod tests {
                 (38, " ⇅ ↑↓ Select → ↵ Confirm ← esc Back"),
             ],
         );
+    }
+
+    #[test]
+    fn the_status_colour_reports_the_probe_outcome() {
+        let req = request("batman", "pi");
+        // In flight the status keeps the dim bar treatment (black 30 on the
+        // grey fill); a pass turns it green, a failure red.
+        let testing = render_brain_test(&req, &BrainTestState::testing(), "⠋", VERSION, COLS, ROWS);
+        let line = testing.ansi_line(0);
+        assert!(line.contains(" testing...\x1b[0m") || line.contains(" testing..."));
+        assert!(!line.contains("\x1b[0;32;100m"));
+        assert!(!line.contains("\x1b[0;31;100m"));
+        let passed = render_brain_test(
+            &req,
+            &BrainTestState::probe_result(true, "I am ready to help."),
+            "⠋",
+            VERSION,
+            COLS,
+            ROWS,
+        );
+        assert!(passed
+            .ansi_line(0)
+            .contains("\x1b[0;32;100m passed\x1b[0;30;100m "));
+        let failed = render_brain_test(
+            &req,
+            &BrainTestState::probe_error("boom"),
+            "⠋",
+            VERSION,
+            COLS,
+            ROWS,
+        );
+        assert!(failed
+            .ansi_line(0)
+            .contains("\x1b[0;31;100m failed\x1b[0;30;100m "));
     }
 
     #[test]

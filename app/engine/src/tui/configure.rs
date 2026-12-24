@@ -376,6 +376,7 @@ pub fn render_configure(view: &ConfigureView, cols: usize, rows: usize) -> Canva
     let spec = FrameSpec {
         title: &["phantombot", p.name.as_str()],
         status: Some(status_line),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, view.version);

@@ -226,6 +226,7 @@ pub fn render_working(
     let spec = FrameSpec {
         title,
         status: None,
+        status_color: None,
         footer: &FOOTER_RUNNING,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

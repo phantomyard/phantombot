@@ -163,6 +163,7 @@ pub fn render_mcp(
     let spec = FrameSpec {
         title: &["phantombot", persona_name, "mcp"],
         status: None,
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, rows, &spec, version);

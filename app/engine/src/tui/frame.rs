@@ -10,9 +10,9 @@
 //! the accent on `phantombot`, the black dim on version/labels, the fg on the
 //! crumbs).
 
-use super::canvas::{Canvas, Style};
+use super::canvas::{Canvas, Color, Style};
 use super::layout::truncate;
-use super::theme::{bar_accent_style, bar_dim_style, bar_style};
+use super::theme::{bar_accent_style, bar_dim_style, bar_status_style, bar_style, dim_style};
 
 /// One key hint in the footer bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,10 @@ pub struct FooterKey {
 pub struct FrameSpec<'a> {
     pub title: &'a [&'a str],
     pub status: Option<String>,
+    /// Override the status colour — reserved for loud states (the chat
+    /// banner's red `autostart: off`, the brain test's green pass / red
+    /// failure). Everything else keeps the dim bar treatment.
+    pub status_color: Option<Color>,
     pub footer: &'a [FooterKey],
 }
 
@@ -108,7 +112,11 @@ pub fn draw_frame(canvas: &mut Canvas, rows: usize, spec: &FrameSpec, version: &
             x,
             end: 1 + content_width,
         };
-        status_bar.push(0, &text, bar_dim_style());
+        let style = match spec.status_color {
+            Some(color) => bar_status_style(color),
+            None => bar_dim_style(),
+        };
+        status_bar.push(0, &text, style);
     }
 
     // Footer bar on the root's last row: same fill, one hint per `FooterKey`
@@ -158,10 +166,11 @@ pub fn draw_footer_text(canvas: &mut Canvas, rows: usize, line: &str) {
     canvas.put_styled(1, y, &truncate(line, content_width), bar_style());
 }
 
-/// Paint a full-width horizontal rule on the body row `y`.
+/// Paint a full-width horizontal rule on the body row `y`, in `theme.dim`
+/// (`Rule` in `Frame.tsx`: `borderColor={theme.dim}`).
 pub fn rule(canvas: &mut Canvas, body: &Body, y: usize) {
     let dashes: String = std::iter::repeat_n('─', body.width).collect();
-    canvas.put(body.left, y, &dashes);
+    canvas.put_styled(body.left, y, &dashes, dim_style());
 }
 
 #[cfg(test)]
@@ -173,6 +182,7 @@ mod tests {
         FrameSpec {
             title: &["phantombot", "robbie", "memory"],
             status: Some("ready".to_string()),
+            status_color: None,
             footer: &[
                 FooterKey {
                     icon: Some("✓"),
@@ -236,6 +246,35 @@ mod tests {
         assert!(head.starts_with(" phantombot v1.1.0 ▸ robbie ▸ memory"));
         assert!(head.trim_end().ends_with(" ready"));
         assert_eq!(canvas.line(8), " ✓ ctrl+s Save ← esc Back");
+    }
+
+    #[test]
+    fn a_status_colour_override_paints_the_status_on_the_bar_fill() {
+        let mut canvas = Canvas::new(60, 10);
+        let loud = FrameSpec {
+            title: &["phantombot", "robbie"],
+            status: Some("channel: stable · autostart: off".to_string()),
+            status_color: Some(Color::Red),
+            footer: &[],
+        };
+        draw_frame(&mut canvas, 10, &loud, "1.1.0");
+        let line = canvas.ansi_line(0);
+        // The override keeps the bar fill and swaps only the text colour: red
+        // 31 instead of the bar's black 30.
+        assert!(line.contains("\x1b[0;31;100m channel: stable · autostart: off\x1b[0;30;100m "));
+        // The title side still carries the bar palette.
+        assert!(line.contains("\x1b[0;1;34;100mphantombot"));
+    }
+
+    #[test]
+    fn the_rule_is_drawn_in_the_dim_colour() {
+        let mut canvas = Canvas::new(40, 6);
+        let body = draw_frame(&mut canvas, 6, &spec(), "1.1.0");
+        rule(&mut canvas, &body, 3);
+        let dashes = "─".repeat(body.width);
+        assert_eq!(canvas.ansi_line(3), format!(" \x1b[0;90m{dashes}\x1b[0m"));
+        // The plain row is unchanged by the styling.
+        assert_eq!(canvas.line(3), format!(" {dashes}"));
     }
 
     #[test]

@@ -125,6 +125,7 @@ pub fn render_reembed(
     let spec = FrameSpec {
         title: &["re-embedding"],
         status: Some(space.to_string()),
+        status_color: None,
         footer: &FOOTER,
     };
     let body = draw_frame(&mut canvas, footer_row.saturating_add(2), &spec, version);

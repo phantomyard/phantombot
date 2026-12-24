@@ -132,6 +132,12 @@ pub fn bar_dim_style() -> Style {
     Style::new().bg(COLOR_BAR_BG).fg(COLOR_BAR_DIM)
 }
 
+/// A loud status on the bar (`Frame.tsx`: `color={props.statusColor ??
+/// theme.bar.dim}`): the override colour keeps the bar fill underneath it.
+pub fn bar_status_style(color: Color) -> Style {
+    Style::new().bg(COLOR_BAR_BG).fg(color)
+}
+
 /// `14s`, `2m 05s` — a tool call's duration (`humanDuration` in theme.ts).
 pub fn human_duration(ms: f64) -> String {
     let s = (ms / 1000.0).round() as i64;

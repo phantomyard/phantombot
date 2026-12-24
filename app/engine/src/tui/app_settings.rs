@@ -21,12 +21,14 @@ use super::actions::{
     Consequence,
 };
 use super::ask::{AskDescription, AskRequest};
+use super::canvas::Color;
 use super::choose::{ChooseOption, ChooseRequest};
 use super::confirm::{ConfirmRequest, Consequence as ScreenConsequence};
 use super::decision_model_flow::{DecisionModelConfigUpdate, DecisionModelFlowResult};
 use super::gate::valid_persona_name;
 use super::memory_flow::{EmbeddingConfigUpdate, MemoryFlowResult};
 use super::reembed::ReembedState;
+use super::theme::COLOR_BAD;
 use super::voice_flow::VoiceFlowResult;
 use crate::voice::VoiceProvider;
 
@@ -995,6 +997,12 @@ pub fn chat_banner_bad(persona: Option<&BannerPersona>) -> bool {
     }
 }
 
+/// The chat header's status colour (`Chat.tsx` `statusColor`): red for the
+/// loud state, the dim bar treatment for everything else.
+pub fn chat_banner_status_color(persona: Option<&BannerPersona>) -> Option<Color> {
+    chat_banner_bad(persona).then_some(COLOR_BAD)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1864,5 +1872,15 @@ mod tests {
         );
         assert!(!chat_banner_bad(Some(&sibling_on)));
         assert!(!chat_banner_bad(None));
+
+        // Only the loud state colours the status text; every other banner
+        // keeps the dim bar treatment.
+        assert_eq!(
+            chat_banner_status_color(Some(&default_off)),
+            Some(COLOR_BAD)
+        );
+        assert_eq!(chat_banner_status_color(Some(&default_boot)), None);
+        assert_eq!(chat_banner_status_color(Some(&sibling_on)), None);
+        assert_eq!(chat_banner_status_color(None), None);
     }
 }
