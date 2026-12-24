@@ -1543,11 +1543,6 @@ where
     publish(text, effective).await
 }
 
-/// The turn input for one live message: a team-group speaker label (when the
-/// sender is a teammate rather than the principal), the catch-up context on
-/// top so the harness reads the room before the message it is answering, and
-/// the relay-tier re-render last so attacker-controlled bytes in a bridge
-/// header cannot fake prompt structure (`server.ts:1604-1637`).
 /// The `[From …]` speaker line for a team-group turn that is not the
 /// principal's own (TS server.ts:1596-1604): a sender trusted through the
 /// group roster rather than the allowlist is named as human or phantom, so the
@@ -1577,6 +1572,11 @@ fn speaker_line(bots: &BotProfiles, message: &AdmittedMessage) -> Option<String>
     ))
 }
 
+/// The turn input for one live message: a team-group speaker label (when the
+/// sender is a teammate rather than the principal), the catch-up context on
+/// top so the harness reads the room before the message it is answering, and
+/// the relay-tier re-render last so attacker-controlled bytes in a bridge
+/// header cannot fake prompt structure (`server.ts:1604-1637`).
 /// Put the turn input together in the order TS builds it
 /// (server.ts:1596-1637): the message and any waiting handoffs it answers,
 /// then the team-group speaker label, then the queued-handoffs header, then

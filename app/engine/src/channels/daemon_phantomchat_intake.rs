@@ -365,6 +365,8 @@ fn is_text_handoff(message: &AdmittedMessage) -> bool {
         )
 }
 
+/// The text of a turn that also answers the handoffs waiting behind it. Goes
+/// around the first message and its speaker line, below the catch-up lines.
 fn with_handoffs(
     mut first: AdmittedMessage,
     along: Vec<AdmittedMessage>,
@@ -415,8 +417,6 @@ fn with_handoffs(
     first
 }
 
-/// The text of a turn that also answers the handoffs waiting behind it. Goes
-/// around the first message and its speaker line, below the catch-up lines.
 /// Public profiles: what senders are called, and which are phantoms (configured
 /// siblings, and anyone whose profile carries the bot flag). Lookups are cached for five minutes.
 pub(super) struct BotProfiles {

@@ -641,9 +641,12 @@ impl RelayTransport {
                                 // A group member neither allow-listed nor on
                                 // the roster is not answered, but is still
                                 // overheard in a group already open (TS
-                                // `observeGroupMessage`, server.ts:1020):
-                                // observe-only, never addressed.
-                                if live && live_groups.contains(group_id) {
+                                // `observeGroupMessage` checks `groupChats`,
+                                // which history replay fills too): observe-only,
+                                // never addressed. `observe_group` itself
+                                // refuses to open a buffer for a group that has
+                                // none, so no live group state is needed here.
+                                if live {
                                     sink(
                                         inbound,
                                         Some(LiveGroupDelivery::Quiet { pause_notice: None }),
@@ -651,11 +654,7 @@ impl RelayTransport {
                                     .await?;
                                     return Ok(());
                                 }
-                                return if live {
-                                    Ok(())
-                                } else {
-                                    sink(inbound, None).await
-                                };
+                                return sink(inbound, None).await;
                             }
                             let group_id = group_id.to_owned();
                             // Ingress can replay after a sink failure. Only consume
@@ -1317,7 +1316,9 @@ mod tests {
                             panic!("expected a live group message");
                         };
                         let expected = match rumor.content.as_str() {
-                            "@Lena message" | "one more detail" => {
+                            "rejected before deletion"
+                            | "@Lena message"
+                            | "one more detail" => {
                                 LiveGroupDelivery::Quiet { pause_notice: None }
                             }
                             "@Kai message before deletion" | "@Kai welcome back" | "" => LiveGroupDelivery::Wake {
@@ -1384,7 +1385,7 @@ mod tests {
                 .await
                 .unwrap();
                 assert_eq!(admission_checks, 7);
-                assert_eq!(delivered, 5);
+                assert_eq!(delivered, 6);
                 let state = load_membership(dir.path(), "room").unwrap().unwrap();
                 assert!(!state.left);
                 // The receipt that followed said nothing about the team.
