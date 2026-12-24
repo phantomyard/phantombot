@@ -318,7 +318,58 @@ pub(super) fn phantomchat_tasks<'a>(
         }
     }
     let outbound = Arc::new(Mutex::new(outbound));
-    let recent = Mutex::new(super::reactions::RecentOutbound::new());
+    let recent = Arc::new(Mutex::new(super::reactions::RecentOutbound::new()));
+    // Post-restart confirmation for an `/update` that was issued FROM
+    // PhantomChat (`notifyPhantomchatPostRestart`, `src/cli/run.ts`): DM the
+    // "✅ Updated to vX" (or failure) line back to the conversation it was
+    // typed in, through this persona's own outbound pool, and clear the
+    // marker. Detached so a slow relay never delays the listener coming up;
+    // the app channel (hosted) has no `/update` restart flow and skips it.
+    if !hosted {
+        let notice_persona = persona.clone();
+        let notice_v2 = V2Context::new(keys.clone());
+        let notice_outbound = outbound.clone();
+        let notice_recent = recent.clone();
+        let notice_signal = daemon.shutdown_signal();
+        tasks.push(
+            async move {
+                let persona = notice_persona.clone();
+                let pending = crate::update::pending_update_path();
+                let transport = PoolNotifyTransport {
+                    v2: &notice_v2,
+                    outbound: notice_outbound.as_ref(),
+                    recent: notice_recent.as_ref(),
+                    signal: notice_signal,
+                };
+                let result =
+                    phantomchat_post_restart_notice(&notice_persona, &transport, &pending).await;
+                if matches!(
+                    result.status,
+                    crate::update::PhantomchatNotifyStatus::SuccessNotified
+                        | crate::update::PhantomchatNotifyStatus::FailureNotified
+                ) {
+                    log::info(
+                        "run: phantomchat post-restart notify",
+                        &[
+                            ("status", result.status.as_str().into()),
+                            ("persona", persona.into()),
+                            (
+                                "targetTag",
+                                result
+                                    .marker
+                                    .as_ref()
+                                    .map(|marker| marker.target_tag.clone())
+                                    .unwrap_or_default()
+                                    .into(),
+                            ),
+                        ],
+                    );
+                }
+                Ok(())
+            }
+            .boxed_local(),
+        );
+    }
     // Register/refresh this persona's public profile (NIP-01 kind 0) so the
     // PWA shows a real name and a bot badge, exactly like TS run: published
     // detached so a relay hiccup never delays the listener coming up.
@@ -547,6 +598,54 @@ pub(super) fn phantomchat_tasks<'a>(
     Ok(())
 }
 
+/// The post-restart notice's transport: the channel's own outbound pool via
+/// [`daemon_phantomchat::publish_dm`], the path every DM takes
+/// (`transport.sendMessage`, `src/channels/phantomchat/transport.ts`) — the
+/// `recent` entry, the P2P link and the `Resend::dm` retry ladder on the live
+/// pool, so a relay that refuses the wrap at startup is retried (8/20/45 s)
+/// instead of losing the confirmation.
+struct PoolNotifyTransport<'a> {
+    v2: &'a V2Context,
+    outbound: &'a Mutex<OutboundRelayPool>,
+    recent: &'a Mutex<super::reactions::RecentOutbound>,
+    signal: AbortSignal,
+}
+
+impl crate::update::PhantomchatNotifyTransport for PoolNotifyTransport<'_> {
+    fn send_message<'a>(
+        &'a self,
+        conversation_id: &'a str,
+        text: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + 'a>> {
+        Box::pin(async move {
+            daemon_phantomchat::publish_dm(
+                self.v2,
+                self.outbound,
+                self.recent,
+                conversation_id,
+                text,
+                self.signal.clone(),
+            )
+            .await
+        })
+    }
+}
+
+/// One persona's PhantomChat post-restart notice against `pending_path`.
+async fn phantomchat_post_restart_notice(
+    persona: &str,
+    transport: &dyn crate::update::PhantomchatNotifyTransport,
+    pending_path: &Path,
+) -> crate::update::PhantomchatNotifyResult {
+    crate::update::notify_phantomchat_post_restart(
+        persona,
+        transport,
+        crate::version::VERSION,
+        pending_path,
+    )
+    .await
+}
+
 fn turn_runner(config: Config, persona: &str) -> Result<DaemonTurnRunner, String> {
     let mut stderr = std::io::stderr();
     DaemonTurnRunner::new(config, persona.to_owned(), &mut stderr)
@@ -679,9 +778,9 @@ mod tests {
             .unwrap();
         // The node connects as soon as it is made.
         let _runtime = runtime.enter();
-        // The good persona's profile publish + listener, plus the facts drain,
-        // plus its P2P node unless that is switched off.
-        for (enabled, expected) in [(false, 3), (true, 4)] {
+        // The good persona's post-restart notice, profile publish + listener,
+        // plus the facts drain, plus its P2P node unless that is switched off.
+        for (enabled, expected) in [(false, 4), (true, 5)] {
             let mut plan = plan();
             for config in plan.configs.values_mut() {
                 config.p2p = Some(serde_json::json!({ "enabled": enabled, "stunServers": [] }));
@@ -692,6 +791,163 @@ mod tests {
                 assert_eq!(tasks.len(), expected);
             });
         }
+    }
+
+    /// A pending-update marker written by `/update` from PhantomChat, as
+    /// `notifyPhantomchatPostRestart` reads it.
+    fn phantomchat_marker(persona: &str, peer_hex: &str) -> crate::update::PendingUpdate {
+        let version = crate::version::VERSION;
+        crate::update::PendingUpdate {
+            target_version: version.into(),
+            target_tag: format!("v{version}"),
+            chat_id: None,
+            conversation: Some(format!("phantomchat:{peer_hex}")),
+            persona: Some(persona.into()),
+            previous_version: "1.0.42".into(),
+            written_at: "2026-12-24T00:00:00.000Z".into(),
+        }
+    }
+
+    /// What a post-restart notice send reads off the pool: a fast readback so
+    /// the retry ladder (hurried by `hurry_retries`) is the only wait.
+    fn notice_timing() -> ReadbackTiming {
+        ReadbackTiming {
+            settle: Duration::ZERO,
+            timeout: Duration::from_millis(100),
+        }
+    }
+
+    /// Send one persona's post-restart notice through `transport`.
+    async fn notice(
+        persona: &str,
+        v2: &V2Context,
+        outbound: &Mutex<OutboundRelayPool>,
+        recent: &Mutex<super::super::reactions::RecentOutbound>,
+        path: &Path,
+    ) -> crate::update::PhantomchatNotifyResult {
+        let transport = PoolNotifyTransport {
+            v2,
+            outbound,
+            recent,
+            signal: AbortSignal::new(),
+        };
+        phantomchat_post_restart_notice(persona, &transport, path).await
+    }
+
+    /// A marker naming this persona and a PhantomChat conversation is claimed,
+    /// DM'd through the pool and cleared; another persona's marker is left for
+    /// its owner.
+    #[test]
+    fn the_post_restart_notice_claims_only_this_personas_phantomchat_marker() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use super::super::phantomchat::relay_pool::tests::recording_relay;
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(".pending-update.json");
+                let peer = nostr::Keys::generate();
+                let peer_hex = peer.public_key().to_hex();
+                crate::update::write_pending_update(&phantomchat_marker("lena", &peer_hex), &path)
+                    .unwrap();
+                let (url, sent) = recording_relay(|_, _| true).await;
+                let keys = nostr::Keys::generate();
+                let outbound = Mutex::new(
+                    OutboundRelayPool::new(vec![url], keys.clone(), notice_timing()).unwrap(),
+                );
+                let recent = Mutex::new(super::super::reactions::RecentOutbound::new());
+                let v2 = V2Context::new(keys.clone());
+                let other = notice("kai", &v2, &outbound, &recent, &path).await;
+                assert_eq!(
+                    other.status,
+                    crate::update::PhantomchatNotifyStatus::NotThisPersona
+                );
+                assert!(path.exists());
+                assert!(sent.lock().unwrap().is_empty());
+                let mine = notice("lena", &v2, &outbound, &recent, &path).await;
+                assert_eq!(
+                    mine.status,
+                    crate::update::PhantomchatNotifyStatus::SuccessNotified
+                );
+                let expected_tag = format!("v{}", crate::version::VERSION);
+                assert_eq!(
+                    mine.marker
+                        .as_ref()
+                        .map(|marker| marker.target_tag.as_str()),
+                    Some(expected_tag.as_str())
+                );
+                assert!(!path.exists());
+                let mut pool = outbound.lock().await;
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+                let sent = sent.lock().unwrap().clone();
+                assert_eq!(sent.len(), 1);
+                let reader = V2Context::new(peer);
+                reader.warm(&keys.public_key()).unwrap();
+                let dm = reader.unwrap(&sent[0]).unwrap();
+                assert_eq!(
+                    dm.content,
+                    format!(
+                        "✅ Updated to v{} (was v1.0.42). Back online.",
+                        crate::version::VERSION
+                    )
+                );
+            });
+    }
+
+    /// A relay that refuses the first wrap does not lose the notice: it rides
+    /// the pool's `Resend::dm` ladder, and the retry is the same rumor in a
+    /// fresh wrap (TS `publishWrap` + `rewrap`, #542) while the marker is
+    /// cleared after the first send, as TS clears it.
+    #[test]
+    fn the_post_restart_notice_is_resent_when_no_relay_keeps_it() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use super::super::phantomchat::relay_pool::tests::recording_relay;
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(".pending-update.json");
+                let peer = nostr::Keys::generate();
+                let peer_hex = peer.public_key().to_hex();
+                crate::update::write_pending_update(&phantomchat_marker("lena", &peer_hex), &path)
+                    .unwrap();
+                // Refuses the first publish, keeps the retry.
+                let (url, sent) = recording_relay(|nth, _| nth == 1).await;
+                let keys = nostr::Keys::generate();
+                let mut pool =
+                    OutboundRelayPool::new(vec![url], keys.clone(), notice_timing()).unwrap();
+                pool.hurry_retries(dir.path());
+                let outbound = Mutex::new(pool);
+                let recent = Mutex::new(super::super::reactions::RecentOutbound::new());
+                let v2 = V2Context::new(keys.clone());
+                let mine = notice("lena", &v2, &outbound, &recent, &path).await;
+                assert_eq!(
+                    mine.status,
+                    crate::update::PhantomchatNotifyStatus::SuccessNotified
+                );
+                assert!(!path.exists());
+                let mut pool = outbound.lock().await;
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+                let sent = sent.lock().unwrap().clone();
+                assert_eq!(sent.len(), 2);
+                assert_ne!(sent[0].id, sent[1].id);
+                let reader = V2Context::new(peer);
+                reader.warm(&keys.public_key()).unwrap();
+                let first = reader.unwrap(&sent[0]).unwrap();
+                let second = reader.unwrap(&sent[1]).unwrap();
+                assert_eq!(first.id, second.id);
+                assert_eq!(
+                    second.content,
+                    format!(
+                        "✅ Updated to v{} (was v1.0.42). Back online.",
+                        crate::version::VERSION
+                    )
+                );
+            });
     }
 
     #[test]
