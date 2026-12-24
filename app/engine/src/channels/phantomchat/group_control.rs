@@ -45,6 +45,30 @@ pub fn load_membership(persona_dir: &Path, group_id: &str) -> io::Result<Option<
     stored_membership(&groups, &key, &legacy_key)
 }
 
+/// Whether `author` is on any group's current roster (TS `inAnyTeamRoster`).
+/// A delete-for-everyone arrives as a 1:1 message, so a team member who is not
+/// allow-listed would fail the sender gate even though their group message was
+/// recorded; this lets their own delete through.
+pub fn in_any_roster(persona_dir: &Path, author: &str) -> io::Result<bool> {
+    let groups = read_groups(&persona_dir.join(GROUP_STATE_FILE))?;
+    for value in groups.values() {
+        let Ok(membership) = serde_json::from_value::<GroupMembership>(value.clone()) else {
+            continue;
+        };
+        if membership.left {
+            continue;
+        }
+        if membership
+            .roster
+            .as_deref()
+            .is_some_and(|members| members.iter().any(|key| key.eq_ignore_ascii_case(author)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn read_groups(path: &Path) -> io::Result<BTreeMap<String, Value>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
@@ -380,6 +404,32 @@ mod tests {
         );
         rumor.tags.remove(1);
         assert!(classify(&rumor, true, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod in_any_roster_tests {
+    use super::in_any_roster;
+
+    #[test]
+    fn a_roster_member_is_found_across_groups_and_ignores_left_or_observed() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = vec!["AABB".to_string(), "ccdd".to_string()];
+        std::fs::write(
+            dir.path().join("phantomchat-groups.json"),
+            serde_json::json!({
+                "group:left": { "roster": ["aabb"], "left": true },
+                "group:observed": { "seen": ["eeff"] },
+                "group:room": { "roster": roster },
+                "group:legacy": "not an object",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(in_any_roster(dir.path(), "aabb").unwrap());
+        assert!(in_any_roster(dir.path(), "CCDD").unwrap());
+        assert!(!in_any_roster(dir.path(), "eeff").unwrap());
+        assert!(!in_any_roster(dir.path(), "9999").unwrap());
     }
 }
 

@@ -14,6 +14,11 @@ use nostr::{nips::nip19::ToBech32, PublicKey};
 use serde_json::Value;
 use tokio::sync::{mpsc, Mutex};
 
+use crate::audio::{AudioHttp, ReqwestAudioHttp};
+use crate::config::Config;
+use crate::js;
+use crate::log;
+use crate::memory::ledger::LedgerKind;
 use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 
 use super::{
@@ -22,10 +27,15 @@ use super::{
     daemon_queue::drain_conversations,
     daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
     group_catchup::{self, GroupChatState},
+    group_context::{self, MemberKind},
     phantomchat::{
         crypto::{self, Rumor, V2Context},
-        group_control::load_membership,
+        envelope::{parse_envelope, Envelope, MediaDescriptor, MediaKind},
+        group_control::{in_any_roster, load_membership},
+        group_notice,
         ingress::Inbound,
+        local_tools::is_local_tools_rumor,
+        media_fetch::{fetch_and_decrypt_blossom, ReqwestMediaFetcher},
         reactions::{parse_reaction_event, ReactionTracker},
         relay_pool::{OutboundRelayPool, Resend},
         relay_session::Error,
@@ -35,6 +45,8 @@ use super::{
     },
     reactions::{ChannelReaction, RecentOutbound},
     turn_reply::{ChannelReply, ReplyChannel},
+    voice_models::{is_voice_models_rumor, VoiceModels},
+    voice_turn,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +56,24 @@ pub(super) enum SenderTier {
     Relay,
     Open,
     Drop,
+}
+
+/// The listener's handle on the inbound message ledger (`recordLedger`,
+/// `deletedIdOf`, startup `drainRedactionCleanup`, `reapplyDeletes`).
+/// `None` in listener tests that do not exercise deletes.
+pub(super) trait InboundLedger: Send + Sync {
+    fn record(
+        &self,
+        sender: &str,
+        ids: &[String],
+        conversation: &str,
+        text: &str,
+        kind: LedgerKind,
+        attachment_path: Option<&str>,
+    );
+    fn deleted(&self, sender: &str, ids: &[String]) -> Option<String>;
+    fn drain(&self);
+    fn reapply_deletes(&self, sender: &str, ids: &[String]);
 }
 
 struct SenderAdmission {
@@ -125,6 +155,89 @@ fn roster_member(persona_dir: &Path, group: &str, author: &str) -> Result<bool, 
     }))
 }
 
+/// Per-process delete-for-everyone tombstones (TS `deletedKeys`), bounded to
+/// 10 000 entries with the oldest evicted first. Written synchronously when a
+/// delete is routed so a quiet message that arrives afterwards stays out of
+/// the catch-up buffer; the ledger tombstones cover the rest.
+struct DeletedKeys {
+    order: std::collections::VecDeque<(String, String)>,
+    set: HashSet<(String, String)>,
+}
+
+impl DeletedKeys {
+    const MAX: usize = 10_000;
+
+    fn new() -> Self {
+        Self {
+            order: std::collections::VecDeque::new(),
+            set: HashSet::new(),
+        }
+    }
+
+    fn note(&mut self, sender: &str, ids: &[String]) {
+        let who = sender.to_ascii_lowercase();
+        for id in ids {
+            let key = (who.clone(), id.clone());
+            if self.set.remove(&key) {
+                self.order.retain(|entry| entry != &key);
+            }
+            self.order.push_back(key.clone());
+            self.set.insert(key);
+        }
+        while self.order.len() > Self::MAX {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+    }
+
+    fn has(&self, sender: &str, ids: &[String]) -> bool {
+        let who = sender.to_ascii_lowercase();
+        ids.iter()
+            .any(|id| self.set.contains(&(who.clone(), id.clone())))
+    }
+}
+
+/// Remove every catch-up line a delete-for-everyone names (TS
+/// `dropDeletedFromBuffers`). Returns how many lines were dropped.
+fn drop_deleted_from_buffers(
+    states: &mut HashMap<String, GroupChatState>,
+    sender: &str,
+    message_ids: &[String],
+) -> usize {
+    let who = sender.to_ascii_lowercase();
+    let mut dropped = 0;
+    for state in states.values_mut() {
+        let before = state.buffer.len();
+        state.buffer.retain(|entry| {
+            !(entry
+                .sender
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&who))
+                && entry.ids.iter().any(|id| message_ids.contains(id)))
+        });
+        dropped += before - state.buffer.len();
+    }
+    dropped
+}
+
+/// The ids one message is recorded under in the ledger: the app message id
+/// when the envelope carries one, then the rumor id (TS `ledgerIds`).
+fn ledger_ids(rumor_id: &str, envelope: &Envelope) -> Vec<String> {
+    let mut ids = Vec::new();
+    let app_id = match envelope {
+        Envelope::Text { id, .. } | Envelope::Media { id, .. } => id.as_deref(),
+        _ => None,
+    };
+    if let Some(id) = app_id {
+        ids.push(id.to_owned());
+    }
+    if !rumor_id.is_empty() && !ids.iter().any(|id| id == rumor_id) {
+        ids.push(rumor_id.to_owned());
+    }
+    ids
+}
+
 /// Reactions are trusted-only (the turn writes memory) and, unlike a live
 /// direct message, never claim first-use trust for a stranger.
 fn admit_reaction(
@@ -146,6 +259,9 @@ pub(super) struct AdmittedMessage {
     /// Catch-up preamble for a waking group turn: what this bot saw but did
     /// not answer since its last turn there.
     pub context: Option<String>,
+    /// Carried catch-up lines (sender hex, ledger ids) for `reapplyDeletes`
+    /// once the turn has persisted.
+    pub context_sources: Vec<(String, Vec<String>)>,
 }
 
 impl AdmittedMessage {
@@ -184,12 +300,24 @@ impl AdmittedMessage {
     }
 }
 
+/// The app's voice-model control channel: the receive path feeds the handler
+/// and the listener joins the worker (dropping the handler is TS `close()`).
+pub(super) struct VoiceControl {
+    pub handler: VoiceModels,
+    pub worker: std::pin::Pin<Box<dyn Future<Output = ()>>>,
+}
+
 /// Keep relay reception independent of turn execution. Replay, quiet messages,
 /// and live turns share the conversation queue so context is recorded in order.
 /// Reactions run off that queue and off the receive path, gated on trusted
 /// senders, so a reaction turn never interrupts live turns.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn listen<Turn: Future<Output = Result<(), String>>, Reaction, TrustPublish>(
+pub(super) async fn listen<
+    Turn: Future<Output = Result<(), String>>,
+    Reaction,
+    TrustPublish,
+    Deletion,
+>(
     daemon: &DaemonLifecycle,
     persona_dir: &Path,
     v2: &V2Context,
@@ -200,19 +328,30 @@ pub(super) async fn listen<Turn: Future<Output = Result<(), String>>, Reaction, 
     siblings: &HashSet<PublicKey>,
     name: &str,
     configured_names: &[String],
+    voice: Option<VoiceControl>,
+    ledger: Option<Arc<dyn InboundLedger>>,
     run: impl Fn(AdmittedMessage, AbortSignal) -> Turn,
     run_reaction: impl Fn(ChannelReaction) -> Reaction,
     on_first_principal: impl Fn(String) -> TrustPublish,
+    on_deletion: impl Fn(String, Vec<String>) -> Deletion,
     report: impl AsyncFnMut(TransportStep),
 ) -> Result<(), Error>
 where
     Reaction: Future<Output = Result<(), String>>,
     TrustPublish: Future<Output = Result<(), String>>,
+    Deletion: Future<Output = Result<(), String>>,
 {
     let (sender, mut incoming) = mpsc::unbounded_channel();
     let (reaction_sender, mut reactions) = mpsc::unbounded_channel();
     let (trust_sender, mut trust_requests) = mpsc::unbounded_channel::<String>();
+    let (voice_handler, voice_worker) = match voice {
+        Some(control) => (Some(control.handler), Some(control.worker)),
+        None => (None, None),
+    };
     let receive_messages = async move {
+        // The handler lives exactly as long as reception; its drop tells the
+        // worker to finish the request in hand and stop (TS `close()`).
+        let voice_handler = voice_handler;
         receive(
             persona_dir,
             v2,
@@ -224,6 +363,8 @@ where
             siblings,
             name,
             configured_names,
+            voice_handler.as_ref(),
+            ledger.as_deref(),
             async |message| {
                 // Shutdown may close the turn queue before the receiver exits.
                 let _ = sender.send(vec![message]);
@@ -237,6 +378,7 @@ where
                 let _ = trust_sender.send(hex);
                 Ok(())
             },
+            async |sender, ids| on_deletion(sender, ids).await.map_err(|_| Error::Io),
             report,
         )
         .await
@@ -276,7 +418,19 @@ where
         }
         Ok(())
     };
-    tokio::try_join!(receive_messages, turns, reaction_turns, trust_turns)?;
+    let voice_worker = async move {
+        if let Some(worker) = voice_worker {
+            worker.await;
+        }
+        Ok::<(), Error>(())
+    };
+    tokio::try_join!(
+        receive_messages,
+        turns,
+        reaction_turns,
+        trust_turns,
+        voice_worker
+    )?;
     Ok(())
 }
 
@@ -293,15 +447,25 @@ pub(super) async fn receive(
     siblings: &HashSet<PublicKey>,
     name: &str,
     configured_names: &[String],
+    voice_models: Option<&VoiceModels>,
+    ledger: Option<&dyn InboundLedger>,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
+    mut on_deletion: impl AsyncFnMut(String, Vec<String>) -> Result<(), Error>,
     report: impl AsyncFnMut(TransportStep),
 ) -> Result<(), Error> {
+    // Finish any delete cleanup (index rewrite, inbox file) an earlier run
+    // could not: tracked in the ledger, never blocks a turn.
+    if let Some(ledger) = ledger {
+        ledger.drain();
+    }
     // Transport callbacks run serially but share first-use admission state.
     let admission = std::sync::Mutex::new(SenderAdmission::new(config));
     // Per-conversation catch-up buffers, in-memory for this listener's lifetime.
     let catchup = std::sync::Mutex::new(HashMap::<String, GroupChatState>::new());
+    // Delete-for-everyone tombstones, in-process for this listener's lifetime.
+    let deleted = std::sync::Mutex::new(DeletedKeys::new());
     let mut tracker = ReactionTracker::new();
     RelayTransport::run_configured_channel(
         persona_dir,
@@ -342,6 +506,24 @@ pub(super) async fn receive(
                     return Ok(());
                 }
             };
+            // App control traffic, never an LLM turn: voice-model settings
+            // (a group-tagged one is dropped unread, channel.ts:425) and the
+            // local PC tools channel (#747), both decided on the tags alone.
+            if is_voice_models_rumor(&rumor.tags) {
+                if !rumor
+                    .tags
+                    .iter()
+                    .any(|tag| tag.first().map(String::as_str) == Some("group"))
+                {
+                    if let Some(handler) = voice_models {
+                        handler.handle(&rumor);
+                    }
+                }
+                return Ok(());
+            }
+            if is_local_tools_rumor(&rumor.tags) {
+                return Ok(());
+            }
             let author = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
             let group = group_id(&rumor);
             let member = match group {
@@ -359,29 +541,71 @@ pub(super) async fn receive(
                 let _ = v2.warm(&author);
                 on_first_principal(author.to_hex()).await?;
             }
+            let envelope = parse_envelope(&rumor.content);
+            if let Envelope::Delete { message_ids } = &envelope {
+                // DELETE FOR EVERYONE. Runs off the turn queue, accepted from
+                // backlog too (the sender may have deleted while we were
+                // offline), and never produces a turn or a reply. Any sender
+                // the gate admits may delete; a current team-roster member is
+                // admitted even behind a locked allowlist.
+                let roster = in_any_roster(persona_dir, &rumor.pubkey).map_err(|_| Error::Io)?;
+                if tier != SenderTier::Drop || roster {
+                    deleted
+                        .lock()
+                        .map_err(|_| Error::Io)?
+                        .note(&rumor.pubkey, message_ids);
+                    {
+                        let mut states = catchup.lock().map_err(|_| Error::Io)?;
+                        drop_deleted_from_buffers(&mut states, &rumor.pubkey, message_ids);
+                    }
+                    on_deletion(rumor.pubkey.clone(), message_ids.clone()).await?;
+                }
+                return Ok(());
+            }
+            if envelope == Envelope::Ignored {
+                return Ok(());
+            }
             if tier == SenderTier::Drop || (live && group.is_some() && group_delivery.is_none()) {
                 return Ok(());
             }
-            let context = match group {
+            let ids = ledger_ids(&rumor.id, &envelope);
+            if deleted
+                .lock()
+                .map_err(|_| Error::Io)?
+                .has(&rumor.pubkey, &ids)
+            {
+                return Ok(());
+            }
+            // A delete that landed while the daemon was offline persisted its
+            // tombstone in the ledger: never buffer or turn the message either.
+            if ledger.is_some_and(|ledger| ledger.deleted(&rumor.pubkey, &ids).is_some()) {
+                return Ok(());
+            }
+            let (context, context_sources) = match group {
                 Some(group) => {
                     let conversation = format!("phantomchat:group:{group}");
                     let allowed = admission
                         .lock()
                         .map_err(|_| Error::Io)?
                         .is_principal(&rumor.pubkey);
-                    let mut states = catchup.lock().map_err(|_| Error::Io)?;
-                    observe_group(
-                        &mut states,
-                        &conversation,
-                        live,
-                        own_hex.eq_ignore_ascii_case(&rumor.pubkey),
-                        allowed,
-                        &rumor.pubkey,
-                        &rumor.content,
-                        group_delivery.as_ref(),
-                    )
+                    let observed = {
+                        let mut states = catchup.lock().map_err(|_| Error::Io)?;
+                        observe_group(
+                            &mut states,
+                            &conversation,
+                            live,
+                            own_hex.eq_ignore_ascii_case(&rumor.pubkey),
+                            allowed,
+                            &rumor.pubkey,
+                            &rumor.content,
+                            &ids,
+                            group_delivery.as_ref(),
+                        )
+                    };
+                    record_group_context(ledger, &conversation, &observed);
+                    (observed.context, observed.context_sources)
                 }
-                None => None,
+                None => (None, Vec::new()),
             };
             sink(AdmittedMessage {
                 rumor,
@@ -389,12 +613,37 @@ pub(super) async fn receive(
                 group_delivery,
                 tier,
                 context,
+                context_sources,
             })
             .await
         },
         report,
     )
     .await
+}
+
+/// What observing one group message produced: the wake preamble, the carried
+/// lines' `(sender, ids)` for delete re-checks, and the ledger row for a quiet
+/// line that was just buffered.
+#[derive(Default)]
+struct ObservedGroup {
+    context: Option<String>,
+    context_sources: Vec<(String, Vec<String>)>,
+    context_ledger: Option<(String, Vec<String>, String)>,
+}
+
+/// Record one quiet catch-up line in the inbound ledger so a later
+/// delete-for-everyone can redact the whole line out of a turn preamble
+/// (TS `recordContextLedger`, server.ts:1178-1188).
+fn record_group_context(
+    ledger: Option<&dyn InboundLedger>,
+    conversation: &str,
+    observed: &ObservedGroup,
+) {
+    let (Some(ledger), Some((sender, ids, line))) = (ledger, &observed.context_ledger) else {
+        return;
+    };
+    ledger.record(sender, ids, conversation, line, LedgerKind::Context, None);
 }
 
 /// Keep the catch-up buffer for one group conversation in step with what the
@@ -409,42 +658,57 @@ fn observe_group(
     allowed: bool,
     sender: &str,
     content: &str,
+    ids: &[String],
     delivery: Option<&LiveGroupDelivery>,
-) -> Option<String> {
+) -> ObservedGroup {
     let text = group_catchup::buffer_text(content);
     let label = group_catchup::sender_label(sender);
     let sender_key = sender.to_ascii_lowercase();
     if live {
         match delivery {
             Some(LiveGroupDelivery::Quiet { .. }) => {
+                let line = (!text.is_empty())
+                    .then(|| super::routing::format_group_context_line(&label, &text));
                 let state = states.entry(conversation.to_owned()).or_default();
-                state.record_quiet(label, text, Some(&sender_key), &[]);
-                None
+                state.record_quiet(label, text, Some(&sender_key), ids);
+                ObservedGroup {
+                    context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
+                    ..Default::default()
+                }
             }
             Some(LiveGroupDelivery::Wake { .. }) => {
                 let state = states.entry(conversation.to_owned()).or_default();
-                let context = state.take_context();
+                let (context, context_sources) = state.take_context_with_sources();
                 state.record_replied(label, text);
-                context
+                ObservedGroup {
+                    context,
+                    context_sources,
+                    context_ledger: None,
+                }
             }
-            None => None,
+            None => ObservedGroup::default(),
         }
     } else if own {
         // Our own replayed message marks everything before it as answered.
         if let Some(state) = states.get_mut(conversation) {
             state.mark_delivered();
         }
-        None
+        ObservedGroup::default()
     } else {
         // Only an allow-listed sender opens a group's buffer on replay;
         // everyone else is buffered only into a group that already has one.
         if allowed && !states.contains_key(conversation) {
             states.insert(conversation.to_owned(), GroupChatState::default());
         }
+        let line =
+            (!text.is_empty()).then(|| super::routing::format_group_context_line(&label, &text));
         if let Some(state) = states.get_mut(conversation) {
-            state.record_quiet(label, text, Some(&sender_key), &[]);
+            state.record_quiet(label, text, Some(&sender_key), ids);
         }
-        None
+        ObservedGroup {
+            context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
+            ..Default::default()
+        }
     }
 }
 
@@ -469,6 +733,296 @@ fn persist_first_principal(persona_dir: &Path, author: PublicKey) -> io::Result<
     Ok(())
 }
 
+/// Cap on an inbound Blossom attachment fetched to disk (`MAX_ATTACHMENT_BYTES`).
+const MAX_ATTACHMENT_BYTES: f64 = 25.0 * 1024.0 * 1024.0;
+
+/// What one admitted message turns into before its turn runs.
+enum PreparedText {
+    /// The words the harness reasons over (message text, a voice transcript,
+    /// or a caption plus the saved attachment's path), plus where a fetched
+    /// attachment was saved (recorded in the inbound ledger for deletes).
+    Prompt {
+        text: String,
+        attachment_path: Option<String>,
+    },
+    /// A voice note that could not be transcribed: answer with this notice
+    /// instead of running a turn.
+    Notice(String),
+}
+
+type DownloadFn = Arc<dyn Fn(&MediaDescriptor) -> Result<Vec<u8>, String> + Send + Sync>;
+
+fn media_kind_label(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Voice => "voice",
+        MediaKind::Image => "image",
+        MediaKind::Video => "video",
+        MediaKind::File => "file",
+    }
+}
+
+/// Map a mime type to a file extension for the inbox filename, per
+/// `extForMime`: the known table, else the mime subtype, else the kind.
+fn ext_for_mime(mime: &str, kind: &str) -> String {
+    let m = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let known = match m.as_str() {
+        "image/jpeg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "audio/ogg" => Some("ogg"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/wav" => Some("wav"),
+        "application/pdf" => Some("pdf"),
+        _ => None,
+    };
+    if let Some(ext) = known {
+        return ext.to_owned();
+    }
+    let sub = m.split_once('/').map(|(_, sub)| sub).unwrap_or("");
+    let valid_sub = !sub.is_empty()
+        && sub.len() <= 8
+        && sub
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if valid_sub {
+        return sub.to_owned();
+    }
+    match kind {
+        "image" => "jpg",
+        "video" => "mp4",
+        _ => "bin",
+    }
+    .to_owned()
+}
+
+/// The per-chat inbox directory for one PhantomChat conversation, named
+/// `phantomchat-<group-id>` or `phantomchat-<senderHex>` like the TS `convId`.
+fn phantomchat_inbox_dir(message: &AdmittedMessage) -> std::path::PathBuf {
+    let conversation = match group_id(&message.rumor) {
+        Some(group) => format!("phantomchat-group-{group}"),
+        None => format!("phantomchat-{}", message.rumor.pubkey),
+    };
+    super::telegram_parse::inbox_dir(&conversation)
+}
+
+/// The production download: Blossom fetch + AES-256-GCM decrypt. The whole
+/// request has no per-request limit (`BLOSSOM_FETCH_TIMEOUT_MS` is only for
+/// the known-server list); the caller's shared `voice.sttTimeoutMs` budget
+/// bounds the step, and candidates stop once the turn is aborted.
+fn download_media(
+    media: &MediaDescriptor,
+    signal: &AbortSignal,
+    deadline: std::time::Instant,
+) -> Result<Vec<u8>, String> {
+    let mut fetcher = ReqwestMediaFetcher::bounded(deadline, signal.clone());
+    let aborted = || signal.is_aborted();
+    fetch_and_decrypt_blossom(
+        &media.url,
+        &media.key_hex,
+        &media.iv_hex,
+        Some(&media.sha256),
+        &media.servers,
+        None,
+        &mut fetcher,
+        Some(&aborted),
+    )
+}
+
+/// Turn an admitted message into the text its turn answers, or the notice to
+/// answer with instead. `Ok(None)` for content neither path applies to.
+async fn prepared_text(
+    config: &Config,
+    persona: &str,
+    message: &AdmittedMessage,
+    signal: &AbortSignal,
+) -> Result<Option<PreparedText>, String> {
+    match parse_envelope(&message.rumor.content) {
+        Envelope::Media { media, caption, .. } => {
+            prepare_media(config, persona, message, &media, &caption, signal)
+                .await
+                .map(Some)
+        }
+        _ => Ok(
+            message_text(&message.rumor.content).map(|text| PreparedText::Prompt {
+                text: text.into_owned(),
+                attachment_path: None,
+            }),
+        ),
+    }
+}
+
+async fn prepare_media(
+    config: &Config,
+    persona: &str,
+    message: &AdmittedMessage,
+    media: &MediaDescriptor,
+    caption: &str,
+    signal: &AbortSignal,
+) -> Result<PreparedText, String> {
+    let download_signal = signal.clone();
+    let budget_ms = voice_turn::stt_timeout_ms(config);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(budget_ms.max(1.0) as u64);
+    let download: DownloadFn =
+        Arc::new(move |media: &MediaDescriptor| download_media(media, &download_signal, deadline));
+    prepare_media_with(
+        config,
+        persona,
+        message,
+        media,
+        caption,
+        download,
+        Arc::new(ReqwestAudioHttp),
+    )
+    .await
+}
+
+/// `prepare_media` with the download and audio seams open for tests.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_media_with(
+    config: &Config,
+    persona: &str,
+    message: &AdmittedMessage,
+    media: &MediaDescriptor,
+    caption: &str,
+    download: DownloadFn,
+    audio: Arc<dyn AudioHttp + Send + Sync>,
+) -> Result<PreparedText, String> {
+    if media.kind == MediaKind::Voice {
+        let (config, persona, media) = (config.clone(), persona.to_owned(), media.clone());
+        let transcript = tokio::task::spawn_blocking(move || {
+            voice_turn::transcribe_voice_note(
+                "phantomchat",
+                &config,
+                &persona,
+                move || {
+                    let bytes = download(&media)?;
+                    Ok((bytes, media.mime_type.clone()))
+                },
+                audio,
+                &|config, name| crate::audio::persona_secret(config, name),
+            )
+        })
+        .await
+        .map_err(|error| format!("voice worker exited: {error}"))?;
+        return Ok(match transcript {
+            Ok(text) => PreparedText::Prompt {
+                text,
+                attachment_path: None,
+            },
+            Err(notice) => PreparedText::Notice(notice),
+        });
+    }
+    prepare_attachment(config, persona, message, media, caption, download).await
+}
+
+/// Fetch and decrypt a non-voice attachment into the conversation's inbox and
+/// name its path, or explain why the model only gets the caption.
+async fn prepare_attachment(
+    config: &Config,
+    persona: &str,
+    message: &AdmittedMessage,
+    media: &MediaDescriptor,
+    caption: &str,
+    download: DownloadFn,
+) -> Result<PreparedText, String> {
+    let label = media_kind_label(media.kind);
+    let trimmed = js::trim(caption);
+    let caption_prefix = if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{caption}\n\n")
+    };
+    if let Some(size) = media.size.filter(|size| *size > MAX_ATTACHMENT_BYTES) {
+        log::warn(
+            "phantomchat: attachment over cap — not downloading",
+            &[
+                ("persona", serde_json::json!(persona)),
+                ("kind", serde_json::json!(label)),
+                ("size", serde_json::json!(size)),
+            ],
+        );
+        let mb = (size / 1024.0 / 1024.0).round();
+        return Ok(PreparedText::Prompt {
+            text: format!("{caption_prefix}[sent a {label} (~{mb} MB) — too large to fetch]"),
+            attachment_path: None,
+        });
+    }
+    let dir = phantomchat_inbox_dir(message);
+    let name = format!(
+        "{}.{}",
+        media.sha256.chars().take(16).collect::<String>(),
+        ext_for_mime(&media.mime_type, media_kind_label(media.kind))
+    );
+    let path = dir.join(name);
+    let media_for_download = media.clone();
+    let budget_ms = voice_turn::stt_timeout_ms(config);
+    // The worker only downloads; the file is written only once the bytes came
+    // back inside the budget, so a slow download that missed the budget cannot
+    // leave an unrecorded file in the inbox (TS writes after the await,
+    // server.ts:1555-1567).
+    let worker = tokio::task::spawn_blocking(move || download(&media_for_download));
+    let fetched = match tokio::time::timeout(
+        std::time::Duration::from_millis(budget_ms.max(1.0) as u64),
+        worker,
+    )
+    .await
+    {
+        Ok(joined) => joined.map_err(|error| format!("attachment worker exited: {error}"))?,
+        Err(_) => Err(format!("timed out after {budget_ms}ms")),
+    };
+    let saved = match fetched {
+        Ok(data) => std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(&path, data))
+            .map(|_| path.to_string_lossy().into_owned())
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+    };
+    match saved {
+        Ok(path) => {
+            log::info(
+                "phantomchat: attachment saved",
+                &[
+                    ("persona", serde_json::json!(persona)),
+                    ("kind", serde_json::json!(label)),
+                    ("path", serde_json::json!(path)),
+                ],
+            );
+            Ok(PreparedText::Prompt {
+                text: format!("{caption_prefix}[attached: {path}]"),
+                attachment_path: Some(path),
+            })
+        }
+        Err(error) => {
+            log::error(
+                "phantomchat: attachment download failed",
+                &[
+                    ("persona", serde_json::json!(persona)),
+                    ("kind", serde_json::json!(label)),
+                    ("error", serde_json::json!(error)),
+                ],
+            );
+            Ok(PreparedText::Prompt {
+                text: if trimmed.is_empty() {
+                    format!("[sent a {label}, but it couldn’t be downloaded]")
+                } else {
+                    caption.to_owned()
+                },
+                attachment_path: None,
+            })
+        }
+    }
+}
+
 /// Run an addressed live message with the same guarded delivery for normal
 /// output and recovery. Replay and quiet messages belong to the context path.
 #[allow(clippy::too_many_arguments)]
@@ -483,51 +1037,130 @@ pub(super) async fn run_live_message(
     turn: AbortSignal,
 ) -> Result<(), String> {
     let Some(audience) = message.reply_audience() else {
+        // A quiet group message that spent the phantom-handoff budget carries
+        // the one pause notice (`server.ts:1102`): send it to the group out of
+        // band, never as a turn.
+        if let Some(LiveGroupDelivery::Quiet {
+            pause_notice: Some(notice),
+        }) = &message.group_delivery
+        {
+            publish_pause_notice(persona_dir, v2, outbound, &message.rumor, notice, turn).await;
+        }
         return Ok(());
     };
-    let Some(text) = message_text(&message.rumor.content) else {
+    let envelope = parse_envelope(&message.rumor.content);
+    let ids = ledger_ids(&message.rumor.id, &envelope);
+    // Deleted before it ran: the sender deleted this message for everyone
+    // while it waited in the queue. Run no turn for it (TS `handleInner`,
+    // server.ts:1298-1306); the after-turn re-check below still covers a
+    // delete that lands while the turn is running.
+    if InboundLedger::deleted(&*runner, &message.rumor.pubkey, &ids).is_some() {
         return Ok(());
-    };
-    // Catch-up context goes at the very top of the turn input so the harness
-    // reads the room before the message it is answering.
-    let prompt = match message.context.as_deref() {
-        Some(context) if !crate::js::trim(&text).is_empty() => format!("{context}\n\n{text}"),
-        Some(context) => context.to_owned(),
-        None => text.to_string(),
-    };
-    let conversation = message.conversation();
-    let woken_by_phantom = message.woken_by_phantom();
-    let prompt_suffix = live_prompt_suffix(woken_by_phantom);
-    dispatch(
-        daemon,
-        runner,
-        turn,
-        DaemonTurn {
-            channel: ReplyChannel::PhantomChat { woken_by_phantom },
-            conversation: &conversation,
-            text: &prompt,
-            detail: None,
-            audience,
-            trusted: matches!(
-                message.tier,
-                SenderTier::Principal | SenderTier::FirstPrincipal
-            ),
-            tool_narration: false,
-            prompt_suffix,
-        },
-        |text, effective| {
-            publish_reply(
-                persona_dir,
-                v2,
-                outbound,
-                recent,
-                &message.rumor,
-                text,
-                effective,
-            )
-        },
-    )
-    .await
+    }
+    let sender = message.rumor.pubkey.clone();
+    let context_sources = message.context_sources.clone();
+    let reapply_runner = runner.clone();
+    let block_sender = sender.clone();
+    let block_ids = ids.clone();
+    let outcome: Result<(), String> = async move {
+        let config = runner.config();
+        let (text, attachment_path) =
+            match prepared_text(&config, runner.persona(), message, &turn).await? {
+                Some(PreparedText::Prompt {
+                    text,
+                    attachment_path,
+                }) => (text, attachment_path),
+                // A voice note STT could not reach: answer with the notice
+                // instead of running a turn, out the same door a reply would
+                // take.
+                Some(PreparedText::Notice(notice)) => {
+                    return publish_reply(
+                        persona_dir,
+                        v2,
+                        outbound,
+                        recent,
+                        &message.rumor,
+                        notice,
+                        turn,
+                        None,
+                    )
+                    .await;
+                }
+                None => return Ok(()),
+            };
+        let conversation = message.conversation();
+        // Note where the message's own text block lands before the turn runs
+        // (hash only), so a later delete-for-everyone can redact it: TS
+        // records the message block before the speaker label and catch-up
+        // context are prepended.
+        InboundLedger::record(
+            &*runner,
+            &block_sender,
+            &block_ids,
+            &conversation,
+            &text,
+            LedgerKind::Turn,
+            attachment_path.as_deref(),
+        );
+        // Catch-up context goes at the very top of the turn input so the
+        // harness reads the room before the message it is answering.
+        let prompt = match message.context.as_deref() {
+            Some(context) if !crate::js::trim(&text).is_empty() => {
+                format!("{context}\n\n{text}")
+            }
+            Some(context) => context.to_owned(),
+            None => text.to_string(),
+        };
+        let woken_by_phantom = message.woken_by_phantom();
+        let prompt_suffix = live_prompt_suffix(woken_by_phantom);
+        let self_name = runner.persona().to_owned();
+        dispatch(
+            daemon,
+            runner,
+            turn,
+            DaemonTurn {
+                channel: ReplyChannel::PhantomChat { woken_by_phantom },
+                conversation: &conversation,
+                text: &prompt,
+                detail: None,
+                audience,
+                trusted: matches!(
+                    message.tier,
+                    SenderTier::Principal | SenderTier::FirstPrincipal
+                ),
+                tool_narration: false,
+                prompt_suffix,
+            },
+            |text, effective| {
+                let self_name = self_name.clone();
+                async move {
+                    publish_reply(
+                        persona_dir,
+                        v2,
+                        outbound,
+                        recent,
+                        &message.rumor,
+                        text,
+                        effective,
+                        Some(&self_name),
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+    }
+    .await;
+    // A delete that landed while the message was queued or its turn was
+    // running: the tombstone is there and the turn has now persisted, so apply
+    // it to the message and every catch-up line it carried (TS
+    // `reapplyDeletes`).
+    for (who, ids) in std::iter::once((&sender, &ids))
+        .chain(context_sources.iter().map(|(sender, ids)| (sender, ids)))
+    {
+        reapply_runner.reapply_deletes(who, ids);
+    }
+    outcome
 }
 
 /// Run a trusted reaction turn off the conversation queue and deliver any
@@ -598,6 +1231,7 @@ fn live_prompt_suffix(woken_by_phantom: bool) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn publish_reply(
     persona_dir: &Path,
     v2: &V2Context,
@@ -606,43 +1240,139 @@ async fn publish_reply(
     inbound: &Rumor,
     text: String,
     effective: AbortSignal,
+    self_name: Option<&str>,
 ) -> Result<(), String> {
     if effective.is_aborted() {
         return Ok(());
     }
-    let now = crate::js::now_ms() as u64;
-    let group = if let Some(group) = group_id(inbound) {
-        let Some(membership) = load_membership(persona_dir, group)
-            .map_err(|error| error.to_string())?
-            .filter(|membership| !membership.left)
-        else {
-            return Ok(());
-        };
-        let mut recipients = Vec::new();
-        for member in membership.live_members() {
-            let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
-            if member != v2.keys().public_key() && !recipients.contains(&member) {
-                recipients.push(member);
-            }
-        }
-        if recipients.is_empty() {
-            return Ok(());
-        }
-        let payload = serde_json::json!({
-            "content": text, "type": "text",
-            "id": format!("grp-{now}-{:06x}", rand::random::<u32>() & 0x00ff_ffff),
-            "timestamp": now,
-        });
-        crypto::wrap_group(v2.keys(), &recipients, payload.to_string(), group, now)
-            .map_err(|error| format!("{error:?}"))?
-    } else {
+    let Some(group) = group_id(inbound) else {
         let sender = PublicKey::from_hex(&inbound.pubkey).map_err(|error| error.to_string())?;
         return publish_dm(v2, outbound, recent, &sender.to_hex(), &text, effective).await;
     };
+    let Some(GroupRecipients {
+        member_hexes,
+        recipients,
+    }) = group_recipients(persona_dir, v2, group)?
+    else {
+        return Ok(());
+    };
+    if recipients.is_empty() {
+        return Ok(());
+    }
+    send_group_text(v2, outbound, group, &recipients, &text, effective.clone()).await?;
+    if let Some(self_name) = self_name {
+        if !effective.is_aborted() {
+            publish_unmatched_notice(
+                persona_dir,
+                v2,
+                outbound,
+                group,
+                &member_hexes,
+                &recipients,
+                self_name,
+                &text,
+                effective,
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
+
+/// Who a group publish goes to: every live member of the persisted
+/// membership except ourselves, deduplicated, plus their lowercased hexes.
+struct GroupRecipients {
+    member_hexes: Vec<String>,
+    recipients: Vec<PublicKey>,
+}
+
+fn group_recipients(
+    persona_dir: &Path,
+    v2: &V2Context,
+    group: &str,
+) -> Result<Option<GroupRecipients>, String> {
+    let Some(membership) = load_membership(persona_dir, group)
+        .map_err(|error| error.to_string())?
+        .filter(|membership| !membership.left)
+    else {
+        return Ok(None);
+    };
+    let member_hexes: Vec<String> = membership
+        .live_members()
+        .iter()
+        .map(|member| member.to_ascii_lowercase())
+        .collect();
+    let mut recipients = Vec::new();
+    for member in membership.live_members() {
+        let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
+        if member != v2.keys().public_key() && !recipients.contains(&member) {
+            recipients.push(member);
+        }
+    }
+    Ok(Some(GroupRecipients {
+        member_hexes,
+        recipients,
+    }))
+}
+
+/// `⏸ Paused` notice for a team group whose phantom-handoff budget is spent
+/// (`server.ts:1102-1110`). Best effort: a membership or publish failure is
+/// logged, never failing the listener.
+async fn publish_pause_notice(
+    persona_dir: &Path,
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    inbound: &Rumor,
+    notice: &str,
+    effective: AbortSignal,
+) {
+    let Some(group) = group_id(inbound) else {
+        return;
+    };
+    let recipients = match group_recipients(persona_dir, v2, group) {
+        Ok(Some(group)) => group.recipients,
+        Ok(None) => return,
+        Err(error) => {
+            log::warn(
+                "phantomchat: pause notice failed",
+                &[("error", serde_json::json!(error))],
+            );
+            return;
+        }
+    };
+    if recipients.is_empty() {
+        return;
+    }
+    if let Err(error) = send_group_text(v2, outbound, group, &recipients, notice, effective).await {
+        log::warn(
+            "phantomchat: pause notice failed",
+            &[("error", serde_json::json!(error))],
+        );
+    }
+}
+
+/// Publish one text to every live group member: the reply itself, and the
+/// "nobody here by that name" notice that may follow it.
+async fn send_group_text(
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    group: &str,
+    recipients: &[PublicKey],
+    text: &str,
+    effective: AbortSignal,
+) -> Result<(), String> {
+    let now = crate::js::now_ms() as u64;
+    let payload = serde_json::json!({
+        "content": text, "type": "text",
+        "id": format!("grp-{now}-{:06x}", rand::random::<u32>() & 0x00ff_ffff),
+        "timestamp": now,
+    });
+    let wrapped = crypto::wrap_group(v2.keys(), recipients, payload.to_string(), group, now)
+        .map_err(|error| format!("{error:?}"))?;
     let mut outbound = outbound.lock().await;
     // The last wrap is the persona's own copy: losing it loses no message.
-    let mut seals = group.member_seals.into_iter();
-    for event in group.wraps {
+    let mut seals = wrapped.member_seals.into_iter();
+    for event in wrapped.wraps {
         if effective.is_aborted() {
             break;
         }
@@ -664,6 +1394,73 @@ async fn publish_reply(
         sent.map_err(|error| format!("{error:?}"))?;
     }
     Ok(())
+}
+
+/// `sendTextReply`'s team-group check (`server.ts:2377-2387`): an @name in
+/// the reply that matches no member is reported in the group at once. Only a
+/// team group (another phantom on the roster) is checked, as `holdFinal()`
+/// does. Best effort: a lookup or publish failure is logged, never failing
+/// the reply.
+#[allow(clippy::too_many_arguments)]
+async fn publish_unmatched_notice(
+    persona_dir: &Path,
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    group: &str,
+    member_hexes: &[String],
+    recipients: &[PublicKey],
+    self_name: &str,
+    text: &str,
+    effective: AbortSignal,
+) {
+    let Some(channel) = super::phantomchat::load_channel_config(persona_dir) else {
+        return;
+    };
+    let own_hex = v2.keys().public_key().to_hex();
+    let members =
+        group_notice::group_members(&channel, v2.keys(), &own_hex, self_name, member_hexes).await;
+    announce_unmatched_mentions(
+        v2, outbound, group, recipients, self_name, &members, text, effective,
+    )
+    .await;
+}
+
+/// Publish the notice for @names in `text` that match nobody. Only a team
+/// group (another phantom on the roster) is checked, as TS `holdFinal()` does.
+#[allow(clippy::too_many_arguments)]
+async fn announce_unmatched_mentions(
+    v2: &V2Context,
+    outbound: &Mutex<OutboundRelayPool>,
+    group: &str,
+    recipients: &[PublicKey],
+    self_name: &str,
+    members: &[group_context::GroupMember],
+    text: &str,
+    effective: AbortSignal,
+) {
+    if !members
+        .iter()
+        .any(|member| member.kind == MemberKind::Phantom)
+    {
+        return;
+    }
+    let Some((vain, notice)) = group_notice::reply_notice(text, members) else {
+        return;
+    };
+    log::warn(
+        "phantomchat: mention matches no group member",
+        &[
+            ("persona", serde_json::json!(self_name)),
+            ("group", serde_json::json!(group)),
+            ("names", serde_json::json!(vain)),
+        ],
+    );
+    if let Err(error) = send_group_text(v2, outbound, group, recipients, &notice, effective).await {
+        log::warn(
+            "phantomchat: mention notice failed",
+            &[("error", serde_json::json!(error))],
+        );
+    }
 }
 
 /// Send one direct reply, remembering the rumor id it goes out under so an
@@ -794,6 +1591,7 @@ mod tests {
             group_delivery: None,
             tier: SenderTier::Principal,
             context: None,
+            context_sources: Vec::new(),
         };
         assert_eq!(message.reply_audience(), None);
         message.live = true;
@@ -826,6 +1624,7 @@ mod tests {
             group_delivery: None,
             tier: SenderTier::Principal,
             context: None,
+            context_sources: Vec::new(),
         };
         assert_eq!(message.conversation(), "phantomchat:alice");
         message
@@ -958,6 +1757,8 @@ mod tests {
                     &siblings,
                     "Kai",
                     &[],
+                    None,
+                    None,
                     async |message| {
                         seen.push((message.rumor.content, message.tier));
                         if seen.len() == 2 {
@@ -967,6 +1768,7 @@ mod tests {
                     },
                     async |_| Ok(()),
                     async |_| Ok(()),
+                    async |_, _| Ok(()),
                     async |_| {},
                 );
                 let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
@@ -1028,6 +1830,7 @@ mod tests {
                     &inbound,
                     "reply".into(),
                     AbortSignal::new(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1054,6 +1857,116 @@ mod tests {
                     [1, 1, 4]
                 );
                 assert!(to(&lost).iter().all(|id| *id == to(&kept)[0]));
+            });
+    }
+
+    #[test]
+    fn a_pause_notice_reaches_every_live_group_member_once() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, a, b] = [(); 3].map(|()| Keys::generate());
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let hex = |keys: &Keys| keys.public_key().to_hex();
+                let roster = [hex(&own), hex(&a), hex(&b)];
+                std::fs::write(
+                    dir.path().join("phantomchat-groups.json"),
+                    serde_json::json!({ "group:room": { "roster": roster } }).to_string(),
+                )
+                .unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let mut pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                pool.hurry_retries(dir.path());
+                let outbound = Mutex::new(pool);
+                let inbound = Rumor {
+                    kind: 14,
+                    created_at: 1,
+                    tags: vec![vec!["group".into(), "room".into()]],
+                    content: "@Kai one more".into(),
+                    pubkey: hex(&a),
+                    id: "message".into(),
+                };
+                let notice = "⏸ Paused: 10 phantom handoffs since a human spoke. Say \"continue\" to carry on.";
+                publish_pause_notice(
+                    dir.path(),
+                    &V2Context::new(own.clone()),
+                    &outbound,
+                    &inbound,
+                    notice,
+                    AbortSignal::new(),
+                )
+                .await;
+                let mut pool = outbound.into_inner();
+                pool.flush().await.unwrap();
+                pool.finish_retries().await;
+
+                let sent = sent.lock().unwrap();
+                let to = |reader: &Keys| {
+                    let mut contents = Vec::new();
+                    for wrap in sent.iter() {
+                        if wrap
+                            .tags
+                            .public_keys()
+                            .any(|key| *key == reader.public_key())
+                        {
+                            let rumor = crypto::unwrap_nip17(wrap, reader).unwrap();
+                            let payload: serde_json::Value =
+                                serde_json::from_str(&rumor.content).unwrap();
+                            contents.push(payload["content"].as_str().unwrap_or_default().to_owned());
+                        }
+                    }
+                    contents
+                };
+                assert_eq!(to(&a), vec![notice.to_owned()]);
+                assert_eq!(to(&b), vec![notice.to_owned()]);
+                assert_eq!(to(&own), vec![notice.to_owned()]);
+            });
+    }
+
+    #[test]
+    fn a_pause_notice_without_group_membership_publishes_nothing() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let own = Keys::generate();
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let dir = tempfile::tempdir().unwrap();
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let outbound =
+                    Mutex::new(OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap());
+                let inbound = Rumor {
+                    kind: 14,
+                    created_at: 1,
+                    tags: vec![vec!["group".into(), "unknown".into()]],
+                    content: "@Kai one more".into(),
+                    pubkey: "aa".repeat(32),
+                    id: "message".into(),
+                };
+                publish_pause_notice(
+                    dir.path(),
+                    &V2Context::new(own),
+                    &outbound,
+                    &inbound,
+                    "⏸ Paused",
+                    AbortSignal::new(),
+                )
+                .await;
+                assert!(sent.lock().unwrap().is_empty());
             });
     }
 
@@ -1159,6 +2072,7 @@ mod tests {
             }),
             tier: SenderTier::Principal,
             context: None,
+            context_sources: Vec::new(),
         };
         assert!(!message.woken_by_phantom());
         message.group_delivery = Some(LiveGroupDelivery::Wake {
@@ -1317,8 +2231,10 @@ mod tests {
                 true,
                 "aabbccddeeff",
                 "hello Kai",
+                &[],
                 Some(&quiet),
-            ),
+            )
+            .context,
             None
         );
         assert_eq!(
@@ -1330,8 +2246,10 @@ mod tests {
                 true,
                 "aabbccddeeff",
                 r#"{"type":"voice"}"#,
+                &[],
                 Some(&quiet),
-            ),
+            )
+            .context,
             None
         );
         let wake = LiveGroupDelivery::Wake {
@@ -1345,8 +2263,10 @@ mod tests {
             true,
             "112233445566",
             "@Kai hi",
+            &[],
             Some(&wake),
-        );
+        )
+        .context;
         assert_eq!(
             context.as_deref(),
             Some("[Recent group messages you saw but didn't reply to, for context:\naabbccdd…: hello Kai\naabbccdd…: ［voice］\n]")
@@ -1360,8 +2280,10 @@ mod tests {
                 true,
                 "112233445566",
                 "@Kai again",
+                &[],
                 Some(&wake),
-            ),
+            )
+            .context,
             None
         );
     }
@@ -1379,6 +2301,7 @@ mod tests {
             false,
             "aabbccddeeff",
             "stranger",
+            &[],
             None,
         );
         assert!(!states.contains_key(conversation));
@@ -1391,6 +2314,7 @@ mod tests {
             true,
             "aabbccddeeff",
             "from history",
+            &[],
             None,
         );
         assert_eq!(states[conversation].buffer.len(), 1);
@@ -1403,6 +2327,7 @@ mod tests {
             false,
             "001122334455",
             "our earlier reply",
+            &[],
             None,
         );
         assert!(states[conversation]
@@ -1421,9 +2346,784 @@ mod tests {
                 true,
                 "aabbccddeeff",
                 "@Kai",
+                &[],
                 Some(&wake),
-            ),
+            )
+            .context,
             None
+        );
+    }
+
+    #[test]
+    fn a_delete_takes_matching_catchup_lines_out_and_blocks_later_ids() {
+        let mut states = HashMap::new();
+        let conversation = "phantomchat:group:room";
+        let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
+        let ids = vec!["app-1".to_string(), "rumor-1".to_string()];
+        observe_group(
+            &mut states,
+            conversation,
+            true,
+            false,
+            true,
+            "aabbccdd",
+            "hello Kai",
+            &ids,
+            Some(&quiet),
+        );
+        assert_eq!(
+            drop_deleted_from_buffers(&mut states, "AABBCCDD", &["app-1".to_string()]),
+            1
+        );
+        assert!(states[conversation].buffer.is_empty());
+
+        let mut deleted = DeletedKeys::new();
+        deleted.note("AABB", &["app-2".to_string()]);
+        assert!(deleted.has("aabb", &["other".to_string(), "app-2".to_string()]));
+        assert!(!deleted.has("ccdd", &["app-2".to_string()]));
+    }
+
+    #[test]
+    fn delete_for_everyone_purges_without_dispatching_a_turn() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, sender) = (Keys::generate(), Keys::generate());
+                let sender_hex = sender.public_key().to_hex();
+                let now = crate::js::now_ms() as u64;
+                let delete = v2_dm(
+                    &sender,
+                    &own,
+                    &json!({"type": "delete-notification", "eventIds": ["app-1", "app-2"]})
+                        .to_string(),
+                );
+                let plain = v2_dm(&sender, &own, "hello");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    socket.next().await.unwrap().unwrap();
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", delete]),
+                        json!(["EVENT", "inbox", plain]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                });
+
+                let dir = tempfile::tempdir().unwrap();
+                let config = json!({
+                    "nsec": own.secret_key().to_secret_hex(),
+                    "relays": [relay],
+                    "allowed_npubs": [sender_hex],
+                });
+                std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let mut seen = Vec::new();
+                let mut deletions = Vec::new();
+                let v2 = V2Context::new(own.clone());
+                let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let run = receive(
+                    dir.path(),
+                    &v2,
+                    &config,
+                    now / 1000,
+                    &own_hex,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &[],
+                    None,
+                    None,
+                    async |message| {
+                        seen.push(message.rumor.content);
+                        let _ = stop.take().unwrap().send(());
+                        Ok(())
+                    },
+                    async |_| Ok(()),
+                    async |_| Ok(()),
+                    async |who, ids| {
+                        deletions.push((who, ids));
+                        Ok(())
+                    },
+                    async |_| {},
+                );
+                let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+                assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
+                assert_eq!(seen, ["hello"]);
+                assert_eq!(
+                    deletions,
+                    [(sender_hex, vec!["app-1".to_string(), "app-2".to_string()])]
+                );
+            });
+    }
+
+    fn admitted(sender_hex: &str, content: &str) -> AdmittedMessage {
+        AdmittedMessage {
+            rumor: crypto::Rumor {
+                kind: 14,
+                created_at: 0,
+                tags: Vec::new(),
+                content: content.to_owned(),
+                pubkey: sender_hex.to_owned(),
+                id: "0".repeat(64),
+            },
+            live: true,
+            group_delivery: None,
+            tier: SenderTier::Principal,
+            context: None,
+            context_sources: Vec::new(),
+        }
+    }
+
+    fn media_descriptor(kind: MediaKind, mime: &str, size: Option<f64>) -> MediaDescriptor {
+        MediaDescriptor {
+            kind,
+            url: "https://blossom.example/abc".into(),
+            sha256: "0123456789abcdef".repeat(4),
+            key_hex: "b".repeat(64),
+            iv_hex: "c".repeat(24),
+            mime_type: mime.into(),
+            duration_s: None,
+            size,
+            servers: Vec::new(),
+        }
+    }
+
+    fn no_stt_config() -> Config {
+        let mut config = crate::notify::tests::bare_config();
+        config.voice = serde_json::json!({ "provider": "none" });
+        config
+    }
+
+    fn fetch_ok(_: &MediaDescriptor) -> Result<Vec<u8>, String> {
+        Ok(b"IMG".to_vec())
+    }
+
+    fn fetch_refuses(_: &MediaDescriptor) -> Result<Vec<u8>, String> {
+        Err("connection refused".to_string())
+    }
+
+    fn run_media(
+        config: &Config,
+        message: &AdmittedMessage,
+        media: &MediaDescriptor,
+        caption: &str,
+        download: fn(&MediaDescriptor) -> Result<Vec<u8>, String>,
+    ) -> PreparedText {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(prepare_media_with(
+                config,
+                "kai",
+                message,
+                media,
+                caption,
+                Arc::new(download),
+                Arc::new(ReqwestAudioHttp),
+            ))
+            .unwrap()
+    }
+
+    fn prompt(text: PreparedText) -> String {
+        match text {
+            PreparedText::Prompt { text, .. } => text,
+            PreparedText::Notice(notice) => panic!("expected prompt, got notice: {notice}"),
+        }
+    }
+
+    #[test]
+    fn ext_for_mime_follows_the_ts_table_then_subtype_then_kind() {
+        assert_eq!(ext_for_mime("image/jpeg", "image"), "jpg");
+        assert_eq!(ext_for_mime("IMAGE/PNG; charset=x", "image"), "png");
+        assert_eq!(ext_for_mime("audio/ogg", "file"), "ogg");
+        assert_eq!(ext_for_mime("application/pdf", "file"), "pdf");
+        assert_eq!(ext_for_mime("image/xweird", "image"), "xweird");
+        assert_eq!(ext_for_mime("image/x-weird", "image"), "jpg");
+        assert_eq!(ext_for_mime("application/octet-stream", "video"), "mp4");
+        assert_eq!(ext_for_mime("", "image"), "jpg");
+        assert_eq!(ext_for_mime("", "file"), "bin");
+        assert_eq!(ext_for_mime("image/verylongsubtype", "image"), "jpg");
+    }
+
+    #[test]
+    fn a_voice_note_without_stt_answers_with_the_unavailable_notice() {
+        let media = media_descriptor(MediaKind::Voice, "audio/ogg", None);
+        let config = no_stt_config();
+        let prepared = run_media(&config, &admitted(&"d".repeat(64), ""), &media, "", |_| {
+            panic!("download must not run when STT is unavailable")
+        });
+        match prepared {
+            PreparedText::Notice(notice) => {
+                assert!(notice.contains("run `phantombot voice`"), "{notice}")
+            }
+            PreparedText::Prompt { text, .. } => panic!("unexpected prompt: {text}"),
+        }
+    }
+
+    #[test]
+    fn prepared_text_reads_a_voice_note_envelope_and_sends_the_notice() {
+        let config = no_stt_config();
+        let content = serde_json::json!({
+            "type": "voice",
+            "content": serde_json::json!({
+                "url": "https://blossom.example/abc",
+                "sha256": "a".repeat(64),
+                "key": "b".repeat(64),
+                "iv": "c".repeat(24),
+                "mediaType": "voice",
+                "mimeType": "audio/ogg",
+            }).to_string(),
+        })
+        .to_string();
+        let message = admitted(&"d".repeat(64), &content);
+        let signal = crate::turn::harness::AbortSignal::new();
+        let prepared = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(prepared_text(&config, "kai", &message, &signal))
+            .unwrap()
+            .unwrap();
+        match prepared {
+            PreparedText::Notice(notice) => assert!(notice.contains("`phantombot voice`")),
+            PreparedText::Prompt { text, .. } => panic!("unexpected prompt: {text}"),
+        }
+    }
+
+    #[test]
+    fn an_attachment_is_saved_in_the_conversation_inbox_and_named_to_the_turn() {
+        let sender = "d".repeat(64);
+        let message = admitted(&sender, "x");
+        let media = media_descriptor(MediaKind::Image, "image/png", Some(4.0));
+        let text = prompt(run_media(
+            &no_stt_config(),
+            &message,
+            &media,
+            "look at this",
+            fetch_ok,
+        ));
+        let dir = super::super::telegram_parse::inbox_dir(&format!("phantomchat-{sender}"));
+        let path = dir.join("0123456789abcdef.png");
+        assert_eq!(std::fs::read(&path).unwrap(), b"IMG");
+        assert_eq!(
+            text,
+            format!("look at this\n\n[attached: {}]", path.display())
+        );
+    }
+
+    #[test]
+    fn an_oversize_attachment_is_not_fetched_and_says_why() {
+        let media = media_descriptor(MediaKind::Image, "image/png", Some(26.0 * 1024.0 * 1024.0));
+        let text = prompt(run_media(
+            &no_stt_config(),
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "",
+            |_| panic!("oversize attachment must not be fetched"),
+        ));
+        assert_eq!(text, "[sent a image (~26 MB) — too large to fetch]");
+    }
+
+    #[test]
+    fn a_failed_download_falls_back_to_the_caption_or_a_short_line() {
+        let media = media_descriptor(MediaKind::File, "application/pdf", None);
+        let config = no_stt_config();
+        let captioned = prompt(run_media(
+            &config,
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "please read",
+            fetch_refuses,
+        ));
+        assert_eq!(captioned, "please read");
+        let bare = prompt(run_media(
+            &config,
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "   ",
+            fetch_refuses,
+        ));
+        assert_eq!(bare, "[sent a file, but it couldn’t be downloaded]");
+    }
+
+    #[test]
+    fn an_attachment_download_over_budget_falls_back_to_the_caption() {
+        let mut config = no_stt_config();
+        config.voice = serde_json::json!({ "provider": "none", "sttTimeoutMs": 30.0 });
+        // A sender no other test shares, so the inbox scan is not racing the
+        // success-path tests that write into the same conversation's inbox.
+        let message = admitted(&"e".repeat(64), "x");
+        let media = media_descriptor(MediaKind::Image, "image/png", None);
+        // The inbox file the download would have written: it must not appear
+        // when the download misses the budget (Robbie's #1167 repro).
+        let orphan = phantomchat_inbox_dir(&message).join("0123456789abcdef.png");
+        let _ = std::fs::remove_file(&orphan);
+        let slow: DownloadFn = Arc::new(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            Ok(b"IMG".to_vec())
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (prepared, waited) = runtime.block_on(async {
+            let started = std::time::Instant::now();
+            let prepared = prepare_media_with(
+                &config,
+                "kai",
+                &message,
+                &media,
+                "look",
+                slow,
+                Arc::new(ReqwestAudioHttp),
+            )
+            .await
+            .unwrap();
+            (prepared, started.elapsed())
+        });
+        // Dropping the runtime waits for the blocking download to finish, so
+        // a late write would show up here.
+        drop(runtime);
+        assert!(
+            !orphan.exists(),
+            "a download over budget left {} in the inbox",
+            orphan.display()
+        );
+        assert!(
+            waited < std::time::Duration::from_millis(350),
+            "waited {waited:?} past the 30ms budget"
+        );
+        match prepared {
+            PreparedText::Prompt {
+                text,
+                attachment_path,
+            } => {
+                assert_eq!(text, "look");
+                assert!(attachment_path.is_none());
+            }
+            PreparedText::Notice(notice) => panic!("unexpected notice: {notice}"),
+        }
+    }
+
+    #[test]
+    fn a_captioned_attachment_keeps_the_caption_before_the_path_line() {
+        let media = media_descriptor(MediaKind::Video, "video/mp4", None);
+        let text = prompt(run_media(
+            &no_stt_config(),
+            &admitted(&"d".repeat(64), "x"),
+            &media,
+            "  watch  ",
+            fetch_ok,
+        ));
+        assert!(text.starts_with("  watch  \n\n[attached: "), "{text}");
+        assert!(text.ends_with(".mp4]"), "{text}");
+    }
+
+    fn v2_tagged_dm(
+        from: &Keys,
+        to: &Keys,
+        mut tags: Vec<Vec<String>>,
+        content: &str,
+    ) -> nostr::Event {
+        let now = crate::js::now_ms() as u64;
+        tags.push(vec!["p".into(), to.public_key().to_hex()]);
+        tags.push(crypto::build_ms_tag(now));
+        let sender = V2Context::new(from.clone());
+        let rumor = crypto::create_rumor(from, content, tags, now).unwrap();
+        sender.rewrap(&to.public_key(), &rumor, now).unwrap()
+    }
+
+    #[test]
+    fn voice_model_and_local_tools_rumors_never_dispatch_a_turn() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, sender) = (Keys::generate(), Keys::generate());
+                let sender_hex = sender.public_key().to_hex();
+                let now = crate::js::now_ms() as u64;
+                let control = |tag: [&str; 2]| {
+                    vec![
+                        vec![tag[0].to_string(), tag[1].to_string()],
+                        vec!["control".to_string(), "true".to_string()],
+                    ]
+                };
+                let voice = v2_tagged_dm(
+                    &sender,
+                    &own,
+                    control(super::super::voice_models::VOICE_MODELS_TAG),
+                    &json!({"type": "phantomchat-voice-models", "id": "r1", "method": "get"})
+                        .to_string(),
+                );
+                let local_tools = v2_tagged_dm(
+                    &sender,
+                    &own,
+                    control(["phantomchat-local-tools", "1"]),
+                    "{}",
+                );
+                let plain = v2_dm(&sender, &own, "hello");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    socket.next().await.unwrap().unwrap();
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", voice]),
+                        json!(["EVENT", "inbox", local_tools]),
+                        json!(["EVENT", "inbox", plain]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                });
+
+                let dir = tempfile::tempdir().unwrap();
+                let config = json!({
+                    "nsec": own.secret_key().to_secret_hex(),
+                    "relays": [relay],
+                    "allowed_npubs": [sender_hex],
+                });
+                std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let mut seen = Vec::new();
+                let v2 = V2Context::new(own.clone());
+                let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let run = receive(
+                    dir.path(),
+                    &v2,
+                    &config,
+                    now / 1000,
+                    &own_hex,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &[],
+                    None,
+                    None,
+                    async |message| {
+                        seen.push(message.rumor.content);
+                        let _ = stop.take().unwrap().send(());
+                        Ok(())
+                    },
+                    async |_| Ok(()),
+                    async |_| Ok(()),
+                    async |_, _| Ok(()),
+                    async |_| {},
+                );
+                let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+                assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
+                assert_eq!(seen, ["hello"]);
+            });
+    }
+
+    #[test]
+    fn an_unmatched_mention_in_a_team_group_reply_posts_the_notice() {
+        use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
+        use crate::channels::group_context::{GroupMember, MemberKind};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, peer] = [(); 2].map(|()| Keys::generate());
+                let (relay, sent) = recording_relay(|_, _| true).await;
+                let timing = ReadbackTiming {
+                    settle: std::time::Duration::ZERO,
+                    timeout: std::time::Duration::from_secs(1),
+                };
+                let pool = OutboundRelayPool::new(vec![relay], own.clone(), timing).unwrap();
+                let outbound = Mutex::new(pool);
+                let v2 = V2Context::new(own.clone());
+                let recipients = [peer.public_key()];
+                let member = |name: &str, kind: MemberKind, fallback: &str| GroupMember {
+                    name: Some(name.to_string()),
+                    kind,
+                    fallback: fallback.to_string(),
+                };
+                let members = vec![
+                    member("lena", MemberKind::Self_, "aaaaaaaa\u{2026}"),
+                    member("Andrew", MemberKind::Principal, "bbbbbbbb\u{2026}"),
+                    member("Kai", MemberKind::Phantom, "cccccccc\u{2026}"),
+                ];
+                announce_unmatched_mentions(
+                    &v2,
+                    &outbound,
+                    "room",
+                    &recipients,
+                    "lena",
+                    &members,
+                    "PR is up. Please review. @kaiwork",
+                    AbortSignal::new(),
+                )
+                .await;
+                {
+                    let mut pool = outbound.lock().await;
+                    pool.flush().await.unwrap();
+                    pool.finish_retries().await;
+                }
+                let events = sent.lock().unwrap().clone();
+                let texts: Vec<String> = events
+                    .iter()
+                    .filter(|wrap| {
+                        wrap.tags
+                            .public_keys()
+                            .any(|key| *key == peer.public_key())
+                    })
+                    .map(|wrap| {
+                        let rumor = crypto::unwrap_nip17(wrap, &peer).unwrap();
+                        let payload: Value = serde_json::from_str(&rumor.content).unwrap();
+                        payload["content"].as_str().unwrap().to_string()
+                    })
+                    .collect();
+                assert_eq!(
+                    texts,
+                    ["\u{26A0}\u{FE0F} Nobody in this group is called \"kaiwork\", so that mention woke no one. Phantoms here: Kai."]
+                );
+                // A reply that mentions a real member posts nothing.
+                let before = sent.lock().unwrap().len();
+                announce_unmatched_mentions(
+                    &v2,
+                    &outbound,
+                    "room",
+                    &recipients,
+                    "lena",
+                    &members,
+                    "Over to you @Andrew",
+                    AbortSignal::new(),
+                )
+                .await;
+                assert_eq!(sent.lock().unwrap().len(), before);
+            });
+    }
+
+    type RecordedContext = (
+        String,
+        Vec<String>,
+        String,
+        String,
+        LedgerKind,
+        Option<String>,
+    );
+
+    #[derive(Default)]
+    struct FakeLedger {
+        tombstoned_senders: Vec<String>,
+        deleted_queries: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+        drains: std::sync::atomic::AtomicUsize,
+        records: std::sync::Mutex<Vec<RecordedContext>>,
+        purges: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+    }
+
+    impl InboundLedger for FakeLedger {
+        fn record(
+            &self,
+            sender: &str,
+            ids: &[String],
+            conversation: &str,
+            text: &str,
+            kind: LedgerKind,
+            attachment_path: Option<&str>,
+        ) {
+            self.records.lock().unwrap().push((
+                sender.to_owned(),
+                ids.to_vec(),
+                conversation.to_owned(),
+                text.to_owned(),
+                kind,
+                attachment_path.map(str::to_owned),
+            ));
+        }
+
+        fn deleted(&self, sender: &str, ids: &[String]) -> Option<String> {
+            self.deleted_queries
+                .lock()
+                .unwrap()
+                .push((sender.to_owned(), ids.to_vec()));
+            if self
+                .tombstoned_senders
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(sender))
+            {
+                ids.first().cloned()
+            } else {
+                None
+            }
+        }
+
+        fn drain(&self) {
+            self.drains
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn reapply_deletes(&self, sender: &str, ids: &[String]) {
+            self.purges
+                .lock()
+                .unwrap()
+                .push((sender.to_owned(), ids.to_vec()));
+        }
+    }
+
+    #[test]
+    fn receive_drains_and_skips_a_message_tombstoned_while_offline() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, gone, live_sender) =
+                    (Keys::generate(), Keys::generate(), Keys::generate());
+                let (gone_hex, live_hex) = (
+                    gone.public_key().to_hex(),
+                    live_sender.public_key().to_hex(),
+                );
+                let now = crate::js::now_ms() as u64;
+                let deleted = v2_dm(&gone, &own, "gone");
+                let plain = v2_dm(&live_sender, &own, "hello");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    socket.next().await.unwrap().unwrap();
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", deleted]),
+                        json!(["EVENT", "inbox", plain]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                });
+
+                let dir = tempfile::tempdir().unwrap();
+                let config = json!({
+                    "nsec": own.secret_key().to_secret_hex(),
+                    "relays": [relay],
+                    "allowed_npubs": [gone_hex, live_hex],
+                });
+                std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let mut seen = Vec::new();
+                let ledger = FakeLedger {
+                    tombstoned_senders: vec![gone_hex.clone()],
+                    ..Default::default()
+                };
+                let v2 = V2Context::new(own.clone());
+                let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let run = receive(
+                    dir.path(),
+                    &v2,
+                    &config,
+                    now / 1000,
+                    &own_hex,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &[],
+                    None,
+                    Some(&ledger),
+                    async |message| {
+                        seen.push(message.rumor.content);
+                        let _ = stop.take().unwrap().send(());
+                        Ok(())
+                    },
+                    async |_| Ok(()),
+                    async |_| Ok(()),
+                    async |_, _| Ok(()),
+                    async |_| {},
+                );
+                let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+                assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
+                assert_eq!(seen, ["hello"]);
+                assert_eq!(ledger.drains.load(std::sync::atomic::Ordering::SeqCst), 1);
+                let queries = ledger.deleted_queries.lock().unwrap();
+                assert!(queries
+                    .iter()
+                    .any(|(who, ids)| who == &gone_hex && !ids.is_empty()));
+                assert!(ledger.records.lock().unwrap().is_empty());
+            });
+    }
+
+    #[test]
+    fn a_quiet_group_line_is_recorded_in_the_ledger_with_its_exact_text() {
+        let ledger = FakeLedger::default();
+        let mut states = HashMap::new();
+        let conversation = "phantomchat:group:room";
+        let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
+        let ids = vec!["app-1".to_string(), "rumor-1".to_string()];
+        let observed = observe_group(
+            &mut states,
+            conversation,
+            true,
+            false,
+            true,
+            "aabbccddeeff",
+            "hello Kai",
+            &ids,
+            Some(&quiet),
+        );
+        record_group_context(Some(&ledger), conversation, &observed);
+        {
+            let records = ledger.records.lock().unwrap();
+            assert_eq!(
+                *records,
+                vec![(
+                    "aabbccddeeff".to_string(),
+                    ids.clone(),
+                    conversation.to_string(),
+                    "aabbccdd…: hello Kai".to_string(),
+                    LedgerKind::Context,
+                    None,
+                )]
+            );
+        }
+        // The wake preamble is a turn of its own; its carried lines keep
+        // sender/ids for the after-turn delete re-check instead.
+        let wake = LiveGroupDelivery::Wake {
+            woken_by_phantom: false,
+        };
+        let observed = observe_group(
+            &mut states,
+            conversation,
+            true,
+            false,
+            true,
+            "112233445566",
+            "@Kai hi",
+            &[],
+            Some(&wake),
+        );
+        record_group_context(Some(&ledger), conversation, &observed);
+        assert_eq!(ledger.records.lock().unwrap().len(), 1);
+        assert_eq!(
+            observed.context_sources,
+            vec![("aabbccddeeff".to_string(), ids)]
         );
     }
 }

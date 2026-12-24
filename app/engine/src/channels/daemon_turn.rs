@@ -25,7 +25,9 @@ use super::{
 };
 
 pub(super) struct DaemonTurnRunner {
-    config: Config,
+    /// Shared so a voice-model change from the app reaches the next turn
+    /// without a restart (`apply_voice`).
+    config: Mutex<Config>,
     persona: String,
     /// Shared with the slash-command dispatcher: `/harness` reorders the chain
     /// for the next turn exactly as the TypeScript adapter's mutable array does.
@@ -216,7 +218,7 @@ impl DaemonTurnRunner {
             return Err(format!("persona '{persona}' has no usable harnesses"));
         }
         Ok(Self {
-            config,
+            config: Mutex::new(config),
             persona,
             harnesses: Mutex::new(harnesses),
             started_at: crate::js::now_ms(),
@@ -226,7 +228,7 @@ impl DaemonTurnRunner {
     #[cfg(test)]
     pub(super) fn for_tests(config: Config, persona: &str) -> Self {
         Self {
-            config,
+            config: Mutex::new(config),
             persona: persona.to_owned(),
             harnesses: Mutex::new(Vec::new()),
             started_at: crate::js::now_ms(),
@@ -239,11 +241,48 @@ impl DaemonTurnRunner {
 
     /// The persona's agent directory (`personas_dir/<persona>`).
     pub(super) fn persona_dir(&self) -> std::path::PathBuf {
-        self.config.personas_dir.join(&self.persona)
+        self.config_guard().personas_dir.join(&self.persona)
     }
 
-    pub(super) fn config(&self) -> &Config {
-        &self.config
+    /// The loaded config as it stands now, cloned so no guard crosses an await.
+    pub(super) fn config(&self) -> Config {
+        self.config_guard().clone()
+    }
+
+    fn config_guard(&self) -> std::sync::MutexGuard<'_, Config> {
+        self.config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Take the `voice` block the app just wrote (`voiceModels` `set`): the
+    /// next turn and voice-note transcription see it without a restart.
+    pub(super) fn apply_voice(&self, voice: serde_json::Value) {
+        self.config_guard().voice = voice;
+    }
+
+    /// Redact every withdrawn id for this persona's sender, then drain any
+    /// owed cleanup. Opens its own handle: deletes are rare and never ride the
+    /// turn path. Failures are logged and never thrown.
+    pub(super) fn purge_deleted_messages(&self, sender: &str, message_ids: &[String]) {
+        let memory_db_path = self.config_guard().memory_db_path.clone();
+        let memory = match store::open(&memory_db_path) {
+            Ok(memory) => memory,
+            Err(error) => {
+                eprintln!(
+                    "phantomchat[{}]: delete purge failed to open memory: {error:?}",
+                    self.persona
+                );
+                return;
+            }
+        };
+        crate::channels::message_delete::purge_deleted_messages(
+            &memory.db,
+            &self.persona,
+            sender,
+            message_ids,
+            &crate::channels::message_delete::DrainSeams::default(),
+        );
     }
 
     pub(super) fn started_at(&self) -> f64 {
@@ -254,7 +293,7 @@ impl DaemonTurnRunner {
     /// commands that mutate it (`/model`, `/chattiness`, `/update`) persist
     /// through their own paths.
     pub(super) fn config_copy(&self) -> Config {
-        self.config.clone()
+        self.config()
     }
 
     /// The chain as it currently stands, for the slash dispatcher to reorder.
@@ -284,7 +323,8 @@ impl DaemonTurnRunner {
                 after_delivery: None,
             });
         }
-        let config = &self.config;
+        let config = self.config();
+        let config = &config;
         let harnesses = self.harnesses_snapshot();
         let agent_dir = config.personas_dir.join(&self.persona);
         let working_dir = crate::paths::home();
@@ -347,10 +387,10 @@ impl DaemonTurnRunner {
         let result = run_channel_turn(request.channel, turn, signal, on_chunk)
             .map_err(|error| format!("{error:?}"))?;
         let after_delivery = if result.succeeded
-            && self.config.durable_facts.is_some_and(|s| s.enabled)
+            && config.durable_facts.is_some_and(|s| s.enabled)
             && !self.harnesses.lock().unwrap().is_empty()
         {
-            let config = self.config.clone();
+            let config = config.clone();
             let persona = self.persona.clone();
             let conversation = request.conversation.to_string();
             let agent_dir = agent_dir.clone();
@@ -388,7 +428,8 @@ impl DaemonTurnRunner {
         if signal.is_aborted() {
             return Ok(None);
         }
-        let config = &self.config;
+        let config = self.config();
+        let config = &config;
         let harnesses = self.harnesses_snapshot();
         let agent_dir = config.personas_dir.join(&self.persona);
         // The SQLite connection is created and consumed on this worker.
@@ -428,21 +469,104 @@ impl DaemonTurnRunner {
     /// one throwaway harness turn with no memory read or write. Any failure
     /// degrades to `Hello 👋` so onboarding never blocks on the model.
     pub fn resolve_greeting(&self, signal: &AbortSignal) -> String {
-        let agent_dir = self.config.personas_dir.join(&self.persona);
+        let config = self.config();
+        let agent_dir = config.personas_dir.join(&self.persona);
         let harnesses = self.harnesses_snapshot();
         super::phantomchat_greet::resolve_greeting(
             &super::phantomchat_greet::GreetingHarness {
                 harnesses: &harnesses,
                 persona: &self.persona,
                 agent_dir: &agent_dir,
-                idle_timeout_ms: self.config.harness_idle_timeout_ms,
-                hard_timeout_ms: Some(self.config.harness_hard_timeout_ms),
-                tool_timeout_ms: self.config.harness_tool_timeout_ms,
-                thinking_timeout_ms: self.config.harness_thinking_timeout_ms,
-                startup_timeout_ms: Some(self.config.harness_startup_timeout_ms),
+                idle_timeout_ms: config.harness_idle_timeout_ms,
+                hard_timeout_ms: Some(config.harness_hard_timeout_ms),
+                tool_timeout_ms: config.harness_tool_timeout_ms,
+                thinking_timeout_ms: config.harness_thinking_timeout_ms,
+                startup_timeout_ms: Some(config.harness_startup_timeout_ms),
             },
             signal,
         )
+    }
+}
+
+/// The native PhantomChat listener's handle on the inbound message ledger,
+/// attached to the same per-persona memory DB the turn runner already uses.
+impl super::daemon_phantomchat::InboundLedger for DaemonTurnRunner {
+    fn record(
+        &self,
+        sender: &str,
+        ids: &[String],
+        conversation: &str,
+        text: &str,
+        kind: crate::memory::ledger::LedgerKind,
+        attachment_path: Option<&str>,
+    ) {
+        if ids.is_empty() || text.is_empty() {
+            return;
+        }
+        let memory_db_path = self.config_guard().memory_db_path.clone();
+        let memory = match store::open(&memory_db_path) {
+            Ok(memory) => memory,
+            Err(error) => {
+                eprintln!(
+                    "phantomchat[{}]: ledger record failed to open memory: {error:?}",
+                    self.persona
+                );
+                return;
+            }
+        };
+        let input = crate::memory::ledger::RecordInboundMessageInput {
+            persona: &self.persona,
+            sender,
+            message_ids: ids.to_vec(),
+            conversation,
+            text,
+            kind: Some(kind),
+            attachment_path,
+            received_at_ms: None,
+        };
+        if let Err(error) = crate::memory::ledger::record_inbound_message(&memory.db, &input) {
+            eprintln!(
+                "phantomchat[{}]: ledger record failed: {error:?}",
+                self.persona
+            );
+        }
+    }
+
+    fn deleted(&self, sender: &str, ids: &[String]) -> Option<String> {
+        if ids.is_empty() {
+            return None;
+        }
+        let memory_db_path = self.config_guard().memory_db_path.clone();
+        let Ok(memory) = store::open(&memory_db_path) else {
+            return None;
+        };
+        crate::memory::ledger::is_inbound_message_deleted(&memory.db, &self.persona, sender, ids)
+            .unwrap_or(None)
+    }
+
+    fn drain(&self) {
+        let memory_db_path = self.config_guard().memory_db_path.clone();
+        let Ok(memory) = store::open(&memory_db_path) else {
+            return;
+        };
+        if let Err(error) = crate::channels::message_delete::drain_redaction_cleanup(
+            &memory.db,
+            &self.persona,
+            &crate::channels::message_delete::DrainSeams::default(),
+        ) {
+            eprintln!(
+                "phantomchat[{}]: redaction cleanup drain failed: {error}",
+                self.persona
+            );
+        }
+    }
+
+    fn reapply_deletes(&self, sender: &str, ids: &[String]) {
+        let Some(deleted) = super::daemon_phantomchat::InboundLedger::deleted(self, sender, ids)
+        else {
+            return;
+        };
+        self.purge_deleted_messages(sender, &[deleted]);
     }
 }
 
@@ -465,7 +589,7 @@ mod tests {
             crate::engine_scope::run_in_engine_scope(scope, || crate::config::load(None).unwrap());
         config.memory_db_path = memory_db_path.clone();
         let runner = DaemonTurnRunner {
-            config,
+            config: Mutex::new(config),
             persona: "kai".into(),
             harnesses: Mutex::new(Vec::new()),
             started_at: 0.0,
@@ -704,7 +828,7 @@ mod tests {
                 release: release.clone(),
             });
             let runner = DaemonTurnRunner {
-                config,
+                config: Mutex::new(config),
                 persona: "main".into(),
                 harnesses: Mutex::new(vec![harness]),
                 started_at: 0.0,
@@ -743,5 +867,115 @@ mod tests {
             release.1.notify_all();
             handle.join().unwrap();
         });
+    }
+
+    #[test]
+    fn a_voice_block_from_the_app_reaches_the_next_turn_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = DaemonTurnRunner::for_tests(crate::notify::tests::bare_config(), "kai");
+        runner.apply_voice(serde_json::json!({"provider": "none", "tts": {"model": "m"}}));
+        assert_eq!(
+            runner.config().voice["tts"]["model"],
+            serde_json::json!("m")
+        );
+        let _ = dir;
+    }
+
+    #[test]
+    fn phantomchat_ledger_records_turns_and_reapplies_a_late_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory_db_path = dir.path().join("memory.sqlite");
+        let scope = crate::engine_scope::EngineScope {
+            config_home: dir.path().join("config").display().to_string(),
+            data_home: dir.path().join("data").display().to_string(),
+            state_home: dir.path().join("state").display().to_string(),
+            log_sink: None,
+            persona: None,
+        };
+        let mut config =
+            crate::engine_scope::run_in_engine_scope(scope, || crate::config::load(None).unwrap());
+        config.memory_db_path = memory_db_path.clone();
+        let runner = DaemonTurnRunner {
+            config: Mutex::new(config),
+            persona: "kai".into(),
+            harnesses: Mutex::new(Vec::new()),
+            started_at: 0.0,
+        };
+        super::super::daemon_phantomchat::InboundLedger::record(
+            &runner,
+            "ALICE",
+            &["app-1".to_string(), "rumor-1".to_string()],
+            "phantomchat:group:room",
+            "hello Kai",
+            crate::memory::ledger::LedgerKind::Turn,
+            None,
+        );
+        let db = store::open(&memory_db_path).unwrap().db;
+        let rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM inbound_messages WHERE persona = 'kai' AND sender = 'alice'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2);
+        assert_eq!(
+            super::super::daemon_phantomchat::InboundLedger::deleted(
+                &runner,
+                "alice",
+                &["app-1".to_string(), "rumor-1".to_string()],
+            ),
+            None
+        );
+        // A delete lands while the turn is still running: the tombstone is
+        // written now, the turn row is persisted afterwards, and reapply
+        // redacts the block out of the stored turn.
+        crate::channels::message_delete::purge_deleted_messages(
+            &db,
+            "kai",
+            "alice",
+            &["app-1".to_string()],
+            &crate::channels::message_delete::DrainSeams::default(),
+        );
+        db.execute(
+            "INSERT INTO turns (persona, conversation, role, text, created_at)
+             VALUES ('kai', 'phantomchat:group:room', 'user', 'catch-up\nhello Kai', '2026-12-24T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            super::super::daemon_phantomchat::InboundLedger::deleted(
+                &runner,
+                "alice",
+                &["rumor-1".to_string(), "app-1".to_string()],
+            ),
+            Some("app-1".to_string())
+        );
+        super::super::daemon_phantomchat::InboundLedger::reapply_deletes(
+            &runner,
+            "alice",
+            &["rumor-1".to_string(), "app-1".to_string()],
+        );
+        let text: String = db
+            .query_row(
+                "SELECT text FROM turns WHERE conversation = 'phantomchat:group:room'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            text,
+            format!("catch-up\n{}", crate::memory::ledger::DELETED_PLACEHOLDER)
+        );
+        let rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM inbound_messages WHERE persona = 'kai'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+        // drain() with nothing owed is a no-op, not an error.
+        super::super::daemon_phantomchat::InboundLedger::drain(&runner);
     }
 }
