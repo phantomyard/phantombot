@@ -83,7 +83,6 @@ fn tool(id: &str, args: Value) -> Value {
     json!({"callId": id, "tool": "bash", "args": args})
 }
 
-/// The shell's list, less the channel methods of the next slice.
 #[tokio::test]
 async fn every_method_the_shell_forwards_is_known() {
     let shell = include_str!("../../../../src-tauri/src/methods.rs");
@@ -97,9 +96,7 @@ async fn every_method_the_shell_forwards_is_known() {
     for method in methods {
         if let Err(e) = desk.call(method, json!({})).await {
             assert!(!e.message.contains("unknown method"), "{method}");
-            assert_eq!(e.code == "not_supported", {
-                method.starts_with("persona.phantomchat.") || method == "tools.run"
-            });
+            assert_eq!(e.code == "not_supported", method == "tools.run");
         }
     }
     let (code, message) = desk.no("persona.secrets.get", json!({})).await;
@@ -117,7 +114,9 @@ async fn a_turn_is_the_principals_and_streams_before_its_result() {
     assert_eq!(result["held"], false);
     let events = lock(&desk.events).clone();
     let data = |event: &HostEvent| {
-        let HostEvent::Turn { turn_id, data } = event;
+        let HostEvent::Turn { turn_id, data } = event else {
+            panic!("no channel runs here");
+        };
         assert_eq!(turn_id, "t1");
         data.clone()
     };

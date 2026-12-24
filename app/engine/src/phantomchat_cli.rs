@@ -91,28 +91,29 @@ pub struct PersonaListing {
 
 /// `listPhantomchatPersonaListings`.
 pub fn list_personas(config: &Config) -> Vec<PersonaListing> {
-    list_persona_dirs(config)
-        .into_iter()
-        .map(|persona| {
-            let dir = config.personas_dir.join(&persona);
-            match load(&dir) {
-                Some(channel) => PersonaListing {
-                    persona,
-                    npub: Some(channel.identity.npub),
-                    phantomchat: true,
-                    allowed_npubs: channel.allowed_npubs,
-                },
-                None => PersonaListing {
-                    persona,
-                    npub: identity::read_nsec(&dir.join(identity::IDENTITY_FILE))
-                        .and_then(|nsec| identity_from_nsec(&nsec))
-                        .map(|id| id.npub),
-                    phantomchat: false,
-                    allowed_npubs: Vec::new(),
-                },
-            }
-        })
-        .collect()
+    let names = list_persona_dirs(config);
+    let row = |name: &String| persona_listing(name, &config.personas_dir.join(name));
+    names.iter().map(row).collect()
+}
+
+pub(crate) fn persona_listing(persona: &str, dir: &Path) -> PersonaListing {
+    let persona = persona.to_string();
+    match load(dir) {
+        Some(channel) => PersonaListing {
+            persona,
+            npub: Some(channel.identity.npub),
+            phantomchat: true,
+            allowed_npubs: channel.allowed_npubs,
+        },
+        None => PersonaListing {
+            persona,
+            npub: identity::read_nsec(&dir.join(identity::IDENTITY_FILE))
+                .and_then(|nsec| identity_from_nsec(&nsec))
+                .map(|id| id.npub),
+            phantomchat: false,
+            allowed_npubs: Vec::new(),
+        },
+    }
 }
 
 /// `--allow --json`; the field order is the JSON's.
@@ -123,14 +124,14 @@ struct Allowed<'a> {
     added: bool,
 }
 
-enum AllowError {
+pub(crate) enum AllowError {
     BadNpub(String),
     Failed(String),
 }
 
 /// `allowPhantomchatNpub`: add one npub, setting the channel up when it is not
 /// yet. Returns the persona's npub and whether the list changed.
-fn allow_npub(
+pub(crate) fn allow_npub(
     agent_dir: &Path,
     npub: &str,
     fetch_relays: &mut FetchRelaysFn<'_>,

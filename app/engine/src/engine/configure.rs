@@ -46,7 +46,11 @@ impl Persona<'_> {
     /// `fetch` measures the PhantomOps embedding width when none is given.
     pub fn configure(&self, settings: &Settings, fetch: &mut dyn PlatformFetch) -> Result<()> {
         self.engine
-            .change(&self.name, || self.write_settings(settings, fetch))
+            .change(&self.name, || self.write_settings(settings, fetch))?;
+        // Turns read the config each time. A running channel does not; if its
+        // restart fails, its status says so and the settings are still saved.
+        self.restart_channel();
+        Ok(())
     }
 
     fn write_settings(&self, settings: &Settings, fetch: &mut dyn PlatformFetch) -> Result<()> {

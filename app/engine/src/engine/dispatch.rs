@@ -18,7 +18,11 @@ use std::{
 use serde_json::{json, Map, Value};
 use tokio::sync::Notify;
 
-use super::{load, lock, Engine, TurnOptions};
+use super::{
+    load, lock,
+    phantomchat::{ChannelListener, ChannelOptions},
+    Engine, TurnOptions,
+};
 use crate::{
     desktop::{CallError, CallResult},
     engine_decision_models::{check_decision_model, LiveDecisionModelBackends},
@@ -28,7 +32,7 @@ use crate::{
     engine_phantomops::{fetch_platform_models_live, phantomops_base_url, LivePlatformFetch},
     engine_providers::{check_provider, list_providers, LiveProviderBackends},
     engine_voice::{check_voice, voice_providers},
-    js,
+    js, log,
     turn::harness::AbortSignal,
     voice::DeadlineVoiceHttp,
 };
@@ -53,6 +57,8 @@ const MAX_EARLY_CANCELS: usize = 64;
 pub enum HostEvent {
     /// One event of a running `persona.turn`.
     Turn { turn_id: String, data: Value },
+    /// A hosted PhantomChat channel changed state.
+    Channel { persona: String, data: Value },
 }
 
 pub type Emit = Arc<dyn Fn(HostEvent) + Send + Sync>;
@@ -149,6 +155,43 @@ impl Dispatcher {
             running: Mutex::default(),
             tool_ended: Notify::new(),
         })
+    }
+
+    /// Lets the engine run PhantomChat channels, and tells the page about them.
+    pub fn host_channels(&self, listen: ChannelListener) {
+        let emit = self.emit.clone();
+        let on_status = Arc::new(move |persona: &str, data| {
+            let persona = persona.to_owned();
+            emit(HostEvent::Channel { persona, data })
+        });
+        self.engine.host_channels(listen, on_status);
+    }
+
+    /// Start every channel that has an allowlist. A failure is logged, and does
+    /// not keep the others from starting.
+    pub async fn autostart_channels(self: &Arc<Self>) {
+        let start = |host: &Arc<Dispatcher>| {
+            for name in host.engine.personas()? {
+                let persona = host.engine.persona(&name)?;
+                let started = persona.channel_info().and_then(|info| {
+                    let answers = info["allowedNpubs"].as_array();
+                    if answers.is_some_and(|npubs| !npubs.is_empty()) {
+                        persona.start_channel(ChannelOptions::default())?;
+                    }
+                    Ok(())
+                });
+                if let Err(e) = started {
+                    let fields = [("persona", json!(name)), ("error", json!(e.message))];
+                    host.engine.run(None, || {
+                        log::warn("autostart failed", &fields);
+                        Ok(())
+                    })?;
+                }
+            }
+            Ok(Value::Null)
+        };
+        // Only a closed engine ends it early.
+        let _ = self.blocking(start).await;
     }
 
     pub fn engine(&self) -> &Engine {
@@ -476,13 +519,24 @@ impl Dispatcher {
                 Value::Null
             }
             "persona.memory.refresh" => persona()?.refresh_memory()?,
-            // The hosted PhantomChat channel is the next slice of item 15b.
-            _ if method.starts_with("persona.phantomchat.") => {
-                return Err(CallError::new(
-                    "not_supported",
-                    "the hosted channel is not in the Rust engine yet",
-                ))
+            "persona.phantomchat.info" => persona()?.channel_info()?,
+            "persona.phantomchat.allow" => {
+                let relays = opt_strings(p, "relays")?;
+                persona()?.allow_npub(npub(p)?, relays)?
             }
+            "persona.phantomchat.disallow" => persona()?.disallow_npub(npub(p)?)?,
+            "persona.phantomchat.start" => {
+                let name = opt_text(p, "displayName")?;
+                persona()?.start_channel(ChannelOptions {
+                    relays: opt_strings(p, "relays")?,
+                    display_name: name.map(|name| name.chars().take(70).collect()),
+                })?
+            }
+            "persona.phantomchat.stop" => {
+                persona()?.stop_channel();
+                Value::Null
+            }
+            "persona.phantomchat.status" => persona()?.channel_status(),
             _ => return Err(invalid(format!("unknown method {method}"))),
         })
     }
@@ -507,6 +561,28 @@ fn opt_text<'p>(p: &'p Params, key: &str) -> Result<Option<&'p str>, CallError> 
         Some(Value::String(s)) => Ok(Some(s)),
         Some(_) => Err(invalid(format!("{key} must be a string"))),
     }
+}
+
+fn opt_strings(p: &Params, key: &str) -> Result<Option<Vec<String>>, CallError> {
+    let Some(value) = p.get(key) else {
+        return Ok(None);
+    };
+    let short = |v: &Value| Some(v.as_str().filter(|s| js_len(s) <= 512)?.to_owned());
+    let list = value.as_array().filter(|list| list.len() <= 32);
+    list.and_then(|list| list.iter().map(short).collect())
+        .map(Some)
+        .ok_or_else(|| invalid(format!("{key} must be a list of strings")))
+}
+
+/// Checked for its shape only, so a secret key pasted here stops at the door.
+fn npub(p: &Params) -> Result<&str, CallError> {
+    let npub = text(p, "npub", 128)?;
+    let data = npub.strip_prefix("npub1").unwrap_or_default();
+    let known = |b: u8| b"023456789acdefghjklmnpqrstuvwxyz".contains(&b);
+    if data.len() != 58 || !data.bytes().all(known) {
+        return Err(invalid("npub must be an npub1… key"));
+    }
+    Ok(npub)
 }
 
 fn api_key(p: &Params, max: usize) -> Result<&str, CallError> {

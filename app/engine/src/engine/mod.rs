@@ -9,21 +9,20 @@
 //!
 //! Here so far: opening a root, `personas.*`, and per persona `configure`,
 //! `brain`, `brainCheck`, `platformModels`, `secrets.*`, `memory.*`, `turn`,
-//! `askJson` and `decide`. The hosted PhantomChat channel is the next slice. It
-//! has to join [`Engine::delete_persona`] and [`Engine::close`] (stop it first)
-//! and [`Persona::configure`] (restart it when it runs).
+//! `askJson`, `decide` and `phantomchat.*`.
 
 mod configure;
 pub mod dispatch;
 mod memory;
 mod persona;
+pub mod phantomchat;
 mod turn;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 use serde_json::{json, Map, Value};
@@ -96,6 +95,8 @@ pub struct Engine {
     /// thread; here two calls could otherwise interleave a read and a write of
     /// one config.toml, or write into a directory that is being deleted.
     writes: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    channels: Mutex<BTreeMap<String, Arc<phantomchat::Channel>>>,
+    channel_host: OnceLock<Arc<phantomchat::ChannelHost>>,
     /// Runs every turn instead of the configured chain.
     #[cfg(test)]
     harnesses: Mutex<Option<Vec<Arc<dyn crate::turn::harness::Harness>>>>,
@@ -150,6 +151,8 @@ impl Engine {
             active: Arc::default(),
             deleting: Mutex::default(),
             writes: Mutex::default(),
+            channels: Mutex::default(),
+            channel_host: OnceLock::new(),
             #[cfg(test)]
             harnesses: Mutex::default(),
         })
@@ -159,7 +162,7 @@ impl Engine {
         &self.root
     }
 
-    /// Cancel the running turns, wait for them to unwind, and release the root.
+    /// Cancel the running turns and channels, wait for them to unwind, and release the root.
     /// Later calls fail with `engine_closed`.
     pub fn close(&self) {
         if self.active.close() {
@@ -251,7 +254,8 @@ impl Engine {
 
     /// `personas.delete(name)`: remove a persona for good: its directory
     /// (identity, vault, config, memory files), its search index and every row
-    /// it owns in the memory database. Its running turns are cancelled first.
+    /// it owns in the memory database. Its channel is stopped and its running turns
+    /// are cancelled first.
     /// Its npub cannot be recovered. `false` when there was no such persona.
     pub fn delete_persona(&self, name: &str) -> Result<bool> {
         if !valid_persona_name(name) {
@@ -270,6 +274,7 @@ impl Engine {
             ));
         }
         let _done = Deleting { engine: self, name };
+        self.drop_channel(name);
         // Its turns would write rows for a persona about to vanish.
         self.active.stop_persona(name);
         self.change(name, || delete_files(name))
