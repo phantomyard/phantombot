@@ -818,7 +818,7 @@ fn time_of(at: i64) -> String {
 
 /// The row budget the log pane gives its line window
 /// (`viewportRows(size, 9 + frameChromeRows())` in `System.tsx`).
-fn log_view_rows(rows: usize) -> usize {
+pub fn log_view_rows(rows: usize) -> usize {
     rows.saturating_sub(1)
         .saturating_sub(9 + FRAME_CHROME_ROWS)
         .max(1)

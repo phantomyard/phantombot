@@ -14,12 +14,22 @@
 //! [`snapshot::HostSnapshot`] and an explicit env value, never from the disk or
 //! `std::env` directly, except through the two `*_now` helpers the mount calls.
 
+use super::app_dispatch::{self, DispatchEnv, ScreenStates, SystemScope};
+use super::app_render::{RenderEnv, SystemLogs};
+use super::app_shell::Shell;
 use super::canvas::Color;
+use super::chat::{ChatBusy, ChatRuntime, ChatView};
 use super::configure::ConfigureSnapshot;
 use super::dashboard;
-use super::keys::{KeysSnapshot, NativeKey as KeysNativeKey};
+use super::doctor::{DoctorReport, Platform};
+use super::driver::DriverScene;
+use super::keys::{key_rows, KeyRow, KeysSnapshot, NativeKey as KeysNativeKey};
+use super::log_buffer::LogLine;
+use super::log_sources::LogSource;
+use super::mcp::McpServerRow;
 use super::snapshot::{HostSnapshot, PersonaSnapshot};
-use super::system::{SnapshotPersona, SystemHostSnapshot};
+use super::status::StatusRows;
+use super::system::{self, SnapshotPersona, SystemHostSnapshot, SystemSnapshot};
 use super::theme::COLOR_BAD;
 
 /// `App.tsx`'s `canSetRelease`: `!process.env.PHANTOMBOT_PERSONA?.trim()`.
@@ -112,10 +122,18 @@ pub fn dashboard_persona(persona: &PersonaSnapshot) -> dashboard::PersonaSnapsho
 }
 
 /// The dashboard's whole view of the host.
-pub fn dashboard_host(host: &HostSnapshot) -> dashboard::HostSnapshot {
+///
+/// `service_active` is the probe effect's answer
+/// (`<Dashboard host={{ ...host, ...(serviceActive === undefined ? {} : { serviceActive }) }}>`
+/// in `App.tsx`): `snapshot::host_snapshot()` never probes the service, so the
+/// answer overrides the snapshot's `None` whenever it has landed.
+pub fn dashboard_host(
+    host: &HostSnapshot,
+    service_active: Option<bool>,
+) -> dashboard::HostSnapshot {
     dashboard::HostSnapshot {
         version: host.version.clone(),
-        service_active: host.service_active,
+        service_active: service_active.or(host.service_active),
         update_channel: host.update_channel.clone(),
         default_persona: host.default_persona.clone(),
         personas_dir: host.personas_dir.clone(),
@@ -189,9 +207,15 @@ pub fn keys_snapshot(persona: &PersonaSnapshot) -> KeysSnapshot {
 
 /// The System screen's host snapshot (`systemSnapshot({ ...host,
 /// ...(serviceActive === undefined ? {} : { serviceActive }) })`).
-pub fn system_host_snapshot(host: &HostSnapshot) -> SystemHostSnapshot {
+///
+/// `service_active` is the probe effect's answer, overriding the snapshot's
+/// `None` exactly as in the screen's call site.
+pub fn system_host_snapshot(
+    host: &HostSnapshot,
+    service_active: Option<bool>,
+) -> SystemHostSnapshot {
     SystemHostSnapshot {
-        service_active: host.service_active,
+        service_active: service_active.or(host.service_active),
         personas: host
             .personas
             .iter()
@@ -205,6 +229,320 @@ pub fn system_host_snapshot(host: &HostSnapshot) -> SystemHostSnapshot {
     }
 }
 
+/// The chat's running turn, as the frame paints it: when it started
+/// (`TurnState::busySince`) and the step the phantom is on (`thinking`, a
+/// tool title).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnActivity {
+    pub since_ms: u64,
+    pub activity: String,
+}
+
+/// The Logs tab's read: every source on this host
+/// ([`super::log_sources::log_sources`]) and the lines the source at
+/// `system_state.source_idx` last read.
+#[derive(Debug)]
+pub struct LogRead {
+    pub sources: Vec<LogSource>,
+    pub lines: Vec<LogLine>,
+    /// The read is still in flight (`reading…` in the status bar).
+    pub loading: bool,
+}
+
+/// What the System screen's `useInput` reads, measured here in `sync` the
+/// way [`system::render_system_logs`] measures it for the frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct SystemScopeCache {
+    body_rows: i64,
+    filtered_len: i64,
+    source_count: usize,
+}
+
+/// The production scene: the app's host-side data (what the mount loaded)
+/// plus the shell's own screen state, assembled into the two scopes the key
+/// dispatch and the render switch read ([`DriverScene`]).
+///
+/// The split is `App.tsx`'s: the loaded fields are the host hooks above the
+/// router (`host` / `doctorReport` / `mcpServers` / …), and the state copied
+/// in [`AppScene::sync`] is the screens' own `useState`s plus the effect
+/// answers the shell holds. Everything derived per frame (the configured
+/// phantom's snapshots, the log scope) is recomputed there from those two —
+/// the driver calls `sync` ahead of every dispatch and every paint.
+pub struct AppScene {
+    // --- loaded from the host (the mount writes these) ---
+    /// `host` — `hostSnapshot()`, refreshed whenever a write lands.
+    pub host: HostSnapshot,
+    /// The open chat session's view (`Chat.tsx`'s props); `None` while no
+    /// session is open — the chat screen paints its opening frame until then.
+    pub chat: Option<ChatView>,
+    /// The turn in flight; `None` while the session is idle.
+    pub busy: Option<TurnActivity>,
+    /// The MCP screen's rows. Empty until the registry was read.
+    pub mcp_servers: Vec<McpServerRow>,
+    /// `listArchives().length`; `None` until the count was read.
+    pub archive_count: Option<usize>,
+    /// The System overview's snapshot (`systemSnapshot({...host,
+    /// serviceActive})`), built when the System screen opens.
+    pub system: Option<SystemSnapshot>,
+    /// The Logs tab's read; `None` until the screen opened the tab.
+    pub logs: Option<LogRead>,
+    /// When the re-embed job started (`Date.now()`), for the elapsed row.
+    pub reembed_since_ms: Option<u64>,
+
+    // --- the window and the conversation's inbox ---
+    /// Terminal rows — the editor's text window and the log pane's budget.
+    /// Follows the terminal: [`DriverScene::resize`] sets it on a resize.
+    rows: usize,
+    /// `inboxDir(conversation)` — where a dropped image is stashed.
+    inbox: String,
+
+    // --- the shell's state, copied in `sync` ---
+    /// The screens' own state (the `useState`s lifted out of React).
+    states: ScreenStates,
+    /// The settings screen's live `/status` reading (the effects' answer).
+    configure_status: Option<StatusRows>,
+    /// The doctor run's live probes, report and running flag.
+    doctor_status: StatusRows,
+    doctor_report: Option<DoctorReport>,
+    doctor_running: bool,
+
+    // --- derived in `sync` from the above ---
+    /// The dashboard's view of the host ([`dashboard_host`]): what the frame
+    /// paints the persona table and resolves the selected phantom from.
+    view: dashboard::HostSnapshot,
+    /// Index into `host.personas` of the selected phantom
+    /// (`selected_persona`: the router's name, falling back to the first).
+    persona: Option<usize>,
+    configure: Option<ConfigureSnapshot>,
+    keys: Option<KeysSnapshot>,
+    keys_rows: Vec<KeyRow>,
+    system_types: Vec<String>,
+    system_personas: Vec<String>,
+    scope: SystemScopeCache,
+
+    // --- loop facts, copied in `sync` ---
+    /// `useSpinnerFrame`: the frame the 80 ms spinner clock is showing.
+    spinner: &'static str,
+    /// `Date.now()` at the last sync.
+    now_ms: u64,
+
+    // --- fixed when the scene is mounted ---
+    /// `!process.env.PHANTOMBOT_PERSONA?.trim()` (held by the host).
+    can_set_release: bool,
+    platform: Platform,
+}
+
+impl AppScene {
+    /// Mount a scene on the host snapshot the boot loaded: the window's rows
+    /// start at `rows` and follow the terminal through [`DriverScene::resize`];
+    /// the conversation's inbox is fixed for the run.
+    pub fn new(host: HostSnapshot, inbox: impl Into<String>, rows: usize) -> Self {
+        let view = dashboard_host(&host, None);
+        AppScene {
+            host,
+            view,
+            chat: None,
+            busy: None,
+            mcp_servers: Vec::new(),
+            archive_count: None,
+            system: None,
+            logs: None,
+            reembed_since_ms: None,
+            rows,
+            inbox: inbox.into(),
+            states: ScreenStates::default(),
+            configure_status: None,
+            doctor_status: Vec::new(),
+            doctor_report: None,
+            doctor_running: false,
+            persona: None,
+            configure: None,
+            keys: None,
+            keys_rows: Vec::new(),
+            system_types: Vec::new(),
+            system_personas: Vec::new(),
+            scope: SystemScopeCache::default(),
+            spinner: super::brain_test::spinner_frame(0),
+            now_ms: 0,
+            can_set_release: can_set_release_now(),
+            platform: Platform::current(),
+        }
+    }
+
+    /// The selected phantom's host snapshot as of the last sync (`App.tsx`'s
+    /// `persona`: the router's name resolved against the host, falling back
+    /// to the first phantom).
+    fn selected_snapshot(&self) -> Option<&PersonaSnapshot> {
+        self.persona.map(|i| &self.host.personas[i])
+    }
+}
+
+impl DriverScene for AppScene {
+    fn sync(&mut self, shell: &Shell, now_ms: u64) {
+        self.now_ms = now_ms;
+        self.states = shell.states.clone();
+        self.spinner = shell.spinner_frame();
+
+        // The chat view's live fields: the typed text and the `^k` inspector
+        // follow the shell's state, and the banner is derived from `host` and
+        // the session's persona on every sync (`App.tsx:2061-2088` recomputes
+        // it every render, so an autostart or ring change repaints it without
+        // reopening the session).
+        if let Some(chat) = self.chat.as_mut() {
+            chat.input.clone_from(&self.states.chat.input.text);
+            chat.show_keys = self.states.chat.show_keys;
+            let persona = self.host.personas.iter().find(|p| p.name == chat.persona);
+            let status = chat_status(persona, &self.host);
+            chat.status = status.status;
+            chat.status_color = status.color;
+        }
+
+        // `persona = host.personas.find(p => p.name === personaName) ?? host.personas[0]`
+        self.view = dashboard_host(&self.host, shell.effects.service_active());
+        let selected =
+            app_dispatch::selected_persona(&self.view.personas, shell.router.persona_name());
+        let persona =
+            selected.and_then(|p| self.host.personas.iter().position(|h| h.name == p.name));
+        self.persona = persona;
+
+        let configure = self
+            .selected_snapshot()
+            .map(|p| configure_snapshot(p, &self.host, self.can_set_release));
+        let keys = self.selected_snapshot().map(keys_snapshot);
+        let keys_rows = keys.as_ref().map(key_rows).unwrap_or_default();
+        self.configure = configure;
+        self.keys = keys;
+        self.keys_rows = keys_rows;
+
+        // The effect answers `App.tsx` holds in its own state.
+        self.configure_status = shell.effects.detail_status().cloned();
+        self.doctor_status = shell.effects.doctor_status().cloned().unwrap_or_default();
+        self.doctor_report = shell.effects.doctor_report().cloned();
+        self.doctor_running = shell.effects.doctor_running();
+
+        // The log scope: `types`, `personas`, `filtered.length`, its row budget
+        // and how many sources the selector may cycle.
+        let (types, personas, filtered_len, source_count, body_rows) = {
+            let lines: &[LogLine] = self
+                .logs
+                .as_ref()
+                .map(|read| read.lines.as_slice())
+                .unwrap_or(&[]);
+            let types = system::log_types(lines);
+            let personas: Vec<String> = std::iter::once("all".to_string())
+                .chain(self.host.personas.iter().map(|p| p.name.clone()))
+                .collect();
+            let filtered_len =
+                system::filter_logs(lines, &self.states.system.filters(), now_ms as f64).len();
+            let source_count = self.logs.as_ref().map(|r| r.sources.len()).unwrap_or(0);
+            let body_rows =
+                system::body_rows(filtered_len, system::log_view_rows(self.rows) as i64);
+            (types, personas, filtered_len, source_count, body_rows)
+        };
+        self.system_types = types;
+        self.system_personas = personas;
+        self.scope = SystemScopeCache {
+            body_rows,
+            filtered_len: filtered_len as i64,
+            source_count,
+        };
+    }
+
+    fn resize(&mut self, rows: usize) {
+        self.rows = rows;
+    }
+
+    fn persona_present(&self) -> bool {
+        self.persona.is_some()
+    }
+
+    fn dispatch_env(&self) -> DispatchEnv<'_> {
+        DispatchEnv {
+            personas: &self.view.personas,
+            keys_rows: &self.keys_rows,
+            mcp_servers: &self.mcp_servers,
+            system: SystemScope {
+                body_rows: self.scope.body_rows,
+                filtered_len: self.scope.filtered_len,
+                types: &self.system_types,
+                personas: &self.system_personas,
+                source_count: self.scope.source_count,
+            },
+            configure: self.configure.as_ref(),
+            inbox: &self.inbox,
+            rows: self.rows,
+        }
+    }
+
+    fn render_env(&self) -> RenderEnv<'_> {
+        let now_ms = self.now_ms;
+        RenderEnv {
+            version: crate::version::VERSION,
+            host: &self.view,
+            persona: self.persona.map(|i| &self.view.personas[i]),
+            chat: self.chat.as_ref(),
+            chat_runtime: ChatRuntime {
+                scroll: self.states.chat.scroll,
+                busy: self.busy.as_ref().map(|b| ChatBusy {
+                    since_ms: b.since_ms,
+                    activity: &b.activity,
+                }),
+                spinner: self.spinner,
+                now_ms,
+            },
+            configure: self.configure.as_ref(),
+            configure_status: self.configure_status.as_deref(),
+            keys: self.keys.as_ref(),
+            system: self.system.as_ref(),
+            system_logs: self.logs.as_ref().and_then(|read| {
+                read.sources
+                    .get(self.states.system.source_idx)
+                    .map(|source| SystemLogs {
+                        source,
+                        lines: &read.lines,
+                        loading: read.loading,
+                        now_ms: now_ms as f64,
+                    })
+            }),
+            doctor_report: self.doctor_report.as_ref(),
+            doctor_status: &self.doctor_status,
+            doctor_running: self.doctor_running,
+            platform: self.platform,
+            mcp_servers: &self.mcp_servers,
+            archive_count: self.archive_count,
+            editor: self.states.editor.as_ref(),
+            wizard: self.states.wizard.as_ref(),
+            create_persona: self.states.create_persona.as_ref(),
+            dashboard_cursor: self.states.dashboard.cursor,
+            configure_cursor: self.states.configure.cursor,
+            keys_state: &self.states.keys,
+            system_state: &self.states.system,
+            doctor_offset: self.states.doctor.offset,
+            mcp_cursor: self.states.mcp_cursor,
+            new_persona_cursor: self.states.new_persona_cursor,
+            confirm_state: self.states.overlay.confirm.as_ref(),
+            ask_state: self.states.overlay.ask.as_ref().map(|(_, state)| state),
+            choose_cursor: self
+                .states
+                .overlay
+                .choose
+                .as_ref()
+                .map(|(_, state)| state.cursor),
+            search_state: self.states.overlay.search.as_ref().map(|(_, state)| state),
+            brain_test_state: self.states.overlay.brain_test.as_ref(),
+            brain_test_spinner: self.spinner,
+            reembed_elapsed_ms: self
+                .reembed_since_ms
+                .map(|since| now_ms.saturating_sub(since) as f64)
+                .unwrap_or(0.0),
+        }
+    }
+
+    fn busy_since(&self) -> Option<u64> {
+        self.busy.as_ref().map(|b| b.since_ms)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::snapshot::{
@@ -214,6 +552,8 @@ mod tests {
     use super::super::snapshot::{NativeKey, ResolvedHarness};
     use super::*;
     use crate::persona_complete::{PersonaCompleteness, WizardStep};
+    use crate::tui::app::RouterOptions;
+    use crate::tui::log_sources;
 
     fn persona(name: &str) -> PersonaSnapshot {
         PersonaSnapshot {
@@ -377,7 +717,7 @@ mod tests {
         let a = persona("alice");
         let b = persona("bob");
         let h = host(vec![a, b]);
-        let view = dashboard_host(&h);
+        let view = dashboard_host(&h, None);
         assert_eq!(view.version, "1.1.562");
         assert_eq!(view.service_active, Some(true));
         assert_eq!(view.update_channel, "preview");
@@ -534,7 +874,7 @@ mod tests {
         a.is_default = true;
         a.autostart = true;
         let h = host(vec![a, persona("bob")]);
-        let snap = system_host_snapshot(&h);
+        let snap = system_host_snapshot(&h, None);
         assert_eq!(snap.service_active, Some(true));
         assert_eq!(snap.personas.len(), 2);
         assert_eq!(snap.personas[0].name, "alice");
@@ -554,6 +894,329 @@ mod tests {
     fn an_unknown_service_state_stays_unknown() {
         let mut h = host(vec![persona("alice")]);
         h.service_active = None;
-        assert_eq!(system_host_snapshot(&h).service_active, None);
+        assert_eq!(system_host_snapshot(&h, None).service_active, None);
+    }
+
+    // --- the production scene --------------------------------------------
+
+    /// A scene mounted on `host`, with the two process-wide values pinned so
+    /// the tests never read the environment or the build target.
+    fn scene(host: HostSnapshot) -> AppScene {
+        let mut s = AppScene::new(host, "/tmp/inbox/alice", 40);
+        s.can_set_release = true;
+        s.platform = Platform::Linux;
+        s
+    }
+
+    fn shell_on(persona: &str) -> Shell {
+        Shell::new(RouterOptions {
+            start_persona: Some(persona.to_string()),
+            default_persona: persona.to_string(),
+            ..Default::default()
+        })
+    }
+
+    fn log_line(at: i64, kind: Option<&str>, persona: Option<&str>, msg: &str) -> LogLine {
+        LogLine {
+            at,
+            level: "info".to_string(),
+            msg: msg.to_string(),
+            r#type: kind.map(str::to_string),
+            persona: persona.map(str::to_string),
+            raw: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_scene_derives_the_selected_personas_settings_and_keys_snapshots() {
+        let mut s = scene(host(vec![persona("alice"), persona("bob")]));
+        s.sync(&shell_on("bob"), 1_000);
+
+        let env = s.render_env();
+        assert_eq!(env.persona.expect("selected persona").name, "bob");
+        let configure = env.configure.expect("configure snapshot");
+        assert_eq!(configure.name, "bob");
+        assert!(
+            configure.can_set_default,
+            "two phantoms: Default is settable"
+        );
+        assert!(configure.can_set_release);
+        assert_eq!(configure.release_channel, "preview");
+        let keys = env.keys.expect("keys snapshot");
+        assert_eq!(keys.name, "bob");
+        assert_eq!(keys.secret_names, vec!["GEMINI_API_KEY".to_string()]);
+
+        // The same snapshot is what the Keys screen resolves its rows against.
+        let dispatch = s.dispatch_env();
+        assert_eq!(dispatch.personas.len(), 2);
+        assert_eq!(dispatch.keys_rows.len(), 1);
+        assert_eq!(dispatch.keys_rows[0].name, "GEMINI_API_KEY");
+        assert!(dispatch.keys_rows[0].set);
+        assert_eq!(dispatch.inbox, "/tmp/inbox/alice");
+        assert_eq!(dispatch.rows, 40);
+    }
+
+    #[test]
+    fn the_release_row_follows_the_host_gate_and_an_unknown_name_falls_back() {
+        let mut s = scene(host(vec![persona("alice"), persona("bob")]));
+        s.can_set_release = false;
+        // A router name the host no longer lists falls back to the first
+        // phantom, as `host.personas.find(...) ?? host.personas[0]` does.
+        s.sync(&shell_on("ghost"), 1_000);
+
+        let env = s.render_env();
+        assert_eq!(env.persona.expect("fallback persona").name, "alice");
+        assert!(!env.configure.expect("configure").can_set_release);
+        assert!(s.persona_present());
+    }
+
+    #[test]
+    fn a_host_with_no_phantoms_has_no_persona_to_render() {
+        let mut s = scene(host(Vec::new()));
+        s.sync(&shell_on("alice"), 1_000);
+        let env = s.render_env();
+        assert!(env.persona.is_none());
+        assert!(env.configure.is_none());
+        assert!(env.keys.is_none());
+        assert!(!s.persona_present());
+    }
+
+    #[test]
+    fn a_frame_carries_the_shells_screen_state_and_overlays() {
+        let mut s = scene(host(vec![persona("alice")]));
+        let mut shell = shell_on("alice");
+        shell.states.dashboard.cursor = 2;
+        shell.states.configure.cursor = 1;
+        shell.states.doctor.offset = 4;
+        shell.states.mcp_cursor = -1;
+        shell.states.new_persona_cursor = 2;
+        shell.states.system.offset = 7;
+        shell.states.chat.show_keys = true;
+        s.sync(&shell, 1_000);
+
+        let env = s.render_env();
+        assert_eq!(env.dashboard_cursor, 2);
+        assert_eq!(env.configure_cursor, 1);
+        assert_eq!(env.doctor_offset, 4);
+        assert_eq!(env.mcp_cursor, -1);
+        assert_eq!(env.new_persona_cursor, 2);
+        assert_eq!(env.system_state.offset, 7);
+        assert!(env.confirm_state.is_none() && env.ask_state.is_none());
+        assert_eq!(
+            env.choose_cursor, None,
+            "no choose parked: start at the initial value"
+        );
+    }
+
+    #[test]
+    fn the_chat_frame_reads_the_scroll_the_turn_activity_and_the_spinner() {
+        let mut s = scene(host(vec![persona("alice")]));
+        s.chat = Some(ChatView::new("alice", "channel: preview"));
+        s.busy = Some(TurnActivity {
+            since_ms: 4_000,
+            activity: "thinking".to_string(),
+        });
+        let mut shell = shell_on("alice");
+        shell.states.chat.scroll = 12;
+        s.sync(&shell, 7_250);
+
+        let env = s.render_env();
+        assert_eq!(env.chat.expect("chat view").persona, "alice");
+        assert_eq!(env.chat_runtime.scroll, 12);
+        let busy = env.chat_runtime.busy.expect("running turn");
+        assert_eq!(busy.since_ms, 4_000);
+        assert_eq!(busy.activity, "thinking");
+        assert_eq!(env.chat_runtime.now_ms, 7_250);
+        assert_eq!(env.chat_runtime.spinner, env.brain_test_spinner);
+        assert_eq!(s.busy_since(), Some(4_000));
+
+        s.busy = None;
+        s.sync(&shell, 7_250);
+        assert_eq!(s.busy_since(), None);
+        assert!(s.render_env().chat_runtime.busy.is_none());
+    }
+
+    #[test]
+    fn typed_text_and_the_key_inspector_reach_the_painted_chat_view() {
+        let mut s = scene(host(vec![persona("alice")]));
+        s.chat = Some(ChatView::new("alice", "channel: preview"));
+        let mut shell = shell_on("alice");
+        shell.states.chat.input.text = "hello box".to_string();
+        shell.states.chat.show_keys = true;
+        s.sync(&shell, 1_000);
+
+        let env = s.render_env();
+        let chat = env.chat.expect("chat view");
+        assert_eq!(chat.input, "hello box");
+        assert!(chat.show_keys);
+    }
+
+    #[test]
+    fn the_chat_banner_follows_the_host_and_its_persona_on_every_sync() {
+        let mut s = scene(host(vec![persona("alice"), persona("bob")]));
+        s.host.personas[0].is_default = true;
+        s.host.personas[0].autostart = false;
+        s.chat = Some(ChatView::new("alice", "channel: preview"));
+        let shell = shell_on("alice");
+        s.sync(&shell, 1_000);
+
+        let chat = s.render_env().chat.expect("chat view");
+        assert_eq!(chat.status, "channel: preview · autostart: off");
+        assert_eq!(chat.status_color, Some(COLOR_BAD));
+
+        // Flipping autostart and the release ring moves the header without
+        // reopening the session.
+        s.host.personas[0].autostart = true;
+        s.host.personas[0].autostart_mode = "login".to_string();
+        s.host.update_channel = "stable".to_string();
+        s.sync(&shell, 2_000);
+
+        let chat = s.render_env().chat.expect("chat view");
+        assert_eq!(chat.status, "channel: stable · autostart: login");
+        assert_eq!(chat.status_color, None);
+    }
+
+    #[test]
+    fn a_resized_window_moves_the_dispatch_row_budget() {
+        let mut s = scene(host(vec![persona("alice")]));
+        let lines: Vec<LogLine> = (0..60)
+            .map(|i| log_line(9_000 + i, Some("tick"), Some("alice"), "tick fired"))
+            .collect();
+        s.logs = Some(LogRead {
+            sources: log_sources::log_sources(log_sources::LogSourcesInput::new(Vec::new())),
+            lines,
+            loading: false,
+        });
+        let shell = shell_on("alice");
+        s.sync(&shell, 1_000);
+        assert_eq!(s.dispatch_env().rows, 40);
+
+        s.resize(24);
+        s.sync(&shell, 2_000);
+        let env = s.dispatch_env();
+        assert_eq!(env.rows, 24);
+        assert_eq!(
+            env.system.body_rows,
+            system::body_rows(60, system::log_view_rows(24) as i64),
+            "the log pane's budget follows the new height"
+        );
+    }
+
+    #[test]
+    fn the_logs_scope_counts_what_the_current_filters_keep() {
+        let mut s = scene(host(vec![persona("alice"), persona("bob")]));
+        s.logs = Some(LogRead {
+            sources: log_sources::log_sources(log_sources::LogSourcesInput::new(Vec::new())),
+            lines: vec![
+                log_line(9_000, Some("tick"), Some("alice"), "tick fired"),
+                log_line(10_000, Some("audit"), Some("alice"), "file written"),
+                log_line(11_000, Some("tick"), Some("bob"), "tick fired"),
+                log_line(12_000, None, None, "plain line"),
+            ],
+            loading: false,
+        });
+        let mut shell = shell_on("alice");
+        shell.states.system.r#type = "tick".to_string();
+        s.sync(&shell, 20_000);
+
+        let env = s.dispatch_env();
+        assert_eq!(env.system.types, vec!["all", "tick", "audit"]);
+        assert_eq!(env.system.personas, vec!["all", "alice", "bob"]);
+        assert_eq!(env.system.filtered_len, 2, "the two tick lines");
+        assert_eq!(env.system.source_count, 5);
+        assert_eq!(
+            env.system.body_rows,
+            system::log_view_rows(40) as i64,
+            "a 2-line stream fits the pane: no marker rows, the whole view"
+        );
+
+        // The Logs tab's read is the source the state selects, with its clock.
+        let logs = s.render_env().system_logs.expect("log read");
+        assert_eq!(logs.lines.len(), 4);
+        assert!(!logs.loading);
+        assert_eq!(logs.now_ms, 20_000.0);
+
+        // No read yet: no types beyond `all`, nothing filtered, no source.
+        s.logs = None;
+        s.sync(&shell, 20_000);
+        let env = s.dispatch_env();
+        assert_eq!(env.system.types, vec!["all"]);
+        assert_eq!(env.system.filtered_len, 0);
+        assert_eq!(env.system.source_count, 0);
+        assert!(s.render_env().system_logs.is_none());
+    }
+
+    #[test]
+    fn the_reembed_row_measures_the_elapsed_from_the_jobs_start() {
+        let mut s = scene(host(vec![persona("alice")]));
+        s.reembed_since_ms = Some(10_000);
+        let shell = shell_on("alice");
+        s.sync(&shell, 12_500);
+        assert_eq!(s.render_env().reembed_elapsed_ms, 2_500.0);
+
+        s.reembed_since_ms = None;
+        s.sync(&shell, 12_500);
+        assert_eq!(s.render_env().reembed_elapsed_ms, 0.0);
+    }
+
+    #[test]
+    fn the_probed_service_state_overrides_the_snapshots_unknown() {
+        let mut h = host(vec![persona("alice")]);
+        h.service_active = None;
+        assert_eq!(dashboard_host(&h, Some(true)).service_active, Some(true));
+        assert_eq!(
+            system_host_snapshot(&h, Some(true)).service_active,
+            Some(true)
+        );
+        // No probe answer yet: the snapshot's own value stands.
+        assert_eq!(dashboard_host(&h, None).service_active, None);
+        assert_eq!(system_host_snapshot(&h, None).service_active, None);
+        // A probe that answered beats a snapshot value: `{...host, serviceActive}`.
+        h.service_active = Some(false);
+        assert_eq!(dashboard_host(&h, Some(true)).service_active, Some(true));
+        assert_eq!(system_host_snapshot(&h, None).service_active, Some(false));
+    }
+
+    #[test]
+    fn the_scene_carries_the_probed_service_state_into_the_dashboard_view() {
+        let mut h = host(vec![persona("alice")]);
+        h.service_active = None;
+        let mut s = scene(h);
+        let mut shell = shell_on("alice");
+        s.sync(&shell, 1_000);
+        assert_eq!(s.render_env().host.service_active, None);
+
+        shell.effects.service_probed(Some(true));
+        s.sync(&shell, 2_000);
+        assert_eq!(s.render_env().host.service_active, Some(true));
+    }
+
+    #[test]
+    fn the_doctor_frame_reads_the_effects_running_flag_and_status_rows() {
+        let mut s = scene(host(vec![persona("alice")]));
+        let mut shell = shell_on("alice");
+        let run = shell.effects.start_doctor(Some("alice"), "alice", None);
+        shell.effects.set_doctor_status(
+            run.token,
+            Some(vec![("service".to_string(), "running".to_string())]),
+        );
+        s.sync(&shell, 1_000);
+
+        let env = s.render_env();
+        assert!(env.doctor_running);
+        assert_eq!(
+            env.doctor_status,
+            vec![("service".to_string(), "running".to_string())]
+        );
+
+        shell.effects.doctor_done(run.token);
+        s.sync(&shell, 2_000);
+        let env = s.render_env();
+        assert!(!env.doctor_running);
+        assert_eq!(
+            env.doctor_status,
+            vec![("service".to_string(), "running".to_string())],
+            "the rows stay on screen after the run finishes, as doctorStatus does"
+        );
     }
 }
