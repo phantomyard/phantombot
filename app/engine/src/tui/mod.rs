@@ -12,6 +12,7 @@
 pub mod actions;
 pub mod app;
 pub mod app_channels;
+pub mod app_commands;
 pub mod app_dispatch;
 pub mod app_effects;
 pub mod app_host;
