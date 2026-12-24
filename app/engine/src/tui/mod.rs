@@ -38,6 +38,7 @@ pub mod create_persona;
 pub mod dashboard;
 pub mod decision_model_flow;
 pub mod doctor;
+pub mod driver;
 pub mod editor_buffer;
 pub mod entry;
 pub mod file_editor;
