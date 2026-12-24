@@ -149,14 +149,9 @@ impl SenderAdmission {
     }
 }
 
-fn roster_member(persona_dir: &Path, group: &str, author: &str) -> Result<bool, Error> {
+pub(super) fn roster_member(persona_dir: &Path, group: &str, author: &str) -> Result<bool, Error> {
     let membership = load_membership(persona_dir, group).map_err(|_| Error::Io)?;
-    Ok(membership.is_some_and(|state| {
-        !state.left
-            && state
-                .roster
-                .is_some_and(|members| members.iter().any(|key| key.eq_ignore_ascii_case(author)))
-    }))
+    Ok(membership.is_some_and(|state| state.on_roster(author)))
 }
 
 /// Per-process delete-for-everyone tombstones (TS `deletedKeys`), bounded to

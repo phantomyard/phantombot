@@ -30,7 +30,7 @@ use super::{
     commands::{slash_command_target, AfterSend},
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
-    daemon_phantomchat::{publish_dm, publish_reply, AdmittedMessage, SenderTier},
+    daemon_phantomchat::{publish_dm, publish_reply, roster_member, AdmittedMessage, SenderTier},
     daemon_queue::Batching,
     daemon_slash::{self, SlashRequest},
     daemon_turn::DaemonTurnRunner,
@@ -352,6 +352,7 @@ impl Batching<Queued> for WaitingHandoffs<'_> {
 /// answered alone.
 fn is_text_handoff(message: &AdmittedMessage) -> bool {
     message.live
+        && message.tier == SenderTier::Principal
         && matches!(
             message.group_delivery,
             Some(LiveGroupDelivery::Wake {
@@ -376,8 +377,8 @@ fn with_handoffs(
     let mut unseen = Vec::new();
     for also in along {
         let short = group_catchup::sender_label(&also.rumor.pubkey);
-        // Only the allowlist, a configured sibling or this group's roster makes
-        // a message part of a shared turn, so its sender may be named.
+        // Only trusted members of this group's roster share a turn, so the
+        // sender may be named.
         let label = bots
             .name(&also.rumor.pubkey)
             .unwrap_or_else(|| short.clone());
@@ -607,6 +608,9 @@ impl Intake<'_> {
                 Some(LiveGroupDelivery::Quiet { .. })
             )
             && self.bots.is_bot(&message.rumor.pubkey)
+            && group_id(&message.rumor).is_some_and(|group| {
+                roster_member(self.persona_dir, group, &message.rumor.pubkey).unwrap_or(false)
+            })
             && match_at_mentions(words(&envelope), &[self.self_name.to_owned()]).is_empty()
     }
 

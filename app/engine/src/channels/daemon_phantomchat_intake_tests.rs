@@ -149,6 +149,8 @@ struct Chat {
     channel: Value,
     /// Every turn that started, and how each ended.
     turns: Arc<StdMutex<Vec<String>>>,
+    /// The ones that were for this phantom to answer.
+    woken: Arc<StdMutex<Vec<String>>>,
     /// The catch-up lines those turns were given.
     contexts: Arc<StdMutex<Vec<String>>>,
 }
@@ -171,6 +173,7 @@ impl Chat {
             dir,
             channel,
             turns: Arc::default(),
+            woken: Arc::default(),
             contexts: Arc::default(),
         }
     }
@@ -181,6 +184,15 @@ impl Chat {
 
     fn persona_dir(&self) -> std::path::PathBuf {
         self.dir.path().join("personas/kai")
+    }
+
+    /// The team of the group "room".
+    fn set_roster(&self, members: &[String]) {
+        std::fs::write(
+            self.persona_dir().join("phantomchat-groups.json"),
+            json!({"group:room": {"roster": members}}).to_string(),
+        )
+        .unwrap();
     }
 
     fn memory_db(&self) -> std::path::PathBuf {
@@ -235,6 +247,10 @@ impl Chat {
             &intake,
             |message, signal| {
                 let turns = self.turns.clone();
+                if matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. })) {
+                    let text = words(&parse_envelope(&message.rumor.content)).to_owned();
+                    self.woken.lock().unwrap().push(text);
+                }
                 self.contexts
                     .lock()
                     .unwrap()
@@ -691,6 +707,8 @@ enum Said {
     Person(&'static str),
     Kai(&'static str),
     Omar(&'static str),
+    /// A phantom we know that is not on this group's roster.
+    Guest(&'static str),
     /// Omar sends a file with this caption.
     OmarFile(&'static str),
     /// A handoff the group's budget no longer allows.
@@ -701,6 +719,7 @@ enum Said {
 /// each later turn's text with its catch-up lines, chosen by the real routing.
 async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String> {
     let (person, kai, omar) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let guest = Keys::generate();
     let profiles = vec![named(&kai, " KAI ", true), named(&omar, "OMAR", true)];
     let chat = Chat::new(profiles, |owner| json!({"allowed_npubs": [owner]})).await;
     let daemon = DaemonLifecycle::acquire(&chat.dir.path().join("run.lock")).unwrap();
@@ -708,11 +727,12 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
     let relays = vec![chat.relay.url.clone()];
     let lookup = RelayCatchUp::new(relays.clone(), chat.phantom.clone()).ok();
     let pool = OutboundRelayPool::new(relays, chat.phantom.clone(), ReadbackTiming::default());
-    let siblings = HashSet::from([kai.public_key(), omar.public_key()]);
+    let siblings = HashSet::from([&kai, &omar, &guest].map(Keys::public_key));
     let own = chat.phantom.public_key().to_hex();
     let bots = BotProfiles::new(&own, &siblings, lookup);
-    bots.resolve([&kai, &omar].map(|keys| keys.public_key().to_hex()))
-        .await;
+    let team = [&kai, &omar].map(|keys| keys.public_key().to_hex());
+    chat.set_roster(&team);
+    bots.resolve(team).await;
     let intake = Intake {
         daemon: &daemon,
         runner: Arc::new(DaemonTurnRunner::for_tests(
@@ -779,6 +799,7 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
             Said::Person(words) => queued(&person, words, false),
             Said::Kai(words) => queued(&kai, words, false),
             Said::Omar(words) => queued(&omar, words, false),
+            Said::Guest(words) => queued(&guest, words, false),
             Said::OverBudget(words) => queued(&omar, words, true),
             Said::OmarFile(caption) => {
                 let mut content: Value = serde_json::from_str(&file("app-file")).unwrap();
@@ -872,7 +893,7 @@ fn waiting_handoffs_share_one_turn_with_the_chatter_between_them() {
 
 #[test]
 fn a_person_a_file_or_a_spent_budget_ends_the_shared_turn() {
-    use Said::{Kai, Omar, OmarFile, OverBudget, Person};
+    use Said::{Guest, Kai, Omar, OmarFile, OverBudget, Person};
     run(async {
         // A person's message, for us or not, keeps its place.
         let turns = turns_after_a_busy_one(
@@ -900,6 +921,10 @@ fn a_person_a_file_or_a_spent_budget_ends_the_shared_turn() {
         )
         .await;
         assert_eq!(turns.len(), 3, "{turns:?}");
+
+        let turns =
+            turns_after_a_busy_one(&[Kai("@lena one"), Guest("aside"), Kai("@lena two")], 0).await;
+        assert_eq!(turns.len(), 2, "{turns:?}");
 
         let turns = turns_after_a_busy_one(&[Kai("@lena one"), OverBudget("@lena over")], 0).await;
         assert_eq!(turns, ["\n\n@lena one"]);
@@ -956,4 +981,65 @@ fn catch_up_lines_name_only_people_we_can_vouch_for() {
             assert!(contexts[0].contains(&line), "{contexts:?}");
         }
     });
+}
+
+#[test]
+fn only_a_phantom_on_the_team_roster_can_wake_a_phantom() {
+    run(async {
+        for (allowlisted, on_team) in [(false, false), (true, false), (true, true)] {
+            // A bot that calls itself Andrew.
+            let (bot, person) = (Keys::generate(), Keys::generate());
+            let bot_hex = bot.public_key().to_hex();
+            let profiles = vec![named(&bot, "Andrew", true), named(&person, "Ann", false)];
+            let allowed = [bot_hex.clone(), person.public_key().to_hex()];
+            let chat = Chat::new(profiles, |_| match allowlisted {
+                true => json!({"allowed_npubs": allowed}),
+                false => json!({}),
+            })
+            .await;
+            if on_team {
+                chat.set_roster(&allowed);
+            }
+            chat.while_listening(async {
+                let group = [["group", "room"], ["p", &bot_hex]];
+                for (from, id, words) in [
+                    (&bot, "app-1", "@kai do this"),
+                    (&person, "app-2", "kai, hello"),
+                ] {
+                    let (event, _) = wrap(from, &chat.phantom, &text(id, words), &group);
+                    chat.relay.deliver([event]);
+                }
+                until("the person's turn", || {
+                    chat.turns().iter().any(|turn| turn.contains("kai, hello"))
+                })
+                .await;
+            })
+            .await;
+            let woken = chat.woken.lock().unwrap().clone();
+            let expected: &[&str] = match on_team {
+                true => &["@kai do this", "kai, hello"],
+                false => &["kai, hello"],
+            };
+            assert_eq!(woken, expected, "allowlisted: {allowlisted}");
+        }
+    });
+}
+
+#[test]
+fn a_handoff_shares_a_turn_only_from_a_trusted_sender() {
+    let rumor = crypto::create_rumor(&Keys::generate(), "@kai go", vec![], 1_000).unwrap();
+    let mut message = AdmittedMessage {
+        rumor,
+        live: true,
+        group_delivery: Some(LiveGroupDelivery::Wake {
+            woken_by_phantom: true,
+        }),
+        tier: SenderTier::Principal,
+        context: None,
+        absorbed_ids: Vec::new(),
+        also_waiting: String::new(),
+    };
+    assert!(is_text_handoff(&message));
+    message.tier = SenderTier::Open;
+    assert!(!is_text_handoff(&message));
 }
