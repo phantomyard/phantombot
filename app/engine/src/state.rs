@@ -113,7 +113,8 @@ pub fn audit_path() -> PathBuf {
 }
 
 fn audit_path_for(state_path: &Path) -> PathBuf {
-    if let Some(explicit) = std::env::var_os("PHANTOMBOT_STATE_AUDIT").filter(|v| !v.is_empty()) {
+    let explicit = crate::engine_scope::host_location_env("PHANTOMBOT_STATE_AUDIT");
+    if let Some(explicit) = explicit.filter(|v| !v.is_empty()) {
         return PathBuf::from(explicit);
     }
     match state_path.parent() {
@@ -455,6 +456,20 @@ mod tests {
         std::env::set_var("PHANTOMBOT_STATE_AUDIT", "");
         assert_eq!(audit_path_for(&path), dir.path().join("state-audit.log"));
         std::env::remove_var("PHANTOMBOT_STATE_AUDIT");
+    }
+
+    #[test]
+    fn an_engine_keeps_its_audit_log_out_of_the_hosts() {
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = TempDir::new("auditscope");
+        let path = dir.path().join("state.json");
+        std::env::set_var("PHANTOMBOT_STATE_AUDIT", "/host/audit.log");
+        let scope = crate::engine_scope::EngineScope::default();
+        let scoped = crate::engine_scope::run_in_engine_scope(scope, || audit_path_for(&path));
+        std::env::remove_var("PHANTOMBOT_STATE_AUDIT");
+        assert_eq!(scoped, dir.path().join("state-audit.log"));
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub enum EngineErrorCode {
     DecisionUnavailable,
     /// A persona-level write (config, vault) failed.
     WriteFailed,
+    /// Anything else. TypeScript throws a plain `Error` here, which the desktop
+    /// host reports under this code.
+    Internal,
 }
 
 impl EngineErrorCode {
@@ -59,6 +62,7 @@ impl EngineErrorCode {
             EngineErrorCode::Held => "held",
             EngineErrorCode::DecisionUnavailable => "decision_unavailable",
             EngineErrorCode::WriteFailed => "write_failed",
+            EngineErrorCode::Internal => "internal",
         }
     }
 
@@ -78,6 +82,7 @@ impl EngineErrorCode {
             "held" => EngineErrorCode::Held,
             "decision_unavailable" => EngineErrorCode::DecisionUnavailable,
             "write_failed" => EngineErrorCode::WriteFailed,
+            "internal" => EngineErrorCode::Internal,
             _ => return None,
         })
     }
@@ -142,6 +147,7 @@ mod tests {
             (EngineErrorCode::Held, "held"),
             (EngineErrorCode::DecisionUnavailable, "decision_unavailable"),
             (EngineErrorCode::WriteFailed, "write_failed"),
+            (EngineErrorCode::Internal, "internal"),
         ];
         for (code, wire) in all {
             assert_eq!(code.as_str(), wire);
