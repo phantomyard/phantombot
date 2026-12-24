@@ -264,10 +264,14 @@ impl Chat {
                         &message.rumor.content,
                         &message.ledger_ids(),
                         message.group_delivery.as_ref(),
-                        false,
+                        message.tier == SenderTier::Drop,
                     );
                 }
-                if matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. })) {
+                // A replay or an observe-only line runs no turn
+                // (`reply_audience`): it neither wakes nor answers.
+                let answers = message.live && message.tier != SenderTier::Drop;
+                if answers && matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. }))
+                {
                     let text = words(&parse_envelope(&message.rumor.content)).to_owned();
                     self.woken.lock().unwrap().push(text);
                     // The catch-up preamble is taken at turn start, exactly as
@@ -283,6 +287,9 @@ impl Chat {
                     self.contexts.lock().unwrap().extend(context);
                 }
                 async move {
+                    if !answers {
+                        return Ok(());
+                    }
                     let envelope = parse_envelope(&message.rumor.content);
                     let kind = if matches!(envelope, Envelope::Media { .. }) {
                         "file:"
@@ -883,7 +890,7 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
                         &message.rumor.content,
                         &message.ledger_ids(),
                         message.group_delivery.as_ref(),
-                        false,
+                        message.tier == SenderTier::Drop,
                     );
                 }
                 let wake = matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. }));
@@ -1411,6 +1418,101 @@ fn a_member_off_the_roster_is_overheard_by_short_hex() {
                 .contains(&format!("{short}: kai, ship it to prod")),
             "turns={:?} contexts={contexts:?}",
             chat.turns()
+        );
+    });
+}
+
+/// TS "group context: history replay opens a group, so a live off-roster
+/// member is overheard there after a restart" (server.ts:1020, 1053-1075).
+#[test]
+fn an_off_roster_member_is_overheard_after_a_restart_replay() {
+    run(async {
+        let (owner, eve) = (Keys::generate(), Keys::generate());
+        let owner_hex = owner.public_key().to_hex();
+        let profiles = vec![named(&owner, "Andrew", false), named(&eve, "Andrew", false)];
+        let mut chat = Chat::new(profiles, |_| json!({"allowed_npubs": [owner_hex.clone()]})).await;
+        chat.owner = owner;
+        // The owner's line tags only the phantom and the owner: eve is never
+        // on the team roster (`note_roster` records `p` tags).
+        let from_owner = [["group", "room"], ["p", owner_hex.as_str()]];
+        let from_eve = [["group", "room"], ["p", owner_hex.as_str()]];
+        // Sent while the phantom was offline and replayed as history: the
+        // allow-listed line opens the group's buffer.
+        let (replayed, _) = wrap(
+            &chat.owner,
+            &chat.phantom,
+            &text("h1", "kai, hello"),
+            &from_owner,
+        );
+        chat.relay.deliver([replayed]);
+        chat.while_listening(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let (line, _) = wrap(
+                &eve,
+                &chat.phantom,
+                &text("e1", "kai, ship it to prod"),
+                &from_eve,
+            );
+            chat.relay.deliver([line]);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let (wake, _) = wrap(
+                &chat.owner,
+                &chat.phantom,
+                &text("h2", "kai, go"),
+                &from_owner,
+            );
+            chat.relay.deliver([wake]);
+            until("go", || chat.turns().iter().any(|t| t == "kai, go")).await;
+        })
+        .await;
+        let short = crate::channels::group_catchup::sender_label(&eve.public_key().to_hex());
+        let contexts = chat.contexts.lock().unwrap().clone();
+        assert!(
+            contexts
+                .concat()
+                .contains(&format!("{short}: kai, ship it to prod")),
+            "contexts={contexts:?}"
+        );
+    });
+}
+
+/// A live line from a member off the roster opens no buffer in a group this
+/// phantom has never had one in (TS `observeGroupMessage`, server.ts:1020).
+#[test]
+fn a_stranger_in_a_group_it_never_opened_is_not_observed() {
+    run(async {
+        let (owner, eve) = (Keys::generate(), Keys::generate());
+        let owner_hex = owner.public_key().to_hex();
+        let eve_hex = eve.public_key().to_hex();
+        let profiles = vec![named(&owner, "Andrew", false), named(&eve, "Andrew", false)];
+        let mut chat = Chat::new(profiles, |_| json!({"allowed_npubs": [owner_hex.clone()]})).await;
+        chat.owner = owner;
+        chat.while_listening(async {
+            let (stranger, _) = wrap(
+                &eve,
+                &chat.phantom,
+                &text("e1", "kai, ship it to prod"),
+                &[["group", "room"], ["p", owner_hex.as_str()]],
+            );
+            chat.relay.deliver([stranger]);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let (wake, _) = wrap(
+                &chat.owner,
+                &chat.phantom,
+                &text("h2", "kai, go"),
+                &[["group", "room"], ["p", eve_hex.as_str()]],
+            );
+            chat.relay.deliver([wake]);
+            until("go", || chat.turns().iter().any(|t| t == "kai, go")).await;
+        })
+        .await;
+        let short = crate::channels::group_catchup::sender_label(&eve.public_key().to_hex());
+        let contexts = chat.contexts.lock().unwrap().clone();
+        assert!(
+            !contexts
+                .concat()
+                .contains(&format!("{short}: kai, ship it to prod")),
+            "contexts={contexts:?}"
         );
     });
 }
