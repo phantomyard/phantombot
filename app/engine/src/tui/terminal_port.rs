@@ -196,6 +196,15 @@ impl TerminalPort {
     }
 }
 
+/// The screen is over: stop reading before whoever asks the next question on
+/// this terminal (`init`'s own prompts, a `@clack` flow) starts to, or the
+/// parked-at-EOF state the drop is called in would still hold the fd.
+impl Drop for TerminalPort {
+    fn drop(&mut self) {
+        self.pause_stdin();
+    }
+}
+
 impl DriverPort for TerminalPort {
     /// `Date.now()`.
     fn now_ms(&mut self) -> u64 {
@@ -272,6 +281,9 @@ struct ReaderState {
     want_paused: bool,
     /// The reader is parked (or about to park): it holds no read on stdin.
     parked: bool,
+    /// The reader thread has returned (EOF, a read error, a closed loop):
+    /// nothing is left to park, so pause/resume release at once.
+    done: bool,
 }
 
 /// The pause protocol, shared by both platforms: the state under one mutex,
@@ -319,29 +331,37 @@ impl<W: Wakeup> Gate<W> {
     fn wakeup(&self) -> &W {
         &self.wakeup
     }
+
+    /// The reader thread has returned: release whoever waits on it, now or
+    /// later.
+    fn finish(&self) {
+        let mut st = self.lock();
+        st.done = true;
+        self.parked_cv.notify_all();
+    }
 }
 
 impl<W: Wakeup> Switch for Gate<W> {
     fn pause(&self) {
         let mut st = self.lock();
-        if st.want_paused && st.parked {
+        if st.done || (st.want_paused && st.parked) {
             return;
         }
         st.want_paused = true;
         self.wakeup.signal();
-        while !st.parked {
+        while !st.parked && !st.done {
             st = self.parked_cv.wait(st).unwrap_or_else(|e| e.into_inner());
         }
     }
 
     fn resume(&self) {
         let mut st = self.lock();
-        if !st.want_paused {
+        if st.done || !st.want_paused {
             return;
         }
         st.want_paused = false;
         self.wakeup.signal();
-        while st.parked {
+        while st.parked && !st.done {
             st = self.parked_cv.wait(st).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -399,6 +419,10 @@ mod unix_reader {
                 if flags >= 0 {
                     libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
                 }
+                // Close-on-exec: a child process (`$EDITOR`, a harness) must
+                // not inherit the wake pipe and keep it open.
+                libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
+                libc::fcntl(fds[1], libc::F_SETFD, libc::FD_CLOEXEC);
             }
             Ok(WakePipe {
                 read: fds[0],
@@ -448,7 +472,10 @@ mod unix_reader {
         let control = Arc::clone(&gate);
         let spawned = std::thread::Builder::new()
             .name("tui-stdin".to_string())
-            .spawn(move || run(fd, tx, control));
+            .spawn(move || {
+                run(fd, tx, Arc::clone(&control));
+                control.finish();
+            });
         spawned.ok()?;
         Some(StdinReader { gate })
     }
@@ -518,7 +545,8 @@ mod unix_reader {
 }
 
 /// Windows: `WaitForMultipleObjects` on the console input handle and an
-/// auto-reset event, then `ReadConsoleW` directly.
+/// auto-reset event, then `GetNumberOfConsoleInputEvents` + `ReadConsoleInputW`
+/// over only the records already queued.
 #[cfg(windows)]
 mod windows_reader {
     use std::ffi::c_void;
@@ -526,7 +554,7 @@ mod windows_reader {
     use std::sync::mpsc::Sender;
     use std::sync::Arc;
 
-    use super::{Gate, StdinReader, Wake, Wakeup, READ_CHUNK};
+    use super::{Gate, StdinReader, Wake, Wakeup};
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -545,18 +573,60 @@ mod windows_reader {
             wait_all: i32,
             ms: u32,
         ) -> u32;
-        fn ReadConsoleW(
+        fn GetNumberOfConsoleInputEvents(input: *mut c_void, count: *mut u32) -> i32;
+        fn ReadConsoleInputW(
             input: *mut c_void,
-            buf: *mut u16,
-            n: u32,
+            records: *mut InputRecord,
+            len: u32,
             read: *mut u32,
-            control: *mut c_void,
         ) -> i32;
     }
 
     const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
     const INFINITE: u32 = u32::MAX;
     const WAIT_OBJECT_0: u32 = 0;
+    /// `INPUT_RECORD::EventType` for a keyboard record.
+    const KEY_EVENT: u16 = 0x0001;
+    /// `VK_MENU` — the Alt key. Its key-UP is the record that carries an
+    /// Alt-code character, so it is the one key-up kept.
+    const VK_MENU: u16 = 0x0012;
+    /// The most console records one read takes (never more than queued).
+    const RECORD_BATCH: usize = 64;
+
+    /// `KEY_EVENT_RECORD`.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeyEventRecord {
+        key_down: i32,
+        repeat_count: u16,
+        virtual_key_code: u16,
+        virtual_scan_code: u16,
+        unicode_char: u16,
+        control_key_state: u32,
+    }
+
+    /// The `Event` union of `INPUT_RECORD` (16 bytes, four-byte aligned).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union InputEvent {
+        key: KeyEventRecord,
+        _raw: [u32; 4],
+    }
+
+    /// `INPUT_RECORD`.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct InputRecord {
+        event_type: u16,
+        _pad: u16,
+        event: InputEvent,
+    }
+
+    const EMPTY_RECORD: InputRecord = InputRecord {
+        event_type: 0,
+        _pad: 0,
+        event: InputEvent { _raw: [0; 4] },
+    };
 
     /// The console input handle, carried into the reader thread.
     struct ConsoleInput(*mut c_void);
@@ -617,7 +687,11 @@ mod windows_reader {
         let input = ConsoleInput(input);
         let spawned = std::thread::Builder::new()
             .name("tui-stdin".to_string())
-            .spawn(move || run(input, tx, control));
+            .spawn(move || {
+                let input = input;
+                run(input, tx, Arc::clone(&control));
+                control.finish();
+            });
         spawned.ok()?;
         Some(StdinReader { gate })
     }
@@ -626,7 +700,6 @@ mod windows_reader {
         // A high surrogate that ended one read waits for its low half in the
         // next.
         let mut pending: Option<u16> = None;
-        let mut buf = [0u16; READ_CHUNK];
         loop {
             if gate.gate() {
                 continue;
@@ -635,31 +708,67 @@ mod windows_reader {
             // SAFETY: two live handles, `wait_all` = 0 (any one), no timeout.
             let ready = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
             if ready == WAIT_OBJECT_0 {
-                let mut n: u32 = 0;
-                // SAFETY: `input` is the console input handle, `buf` has
-                // READ_CHUNK entries. A null input-control block is what
-                // keeps ^Z an ordinary character: std's own console read
-                // passes CTRL_Z_MASK and reports a zero-length read (which it
-                // calls EOF) when ^Z is pressed.
+                // Only the records already queued are read: `ReadConsoleInputW`
+                // blocks until its whole count is filled, and the console
+                // handle is signalled for ANY record (key-up, focus, mouse), so
+                // a blocking read would sit inside the API where a pause signal
+                // cannot reach it. libuv takes the same route.
+                let mut available: u32 = 0;
+                // SAFETY: `input.0` is the console input handle.
+                if unsafe { GetNumberOfConsoleInputEvents(input.0, &mut available) } == 0 {
+                    return;
+                }
+                if available == 0 {
+                    continue;
+                }
+                let count = (available as usize).min(RECORD_BATCH);
+                let mut records = [EMPTY_RECORD; RECORD_BATCH];
+                let mut read: u32 = 0;
+                // SAFETY: `records` has RECORD_BATCH entries and `count` is at
+                // most that; only the first `read` are looked at below.
                 let ok = unsafe {
-                    ReadConsoleW(
-                        input.0,
-                        buf.as_mut_ptr(),
-                        READ_CHUNK as u32,
-                        &mut n,
-                        std::ptr::null_mut(),
-                    )
+                    ReadConsoleInputW(input.0, records.as_mut_ptr(), count as u32, &mut read)
                 };
                 if ok == 0 {
                     return;
                 }
-                if n == 0 {
-                    // A console event (a resize, say), not input: wait again.
-                    continue;
+                let mut units: Vec<u16> = Vec::new();
+                for record in &records[..(read as usize).min(RECORD_BATCH)] {
+                    if record.event_type != KEY_EVENT {
+                        continue;
+                    }
+                    // SAFETY: `event_type` says the union holds a key event.
+                    let key = unsafe { record.event.key };
+                    // A key-down carries its character; the one key-up that
+                    // does is Alt's (`VK_MENU`), which is how an Alt-code is
+                    // delivered. Everything else is not input: skipping it here
+                    // means no read ever waits for a character behind it. A
+                    // null input-control block keeps ^Z an ordinary character
+                    // (std's own console read passes CTRL_Z_MASK and calls a
+                    // zero-length read EOF).
+                    let alt_code_release = key.key_down == 0
+                        && key.virtual_key_code == VK_MENU
+                        && key.unicode_char != 0;
+                    if key.key_down == 0 && !alt_code_release {
+                        continue;
+                    }
+                    if key.unicode_char == 0 {
+                        continue;
+                    }
+                    let repeat = if key.repeat_count == 0 {
+                        1
+                    } else {
+                        key.repeat_count
+                    };
+                    for _ in 0..repeat {
+                        units.push(key.unicode_char);
+                    }
                 }
-                let text = utf16_chunk(&buf[..n as usize], &mut pending);
-                if !text.is_empty() && tx.send(Wake::Input(text)).is_err() {
-                    return;
+                if !units.is_empty() {
+                    let text = utf16_chunk(&units, &mut pending);
+                    if !text.is_empty() && tx.send(Wake::Input(text)).is_err() {
+                        return;
+                    }
                 }
             } else if ready == WAIT_OBJECT_0 + 1 {
                 // The wake event: pause/resume, re-checked at the loop top.
@@ -1042,10 +1151,12 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_multibyte_sequence_at_eof_stays_pending_rather_than_vanishing() {
+    fn a_truncated_multibyte_sequence_is_pending_until_more_bytes_or_the_end() {
         let mut q = Utf8Queue::new();
         assert_eq!(q.push(&[0xE2, 0x82]), None);
         assert_eq!(q.pending_len(), 2);
+        assert_eq!(q.end().as_deref(), Some("\u{FFFD}"));
+        assert_eq!(q.pending_len(), 0);
     }
 
     // --- the wake channel -------------------------------------------------
@@ -1177,6 +1288,66 @@ mod tests {
         }
         // SAFETY: `write_fd` is this test's descriptor.
         unsafe { libc::close(write_fd) };
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pause_returns_after_the_reader_has_exited() {
+        let (read_fd, write_fd) = input_pipe();
+        let (tx, rx) = mpsc::channel();
+        let reader = unix_reader::spawn_fd(read_fd, tx).expect("stdin reader");
+        // Closing the writer ends the reader thread at EOF.
+        // SAFETY: `write_fd` is this test's descriptor.
+        unsafe { libc::close(write_fd) };
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            other => panic!("expected the reader to end at EOF, got {other:?}"),
+        }
+        // pause() runs on the loop thread: a reader that already returned
+        // must release it instead of waiting for a park that never comes.
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            reader.pause();
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+            "pause() hung after the reader exited"
+        );
+        // SAFETY: `read_fd` is this test's descriptor, owned by the returned
+        // reader's thread now gone.
+        unsafe { libc::close(read_fd) };
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_port_leaves_the_next_input_unread() {
+        let (read_fd, write_fd) = input_pipe();
+        let (tx, rx) = mpsc::channel();
+        let reader = unix_reader::spawn_fd(read_fd, tx).expect("stdin reader");
+        let port = TerminalPort {
+            wakes: rx,
+            out: Box::new(io::sink()),
+            stdin: Some(reader),
+        };
+        drop(port);
+        // Whatever asks the next question on this terminal (`init`) must be
+        // the reader of these bytes.
+        pipe_write(write_fd, b"answer\n");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut pfd = libc::pollfd {
+            fd: read_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialised pollfd entry, no timeout.
+        let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
+        assert_eq!(ready, 1, "the dropped port's reader ate the next input");
+        // SAFETY: both descriptors belong to this test.
+        unsafe {
+            libc::close(write_fd);
+            libc::close(read_fd);
+        }
     }
 
     // --- the write path ---------------------------------------------------
