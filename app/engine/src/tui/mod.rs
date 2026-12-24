@@ -63,6 +63,7 @@ pub mod new_persona;
 pub mod paint;
 pub mod prompt_box;
 pub mod prompts;
+pub mod question_queue;
 pub mod reembed;
 pub mod repl;
 pub mod scroll;
