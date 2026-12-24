@@ -899,8 +899,15 @@ async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String
                     // Long enough for everything else to be waiting.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 } else if wake {
-                    let text = with_waiting(text, &message.also_waiting);
-                    turns.borrow_mut().push(format!("{context}\n\n{text}"));
+                    let context = (!context.is_empty()).then_some(context.as_str());
+                    let prompt = crate::channels::daemon_phantomchat::live_prompt(
+                        &text,
+                        &message.also_waiting,
+                        context,
+                        None,
+                        false,
+                    );
+                    turns.borrow_mut().push(prompt);
                 }
                 Ok(())
             }
@@ -988,7 +995,7 @@ fn a_person_a_file_or_a_spent_budget_ends_the_shared_turn() {
         assert_eq!(turns.len(), 2, "{turns:?}");
 
         let turns = turns_after_a_busy_one(&[Kai("@lena one"), OverBudget("@lena over")], 0).await;
-        assert_eq!(turns, ["\n\n@lena one"]);
+        assert_eq!(turns, ["@lena one"]);
     });
 }
 

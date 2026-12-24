@@ -318,7 +318,7 @@ fn with_attachment(
 /// busy phantom works through requests that a later message already settled.
 pub(super) struct WaitingHandoffs<'a>(pub &'a Intake<'a>);
 
-const WAITING_HANDOFFS: &str = "[Queued phantom handoffs, oldest first. Act on the current state: a later message may settle an earlier one. Preserve every distinct request.]";
+pub(super) const WAITING_HANDOFFS: &str = "[Queued phantom handoffs, oldest first. Act on the current state: a later message may settle an earlier one. Preserve every distinct request.]";
 
 impl Batching<Queued> for WaitingHandoffs<'_> {
     /// Everything up to the last waiting handoff. A person's message, a file
@@ -417,13 +417,6 @@ fn with_handoffs(
 
 /// The text of a turn that also answers the handoffs waiting behind it. Goes
 /// around the first message and its speaker line, below the catch-up lines.
-pub(super) fn with_waiting(text: String, also_waiting: &str) -> String {
-    if also_waiting.is_empty() {
-        return text;
-    }
-    format!("{WAITING_HANDOFFS}\n\n{text}{also_waiting}")
-}
-
 /// Public profiles: what senders are called, and which are phantoms (configured
 /// siblings, and anyone whose profile carries the bot flag). Lookups are cached for five minutes.
 pub(super) struct BotProfiles {

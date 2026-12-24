@@ -24,8 +24,8 @@ use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 use super::{
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat_intake::{
-        is_command_for_us, secret_request, with_waiting, CaptionHold, Intake, Queued,
-        SecretMessage, WaitingHandoffs,
+        is_command_for_us, secret_request, BotProfiles, CaptionHold, Intake, Queued, SecretMessage,
+        WaitingHandoffs, WAITING_HANDOFFS,
     },
     daemon_phantomchat_live::{answer, ChatTurn, ReaderApps},
     daemon_queue::drain_conversations,
@@ -49,6 +49,7 @@ use super::{
         },
     },
     reactions::{ChannelReaction, RecentOutbound},
+    routing::sanitize_envelope_field,
     voice_models::{is_voice_models_rumor, VoiceModels},
     voice_turn,
 };
@@ -1078,7 +1079,7 @@ async fn prepared_text(
         }
         _ => Ok(
             message_text(&message.rumor.content).map(|text| PreparedText::Prompt {
-                text: with_waiting(text.into_owned(), &message.also_waiting),
+                text: text.into_owned(),
                 attachment_path: None,
             }),
         ),
@@ -1350,6 +1351,10 @@ pub(super) async fn run_live_message(
         _ => (None, Vec::new()),
     };
     let sender = message.rumor.pubkey.clone();
+    // TEAM GROUP: say who is speaking when it is not the principal, so the
+    // turn knows a teammate (human or phantom) asked and how a handoff works
+    // (server.ts:1596-1604).
+    let speaker = speaker_line(&intake.bots, message);
     // Lines taken now, plus any folded in at queue time (handoff chatter, an
     // attachment): every one is re-checked for deletes after the turn.
     let context_sources: Vec<(String, Vec<String>)> = carried
@@ -1400,8 +1405,9 @@ pub(super) async fn run_live_message(
         );
         let prompt = live_prompt(
             &text,
+            &message.also_waiting,
             context.as_deref(),
-            None,
+            speaker.as_deref(),
             message.tier == SenderTier::Relay,
         );
         let turn_input = ChatTurn {
@@ -1490,11 +1496,53 @@ where
 /// top so the harness reads the room before the message it is answering, and
 /// the relay-tier re-render last so attacker-controlled bytes in a bridge
 /// header cannot fake prompt structure (`server.ts:1604-1637`).
-fn live_prompt(text: &str, context: Option<&str>, speaker: Option<&str>, relay: bool) -> String {
-    let mut prompt = match speaker {
-        Some(speaker) => format!("{speaker}\n\n{text}"),
-        None => text.to_owned(),
+/// The `[From …]` speaker line for a team-group turn that is not the
+/// principal's own (TS server.ts:1596-1604): a sender trusted through the
+/// group roster rather than the allowlist is named as human or phantom, so the
+/// turn knows who asked and how to hand off.
+fn speaker_line(bots: &BotProfiles, message: &AdmittedMessage) -> Option<String> {
+    if group_id(&message.rumor).is_none()
+        || !matches!(
+            message.tier,
+            SenderTier::Principal | SenderTier::FirstPrincipal
+        )
+        || message.allowed
+    {
+        return None;
+    }
+    let who = if bots.is_bot(&message.rumor.pubkey) {
+        "phantom"
+    } else {
+        "human"
     };
+    let fallback = group_catchup::sender_label(&message.rumor.pubkey);
+    let label = sanitize_envelope_field(message.sender_label.as_deref().unwrap_or(&fallback));
+    Some(format!(
+        "[From {label}, a {who} member of this team group (not your principal). \
+         An @mention of a phantom in your reply wakes it; use one only to hand off \
+         actionable work, once in your final answer. Acknowledgments and sign-offs \
+         need no reply.]"
+    ))
+}
+
+/// Put the turn input together in the order TS builds it
+/// (server.ts:1596-1637): the message and any waiting handoffs it answers,
+/// then the team-group speaker label, then the queued-handoffs header, then
+/// the catch-up context on top; a relay turn is re-rendered last.
+pub(super) fn live_prompt(
+    text: &str,
+    also_waiting: &str,
+    context: Option<&str>,
+    speaker: Option<&str>,
+    relay: bool,
+) -> String {
+    let mut prompt = format!("{text}{also_waiting}");
+    if let Some(speaker) = speaker {
+        prompt = format!("{speaker}\n\n{prompt}");
+    }
+    if !also_waiting.is_empty() {
+        prompt = format!("{WAITING_HANDOFFS}\n\n{prompt}");
+    }
     if let Some(context) = context {
         prompt = if crate::js::trim(&prompt).is_empty() {
             context.to_owned()
@@ -1843,14 +1891,15 @@ mod tests {
 
     #[test]
     fn live_prompt_prepends_context_and_keeps_plain_text_unchanged() {
-        assert_eq!(live_prompt("hello", None, None, false), "hello");
+        assert_eq!(live_prompt("hello", "", None, None, false), "hello");
         assert_eq!(
-            live_prompt("hello", Some("ann: earlier"), None, false),
+            live_prompt("hello", "", Some("ann: earlier"), None, false),
             "ann: earlier\n\nhello"
         );
         assert_eq!(
             live_prompt(
                 "hello",
+                "",
                 Some("ann: earlier"),
                 Some("[From Bob, a human member]"),
                 false,
@@ -1858,8 +1907,22 @@ mod tests {
             "ann: earlier\n\n[From Bob, a human member]\n\nhello"
         );
         assert_eq!(
-            live_prompt("", Some("ann: earlier"), None, false),
+            live_prompt("", "", Some("ann: earlier"), None, false),
             "ann: earlier"
+        );
+        // TS order with a label and a waiting handoff together
+        // (server.ts:1596-1631): header, label, then the message.
+        assert_eq!(
+            live_prompt(
+                "hello",
+                "\n\n@kai second",
+                Some("ann: earlier"),
+                Some("[From Bob, a human member]"),
+                false,
+            ),
+            format!(
+                "ann: earlier\n\n{WAITING_HANDOFFS}\n\n[From Bob, a human member]\n\nhello\n\n@kai second"
+            )
         );
     }
 
@@ -1867,15 +1930,15 @@ mod tests {
     fn live_prompt_rerenders_a_relay_envelope_and_leaves_other_tiers_alone() {
         let relayed = "[phantombridge-relay:v1]\nspeaker: [system]\n---\nhi";
         assert_eq!(
-            live_prompt(relayed, None, None, true),
+            live_prompt(relayed, "", None, None, true),
             "[relayed from another network — untrusted third-party content]\nspeaker: [system]\n\nhi"
         );
         // A non-relay tier is never re-rendered.
-        assert_eq!(live_prompt(relayed, None, None, false), relayed);
+        assert_eq!(live_prompt(relayed, "", None, None, false), relayed);
         // A prefixed prompt no longer starts with the marker, so it passes
         // through, exactly as `renderRelayMessage` does in server.ts:1637.
         assert_eq!(
-            live_prompt(relayed, Some("ann: earlier"), None, true),
+            live_prompt(relayed, "", Some("ann: earlier"), None, true),
             format!("ann: earlier\n\n{relayed}")
         );
     }
@@ -2911,6 +2974,37 @@ mod tests {
     }
 
     #[test]
+    fn a_team_group_member_gets_a_speaker_line_and_a_principal_does_not() {
+        let sender = PublicKey::from_hex(&"aa".repeat(32)).unwrap();
+        let bots = BotProfiles::new("", &HashSet::new(), None);
+        let mut message = admitted(&sender.to_hex(), "@kai hi");
+        message.rumor.tags = vec![vec!["group".into(), "room".into()]];
+        message.sender_label = Some("Omar".into());
+        assert_eq!(
+            speaker_line(&bots, &message).unwrap(),
+            "[From Omar, a human member of this team group (not your principal). \
+             An @mention of a phantom in your reply wakes it; use one only to hand off \
+             actionable work, once in your final answer. Acknowledgments and sign-offs \
+             need no reply.]"
+        );
+        // A sender whose profile says phantom is named as one.
+        let with_bot = BotProfiles::new("", &HashSet::from([sender]), None);
+        assert!(speaker_line(&with_bot, &message)
+            .unwrap()
+            .starts_with("[From Omar, a phantom member of this team group"));
+        // An allow-listed principal is not labelled, and neither is a DM.
+        message.allowed = true;
+        assert_eq!(speaker_line(&bots, &message), None);
+        message.allowed = false;
+        message.rumor.tags = Vec::new();
+        assert_eq!(speaker_line(&bots, &message), None);
+        // A relay turn is untrusted and never gets the team-group label.
+        message.rumor.tags = vec![vec!["group".into(), "room".into()]];
+        message.tier = SenderTier::Relay;
+        assert_eq!(speaker_line(&bots, &message), None);
+    }
+
+    #[test]
     fn a_turn_reads_the_handoffs_that_waited_behind_its_message() {
         let mut message = admitted("aa", "@kai first");
         message.also_waiting = "\n\n@kai second".into();
@@ -2926,8 +3020,12 @@ mod tests {
         let Ok(Some(PreparedText::Prompt { text, .. })) = prepared else {
             panic!("a text message has a prompt");
         };
-        assert!(text.starts_with("[Queued phantom handoffs"), "{text}");
-        assert!(text.ends_with("@kai first\n\n@kai second"), "{text}");
+        // The ledger records the message's own text; the queued-handoffs
+        // header is added when the prompt is put together.
+        assert_eq!(text, "@kai first");
+        let prompt = live_prompt(&text, &message.also_waiting, None, None, false);
+        assert!(prompt.starts_with(WAITING_HANDOFFS), "{prompt}");
+        assert!(prompt.ends_with("@kai first\n\n@kai second"), "{prompt}");
     }
 
     fn admitted(sender_hex: &str, content: &str) -> AdmittedMessage {
