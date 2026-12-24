@@ -148,6 +148,14 @@ pub fn local_hour_minute(ms: i64) -> (u32, u32) {
     (l.hour, l.minute)
 }
 
+/// The local 24-hour wall-clock reading `HH:MM:SS` of a Unix millisecond
+/// instant (`Date#getHours`/`getMinutes`/`getSeconds` zero-padded) — the
+/// System log pane's `timeOf`.
+pub fn local_clock_hms(ms: i64) -> String {
+    let l = process_zone().local_of(ms);
+    format!("{:02}:{:02}:{:02}", l.hour, l.minute, l.second)
+}
+
 /// ICU's short localized GMT format: `GMT`, `GMT+1`, `GMT-3`, `GMT+5:30`.
 fn gmt_offset(offset_s: i64) -> String {
     if offset_s == 0 {

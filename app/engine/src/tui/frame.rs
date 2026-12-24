@@ -98,6 +98,20 @@ pub fn draw_frame(canvas: &mut Canvas, rows: usize, spec: &FrameSpec, version: &
     }
 }
 
+/// Paint a footer bar from a line the screen assembled itself.
+///
+/// The static [`FooterKey`] hints only fit text known at compile time; a
+/// screen whose hints show LIVE values (the System log pane prints the
+/// current source, type, persona, time and scroll state) builds the same
+/// `icon key label` string at run time and paints it here — same row, same
+/// padding, same clip as `draw_frame`'s bar.
+pub fn draw_footer_text(canvas: &mut Canvas, rows: usize, line: &str) {
+    let cols = canvas.cols();
+    let root_rows = rows.saturating_sub(1).max(1);
+    let content_width = cols.saturating_sub(2);
+    canvas.put(1, root_rows - 1, &truncate(line, content_width));
+}
+
 /// Paint a full-width horizontal rule on the body row `y`.
 pub fn rule(canvas: &mut Canvas, body: &Body, y: usize) {
     let dashes: String = std::iter::repeat_n('─', body.width).collect();
