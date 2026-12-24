@@ -30,7 +30,7 @@
 //! overlaps the next row; the Rust layout instead lays each visual line in
 //! sequence (the documented Ink wrap, without the overlap).
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::editor_buffer::{
     clamp_view, editor_backspace, editor_delete, editor_from_text, editor_insert,
     editor_insert_newline, editor_is_dirty, editor_move, editor_text, editor_viewport,
@@ -497,11 +497,25 @@ pub fn render_file_editor(
         }
     }
 
+    // The cursor cell is `cursor_cell`: blue background, bar-bg text
+    // (`FileEditor.tsx` line 232, `backgroundColor={theme.bar.accent}`
+    // `color={theme.bar.bg}`).
+    if let Some((x, y)) = cursor_cell(state, cols, rows) {
+        canvas.style_cell(x, y, cursor_style());
+    }
+
     canvas
 }
 
+/// The cursor's cell paint: `theme.bar.accent` (blue) background with
+/// `theme.bar.bg` (blackBright) text, as `FileEditor.tsx` paints it.
+fn cursor_style() -> Style {
+    use super::theme::{COLOR_BAR_ACCENT, COLOR_BAR_BG};
+    Style::new().bg(COLOR_BAR_ACCENT).fg(COLOR_BAR_BG)
+}
+
 /// The cell the cursor sits on (`None` while loading or when the file failed
-/// to open). The style layer reverses this one cell; the golden frames strip
+/// to open). The style layer colours this one cell; the golden frames strip
 /// styling, so the character itself stays in the canvas.
 pub fn cursor_cell(state: &FileEditorState, cols: usize, rows: usize) -> Option<(usize, usize)> {
     let buf = state.buf.as_ref()?;
@@ -933,5 +947,24 @@ mod tests {
             assert_eq!(row.chars().nth(x).unwrap_or(' '), want, "column {n}");
             state.apply_key(FileEditorKey::RightArrow, 35);
         }
+    }
+
+    #[test]
+    fn the_cursor_cell_is_the_one_coloured_cell_in_the_frame() {
+        let state = FileEditorState::loaded("abc");
+        let canvas = render(&state, "SOUL.md");
+        let (x, y) = cursor_cell(&state, COLS, ROWS).expect("cursor on screen");
+        let ansi = canvas.ansi_line(y);
+        // theme.bar.accent background (44), theme.bar.bg text (90), no reverse.
+        assert_eq!(ansi.matches("\x1b[0;90;44m").count(), 1, "one cursor cell");
+        assert!(!ansi.contains("\x1b[0;7m"));
+        assert!(ansi.contains(&format!(
+            "\x1b[0;90;44m{}",
+            canvas.line(y).chars().nth(x).unwrap()
+        )));
+        assert_eq!(
+            crate::tui::canvas::strip_ansi(&ansi).trim_end(),
+            canvas.line(y)
+        );
     }
 }
