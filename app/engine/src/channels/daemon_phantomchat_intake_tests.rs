@@ -1,8 +1,12 @@
 use super::*;
-use crate::channels::{daemon_phantomchat::listen, phantomchat::relay_pool::ReadbackTiming};
+use crate::channels::{
+    daemon_phantomchat::{listen, observe_group},
+    daemon_queue::drain_conversations,
+    phantomchat::relay_pool::ReadbackTiming,
+};
 use futures_util::{SinkExt, StreamExt};
 use nostr::{Event, EventBuilder, Keys, Kind};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 /// A relay with one inbox. It hands over `inbound` as the test adds to it,
@@ -623,6 +627,7 @@ fn only_a_message_meant_for_us_interrupts() {
                 tier: SenderTier::Principal,
                 context: None,
                 absorbed_ids: Vec::new(),
+                also_waiting: String::new(),
             })
         };
         let alone: &[&Keys] = &[&chat.phantom];
@@ -665,4 +670,226 @@ fn a_group_command_is_for_us_only_when_the_owner_sent_it_here() {
     // Commands that act on the process stay in the direct chat.
     assert!(!ours("/restart", &group, principal, &wake));
     assert!(ours("/restart", &[], principal, &wake));
+}
+
+/// Who says what in a team group, in arrival order.
+enum Said {
+    Person(&'static str),
+    Kai(&'static str),
+    Omar(&'static str),
+    /// Omar sends a file with this caption.
+    OmarFile(&'static str),
+    /// A handoff the group's budget no longer allows.
+    OverBudget(&'static str),
+}
+
+/// Queue `said` behind a running turn of lena's, then let the turn end. Returns
+/// each later turn's text with its catch-up lines, chosen by the real routing.
+async fn turns_after_a_busy_one(said: &[Said], extra_lines: usize) -> Vec<String> {
+    let chat = Chat::owned().await;
+    let (person, kai, omar) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let daemon = DaemonLifecycle::acquire(&chat.dir.path().join("run.lock")).unwrap();
+    let v2 = V2Context::new(chat.phantom.clone());
+    let relays = vec![chat.relay.url.clone()];
+    let pool = OutboundRelayPool::new(relays, chat.phantom.clone(), ReadbackTiming::default());
+    let siblings = HashSet::from([kai.public_key(), omar.public_key()]);
+    let own = chat.phantom.public_key().to_hex();
+    let intake = Intake {
+        daemon: &daemon,
+        runner: Arc::new(DaemonTurnRunner::for_tests(
+            crate::notify::tests::bare_config(),
+            "lena",
+        )),
+        persona_dir: &chat.persona_dir(),
+        v2: &v2,
+        outbound: &Mutex::new(pool.unwrap()),
+        recent: &Mutex::new(RecentOutbound::new()),
+        bots: BotProfiles::new(&own, &siblings, None),
+        self_name: "lena",
+        other_names: &[],
+        npub: None,
+    };
+    let mut states = HashMap::new();
+    let mut queued = |from: &Keys, content: &str, over_budget: bool| {
+        let words = words(&parse_envelope(content)).to_owned();
+        let named = !match_at_mentions(&words, &["lena".to_owned()]).is_empty();
+        let phantom = from != &person;
+        let delivery = if named && !over_budget {
+            LiveGroupDelivery::Wake {
+                woken_by_phantom: phantom,
+            }
+        } else {
+            LiveGroupDelivery::Quiet { pause_notice: None }
+        };
+        let tags = vec![vec!["group".to_string(), "room".to_string()]];
+        let rumor = crypto::create_rumor(from, content, tags, 1_000).unwrap();
+        let context = observe_group(
+            &mut states,
+            "phantomchat:group:room",
+            true,
+            false,
+            !phantom,
+            &rumor.pubkey,
+            content,
+            std::slice::from_ref(&rumor.id),
+            Some(&delivery),
+        );
+        Queued {
+            message: AdmittedMessage {
+                rumor,
+                live: true,
+                group_delivery: Some(delivery),
+                tier: SenderTier::Principal,
+                context,
+                absorbed_ids: Vec::new(),
+                also_waiting: String::new(),
+            },
+            receipts: Vec::new(),
+            interrupt: false,
+        }
+    };
+    let (send, mut incoming) = mpsc::unbounded_channel();
+    send.send(vec![queued(&kai, "@lena running", false)])
+        .unwrap();
+    for one in said {
+        let next = match one {
+            Said::Person(words) => queued(&person, words, false),
+            Said::Kai(words) => queued(&kai, words, false),
+            Said::Omar(words) => queued(&omar, words, false),
+            Said::OverBudget(words) => queued(&omar, words, true),
+            Said::OmarFile(caption) => {
+                let mut content: Value = serde_json::from_str(&file("app-file")).unwrap();
+                let mut metadata: Value =
+                    serde_json::from_str(content["content"].as_str().unwrap()).unwrap();
+                metadata["caption"] = json!(caption);
+                content["content"] = json!(metadata.to_string());
+                queued(&omar, &content.to_string(), false)
+            }
+        };
+        send.send(vec![next]).unwrap();
+    }
+    for line in 0..extra_lines {
+        let line = format!("line {line}.");
+        send.send(vec![queued(&kai, &line, false)]).unwrap();
+    }
+    if extra_lines > 0 {
+        send.send(vec![queued(&omar, "@lena last", false)]).unwrap();
+    }
+    drop(send);
+    let turns = RefCell::new(Vec::new());
+    drain_conversations(
+        &mut incoming,
+        std::future::pending(),
+        |queued: &Queued| queued.message.conversation(),
+        |queued| queued.interrupt,
+        WaitingHandoffs(&intake),
+        Arc::new(ActiveTurns::new()),
+        |queued, _| {
+            let turns = &turns;
+            async move {
+                let message = queued.message;
+                let text = words(&parse_envelope(&message.rumor.content)).to_owned();
+                if text == "@lena running" {
+                    // Long enough for everything else to be waiting.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                } else if matches!(message.group_delivery, Some(LiveGroupDelivery::Wake { .. })) {
+                    let text = with_waiting(text, &message.also_waiting);
+                    let context = message.context.unwrap_or_default();
+                    turns.borrow_mut().push(format!("{context}\n\n{text}"));
+                }
+                Ok(())
+            }
+        },
+    )
+    .await;
+    // The senders' keys are random; their names make the text readable.
+    let label = |keys: &Keys| group_catchup::sender_label(&keys.public_key().to_hex());
+    turns
+        .into_inner()
+        .into_iter()
+        .map(|turn| {
+            turn.replace(&label(&kai), "KAI")
+                .replace(&label(&omar), "OMAR")
+                .replace(&label(&person), "PERSON")
+        })
+        .collect()
+}
+
+#[test]
+fn waiting_handoffs_share_one_turn_with_the_chatter_between_them() {
+    use Said::{Kai, Omar};
+    run(async {
+        let turns = turns_after_a_busy_one(
+            &[
+                Omar("before"),
+                Kai("@lena review 900"),
+                Omar("checking"),
+                Kai("@omar yours is 902"),
+                Omar("@lena review 901"),
+                Omar("trailing"),
+            ],
+            0,
+        )
+        .await;
+        assert_eq!(
+            turns,
+            ["[Recent group messages you saw but didn't reply to, for context:\nOMAR: before\n]\n\n\
+              [Queued phantom handoffs, oldest first. Act on the current state: a later message may settle an earlier one. Preserve every distinct request.]\n\n\
+              @lena review 900\n\n\
+              [OMAR, a phantom member of this team group, also said without mentioning you. Context: it may be part of a handoff around it.]\n\n\
+              checking\n\n\
+              [KAI, a phantom member of this team group, also said without mentioning you. Context: it may be part of a handoff around it.]\n\n\
+              @omar yours is 902\n\n\
+              [From OMAR, a phantom member of this team group (not your principal).]\n\n\
+              @lena review 901"]
+        );
+    });
+}
+
+#[test]
+fn a_person_a_file_or_a_spent_budget_ends_the_shared_turn() {
+    use Said::{Kai, Omar, OmarFile, OverBudget, Person};
+    run(async {
+        // A person's message, for us or not, keeps its place.
+        let turns = turns_after_a_busy_one(
+            &[
+                Kai("@lena one"),
+                Kai("narration"),
+                Person("@lena two"),
+                Kai("@lena three"),
+                Person("omar, look"),
+                Omar("@lena four"),
+            ],
+            0,
+        )
+        .await;
+        assert_eq!(turns.len(), 4, "{turns:?}");
+        assert!(turns[0].ends_with("@lena one"));
+        assert!(turns[1].contains("KAI: narration") && turns[1].ends_with("@lena two"));
+        assert!(turns[2].ends_with("@lena three"));
+        assert!(turns[3].contains("PERSON: omar, look") && turns[3].ends_with("@lena four"));
+        assert!(!turns.concat().contains("[Queued phantom handoffs"));
+
+        let turns = turns_after_a_busy_one(
+            &[Kai("@lena one"), OmarFile("@lena see"), Kai("@lena two")],
+            0,
+        )
+        .await;
+        assert_eq!(turns.len(), 3, "{turns:?}");
+
+        let turns = turns_after_a_busy_one(&[Kai("@lena one"), OverBudget("@lena over")], 0).await;
+        assert_eq!(turns, ["\n\n@lena one"]);
+    });
+}
+
+#[test]
+fn chatter_in_a_shared_turn_is_bounded_and_handoffs_are_not() {
+    run(async {
+        let turns = turns_after_a_busy_one(&[Said::Kai("@lena first")], GROUP_BUFFER_MAX + 2).await;
+        assert_eq!(turns.len(), 1);
+        let turn = &turns[0];
+        assert_eq!(turn.matches("also said without").count(), GROUP_BUFFER_MAX);
+        assert!(!turn.contains("line 1.") && turn.contains("line 2."));
+        assert!(turn.contains("@lena first") && turn.ends_with("@lena last"));
+    });
 }

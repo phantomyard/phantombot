@@ -31,8 +31,10 @@ use super::{
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat::{publish_dm, publish_reply, AdmittedMessage, SenderTier},
+    daemon_queue::Batching,
     daemon_slash::{self, SlashRequest},
     daemon_turn::DaemonTurnRunner,
+    group_catchup,
     media_caption_coalescer::{
         CoalescerMedia, CoalescerMessage, MediaCaptionCoalescer, MediaCaptionCoalescerOptions,
         MediaCaptionDispatchOptions,
@@ -45,7 +47,10 @@ use super::{
         transport::{group_id, LiveGroupDelivery},
     },
     reactions::RecentOutbound,
-    routing::match_persona_names,
+    routing::{
+        format_group_context_line, match_at_mentions, match_persona_names, sanitize_envelope_field,
+        GROUP_BUFFER_MAX,
+    },
     vault_secret::{
         parse_secret_command, parse_secret_envelope, secret_name_refusal, secret_note_turns,
         secret_value_refusal, store_vault_secret, SecretVault, StoreVaultSecretResult,
@@ -309,6 +314,117 @@ fn with_attachment(
     text
 }
 
+/// Handoffs that pile up behind a running turn are answered in one turn, or a
+/// busy phantom works through requests that a later message already settled.
+pub(super) struct WaitingHandoffs<'a>(pub &'a Intake<'a>);
+
+const WAITING_HANDOFFS: &str = "[Queued phantom handoffs, oldest first. Act on the current state: a later message may settle an earlier one. Preserve every distinct request.]";
+
+impl Batching<Queued> for WaitingHandoffs<'_> {
+    /// Everything up to the last waiting handoff. A person's message, a file
+    /// for us and a handoff over the budget end the run. What teammates said
+    /// after the last handoff stays: it may introduce the next one.
+    fn take_along(&self, first: &Queued, waiting: &[&Queued]) -> usize {
+        if !is_text_handoff(&first.message) {
+            return 0;
+        }
+        let mut take = 0;
+        for (index, queued) in waiting.iter().enumerate() {
+            if is_text_handoff(&queued.message) {
+                take = index + 1;
+            } else if !self.0.is_phantom_chatter(&queued.message) {
+                break;
+            }
+        }
+        take
+    }
+
+    fn fold(&self, first: Queued, along: Vec<Queued>) -> Queued {
+        let messages = along.into_iter().map(|queued| queued.message).collect();
+        Queued {
+            message: with_handoffs(first.message, messages),
+            ..first
+        }
+    }
+}
+
+/// A teammate phantom's request to us that may run. One carrying a file is
+/// answered alone.
+fn is_text_handoff(message: &AdmittedMessage) -> bool {
+    message.live
+        && matches!(
+            message.group_delivery,
+            Some(LiveGroupDelivery::Wake {
+                woken_by_phantom: true
+            })
+        )
+        && !matches!(
+            parse_envelope(&message.rumor.content),
+            Envelope::Media { .. }
+        )
+}
+
+fn with_handoffs(mut first: AdmittedMessage, along: Vec<AdmittedMessage>) -> AdmittedMessage {
+    let chatter = along.iter().filter(|also| !is_text_handoff(also)).count();
+    // The same bound the catch-up lines have. A handoff is never dropped.
+    let mut excess = chatter.saturating_sub(GROUP_BUFFER_MAX);
+    let mut shown = HashSet::new();
+    let mut unseen = Vec::new();
+    for also in along {
+        let label = group_catchup::sender_label(&also.rumor.pubkey);
+        let from = sanitize_envelope_field(&label);
+        if is_text_handoff(&also) {
+            // Its catch-up lines are what was said since the handoff before it:
+            // mostly the chatter already shown here.
+            let context = also.context.unwrap_or_default();
+            let lines = context.lines().skip(1).filter(|line| *line != "]");
+            unseen.extend(
+                lines
+                    .filter(|line| !shown.contains(*line))
+                    .map(str::to_owned),
+            );
+            let envelope = parse_envelope(&also.rumor.content);
+            first.also_waiting += &format!(
+                "\n\n[From {from}, a phantom member of this team group (not your principal).]\n\n{}",
+                words(&envelope)
+            );
+            continue;
+        }
+        let text = group_catchup::buffer_text(&also.rumor.content);
+        shown.insert(format_group_context_line(&label, &text));
+        if excess > 0 {
+            excess -= 1;
+            continue;
+        }
+        first.also_waiting += &format!(
+            "\n\n[{from}, a phantom member of this team group, also said without mentioning you. Context: it may be part of a handoff around it.]\n\n{text}"
+        );
+    }
+    if !unseen.is_empty() {
+        let lines = unseen.join("\n");
+        first.context = Some(match first.context.take() {
+            // Continue the same block: it ends with a line holding the bracket.
+            Some(before) => format!(
+                "{}\n{lines}\n]",
+                before.strip_suffix("\n]").unwrap_or(&before)
+            ),
+            None => format!(
+                "[Recent group messages you saw but didn't reply to, for context:\n{lines}\n]"
+            ),
+        });
+    }
+    first
+}
+
+/// The text of a turn that also answers the handoffs waiting behind it. Goes
+/// around the first message and its speaker line, below the catch-up lines.
+pub(super) fn with_waiting(text: String, also_waiting: &str) -> String {
+    if also_waiting.is_empty() {
+        return text;
+    }
+    format!("{WAITING_HANDOFFS}\n\n{text}{also_waiting}")
+}
+
 /// Which senders are phantoms: configured siblings, and anyone whose public
 /// profile carries the bot flag. Lookups are cached for five minutes.
 pub(super) struct BotProfiles {
@@ -456,6 +572,20 @@ impl Intake<'_> {
             });
         let envelope = parse_envelope(&rumor.content);
         !shared || !match_persona_names(words(&envelope), &[self.self_name.to_owned()]).is_empty()
+    }
+
+    /// A teammate phantom talking past us: narration, or a handoff to someone
+    /// else. It can never wake us.
+    fn is_phantom_chatter(&self, message: &AdmittedMessage) -> bool {
+        let envelope = parse_envelope(&message.rumor.content);
+        message.live
+            && message.tier == SenderTier::Principal
+            && matches!(
+                message.group_delivery,
+                Some(LiveGroupDelivery::Quiet { .. })
+            )
+            && self.bots.is_bot(&message.rumor.pubkey)
+            && match_at_mentions(words(&envelope), &[self.self_name.to_owned()]).is_empty()
     }
 
     /// The last gate before a direct message's turn: a phantom never answers a

@@ -25,7 +25,8 @@ use super::{
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat_intake::{
-        is_command_for_us, secret_request, CaptionHold, Intake, Queued, SecretMessage,
+        is_command_for_us, secret_request, with_waiting, CaptionHold, Intake, Queued,
+        SecretMessage, WaitingHandoffs,
     },
     daemon_queue::drain_conversations,
     daemon_turn::{DaemonTurn, DaemonTurnOutcome, DaemonTurnRunner},
@@ -268,6 +269,9 @@ pub(super) struct AdmittedMessage {
     /// The ids of an attachment this message took in as its caption, so a
     /// delete that names the file still finds the message.
     pub absorbed_ids: Vec<String>,
+    /// Phantom handoffs that were waiting behind this one and share its turn,
+    /// ready to follow its own text. Empty for an ordinary message.
+    pub also_waiting: String,
 }
 
 impl AdmittedMessage {
@@ -471,6 +475,7 @@ where
             daemon.wait_for_shutdown(),
             |queued: &Queued| queued.message.conversation(),
             |queued| queued.interrupt,
+            WaitingHandoffs(intake),
             active.clone(),
             |queued, signal| {
                 let (run, receipt_sender) = (&run, &receipt_sender);
@@ -781,6 +786,7 @@ pub(super) async fn receive(
                 context,
                 context_sources,
                 absorbed_ids: Vec::new(),
+                also_waiting: String::new(),
             })
             .await
         },
@@ -817,7 +823,7 @@ fn record_group_context(
 /// listener observes, mirroring TS `recordGroupHistory` and the group
 /// addressing gate. Returns the preamble for a waking turn.
 #[allow(clippy::too_many_arguments)]
-fn observe_group(
+pub(super) fn observe_group(
     states: &mut HashMap<String, GroupChatState>,
     conversation: &str,
     live: bool,
@@ -1020,7 +1026,7 @@ async fn prepared_text(
         }
         _ => Ok(
             message_text(&message.rumor.content).map(|text| PreparedText::Prompt {
-                text: text.into_owned(),
+                text: with_waiting(text.into_owned(), &message.also_waiting),
                 attachment_path: None,
             }),
         ),
@@ -1772,6 +1778,7 @@ mod tests {
             context: None,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         };
         assert_eq!(message.reply_audience(), None);
         message.live = true;
@@ -1806,6 +1813,7 @@ mod tests {
             context: None,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         };
         assert_eq!(message.conversation(), "phantomchat:alice");
         message
@@ -2345,6 +2353,7 @@ mod tests {
             context: None,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         };
         assert!(!message.woken_by_phantom());
         message.group_delivery = Some(LiveGroupDelivery::Wake {
@@ -2741,6 +2750,25 @@ mod tests {
             });
     }
 
+    #[test]
+    fn a_turn_reads_the_handoffs_that_waited_behind_its_message() {
+        let mut message = admitted("aa", "@kai first");
+        message.also_waiting = "\n\n@kai second".into();
+        let prepared = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(prepared_text(
+                &crate::notify::tests::bare_config(),
+                "kai",
+                &message,
+            ));
+        let Ok(Some(PreparedText::Prompt(text))) = prepared else {
+            panic!("a text message has a prompt");
+        };
+        assert!(text.starts_with("[Queued phantom handoffs"), "{text}");
+        assert!(text.ends_with("@kai first\n\n@kai second"), "{text}");
+    }
+
     fn admitted(sender_hex: &str, content: &str) -> AdmittedMessage {
         AdmittedMessage {
             rumor: crypto::Rumor {
@@ -2757,6 +2785,7 @@ mod tests {
             context: None,
             context_sources: Vec::new(),
             absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
         }
     }
 
