@@ -409,8 +409,11 @@ fn draw_menu_row(
     };
     canvas.put_styled(left + 6, y, &truncate_to(item.label(), 16), label_style);
     if selected {
-        // The `fullWidth` Selectable row fill spans the whole row.
+        // The `fullWidth` Selectable row fill spans the whole row, then the
+        // selection bar (`<Text backgroundColor={selected ? theme.accent :
+        // undefined}> `) paints its one accent cell in front of the icon.
         canvas.paint_bg(left, y, width, COLOR_ROW);
+        canvas.paint_bg(left + 2, y, 1, COLOR_ACCENT);
         // ` ↵ ` right-aligned, reversed in the bar accent: theme.accent
         // background with black text. Its last cell is the row's last column.
         canvas.put_styled(
@@ -1016,10 +1019,11 @@ mod tests {
         let canvas = render(&state, "RO.md");
 
         // The selected menu row: the full-width blackBright fill under the
-        // accent bold pointer, the accent icon, the bold accent label, and the
-        // reversed accent hint.
+        // accent bold pointer, the accent selection bar cell, the accent icon,
+        // the bold accent label, and the reversed accent hint.
         let selected = canvas.ansi_line(33);
         assert!(selected.contains("\x1b[0;1;36;100m▸"));
+        assert!(selected.contains("\x1b[0;46m "), "bar: {selected}");
         assert!(selected.contains("\x1b[0;36;100m✓"));
         assert!(selected.contains("\x1b[0;1;36;100mSave & exit"));
         assert!(selected.contains("\x1b[0;30;46m ↵ \x1b[0m"));
