@@ -56,6 +56,7 @@ pub mod mcp_flow;
 pub mod memory_flow;
 pub mod multi_choose;
 pub mod new_persona;
+pub mod paint;
 pub mod prompt_box;
 pub mod prompts;
 pub mod reembed;
