@@ -6,7 +6,7 @@
 //! Rendered as text into a [`Canvas`]; the golden
 //! `app/tui-frames/new-persona.txt` (100x40) is the contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::system::wrap_words;
 use super::theme::*;
@@ -77,20 +77,38 @@ const FOOTER: [FooterKey; 3] = [
 const HINT: &str =
     "A new or imported phantom opens straight into its Configure screen — the brain is what makes it ready.";
 
-/// The row label: the primary text plus the dim parenthetical hint.
-pub fn route_label(route: NewPersonaRoute, archive_count: Option<usize>) -> String {
+/// The row's two spans: the primary label, then the nested hint `<Text>`
+/// carries (`theme.accent` when the row is selected, `theme.dim` otherwise;
+/// the hint inherits the parent's `bold`). `Create` has no hint.
+pub fn route_spans(
+    route: NewPersonaRoute,
+    archive_count: Option<usize>,
+) -> (String, Option<String>) {
     match route {
-        NewPersonaRoute::Create => "Create a new persona".to_string(),
-        NewPersonaRoute::Import => {
-            "Import from OpenClaw (an existing OpenClaw agent directory)".to_string()
-        }
+        NewPersonaRoute::Create => ("Create a new persona".to_string(), None),
+        NewPersonaRoute::Import => (
+            "Import from OpenClaw ".to_string(),
+            Some("(an existing OpenClaw agent directory)".to_string()),
+        ),
         NewPersonaRoute::Restore => {
             let count = match archive_count {
                 None => "…".to_string(),
                 Some(n) => n.to_string(),
             };
-            format!("Restore an archived persona ({count} available)")
+            (
+                "Restore an archived persona ".to_string(),
+                Some(format!("({count} available)")),
+            )
         }
+    }
+}
+
+/// The row label: the primary text plus the dim parenthetical hint.
+pub fn route_label(route: NewPersonaRoute, archive_count: Option<usize>) -> String {
+    let (label, hint) = route_spans(route, archive_count);
+    match hint {
+        Some(hint) => format!("{label}{hint}"),
+        None => label,
     }
 }
 
@@ -115,16 +133,38 @@ pub fn render_new_persona(
     let at = cursor.min(ROUTES.len() - 1);
     let mut y = body.top;
 
-    // "What do you want to do?" with marginBottom 1.
-    canvas.put(left, y, "What do you want to do?");
+    // "What do you want to do?" — `<Text bold>` — with marginBottom 1.
+    canvas.put_styled(left, y, "What do you want to do?", Style::new().bold());
     y += 2;
 
     // The three routes: a Selectable is pointer + space, so the label starts
-    // two columns in.
+    // two columns in. Its nested hint is accent on the selected row and dim
+    // otherwise (Ink keeps the parent's bold active across the nested Text).
     for (i, route) in ROUTES.iter().enumerate() {
         let selected = i == at;
-        canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
-        canvas.put(left + 2, y, &route_label(*route, archive_count));
+        canvas.put_styled(
+            left,
+            y,
+            if selected { GLYPH_SELECTED } else { " " },
+            selectable_pointer_style(selected),
+        );
+        let (label, hint) = route_spans(*route, archive_count);
+        canvas.put_styled(left + 2, y, &label, row_label_style(selected));
+        let mut content_width = label.chars().count();
+        if let Some(hint) = &hint {
+            let hint_style = if selected {
+                accent_style().bold()
+            } else {
+                dim_style()
+            };
+            canvas.put_styled(left + 2 + content_width, y, hint, hint_style);
+            content_width += hint.chars().count();
+        }
+        // The Selectable Box carries `backgroundColor` without `fullWidth`, so
+        // the fill spans [pointer][space][content][paddingRight 1].
+        if selected {
+            canvas.paint_bg(left, y, 2 + content_width + 1, COLOR_ROW);
+        }
         y += 1;
     }
 
@@ -134,7 +174,7 @@ pub fn render_new_persona(
         if y >= body.bottom {
             break;
         }
-        canvas.put(left, y, &line);
+        canvas.put_styled(left, y, &line, dim_style());
         y += 1;
     }
 
@@ -196,6 +236,52 @@ mod tests {
         assert!(!rows[4].starts_with(" ▸"));
         assert!(!rows[5].starts_with(" ▸"));
         assert!(rows[6].starts_with(" ▸"));
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_new_persona_menu() {
+        // Cursor on Create: the heading is bold, the selected row is the
+        // blackBright fill (sized to the Selectable box: pointer + space +
+        // label + paddingRight 1), the pointer accent-bold, the label bold
+        // whiteBright; the unselected rows are white labels with dim hints.
+        let canvas = render_new_persona(0, Some(0), VERSION, 100, 40);
+        assert_eq!(
+            canvas.ansi_line(2),
+            " \x1b[0;1mWhat do you want to do?\x1b[0m"
+        );
+        let selected = canvas.ansi_line(4);
+        assert!(selected.contains("\x1b[0;1;36;100m▸"));
+        assert!(selected.contains("\x1b[0;1;97;100mCreate a new persona"));
+        // The fill stops after the padding cell, not the whole body width.
+        assert!(selected.ends_with("\x1b[0;100m \x1b[0m"));
+        assert_eq!(
+            crate::tui::canvas::strip_ansi(&selected).trim_end(),
+            canvas.line(4)
+        );
+        let import = canvas.ansi_line(5);
+        assert!(import.contains("\x1b[0;37mImport from OpenClaw "));
+        assert!(import.contains("\x1b[0;90m(an existing OpenClaw agent directory)"));
+        assert!(!import.contains("100m"));
+        let restore = canvas.ansi_line(6);
+        assert!(restore.contains("\x1b[0;37mRestore an archived persona "));
+        assert!(restore.contains("\x1b[0;90m(0 available)"));
+        // The closing hint paragraph is dim.
+        assert!(canvas
+            .ansi_line(8)
+            .contains("\x1b[0;90mA new or imported phantom"));
+
+        // Cursor on Restore: the nested hint is accent + bold on the fill
+        // (Ink keeps the parent's bold across the nested Text), and the
+        // unselected Create row carries the plain white label.
+        let canvas = render_new_persona(2, Some(2), VERSION, 100, 40);
+        let create = canvas.ansi_line(4);
+        assert!(create.contains("\x1b[0;37mCreate a new persona"));
+        assert!(!create.contains("100m"));
+        let restore = canvas.ansi_line(6);
+        assert!(restore.contains("\x1b[0;1;36;100m▸"));
+        assert!(restore.contains("\x1b[0;1;97;100mRestore an archived persona "));
+        assert!(restore.contains("\x1b[0;1;36;100m(2 available)"));
+        assert!(restore.ends_with("\x1b[0;100m \x1b[0m"));
     }
 
     #[test]
