@@ -30,6 +30,7 @@ use super::{
         channel_keys, channel_relays,
         crypto::V2Context,
         group_roster,
+        one_shot::OneShotNotifyTransport,
         relay_catchup::RelayCatchUp,
         relay_pool::{OutboundRelayPool, ReadbackTiming},
         transport::TransportStep,
@@ -319,6 +320,64 @@ pub(super) fn phantomchat_tasks<'a>(
     }
     let outbound = Arc::new(Mutex::new(outbound));
     let recent = Mutex::new(super::reactions::RecentOutbound::new());
+    // Post-restart confirmation for an `/update` that was issued FROM
+    // PhantomChat (`notifyPhantomchatPostRestart`, `src/cli/run.ts`): DM the
+    // "✅ Updated to vX" (or failure) line back to the conversation it was
+    // typed in, over this persona's relays, and clear the marker. Best-effort
+    // and detached so a relay hiccup never delays the listener coming up; the
+    // app channel (hosted) has no `/update` restart flow and skips it.
+    if !hosted {
+        let notice_persona = persona.clone();
+        let notice_keys = keys.clone();
+        let notice_relays = channel_relays(&channel);
+        tasks.push(
+            async move {
+                let persona = notice_persona.clone();
+                let pending = crate::update::pending_update_path();
+                let result = tokio::task::spawn_blocking(move || {
+                    phantomchat_post_restart_notice(
+                        &notice_persona,
+                        notice_keys,
+                        notice_relays,
+                        &pending,
+                    )
+                })
+                .await;
+                match result {
+                    Ok(result) => {
+                        if matches!(
+                            result.status,
+                            crate::update::PhantomchatNotifyStatus::SuccessNotified
+                                | crate::update::PhantomchatNotifyStatus::FailureNotified
+                        ) {
+                            log::info(
+                                "run: phantomchat post-restart notify",
+                                &[
+                                    ("status", result.status.as_str().into()),
+                                    ("persona", persona.clone().into()),
+                                    (
+                                        "targetTag",
+                                        result
+                                            .marker
+                                            .as_ref()
+                                            .map(|marker| marker.target_tag.clone())
+                                            .unwrap_or_default()
+                                            .into(),
+                                    ),
+                                ],
+                            );
+                        }
+                    }
+                    Err(error) => log::warn(
+                        &format!("phantomchat[{persona}]: post-restart notify threw"),
+                        &[("error", error.to_string().into())],
+                    ),
+                }
+                Ok(())
+            }
+            .boxed_local(),
+        );
+    }
     // Register/refresh this persona's public profile (NIP-01 kind 0) so the
     // PWA shows a real name and a bot badge, exactly like TS run: published
     // detached so a relay hiccup never delays the listener coming up.
@@ -547,6 +606,23 @@ pub(super) fn phantomchat_tasks<'a>(
     Ok(())
 }
 
+/// One persona's PhantomChat post-restart notice against `pending_path`
+/// (blocking: [`OneShotNotifyTransport`] drives its own runtime).
+fn phantomchat_post_restart_notice(
+    persona: &str,
+    keys: nostr::Keys,
+    relays: Vec<String>,
+    pending_path: &Path,
+) -> crate::update::PhantomchatNotifyResult {
+    let transport = OneShotNotifyTransport { keys, relays };
+    crate::update::notify_phantomchat_post_restart(
+        persona,
+        &transport,
+        crate::version::VERSION,
+        pending_path,
+    )
+}
+
 fn turn_runner(config: Config, persona: &str) -> Result<DaemonTurnRunner, String> {
     let mut stderr = std::io::stderr();
     DaemonTurnRunner::new(config, persona.to_owned(), &mut stderr)
@@ -679,9 +755,9 @@ mod tests {
             .unwrap();
         // The node connects as soon as it is made.
         let _runtime = runtime.enter();
-        // The good persona's profile publish + listener, plus the facts drain,
-        // plus its P2P node unless that is switched off.
-        for (enabled, expected) in [(false, 3), (true, 4)] {
+        // The good persona's post-restart notice, profile publish + listener,
+        // plus the facts drain, plus its P2P node unless that is switched off.
+        for (enabled, expected) in [(false, 4), (true, 5)] {
             let mut plan = plan();
             for config in plan.configs.values_mut() {
                 config.p2p = Some(serde_json::json!({ "enabled": enabled, "stunServers": [] }));
@@ -692,6 +768,47 @@ mod tests {
                 assert_eq!(tasks.len(), expected);
             });
         }
+    }
+
+    /// The notice task's work: a marker naming this persona and a PhantomChat
+    /// conversation is claimed and cleared (no relays here, so the wrap goes
+    /// nowhere and is logged, matching the one-shot sender); another persona's
+    /// marker is left for its owner.
+    #[test]
+    fn the_post_restart_notice_claims_only_this_personas_phantomchat_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".pending-update.json");
+        let version = crate::version::VERSION;
+        let marker = |persona: &str| crate::update::PendingUpdate {
+            target_version: version.into(),
+            target_tag: format!("v{version}"),
+            chat_id: None,
+            conversation: Some(format!("phantomchat:{}", "ab".repeat(32))),
+            persona: Some(persona.into()),
+            previous_version: "v1.0.42".into(),
+            written_at: "2026-12-24T00:00:00.000Z".into(),
+        };
+        let keys = nostr::Keys::generate();
+        crate::update::write_pending_update(&marker("lena"), &path).unwrap();
+        let other = phantomchat_post_restart_notice("kai", keys.clone(), Vec::new(), &path);
+        assert_eq!(
+            other.status,
+            crate::update::PhantomchatNotifyStatus::NotThisPersona
+        );
+        assert!(path.exists());
+        let mine = phantomchat_post_restart_notice("lena", keys, Vec::new(), &path);
+        assert_eq!(
+            mine.status,
+            crate::update::PhantomchatNotifyStatus::SuccessNotified
+        );
+        let expected_tag = format!("v{}", crate::version::VERSION);
+        assert_eq!(
+            mine.marker
+                .as_ref()
+                .map(|marker| marker.target_tag.as_str()),
+            Some(expected_tag.as_str())
+        );
+        assert!(!path.exists());
     }
 
     #[test]
