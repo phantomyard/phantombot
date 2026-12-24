@@ -17,11 +17,17 @@ use super::truncate::{
 pub struct ToolOutput {
     pub text: String,
     pub image: Option<InlineImage>,
+    /// The caps cut the text short.
+    pub truncated: bool,
 }
 
 impl From<String> for ToolOutput {
     fn from(text: String) -> Self {
-        ToolOutput { text, image: None }
+        ToolOutput {
+            text,
+            image: None,
+            truncated: false,
+        }
     }
 }
 
@@ -43,6 +49,16 @@ fn fs_error(e: &std::io::Error, call: &str, path: &Path) -> String {
         _ => return format!("{e}, {call} '{}'", path.display()),
     };
     format!("{what}, {call} '{}'", path.display())
+}
+
+/// Opening a pipe or a device can wait for ever, and nothing could stop it.
+pub(super) fn refuse_special(path: &Path) -> Result<(), String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_file() && !meta.is_dir() => {
+            Err(format!("Not a regular file: {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The lines a read selected, and how many the file has.
@@ -118,6 +134,7 @@ pub fn read(
     limit: Option<f64>,
 ) -> Result<ToolOutput, String> {
     let full = resolve_read_path(path, dirs.cwd, dirs.home);
+    refuse_special(&full)?;
     let open = || std::fs::File::open(&full).map_err(|e| fs_error(&e, "access", &full));
     let mut head = Vec::new();
     open()?
@@ -134,6 +151,7 @@ pub fn read(
                 ToolOutput {
                     text: text.join("\n"),
                     image: Some(img),
+                    truncated: false,
                 }
             }
         });
@@ -154,13 +172,18 @@ pub fn read(
     let t = truncate_head(&got.lines.join("\n"));
     let first = start + 1;
     if got.first_bytes > DEFAULT_MAX_BYTES {
-        return Ok(format!(
+        let text = format!(
             "[Line {first} is {}, exceeds {} limit. Use bash: sed -n '{first}p' {path} | head -c {DEFAULT_MAX_BYTES}]",
             format_size(got.first_bytes),
             format_size(DEFAULT_MAX_BYTES)
-        )
-        .into());
+        );
+        return Ok(ToolOutput {
+            text,
+            image: None,
+            truncated: true,
+        });
     }
+    let truncated = t.by.is_some();
     let mut text = t.content;
     if let Some(by) = t.by {
         let last = start + t.output_lines;
@@ -179,12 +202,17 @@ pub fn read(
             end + 1
         );
     }
-    Ok(text.into())
+    Ok(ToolOutput {
+        text,
+        image: None,
+        truncated,
+    })
 }
 
 /// `write`.
 pub fn write(dirs: Dirs<'_>, path: &str, content: &str) -> Result<ToolOutput, String> {
     let full = resolve_to_cwd(path, dirs.cwd, dirs.home);
+    refuse_special(&full)?;
     if let Some(dir) = full.parent() {
         std::fs::create_dir_all(dir).map_err(|e| fs_error(&e, "mkdir", dir))?;
     }
@@ -218,6 +246,7 @@ pub fn edit(dirs: Dirs<'_>, path: &str, args: &Value) -> Result<ToolOutput, Stri
         );
     }
     let full = resolve_to_cwd(path, dirs.cwd, dirs.home);
+    refuse_special(&full)?;
     let refused = |e: std::io::Error| {
         let text = fs_error(&e, "open", &full);
         let code = text.split(':').next().unwrap_or(&text).to_string();

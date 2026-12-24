@@ -62,6 +62,13 @@ rig-core = { version = "0.47.2", default-features = false }
 # The native harness's `read` tool shrinks images to what providers accept.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
+# The desktop app's `find` and `grep`: what `fd` and `rg` are built from, so
+# neither has to be downloaded onto the user's PC.
+globset = "0.4.22"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+ignore = "0.4.35"
+
 # The IANA time zone database, for hosts without one (Windows). Data only.
 jiff-tzdb = "1.0.0"
 

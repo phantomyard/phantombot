@@ -398,7 +398,7 @@ fn invalid(call: &Call, key: &str, why: &str) -> String {
 }
 
 /// A required string. Models also send bare numbers and booleans.
-fn text_arg(call: &Call, key: &str) -> Result<String, String> {
+pub(super) fn text_arg(call: &Call, key: &str) -> Result<String, String> {
     match call.args.get(key) {
         Some(Value::String(s)) => Ok(s.clone()),
         Some(v @ (Value::Number(_) | Value::Bool(_))) => Ok(v.to_string()),
@@ -408,7 +408,7 @@ fn text_arg(call: &Call, key: &str) -> Result<String, String> {
 }
 
 /// An optional number, or its text.
-fn number_arg(call: &Call, key: &str) -> Result<Option<f64>, String> {
+pub(super) fn number_arg(call: &Call, key: &str) -> Result<Option<f64>, String> {
     let number = match call.args.get(key) {
         Some(Value::Null) | None => return Ok(None),
         Some(Value::Number(n)) => n.as_f64(),
