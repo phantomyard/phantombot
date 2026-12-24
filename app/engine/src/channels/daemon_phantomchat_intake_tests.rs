@@ -545,6 +545,29 @@ fn stop_reaches_a_turn_that_hangs_and_is_answered() {
 }
 
 #[test]
+fn a_slash_command_sent_from_a_card_button_reaches_the_command_without_its_marker() {
+    run(async {
+        let chat = Chat::owned().await;
+        chat.while_listening(async {
+            chat.send("hang");
+            until("turn", || !chat.turns().is_empty()).await;
+            // The app wraps a button's text in an action marker line
+            // (`channel.ts:702` strips it before anything reads the words).
+            let marker = crate::channels::openui::encode_card_action_marker(&[
+                ("v".to_string(), json!(1)),
+                ("kind".to_string(), json!("button")),
+                ("action".to_string(), json!("stop")),
+            ]);
+            chat.send(&format!("/stop {marker}"));
+            until("reply", || !chat.replies().is_empty()).await;
+            until("stopped", || chat.turns().len() == 2).await;
+            assert_eq!(chat.turns(), ["hang", "hang stopped: stop"]);
+        })
+        .await;
+    });
+}
+
+#[test]
 fn an_unknown_command_is_an_ordinary_message() {
     run(async {
         let chat = Chat::owned().await;

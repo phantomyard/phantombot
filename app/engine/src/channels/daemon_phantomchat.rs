@@ -1180,16 +1180,46 @@ async fn prepared_text(
 ) -> Result<Option<PreparedText>, String> {
     match parse_envelope(&message.rumor.content) {
         Envelope::Media { media, caption, .. } => {
-            prepare_media(config, persona, message, &media, &caption, signal)
-                .await
-                .map(Some)
+            // The marker rides on the caption, which a fetched attachment then
+            // pushes off the last line: take the action off the raw caption
+            // first (`channel.ts:702`), then render it onto what the turn
+            // answers (TS `server.ts:1591`).
+            let (caption, card_action) = openui::extract_card_action(&caption);
+            let prepared =
+                prepare_media(config, persona, message, &media, &caption, signal).await?;
+            Ok(Some(render_card_action(prepared, card_action)))
         }
-        _ => Ok(
-            message_text(&message.rumor.content).map(|text| PreparedText::Prompt {
-                text: text.into_owned(),
-                attachment_path: None,
-            }),
-        ),
+        _ => Ok(message_text(&message.rumor.content).map(|text| {
+            let (text, card_action) = openui::extract_card_action(&text);
+            render_card_action(
+                PreparedText::Prompt {
+                    text,
+                    attachment_path: None,
+                },
+                card_action,
+            )
+        })),
+    }
+}
+
+/// A card button press / form submit: show the model the structured values
+/// alongside the readable text (server.ts:1591). Same tier as the sender
+/// typing it.
+fn render_card_action(prepared: PreparedText, action: Option<openui::CardAction>) -> PreparedText {
+    let Some(action) = action else {
+        return prepared;
+    };
+    match prepared {
+        PreparedText::Prompt {
+            text,
+            attachment_path,
+        } => PreparedText::Prompt {
+            text: openui::render_card_action_message(&text, &action),
+            attachment_path,
+        },
+        PreparedText::Notice(notice) => {
+            PreparedText::Notice(openui::render_card_action_message(&notice, &action))
+        }
     }
 }
 
@@ -1449,6 +1479,8 @@ pub(super) async fn run_live_message(
     // (#768). DMs are not: notify already reached the owner's DM. Only the
     // OWNER's own activity opens one (invariant 87): a teammate is trusted tier
     // too, but their speaking must not open a hold thread (server.ts:1342-1352).
+    // A phantom's line that did not wake us returns before this in TS
+    // (server.ts:1322), so it does not open one either.
     if !tombstoned
         && message.live
         && message.allowed
@@ -1456,6 +1488,7 @@ pub(super) async fn run_live_message(
             message.tier,
             SenderTier::Principal | SenderTier::FirstPrincipal
         )
+        && !(intake.bots.is_bot(&message.rumor.pubkey) && !message.woken_by_phantom())
     {
         if let Some(group) = group_id(&message.rumor) {
             // Same member set the reply path builds: the group's members as
@@ -1582,14 +1615,6 @@ pub(super) async fn run_live_message(
                 }
                 None => return Ok(()),
             };
-        // A card button press / form submit: show the model the structured
-        // values alongside the readable text (server.ts:1591). Same tier as
-        // the sender typing it.
-        let (text, card_action) = openui::extract_card_action(&text);
-        let text = match &card_action {
-            Some(action) => openui::render_card_action_message(&text, action),
-            None => text,
-        };
         let conversation = conversation.clone();
         // Note where the message's own text block lands before the turn runs
         // (hash only), so a later delete-for-everyone can redact it: TS
@@ -1855,9 +1880,8 @@ pub(super) fn reply_recipients(
 }
 
 /// Who a group publish goes to: every live member of the persisted
-/// membership except ourselves, deduplicated, plus their lowercased hexes.
+/// membership except ourselves, deduplicated.
 struct GroupRecipients {
-    member_hexes: Vec<String>,
     recipients: Vec<PublicKey>,
 }
 
@@ -1872,11 +1896,6 @@ fn group_recipients(
     else {
         return Ok(None);
     };
-    let member_hexes: Vec<String> = membership
-        .live_members()
-        .iter()
-        .map(|member| member.to_ascii_lowercase())
-        .collect();
     let mut recipients = Vec::new();
     for member in membership.live_members() {
         let member = PublicKey::from_hex(member).map_err(|error| error.to_string())?;
@@ -1884,10 +1903,7 @@ fn group_recipients(
             recipients.push(member);
         }
     }
-    Ok(Some(GroupRecipients {
-        member_hexes,
-        recipients,
-    }))
+    Ok(Some(GroupRecipients { recipients }))
 }
 
 /// `⏸ Paused` notice for a team group whose phantom-handoff budget is spent
@@ -3416,6 +3432,73 @@ mod tests {
     }
 
     #[test]
+    fn a_phantoms_group_line_does_not_open_a_hold_thread_unless_it_woke_us() {
+        // TS returns for a phantom sender that did not wake us before it
+        // reaches the hold-thread code (server.ts:1322).
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [own, owner, phantom] = [(); 3].map(|()| nostr::Keys::generate());
+                let dir = tempfile::tempdir().unwrap();
+                let hex = |keys: &nostr::Keys| keys.public_key().to_hex();
+                let persona = dir.path().to_str().unwrap();
+                let daemon = DaemonLifecycle::acquire(&dir.path().join("run.lock")).unwrap();
+                let runner = Arc::new(DaemonTurnRunner::for_tests(no_stt_config(), "kai"));
+                let relays = vec!["ws://127.0.0.1:1".to_owned()];
+                let timing = super::super::phantomchat::relay_pool::ReadbackTiming::default();
+                let outbound =
+                    Mutex::new(OutboundRelayPool::new(relays, own.clone(), timing).unwrap());
+                let recent = Mutex::new(RecentOutbound::new());
+                let v2 = V2Context::new(own.clone());
+                let intake = Intake {
+                    bots: Arc::new(BotProfiles::new(
+                        &hex(&own),
+                        &HashSet::from([phantom.public_key()]),
+                        None,
+                    )),
+                    hold: super::super::daemon_phantomchat_intake::HoldNotices::new(Some(persona)),
+                    ..Intake::for_tests(&daemon, runner, dir.path(), &v2, &outbound, &recent)
+                };
+                let message = AdmittedMessage {
+                    rumor: Rumor {
+                        kind: 14,
+                        created_at: 1,
+                        tags: vec![
+                            vec!["group".into(), "room".into()],
+                            vec!["p".into(), hex(&own)],
+                            vec!["p".into(), hex(&owner)],
+                        ],
+                        content: "hello".into(),
+                        pubkey: hex(&phantom),
+                        id: "message".into(),
+                    },
+                    live: true,
+                    group_delivery: Some(LiveGroupDelivery::Quiet { pause_notice: None }),
+                    tier: SenderTier::Principal,
+                    sender_label: None,
+                    allowed: true,
+                    context_sources: Vec::new(),
+                    absorbed_ids: Vec::new(),
+                    also_waiting: String::new(),
+                };
+                run_live_message(&intake, &message, AbortSignal::new())
+                    .await
+                    .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(crate::turn::hold_relay::publish_hold_notice(
+                    Some(persona),
+                    "judge",
+                    1,
+                    "held",
+                    crate::js::now_ms() as i64,
+                ));
+                assert!(intake.hold.due().is_empty());
+            });
+    }
+
+    #[test]
     fn a_hold_notice_line_reaches_every_member_of_the_open_group_once() {
         use super::super::phantomchat::relay_pool::{tests::recording_relay, ReadbackTiming};
 
@@ -4047,6 +4130,68 @@ mod tests {
         message.rumor.tags = vec![vec!["group".into(), "room".into()]];
         message.tier = SenderTier::Relay;
         assert_eq!(speaker_line(&bots, &message), None);
+    }
+
+    #[test]
+    fn a_card_press_that_is_a_held_files_caption_keeps_its_action() {
+        // Robbie's finding on 4a53661: a press used as the caption of a held
+        // file lost its action, because the attachment line was appended before
+        // the marker was looked for. The marker comes off the caption first and
+        // is rendered onto the whole message (`channel.ts:702`,
+        // `server.ts:1591`).
+        let marker = openui::encode_card_action_marker(&[
+            ("v".to_string(), serde_json::json!(1)),
+            ("kind".to_string(), serde_json::json!("button")),
+            ("action".to_string(), serde_json::json!("promote")),
+        ]);
+        let action = openui::extract_card_action(&format!("press\n\n{marker}")).1;
+        assert!(action.is_some());
+        // Saved attachment: the card values come after the attachment line.
+        let saved = prompt(render_card_action(
+            PreparedText::Prompt {
+                text: "press\n\n[attached: /tmp/inbox/abc.png]".into(),
+                attachment_path: Some("/tmp/inbox/abc.png".into()),
+            },
+            action.clone(),
+        ));
+        assert!(
+            saved.starts_with("press\n\n[attached: /tmp/inbox/abc.png]\n\n[Card action: "),
+            "{saved}"
+        );
+        // End to end through `prepared_text`: the marker is stripped before the
+        // caption goes into the attachment path, and the action survives. Over
+        // the size cap, so no download is attempted.
+        let metadata = serde_json::json!({
+            "url": "https://blossom.example/abc", "sha256": "ab".repeat(32),
+            "keyHex": "cd".repeat(32), "ivHex": "ef".repeat(12),
+            "mediaType": "image", "mimeType": "image/png",
+            "size": MAX_ATTACHMENT_BYTES + 1.0,
+            "caption": format!("press\n\n{marker}"),
+        });
+        let content = serde_json::json!({
+            "type": "image", "id": "f1",
+            "content": metadata.to_string(),
+        })
+        .to_string();
+        let message = admitted(&"c".repeat(64), &content);
+        let config = no_stt_config();
+        let prepared = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(prepared_text(&config, "kai", &message, &AbortSignal::new()))
+            .unwrap()
+            .unwrap();
+        let text = prompt(prepared);
+        assert!(!text.contains("openui-action"), "{text}");
+        assert!(
+            text.starts_with("press\n\n[sent a image (~25 MB) — too large to fetch]\n\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[Card action: the sender pressed the button with action \"promote\""),
+            "{text}"
+        );
     }
 
     #[test]
