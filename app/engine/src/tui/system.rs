@@ -6,10 +6,11 @@
 //! `app/tui-frames/system.txt` (100x40) is the contract.
 
 use super::canvas::Canvas;
-use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
-use super::layout::{put_cell, resolve_row};
+use super::frame::{draw_footer_text, draw_frame, rule, FooterKey, FrameSpec, FRAME_CHROME_ROWS};
+use super::layout::{pct_row, put_cell, resolve_row, truncate};
 use super::log_buffer::LogLine;
-use super::log_viewport::{max_offset, nudge_offset};
+use super::log_sources::LogSource;
+use super::log_viewport::{max_offset, nudge_offset, tail_viewport};
 use super::theme::*;
 use crate::cli::js_number_string;
 use crate::js;
@@ -770,6 +771,220 @@ pub fn apply_key(
         _ => {}
     }
     None
+}
+
+/// The log pane's `timeOf`: local wall-clock `HH:MM:SS`.
+fn time_of(at: i64) -> String {
+    localtime::local_clock_hms(at)
+}
+
+/// The row budget the log pane gives its line window
+/// (`viewportRows(size, 9 + frameChromeRows())` in `System.tsx`).
+fn log_view_rows(rows: usize) -> usize {
+    rows.saturating_sub(1)
+        .saturating_sub(9 + FRAME_CHROME_ROWS)
+        .max(1)
+}
+
+/// One footer hint formatted the way the key-hint bar prints it.
+fn hint(icon: &str, key: &str, label: &str) -> String {
+    format!("{icon} {key} {label} ")
+}
+
+/// The log pane's hint bar: the eight hints `System.tsx` lists, each
+/// formatted `icon key label ` — they print LIVE values (source, type,
+/// persona, time, scroll), so the bar is assembled here rather than as a
+/// static [`FooterKey`] list.
+fn logs_hints(state: &SystemLogState, source_id: &str, following: bool) -> String {
+    let mut footer = String::new();
+    footer.push_str(&hint(
+        BADGE_OPEN,
+        if state.search_focused { "type" } else { "/" },
+        if state.search_focused {
+            "Search (esc done)"
+        } else {
+            "Search"
+        },
+    ));
+    footer.push_str(&hint(BADGE_HISTORY, "s", &format!("Source {source_id}")));
+    footer.push_str(&hint(BADGE_CHANGE, "v", &format!("Type {}", state.r#type)));
+    footer.push_str(&hint(
+        BADGE_PHANTOMS,
+        "p",
+        &format!("Persona {}", state.persona),
+    ));
+    footer.push_str(&hint(
+        BADGE_HISTORY,
+        "t",
+        &format!("Time {}", state.time.label()),
+    ));
+    footer.push_str(&hint(BADGE_CHANGE, "r", "Reload"));
+    footer.push_str(&hint(
+        BADGE_HISTORY,
+        "↑↓ pgup/pgdn",
+        if following {
+            "Scroll"
+        } else {
+            "Scroll (end = live)"
+        },
+    ));
+    footer.push_str(&hint(BADGE_BACK, "esc", "Back"));
+    footer
+}
+
+/// The width of the level cell in a log row (`Box width={6}`).
+const LEVEL_COLS: usize = 6;
+/// The persona cell's share of the row (`Box width="14%"`).
+const PERSONA_PCT: f64 = 0.14;
+/// The time cell: `HH:MM:SS` plus the space the screen puts before the level.
+const TIME_COLS: usize = 9;
+
+/// Render the System screen's logs tab (`tab === "logs"` in `System.tsx`)
+/// into a fresh `cols` x `rows` canvas.
+///
+/// `lines` is the stream the source read; the filters in `state` and the
+/// scroll `offset` are applied here the way the screen applies them, so the
+/// status reading, the scroll markers and the visible slice can never
+/// disagree with each other.
+#[allow(clippy::too_many_arguments)]
+pub fn render_system_logs(
+    source: &LogSource,
+    lines: &[LogLine],
+    state: &SystemLogState,
+    loading: bool,
+    now_ms: f64,
+    version: &str,
+    cols: usize,
+    rows: usize,
+) -> Canvas {
+    let filtered = filter_logs(lines, &state.filters(), now_ms);
+    let view_rows = log_view_rows(rows);
+    let body_rows = body_rows(filtered.len(), view_rows as i64);
+    let view = tail_viewport(filtered.len() as i64, body_rows, state.offset);
+    let visible = &filtered[view.start..view.end];
+
+    let mut status = format!(
+        "{} · {}/{} · {}",
+        source.label,
+        filtered.len(),
+        lines.len(),
+        if view.following {
+            "following".to_string()
+        } else {
+            format!("paused {} from live", view.below)
+        }
+    );
+    if loading {
+        status.push_str(" · reading…");
+    }
+    let spec = FrameSpec {
+        title: &["phantombot", "system", "logs"],
+        status: Some(status),
+        footer: &[],
+    };
+    let mut canvas = Canvas::new(cols, rows);
+    let body = draw_frame(&mut canvas, rows, &spec, version);
+
+    draw_footer_text(
+        &mut canvas,
+        rows,
+        &logs_hints(state, source.id.as_str(), view.following),
+    );
+
+    let left = body.left;
+    let width = body.width;
+    let mut y = body.top;
+
+    // LOGS heading with the filter reading right-aligned.
+    canvas.put(left, y, "LOGS");
+    let filter = format!(
+        "filter: {} {}",
+        if state.text.is_empty() {
+            "—"
+        } else {
+            state.text.as_str()
+        },
+        if state.search_focused {
+            "◂ typing"
+        } else {
+            "(/ to search)"
+        }
+    );
+    let filter_len = filter.chars().count();
+    canvas.put(left + width.saturating_sub(filter_len), y, &filter);
+    y += 1;
+
+    // Where the bytes live, always shown (`glyph.up` leads the row).
+    let location = format!("{} {}", GLYPH_UP, source.location);
+    if y < body.bottom {
+        canvas.put(left, y, &truncate(&location, width));
+    }
+    y += 1;
+    if !source.command.is_empty() && y < body.bottom {
+        let command = format!("  full stream: {}", source.command);
+        canvas.put(left, y, &truncate(&command, width));
+        y += 1;
+    }
+    if y < body.bottom {
+        rule(&mut canvas, &body, y);
+        y += 1;
+    }
+
+    if view.above > 0 && y < body.bottom {
+        let marker = format!("▲ {} older — ↑/pgup, home for oldest", view.above);
+        canvas.put(left, y, &marker);
+        y += 1;
+    }
+
+    if filtered.is_empty() {
+        if y < body.bottom {
+            let text = if loading {
+                "Reading…".to_string()
+            } else {
+                format!(
+                    "No lines from {} match these filters. 's' cycles source, 't' widens the time window.",
+                    source.id.as_str()
+                )
+            };
+            canvas.put(left, y, &text);
+            y += 1;
+        }
+    } else {
+        // A log row: the clock (9), the level (6), the persona (14% of the
+        // body) and the message filling the rest.
+        let slots = pct_row(
+            width as f64,
+            (TIME_COLS + LEVEL_COLS) as f64,
+            &[PERSONA_PCT],
+        );
+        let persona_slot = slots[1];
+        let msg_x = left + persona_slot.x + persona_slot.width;
+        let msg_w = width.saturating_sub(persona_slot.x + persona_slot.width);
+        for line in visible {
+            if y >= body.bottom {
+                break;
+            }
+            canvas.put(left, y, &format!("{} ", time_of(line.at)));
+            canvas.put(left + TIME_COLS, y, &truncate(&line.level, LEVEL_COLS));
+            canvas.put(
+                left + persona_slot.x,
+                y,
+                &truncate(
+                    line.persona.as_deref().unwrap_or("host"),
+                    persona_slot.width,
+                ),
+            );
+            canvas.put(msg_x, y, &truncate(&line.msg, msg_w));
+            y += 1;
+        }
+    }
+
+    if view.below > 0 && y < body.bottom {
+        let marker = format!("▼ {} newer — ↓/pgdn, end to follow live", view.below);
+        canvas.put(left, y, &marker);
+    }
+
+    canvas
 }
 
 #[cfg(test)]
@@ -1706,6 +1921,322 @@ mod tests {
                 text: "fired".to_string(),
             }
         );
+    }
+
+    fn logs_fixture_source(command: &str) -> LogSource {
+        use crate::tui::log_sources::{empty_source, LogSourceId};
+        let mut source = empty_source();
+        source.id = LogSourceId::Session;
+        source.label = "session".to_string();
+        source.location = "in-memory ring".to_string();
+        source.command = command.to_string();
+        source.available = true;
+        source
+    }
+
+    #[test]
+    fn logs_frame_renders_the_source_and_follows_the_tail() {
+        let state = logs_state();
+        let lines = fixture_lines();
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &lines,
+            &state,
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+
+        // Header: title bar + the right-aligned status reading.
+        let head = canvas.line(0);
+        assert!(
+            head.starts_with(&format!(" phantombot v{VERSION} ▸ system ▸ logs")),
+            "{head}"
+        );
+        assert!(head.ends_with(" session · 5/5 · following"), "{head}");
+
+        // LOGS heading with the filter reading right-aligned.
+        let row = canvas.line(2);
+        assert!(row.starts_with(" LOGS"), "{row}");
+        assert!(row.ends_with("filter: — (/ to search)"), "{row}");
+        // The source's location leads with the up glyph, then the rule.
+        assert_eq!(canvas.line(3), " ● in-memory ring");
+        assert!(canvas.line(4).trim_start().starts_with("───"));
+
+        // Rows: clock (9), level (6), persona (14% of 98 = 14), message.
+        let time = localtime::local_clock_hms(LOG_NOW as i64 - 60_000);
+        assert_eq!(
+            canvas.line(5),
+            format!(" {time} {:<6}{:<14}tick fired", "info", "alice")
+        );
+        // A line with no persona shows `host`.
+        let warn_time = localtime::local_clock_hms(LOG_NOW as i64 - 600_000);
+        assert_eq!(
+            canvas.line(6),
+            format!(" {warn_time} {:<6}{:<14}slow daemon", "warn", "host")
+        );
+    }
+
+    #[test]
+    fn logs_status_counts_the_filtered_of_total_and_pauses_off_the_tail() {
+        // A filter narrows 5 lines to the 2 daemon ones.
+        let state = SystemLogState {
+            r#type: "daemon".to_string(),
+            ..logs_state()
+        };
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &fixture_lines(),
+            &state,
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        assert!(canvas.line(0).ends_with(" session · 2/5 · following"));
+        assert!(canvas.line(5).contains("slow daemon"), "{}", canvas.line(5));
+        assert!(canvas.line(6).contains("old failure"));
+
+        // Past the tail: the status reads how far from live, the markers count
+        // the hidden lines and the footer offers the way back.
+        let lines: Vec<LogLine> = (0..40)
+            .map(|i| {
+                log_line(
+                    LOG_NOW as i64 - 1_000,
+                    "info",
+                    &format!("line {i}"),
+                    Some("tick"),
+                    None,
+                    "",
+                )
+            })
+            .collect();
+        let mut scrolled = logs_state();
+        scrolled.offset = 5;
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &lines,
+            &scrolled,
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        assert!(canvas
+            .line(0)
+            .ends_with(" session · 40/40 · paused 5 from live"));
+        assert_eq!(canvas.line(5), " ▲ 8 older — ↑/pgup, home for oldest");
+        assert!(canvas.line(6).ends_with("line 8"));
+        assert!(canvas.line(32).ends_with("line 34"));
+        assert_eq!(canvas.line(33), " ▼ 5 newer — ↓/pgdn, end to follow live");
+        // At 100 cols the eight hints run past the bar: the pane clips at
+        // the edge (never wraps onto a row the frame did not budget) — the
+        // live values up to the scroll hint fit, the rest is cut.
+        let footer = canvas.line(38);
+        assert!(
+            footer.starts_with(" ⏎ / Search ⇅ s Source session ⇄ v Type all"),
+            "{footer}"
+        );
+        assert_eq!(
+            footer,
+            format!(
+                " {}",
+                truncate(&logs_hints(&logs_state(), "session", true), 98)
+            )
+            .trim_end()
+        );
+        // Wide enough for the whole bar, the paused pane names the way home.
+        let wide = render_system_logs(
+            &logs_fixture_source(""),
+            &lines,
+            &scrolled,
+            false,
+            LOG_NOW,
+            VERSION,
+            200,
+            40,
+        );
+        let footer = wide.line(38);
+        assert!(
+            footer.contains("⇅ ↑↓ pgup/pgdn Scroll (end = live)"),
+            "{footer}"
+        );
+        assert!(footer.ends_with("← esc Back"), "{footer}");
+    }
+
+    #[test]
+    fn logs_following_shows_the_newest_window_without_a_pause() {
+        let lines: Vec<LogLine> = (0..40)
+            .map(|i| {
+                log_line(
+                    LOG_NOW as i64 - 1_000,
+                    "info",
+                    &format!("line {i}"),
+                    Some("tick"),
+                    None,
+                    "",
+                )
+            })
+            .collect();
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &lines,
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        // 40 lines > 29-row window: 13 hidden above, 27 shown, none below.
+        assert_eq!(canvas.line(5), " ▲ 13 older — ↑/pgup, home for oldest");
+        assert!(canvas.line(6).ends_with("line 13"), "{}", canvas.line(6));
+        assert!(canvas.line(32).ends_with("line 39"));
+        assert!(!canvas.screen().contains("newer —"));
+        // Following: the footer offers plain Scroll (visible when the bar fits).
+        let wide = render_system_logs(
+            &logs_fixture_source(""),
+            &lines,
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            200,
+            40,
+        );
+        let footer = wide.line(38);
+        assert!(footer.contains("⇅ ↑↓ pgup/pgdn Scroll "), "{footer}");
+        assert!(!footer.contains("Scroll (end = live)"), "{footer}");
+    }
+
+    #[test]
+    fn logs_empty_state_says_how_to_widen_the_filters() {
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &[],
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        assert_eq!(
+            canvas.line(5),
+            " No lines from session match these filters. 's' cycles source, 't' widens the time window."
+        );
+        assert!(canvas.line(0).ends_with(" session · 0/0 · following"));
+
+        // While the read is in flight the pane says Reading… instead, and the
+        // status carries the reading note.
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &[],
+            &logs_state(),
+            true,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        assert_eq!(canvas.line(5), " Reading…");
+        assert!(canvas
+            .line(0)
+            .ends_with(" session · 0/0 · following · reading…"));
+    }
+
+    #[test]
+    fn logs_command_row_only_appears_when_the_source_has_one() {
+        let canvas = render_system_logs(
+            &logs_fixture_source("journalctl -u phantombot -f"),
+            &fixture_lines(),
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        assert_eq!(
+            canvas.line(4),
+            "   full stream: journalctl -u phantombot -f"
+        );
+        // The rule moves down one row for it.
+        assert!(canvas.line(5).trim_start().starts_with("───"));
+        assert!(canvas.line(6).contains("tick fired"));
+    }
+
+    #[test]
+    fn logs_search_focus_changes_the_filter_reading_and_footer_hint() {
+        let state = SystemLogState {
+            text: "tick".to_string(),
+            search_focused: true,
+            ..logs_state()
+        };
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &fixture_lines(),
+            &state,
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        assert!(
+            canvas.line(2).ends_with("filter: tick ◂ typing"),
+            "{}",
+            canvas.line(2)
+        );
+        // One matching line (the tick) of the five: the counter follows it.
+        assert!(canvas.line(0).ends_with(" session · 1/5 · following"));
+        let footer = canvas.line(38);
+        assert!(
+            footer.starts_with(" ⏎ type Search (esc done) ⇅ s Source session"),
+            "{footer}"
+        );
+        // 98 content columns: the bar is clipped at the edge, never wrapped.
+        assert_eq!(
+            footer,
+            format!(" {}", truncate(&logs_hints(&state, "session", false), 98)).trim_end()
+        );
+    }
+
+    #[test]
+    fn logs_rows_clip_the_persona_and_message_columns() {
+        let long_persona = "a-very-long-persona-name-indeed";
+        let long_msg = "x".repeat(120);
+        let lines = vec![log_line(
+            LOG_NOW as i64 - 1_000,
+            "error",
+            &long_msg,
+            Some("tick"),
+            Some(long_persona),
+            "",
+        )];
+        let canvas = render_system_logs(
+            &logs_fixture_source(""),
+            &lines,
+            &logs_state(),
+            false,
+            LOG_NOW,
+            VERSION,
+            100,
+            40,
+        );
+        let time = localtime::local_clock_hms(LOG_NOW as i64 - 1_000);
+        let want = format!(
+            " {time} {:<6}{:<14}{}",
+            "error",
+            "a-very-long-pe",
+            "x".repeat(69)
+        );
+        assert_eq!(canvas.line(5), want);
+        assert_eq!(canvas.line(5).chars().count(), 99);
     }
 
     #[test]
