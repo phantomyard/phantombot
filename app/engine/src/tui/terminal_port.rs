@@ -119,6 +119,17 @@ impl Utf8Queue {
     pub fn pending_len(&self) -> usize {
         self.pending.len()
     }
+
+    /// `StringDecoder.end()`: on a clean EOF a truncated trailing sequence
+    /// cannot ever be completed, so it becomes one U+FFFD instead of
+    /// vanishing.
+    pub fn end(&mut self) -> Option<String> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        self.pending.clear();
+        Some("\u{FFFD}".to_string())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +151,11 @@ impl TerminalPort {
     /// returns. Spawns the stdin reader, the answer pump and the resize
     /// watcher — a thread that cannot be spawned is skipped, never fatal (the
     /// loop still ticks on its deadlines).
+    ///
+    /// The initial size is NEVER announced (matching Ink, which fires
+    /// `resize` only on change): whoever mounts the driver seeds
+    /// `Driver::new` with [`console_size`], or the first frame lays out at
+    /// the default 80x24 until the first resize.
     pub fn start(answers: Receiver<HostAnswer>) -> Self {
         let (tx, rx) = mpsc::channel();
         let stdin = spawn_stdin_reader(tx.clone());
@@ -483,8 +499,13 @@ mod unix_reader {
                 }
                 return;
             }
-            // EOF, or a hangup: the terminal is gone.
+            // EOF, or a hangup: the terminal is gone. A half character still
+            // held back becomes one replacement character, as
+            // `StringDecoder.end()` does.
             if n == 0 {
+                if let Some(chunk) = queue.end() {
+                    let _ = tx.send(Wake::Input(chunk));
+                }
                 return;
             }
             if let Some(chunk) = queue.push(&buf[..n as usize]) {
@@ -1009,6 +1030,15 @@ mod tests {
         let mut q = Utf8Queue::new();
         // 0xFF can never start a UTF-8 sequence
         assert_eq!(q.push(&[b'a', 0xFF, b'b']).as_deref(), Some("a\u{FFFD}b"));
+    }
+
+    #[test]
+    fn an_incomplete_sequence_at_eof_becomes_one_replacement_character() {
+        let mut q = Utf8Queue::new();
+        assert_eq!(q.push(&[0xE2, 0x82]), None);
+        assert_eq!(q.end().as_deref(), Some("\u{FFFD}"));
+        assert_eq!(q.pending_len(), 0);
+        assert_eq!(q.end(), None);
     }
 
     #[test]
