@@ -7,7 +7,7 @@
 //! cannot disagree about the health of the same box. The golden
 //! `app/tui-frames/doctor.txt` (100x40) is the contract.
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Style};
 use super::frame::{draw_frame, rule, FooterKey, FrameSpec, FRAME_CHROME_ROWS};
 use super::layout::truncate;
 use super::theme::*;
@@ -1000,6 +1000,15 @@ fn mark_of(state: CheckState) -> &'static str {
     }
 }
 
+/// The colour of a check's mark and hint (`colourOf` in `Doctor.tsx`).
+fn colour_of(state: CheckState) -> Style {
+    match state {
+        CheckState::Ok => ok_style(),
+        CheckState::Warn => warn_style(),
+        CheckState::Bad => bad_style(),
+    }
+}
+
 /// Render the Doctor screen into a fresh `cols` x `rows` canvas.
 pub fn render_doctor(view: &DoctorView, cols: usize, rows: usize, offset: usize) -> Canvas {
     let mut canvas = Canvas::new(cols, rows);
@@ -1036,11 +1045,12 @@ pub fn render_doctor(view: &DoctorView, cols: usize, rows: usize, offset: usize)
         } else {
             "no report yet — press a"
         };
-        canvas.put(left, y, msg);
+        canvas.put_styled(left, y, msg, dim_style());
         return canvas;
     };
 
-    canvas.put(left, y, &r.persona.to_uppercase());
+    // The persona heading is dim AND bold (`color={theme.dim} bold`).
+    canvas.put_styled(left, y, &r.persona.to_uppercase(), dim_style().bold());
     y += 1;
     rule(&mut canvas, &body, y);
     y += 1;
@@ -1080,29 +1090,40 @@ pub fn render_doctor(view: &DoctorView, cols: usize, rows: usize, offset: usize)
     } else {
         " ".to_string()
     };
-    canvas.put(left, y, &above_text);
+    canvas.put_styled(left, y, &above_text, dim_style());
     y += 1;
 
     let detail_x = left + 2 + LABEL_COLS;
     let detail_w = width.saturating_sub(2 + LABEL_COLS);
     for row in &list[start..end] {
         match row {
-            Row::Heading(text) => canvas.put(left, y, text),
+            // Section headings are accent AND bold (`color={theme.accent} bold`).
+            Row::Heading(text) => canvas.put_styled(left, y, text, accent_style().bold()),
             Row::Check(item) => {
-                canvas.put(left, y, mark_of(item.state));
+                // The mark carries the check's colour; label is plain, the
+                // detail `theme.dim` (`Check` in Doctor.tsx).
+                canvas.put_styled(left, y, mark_of(item.state), colour_of(item.state));
                 canvas.put(left + 2, y, &truncate(&item.label, LABEL_COLS));
-                canvas.put(
+                canvas.put_styled(
                     detail_x,
                     y,
                     &truncate(item.detail.as_deref().unwrap_or(""), detail_w),
+                    dim_style(),
                 );
             }
             Row::Hint(item) => {
+                // The hint is coloured like its check, not dim.
                 let text = format!("→ {}", item.hint.as_deref().unwrap_or(""));
-                canvas.put(left + 2, y, &truncate(&text, width.saturating_sub(2)));
+                canvas.put_styled(
+                    left + 2,
+                    y,
+                    &truncate(&text, width.saturating_sub(2)),
+                    colour_of(item.state),
+                );
             }
             Row::Status(label, value) => {
-                canvas.put(left + 2, y, &truncate(label, LABEL_COLS));
+                // The status label is `theme.dim`, its value plain.
+                canvas.put_styled(left + 2, y, &truncate(label, LABEL_COLS), dim_style());
                 canvas.put(detail_x, y, &truncate(value, detail_w));
             }
         }
@@ -1114,7 +1135,12 @@ pub fn render_doctor(view: &DoctorView, cols: usize, rows: usize, offset: usize)
     } else {
         " ".to_string()
     };
-    canvas.put(left, body.bottom.saturating_sub(1), &below_text);
+    canvas.put_styled(
+        left,
+        body.bottom.saturating_sub(1),
+        &below_text,
+        dim_style(),
+    );
 
     canvas
 }
@@ -1296,6 +1322,86 @@ mod tests {
                 "row {y} differs from the recorded frame"
             );
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_doctor_checklist() {
+        let report = fixture_report();
+        let status = fixture_status();
+        let view = DoctorView {
+            report: Some(&report),
+            status: &status,
+            running: false,
+            version: VERSION,
+            platform: Platform::Linux,
+        };
+        let canvas = render_doctor(&view, 100, 40, 0);
+
+        // The persona heading is dim AND bold (`color={theme.dim} bold`).
+        assert!(canvas.ansi_line(2).contains("\x1b[0;1;90mALICE"));
+
+        // Section headings are accent AND bold.
+        assert!(canvas.ansi_line(5).contains("\x1b[0;1;36mCORE"));
+        assert!(canvas.ansi_line(19).contains("\x1b[0;1;36mSTATUS"));
+
+        // An ok check: green mark, plain label, dim detail.
+        let ok_row = canvas.ansi_line(6);
+        assert!(ok_row.contains("\x1b[0;32m✓"));
+        assert!(ok_row.contains("\x1b[0;90m208 KB"));
+
+        // A warn check: yellow mark, dim detail, and a hint coloured like its
+        // check (not dim).
+        assert!(canvas.ansi_line(15).contains("\x1b[0;33m⚠"));
+        let hint = canvas.ansi_line(16);
+        assert!(hint.contains("\x1b[0;33m→ optional"));
+
+        // Status rows: dim label, plain value.
+        let status_row = canvas.ansi_line(20);
+        assert!(status_row.contains("\x1b[0;90mphantom"));
+        assert!(status_row.contains("alice · v"));
+
+        // A bad check keeps the red mark and red hint.
+        let mut bad_report = fixture_report();
+        bad_report.memory_db.healthy = false;
+        bad_report.memory_db.detail = "integrity check failed".to_string();
+        let bad_view = DoctorView {
+            report: Some(&bad_report),
+            status: &[],
+            running: false,
+            version: VERSION,
+            platform: Platform::Linux,
+        };
+        let bad_canvas = render_doctor(&bad_view, 100, 40, 0);
+        let bad_y = (0..40)
+            .find(|&y| bad_canvas.line(y).contains("✗ memory database"))
+            .expect("bad memory check is on screen");
+        assert!(bad_canvas.ansi_line(bad_y).contains("\x1b[0;31m✗"));
+        let bad_hint = bad_canvas.ansi_line(bad_y + 1);
+        assert!(bad_hint.contains("\x1b[0;31m→ integrity check failed"));
+
+        // The scroll markers are dim (a short window makes the list scroll).
+        let scrolled = render_doctor(&view, 100, 12, 2);
+        assert!(scrolled.ansi_line(4).contains("\x1b[0;90m▲ 2 more above"));
+        let below = (0..12)
+            .map(|y| scrolled.ansi_line(y))
+            .find(|l| l.contains("more below"))
+            .expect("below marker");
+        assert!(below.contains("\x1b[0;90m▼"));
+
+        // The empty/running message is dim.
+        let empty = render_doctor(
+            &DoctorView {
+                report: None,
+                status: &[],
+                running: true,
+                version: VERSION,
+                platform: Platform::Linux,
+            },
+            100,
+            40,
+            0,
+        );
+        assert!(empty.ansi_line(2).contains("\x1b[0;90mrunning checks..."));
     }
 
     #[test]
