@@ -22,6 +22,24 @@ pub struct FooterKey {
     pub label: &'static str,
 }
 
+/// One styled run of a footer bar a screen assembles at run time: icons and
+/// labels carry the bar dim, keys the bar accent bold (`Frame.tsx`'s footer
+/// `<Text>` nodes).
+#[derive(Debug, Clone)]
+pub struct FooterSpan {
+    pub text: String,
+    pub style: Style,
+}
+
+impl FooterSpan {
+    pub fn new(text: impl Into<String>, style: Style) -> Self {
+        FooterSpan {
+            text: text.into(),
+            style,
+        }
+    }
+}
+
 /// What the frame draws around a screen.
 #[derive(Debug, Clone)]
 pub struct FrameSpec<'a> {
@@ -150,20 +168,28 @@ pub fn draw_frame(canvas: &mut Canvas, rows: usize, spec: &FrameSpec, version: &
     }
 }
 
-/// Paint a footer bar from a line the screen assembled itself.
+/// Paint a footer bar from styled runs the screen assembled itself.
 ///
 /// The static [`FooterKey`] hints only fit text known at compile time; a
 /// screen whose hints show LIVE values (the System log pane prints the
 /// current source, type, persona, time and scroll state) builds the same
-/// `icon key label` string at run time and paints it here — same row, same
-/// padding, same clip, same bar fill as `draw_frame`'s bar.
-pub fn draw_footer_text(canvas: &mut Canvas, rows: usize, line: &str) {
+/// `icon key label` run at run time and paints it here — same row, same
+/// padding, same clip, same bar fill, same per-piece styles as `draw_frame`'s
+/// bar (`Frame.tsx`: icon bar dim, key bar accent bold, label bar dim).
+pub fn draw_footer_spans(canvas: &mut Canvas, rows: usize, spans: &[FooterSpan]) {
     let cols = canvas.cols();
     let root_rows = rows.saturating_sub(1).max(1);
     let content_width = cols.saturating_sub(2);
     let y = root_rows - 1;
     canvas.paint(0, y, cols, bar_style());
-    canvas.put_styled(1, y, &truncate(line, content_width), bar_style());
+    let mut footer = BarWriter {
+        canvas,
+        x: 1,
+        end: 1 + content_width,
+    };
+    for span in spans {
+        footer.push(y, &span.text, span.style);
+    }
 }
 
 /// Paint a full-width horizontal rule on the body row `y`, in `theme.dim`
@@ -278,11 +304,21 @@ mod tests {
     }
 
     #[test]
-    fn a_dynamic_footer_gets_the_same_fill() {
+    fn a_dynamic_footer_gets_the_same_fill_and_styles() {
         let mut canvas = Canvas::new(30, 10);
-        draw_footer_text(&mut canvas, 10, "▤ logs esc back");
+        draw_footer_spans(
+            &mut canvas,
+            10,
+            &[
+                FooterSpan::new("⏎ ", bar_dim_style()),
+                FooterSpan::new("/", bar_accent_style().bold()),
+                FooterSpan::new(" Search", bar_dim_style()),
+            ],
+        );
         let line = canvas.ansi_line(8);
-        assert!(line.contains("\x1b[0;30;100m"));
+        assert!(line.contains("\x1b[0;30;100m⏎ "), "{line:?}");
+        assert!(line.contains("\x1b[0;1;34;100m/"), "{line:?}");
+        assert!(line.contains("\x1b[0;30;100m Search"), "{line:?}");
         assert_eq!(strip_ansi(&line).chars().count(), 30);
     }
 }
