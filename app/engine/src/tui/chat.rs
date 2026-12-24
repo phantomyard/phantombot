@@ -638,22 +638,22 @@ fn draw_activity(
     let elapsed_w = markdown::text_width(&elapsed);
     if inner >= used + elapsed_w + right_w {
         let note_w = inner - used - elapsed_w - right_w;
-        let (nw, nn) = put_styled_clipped(canvas, x, row, note_w, busy.activity, dim_style());
+        let note = truncate_ellipsis(busy.activity, note_w);
+        let (nw, nn) = put_styled_clipped(canvas, x, row, note_w, &note, dim_style());
         x += nn;
         used += nw;
-        let _ = put_styled_clipped(canvas, x, row, inner - used, &elapsed, dim_style());
-        put_styled_clipped(
-            canvas,
-            left + inner - right_w,
-            row,
-            right_w,
-            right,
-            dim_style(),
-        );
+        let (ew, en) = put_styled_clipped(canvas, x, row, inner - used, &elapsed, dim_style());
+        x += en;
+        used += ew;
+        // One char per cell: step over the free columns from here, so a wide
+        // note does not push the pinned text past the right edge.
+        x += inner - used - right_w;
+        put_styled_clipped(canvas, x, row, right_w, right, dim_style());
     } else {
         // Too narrow for the whole line: keep the spinner and the step, cut
         // the rest (Ink's `wrap="truncate"` on the flexible texts).
-        put_styled_clipped(canvas, x, row, inner - used, busy.activity, dim_style());
+        let note = truncate_ellipsis(busy.activity, inner - used);
+        put_styled_clipped(canvas, x, row, inner - used, &note, dim_style());
     }
 }
 
@@ -1297,6 +1297,29 @@ mod tests {
         // ` · 0s` + the pinned right text, and the note never wraps.
         assert_eq!(line.chars().count(), 98, "activity row: {line:?}");
         assert!(line.contains(" · 0s"), "activity row: {line:?}");
+        assert!(line.contains('…'), "cut note ends with an ellipsis: {line:?}");
+    }
+
+    #[test]
+    fn a_wide_activity_note_never_pushes_the_right_text_off_the_edge() {
+        let view = bob();
+        let runtime = ChatRuntime {
+            busy: Some(ChatBusy {
+                since_ms: 0,
+                activity: "读取文件 notes",
+            }),
+            spinner: "⠋",
+            now_ms: 3_000,
+            ..ChatRuntime::default()
+        };
+        let (canvas, _) = render_chat_with(&view, &runtime, VERSION, 100, 40);
+        let row = (0..40)
+            .find(|y| canvas.line(*y).contains("ctrl+c interrupts"))
+            .expect("the activity row is on the frame");
+        let line = canvas.line(row);
+        assert_eq!(markdown::text_width(&line), 98, "activity row: {line:?}");
+        assert!(line.ends_with("ctrl+c interrupts"), "activity row: {line:?}");
+        assert!(line.contains("读取文件 notes"), "activity row: {line:?}");
     }
 
     #[test]
