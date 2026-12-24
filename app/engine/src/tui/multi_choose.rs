@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Color, Style};
 use super::choose::ChooseOption;
 use super::frame::{draw_frame, FooterKey, FrameSpec};
 use super::layout::wrap_text;
@@ -137,7 +137,8 @@ pub fn render_multi_choose(
     let width = body.width;
     let mut y = body.top;
 
-    canvas.put(left, y, &request.title);
+    // `<Text bold>{title}</Text>`
+    canvas.put_styled(left, y, &request.title, Style::new().bold());
     y += 1;
 
     if let Some(description) = &request.description {
@@ -145,7 +146,7 @@ pub fn render_multi_choose(
             if y >= body.bottom {
                 break;
             }
-            canvas.put(left, y, &line);
+            canvas.put_styled(left, y, &line, dim_style());
             y += 1;
         }
     }
@@ -158,18 +159,51 @@ pub fn render_multi_choose(
         }
         let selected = i == cursor;
         let on = checked.contains(&option.value);
-        canvas.put(left, y, if selected { GLYPH_SELECTED } else { " " });
+        canvas.put_styled(
+            left,
+            y,
+            if selected { GLYPH_SELECTED } else { " " },
+            selectable_pointer_style(selected),
+        );
         let mut x = left + 2;
+        // `<Text bold={on} color={on ? theme.accent : "gray"}>{on ? "[✓]" : "[ ]"}</Text>`
         let box_text = if on { "[✓]" } else { "[ ]" };
-        canvas.put(x, y, box_text);
+        let box_style = if on {
+            accent_style().bold()
+        } else {
+            Style::new().fg(Color::Gray)
+        };
+        canvas.put_styled(x, y, box_text, box_style);
         x += markdown::text_width(box_text);
         // Box marginRight 1 between the checkbox and the label.
         x += 1;
-        canvas.put(x, y, &option.label);
+        // `<Text bold={selected || on} color={selected ? "whiteBright" : on ? "white" : "gray"}>`
+        let label_style = if selected {
+            Style::new().fg(Color::WhiteBright).bold()
+        } else if on {
+            white_style().bold()
+        } else {
+            Style::new().fg(Color::Gray)
+        };
+        canvas.put_styled(x, y, &option.label, label_style);
         x += markdown::text_width(&option.label);
         if let Some(hint) = &option.hint {
-            let text = format!(" ({hint})");
-            canvas.put(x, y, &text);
+            x += 1;
+            let text = format!("({hint})");
+            canvas.put_styled(
+                x,
+                y,
+                &text,
+                if selected {
+                    accent_style()
+                } else {
+                    dim_style()
+                },
+            );
+            x += markdown::text_width(&text);
+        }
+        if selected {
+            canvas.paint_bg(left, y, x - left + 1, Color::BlackBright);
         }
         y += 1;
     }
@@ -210,6 +244,58 @@ mod tests {
             initial: initial.iter().map(|s| s.to_string()).collect(),
             description: Some("Seed the expertise section in IDENTITY.md.".to_string()),
         }
+    }
+
+    #[test]
+    fn the_ansi_frame_styles_the_toggles_and_the_selected_row() {
+        let req = request(&["writing"]);
+        let checked = req.initial_checked();
+        // Cursor on the checked row: pointer + fill, accent bold checkbox,
+        // bold whiteBright label, accent hint.
+        let canvas = render_multi_choose(&req, 1, &checked, VERSION, 100, 40);
+        let ansi = canvas.ansi_screen();
+        assert!(ansi.contains("\x1b[0;1mWhat should alice be good at?"));
+        assert!(ansi.contains("\x1b[0;90mSeed the expertise section in IDENTITY.md."));
+        let rows: Vec<String> = (0..40).map(|y| canvas.ansi_line(y)).collect();
+        let on_row = rows
+            .iter()
+            .find(|r| r.contains("Writing"))
+            .expect("the checked row is drawn");
+        assert!(on_row.contains("\x1b[0;1;36;100m▸"));
+        assert!(on_row.contains("\x1b[0;1;36;100m[✓]"));
+        assert!(on_row.contains("\x1b[0;1;97;100mWriting"));
+        assert!(on_row.contains("\x1b[0;36;100m(docs and prose)"));
+        // An unchecked, unselected row: gray box and gray label, dim hint.
+        let off_row = rows
+            .iter()
+            .find(|r| r.contains("Engineering"))
+            .expect("the unchecked row is drawn");
+        assert!(off_row.contains("\x1b[0;90m[ ]"));
+        assert!(off_row.contains("\x1b[0;90mEngineering"));
+        for y in 0..40 {
+            assert_eq!(
+                crate::tui::canvas::strip_ansi(&canvas.ansi_line(y)).trim_end(),
+                canvas.line(y),
+                "row {y} changed text under the ANSI frame"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unselected_checked_row_keeps_its_accent_box_and_white_label() {
+        let req = request(&["writing"]);
+        let checked = req.initial_checked();
+        // Cursor on Engineering: Writing is checked but not selected, so its
+        // label is bold white (not whiteBright) and nothing is filled.
+        let canvas = render_multi_choose(&req, 0, &checked, VERSION, 100, 40);
+        let row = (0..40)
+            .map(|y| canvas.ansi_line(y))
+            .find(|r| r.contains("Writing"))
+            .expect("the checked row is drawn");
+        assert!(row.contains("\x1b[0;1;36m[✓]"));
+        assert!(row.contains("\x1b[0;1;37mWriting"));
+        assert!(row.contains("\x1b[0;90m(docs and prose)"));
+        assert!(!row.contains(";100m"));
     }
 
     #[test]

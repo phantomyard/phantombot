@@ -78,6 +78,38 @@ pub fn bad_style() -> Style {
     Style::new().fg(COLOR_BAD)
 }
 
+/// The selected-row fill of a [`Selectable`] row (`Selectable.tsx`:
+/// `backgroundColor={selected ? "blackBright" : undefined}`). It is the
+/// component's own `blackBright`, NOT `theme.selection`, which nothing in the
+/// TS uses.
+pub const COLOR_ROW: Color = Color::BlackBright;
+
+/// `white` — chalk's plain white (SGR 37), the unselected row label and the
+/// hint on a selected row.
+pub fn white_style() -> Style {
+    Style::new().fg(Color::White)
+}
+
+/// The `Selectable` pointer cell: accent and bold on the selected row, gray
+/// otherwise (`color={selected ? theme.accent : "gray"} bold={selected}`).
+pub fn selectable_pointer_style(selected: bool) -> Style {
+    if selected {
+        accent_style().bold()
+    } else {
+        Style::new().fg(Color::Gray)
+    }
+}
+
+/// A `Selectable` row label: bold `whiteBright` when the row is current, plain
+/// `white` otherwise (`color={selected ? "whiteBright" : "white"}`).
+pub fn row_label_style(selected: bool) -> Style {
+    if selected {
+        Style::new().fg(Color::WhiteBright).bold()
+    } else {
+        white_style()
+    }
+}
+
 /// `theme.selection` — the selected row's bright-blue background.
 pub fn selection_style() -> Style {
     Style::new().bg(COLOR_SELECTION)

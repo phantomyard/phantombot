@@ -24,6 +24,7 @@ pub enum Color {
     MagentaBright,
     CyanBright,
     White,
+    WhiteBright,
 }
 
 impl Color {
@@ -45,7 +46,8 @@ impl Color {
             Color::BlueBright => 94,
             Color::MagentaBright => 95,
             Color::CyanBright => 96,
-            Color::White => 97,
+            Color::White => 37,
+            Color::WhiteBright => 97,
         }
     }
 
@@ -210,6 +212,18 @@ impl Canvas {
         }
     }
 
+    /// Set the BACKGROUND of `width` cells starting at `(x, y)`, leaving every
+    /// foreground colour and attribute alone — the selected-row fill, which an
+    /// Ink `Box` paints under the text it already styled.
+    pub fn paint_bg(&mut self, x: usize, y: usize, width: usize, bg: Color) {
+        let Some(row) = self.rows.get_mut(y) else {
+            return;
+        };
+        for cell in row.iter_mut().take((x + width).min(self.cols)).skip(x) {
+            cell.style.bg = Some(bg);
+        }
+    }
+
     /// Set the style of the single cell at `(x, y)` (the editor cursor).
     pub fn style_cell(&mut self, x: usize, y: usize, style: Style) {
         if let Some(cell) = self.rows.get_mut(y).and_then(|r| r.get_mut(x)) {
@@ -371,6 +385,27 @@ mod tests {
         c.style_cell(1, 0, Style::new().reverse());
         assert_eq!(c.ansi_line(0), "a\x1b[0;7mb\x1b[0mc");
         assert_eq!(strip_ansi(&c.ansi_line(0)), "abc");
+    }
+
+    #[test]
+    fn white_is_chalk_white_37_and_white_bright_is_97() {
+        // chalk's `white` is SGR 37 and `whiteBright` is 97; the two row-label
+        // colours in the screens are distinct.
+        assert_eq!(Style::new().fg(Color::White).sgr(), "\x1b[0;37m");
+        assert_eq!(Style::new().fg(Color::WhiteBright).sgr(), "\x1b[0;97m");
+        assert_eq!(Style::new().bg(Color::WhiteBright).sgr(), "\x1b[0;107m");
+    }
+
+    #[test]
+    fn paint_bg_keeps_the_foreground_it_lands_under() {
+        // The selected-row fill goes on AFTER the text (a `Selectable` Box
+        // paints behind its children), so it may only set the background.
+        let mut c = Canvas::new(8, 1);
+        c.put_styled(0, 0, "row", Style::new().fg(Color::WhiteBright).bold());
+        c.paint_bg(0, 0, 6, Color::BlackBright);
+        assert_eq!(c.ansi_line(0), "\x1b[0;1;97;100mrow\x1b[0;100m   \x1b[0m");
+        // The plain golden line trims the filled blanks as it always has.
+        assert_eq!(c.line(0), "row");
     }
 
     #[test]
