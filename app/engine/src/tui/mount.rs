@@ -196,6 +196,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_single_zero_dimension_falls_back_on_its_own() {
+        assert_eq!(
+            initial_size(Some(TerminalSize {
+                rows: 0,
+                columns: 120
+            })),
+            TerminalSize {
+                rows: 24,
+                columns: 120
+            }
+        );
+        assert_eq!(
+            initial_size(Some(TerminalSize {
+                rows: 40,
+                columns: 0
+            })),
+            TerminalSize {
+                rows: 40,
+                columns: 80
+            }
+        );
+    }
+
     // --- the modes Ink's render() set -----------------------------------
 
     fn modes(stdin_tty: bool, stdout_tty: bool) -> (String, String) {
