@@ -73,6 +73,7 @@ pub mod status;
 pub mod stdin;
 pub mod system;
 pub mod terminal;
+pub mod terminal_port;
 pub mod text_input;
 pub mod theme;
 pub mod transcript;
