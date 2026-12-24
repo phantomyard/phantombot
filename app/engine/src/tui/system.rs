@@ -851,16 +851,8 @@ fn logs_hints(state: &SystemLogState, source_id: &str, following: bool) -> Vec<F
             "Search"
         },
     ));
-    footer.extend(hint(
-        BADGE_HISTORY,
-        "s",
-        &format!("Source {source_id}"),
-    ));
-    footer.extend(hint(
-        BADGE_CHANGE,
-        "v",
-        &format!("Type {}", state.r#type),
-    ));
+    footer.extend(hint(BADGE_HISTORY, "s", &format!("Source {source_id}")));
+    footer.extend(hint(BADGE_CHANGE, "v", &format!("Type {}", state.r#type)));
     footer.extend(hint(
         BADGE_PHANTOMS,
         "p",
@@ -2608,7 +2600,10 @@ mod tests {
         assert!(footer.contains("\x1b[0;1;34;100m/"), "{footer:?}");
         assert!(footer.contains("\x1b[0;30;100m Search"), "{footer:?}");
         assert!(footer.contains("\x1b[0;1;34;100ms"), "{footer:?}");
-        assert!(footer.contains("\x1b[0;30;100m Source session"), "{footer:?}");
+        assert!(
+            footer.contains("\x1b[0;30;100m Source session"),
+            "{footer:?}"
+        );
         assert!(footer.contains("\x1b[0;1;34;100mesc"), "{footer:?}");
         assert!(footer.contains("\x1b[0;30;100m Back"), "{footer:?}");
     }
