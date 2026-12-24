@@ -19,6 +19,11 @@
 //!   `forceRepaint`: after a prompt or `$EDITOR` borrowed the terminal, or the
 //!   window was resized, the screen is not what the writer remembers and a
 //!   diff would leave garbage on it;
+//! - autowrap is off (`ESC [ ? 7 l`) around the painted rows and back on
+//!   (`ESC [ ? 7 h`) after them: a row whose display width runs past the
+//!   terminal's right edge — wide characters take one cell here but two
+//!   columns on screen — clips at the margin instead of wrapping its tail
+//!   into the row below, which the diff would skip as unchanged;
 //! - a frame identical to the one on screen writes NOTHING (`""`), which is
 //!   what makes a spinner tick that lands on the same frame free;
 //! - the cursor is parked on the reserved row below the frame ([`RESERVED_ROWS`]
@@ -42,6 +47,14 @@ pub fn move_to(row: usize) -> String {
     format!("\x1b[{};1H", row)
 }
 
+/// Turn autowrap off (`ESC [ ? 7 l`) for the painted rows: a row wider in
+/// display columns than the terminal clips at the right margin instead of
+/// wrapping into the row below.
+pub const AUTOWRAP_OFF: &str = "\x1b[?7l";
+
+/// Turn autowrap back on (`ESC [ ? 7 h`) after the painted rows.
+pub const AUTOWRAP_ON: &str = "\x1b[?7h";
+
 /// The screen diff: the rows last painted, and the rules above.
 ///
 /// One writer per screen: it is the terminal's memory of the frame, so it
@@ -51,11 +64,14 @@ pub struct FrameWriter {
     /// The ANSI row text last painted, `None` before the first frame and after
     /// an [`FrameWriter::invalidate`].
     prev: Option<Vec<String>>,
+    /// The width of the frame last painted: a columns-only resize keeps the
+    /// row count, so the width is what tells the writer the frame changed.
+    cols: Option<usize>,
 }
 
 impl FrameWriter {
     pub fn new() -> Self {
-        Self { prev: None }
+        Self { prev: None, cols: None }
     }
 
     /// Forget the frame on screen: the next [`FrameWriter::write`] repaints
@@ -66,6 +82,7 @@ impl FrameWriter {
     /// and after the app comes back from a prompt borrow.
     pub fn invalidate(&mut self) {
         self.prev = None;
+        self.cols = None;
     }
 
     /// Whether a frame is on the screen that the next write can diff against.
@@ -81,12 +98,12 @@ impl FrameWriter {
         let rows: Vec<String> = (0..canvas.height()).map(|y| canvas.ansi_line(y)).collect();
         if rows.is_empty() {
             // Nothing to paint: an empty frame is not a frame (and clearing the
-            // screen for it would wipe a terminal it never drew on).
-            self.prev = Some(rows);
+            // screen for it would wipe a terminal it never drew on), so a
+            // frame already on screen stays current.
             return String::new();
         }
         let full = match &self.prev {
-            Some(prev) => prev.len() != rows.len(),
+            Some(prev) => prev.len() != rows.len() || self.cols != Some(canvas.cols()),
             None => true,
         };
         let mut out = String::new();
@@ -109,8 +126,14 @@ impl FrameWriter {
             // is drawn top-down and the last row must not leave it inside the
             // app.
             out.push_str(&move_to(rows.len() + 1));
+            // Wrap the paint in autowrap-off: a row that is wider in display
+            // columns than the canvas (wide characters count one cell here at
+            // two columns each) would otherwise wrap its tail onto the row
+            // below, which the diff then skips as unchanged.
+            out = format!("{AUTOWRAP_OFF}{out}{AUTOWRAP_ON}");
         }
         self.prev = Some(rows);
+        self.cols = Some(canvas.cols());
         out
     }
 }
@@ -137,10 +160,10 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "{CLEAR_SCREEN}\
+                "{AUTOWRAP_OFF}{CLEAR_SCREEN}\
                  {one}\x1b[2Khello\
                  {two}\x1b[2Kworld\
-                 {park}",
+                 {park}{AUTOWRAP_ON}",
                 one = move_to(1),
                 two = move_to(2),
                 park = move_to(3)
@@ -149,10 +172,10 @@ mod tests {
         assert!(writer.has_frame());
         // The literal escapes, not the constants: a wrong constant cannot make
         // this pass.
-        assert!(out.starts_with("\x1b[2J\x1b[H"));
+        assert!(out.starts_with("\x1b[?7l\x1b[2J\x1b[H"));
         assert!(out.contains("\x1b[1;1H\x1b[2Khello"));
         assert!(out.contains("\x1b[2;1H\x1b[2Kworld"));
-        assert!(out.ends_with("\x1b[3;1H"));
+        assert!(out.ends_with("\x1b[3;1H\x1b[?7h"));
     }
 
     #[test]
@@ -173,7 +196,14 @@ mod tests {
         let out = writer.write(&frame(&["row one", "ROW TWO", "row three"]));
         // The changed row is addressed, cleared and drawn; the unchanged ones
         // are not touched at all.
-        assert_eq!(out, format!("{}\x1b[2KROW TWO{}", move_to(2), move_to(4)));
+        assert_eq!(
+            out,
+            format!(
+                "{AUTOWRAP_OFF}{}\x1b[2KROW TWO{}{AUTOWRAP_ON}",
+                move_to(2),
+                move_to(4)
+            )
+        );
         assert!(!out.contains("row one"));
         assert!(!out.contains("row three"));
         assert!(!out.contains(CLEAR_SCREEN));
@@ -222,10 +252,10 @@ mod tests {
         writer.invalidate();
         assert!(!writer.has_frame());
         let out = writer.write(&canvas);
-        assert!(out.starts_with(CLEAR_SCREEN));
+        assert!(out.starts_with(&format!("{AUTOWRAP_OFF}{CLEAR_SCREEN}")));
         assert!(out.contains(&format!("{}\x1b[2Kone", move_to(1))));
         assert!(out.contains(&format!("{}\x1b[2Ktwo", move_to(2))));
-        assert!(out.ends_with(&move_to(3)));
+        assert!(out.ends_with(&format!("{}{AUTOWRAP_ON}", move_to(3))));
     }
 
     #[test]
@@ -235,15 +265,35 @@ mod tests {
         // A taller window is a different frame shape: every row, cleared
         // screen first, even for rows whose text did not change.
         let out = writer.write(&frame(&["one", "two", "three"]));
-        assert!(out.starts_with(CLEAR_SCREEN));
+        assert!(out.starts_with(&format!("{AUTOWRAP_OFF}{CLEAR_SCREEN}")));
         assert!(out.contains(&format!("{}\x1b[2Kone", move_to(1))));
         assert!(out.contains(&format!("{}\x1b[2Ktwo", move_to(2))));
         assert!(out.contains(&format!("{}\x1b[2Kthree", move_to(3))));
         // And a shorter one too.
         let out = writer.write(&frame(&["one"]));
-        assert!(out.starts_with(CLEAR_SCREEN));
+        assert!(out.starts_with(&format!("{AUTOWRAP_OFF}{CLEAR_SCREEN}")));
         assert!(out.contains(&format!("{}\x1b[2Kone", move_to(1))));
-        assert!(out.ends_with(&move_to(2)));
+        assert!(out.ends_with(&format!("{}{AUTOWRAP_ON}", move_to(2))));
+    }
+
+    #[test]
+    fn a_width_only_resize_repaints_in_full() {
+        let mut writer = FrameWriter::new();
+        let mut narrow = Canvas::new(8, 2);
+        narrow.put(0, 0, "one");
+        narrow.put(0, 1, "two");
+        writer.write(&narrow);
+        // Same rows, same text, wider canvas: the width change alone must
+        // force a full repaint.
+        let mut wide = Canvas::new(12, 2);
+        wide.put(0, 0, "one");
+        wide.put(0, 1, "two");
+        let out = writer.write(&wide);
+        assert!(out.starts_with(&format!("{AUTOWRAP_OFF}{CLEAR_SCREEN}")));
+        assert!(out.contains(&format!("{}\x1b[2Kone", move_to(1))));
+        assert!(out.contains(&format!("{}\x1b[2Ktwo", move_to(2))));
+        // Same shape again: nothing to do.
+        assert_eq!(writer.write(&wide), "");
     }
 
     #[test]
@@ -251,17 +301,57 @@ mod tests {
         let mut writer = FrameWriter::new();
         let out = writer.write(&frame(&["one", "two", "three"]));
         // Row 4 of a 3-row frame is the row `RESERVED_ROWS` leaves unpainted.
-        assert!(out.ends_with("\x1b[4;1H"));
+        assert!(out.ends_with("\x1b[4;1H\x1b[?7h"));
         // A diff moves it to the same park, never inside the frame.
         let out = writer.write(&frame(&["one", "TWO", "three"]));
-        assert!(out.ends_with("\x1b[4;1H"));
+        assert!(out.ends_with("\x1b[4;1H\x1b[?7h"));
+    }
+
+    #[test]
+    fn a_wide_row_cannot_wrap_into_an_unchanged_row_below() {
+        // Seven wide characters take seven cells here but fourteen columns on
+        // a ten-column terminal, so the row runs past the right margin.
+        let title = "检查天气和日历";
+        let mut first = Canvas::new(10, 2);
+        first.put(0, 0, title);
+        first.put(0, 1, "below");
+        let mut second = Canvas::new(10, 2);
+        second.put(0, 0, "检查天气和日历 1s");
+        second.put(0, 1, "below");
+
+        let mut writer = FrameWriter::new();
+        let out = writer.write(&first);
+        assert!(out.starts_with(AUTOWRAP_OFF));
+        assert!(out.ends_with(AUTOWRAP_ON));
+
+        // Only the wide row changed; the row under it is skipped. Autowrap is
+        // off for the whole paint, so the over-wide row clips at the margin
+        // instead of writing its tail into that skipped row.
+        let out = writer.write(&second);
+        assert!(out.starts_with(AUTOWRAP_OFF));
+        assert!(out.ends_with(AUTOWRAP_ON));
+        assert!(out.contains(&format!("{}\x1b[2K{title} 1s", move_to(1))));
+        assert!(!out.contains("below"));
+        assert!(!out.contains(&move_to(2)));
+        let off = out.find("\x1b[?7l").unwrap();
+        let on = out.find("\x1b[?7h").unwrap();
+        let text = out.find(title).unwrap();
+        assert!(off < text && text < on);
     }
 
     #[test]
     fn an_empty_canvas_paints_nothing() {
         let mut writer = FrameWriter::new();
         assert_eq!(writer.write(&Canvas::new(10, 0)), "");
-        assert!(writer.has_frame());
+        // Nothing was painted, so there is no frame to diff against.
+        assert!(!writer.has_frame());
         assert_eq!(writer.write(&Canvas::new(10, 0)), "");
+        // A frame on screen is left current: an empty canvas neither clears it
+        // nor pretends the screen is empty.
+        let painted = frame(&["still", "there"]);
+        assert!(!writer.write(&painted).is_empty());
+        assert_eq!(writer.write(&Canvas::new(10, 0)), "");
+        assert!(writer.has_frame());
+        assert_eq!(writer.write(&painted), "");
     }
 }
