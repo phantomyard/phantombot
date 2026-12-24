@@ -25,9 +25,12 @@ use super::status::StatusRows;
 /// A background job the host is asked to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
-    /// The cleanup of a previous session effect: the session it opened is
-    /// closed (`opened?.close()`), because the persona or the latch moved on.
-    CloseSession { persona: String },
+    /// The cleanup of a previous session effect: the session that open `token`
+    /// produced is closed (`opened?.close()`), because the persona or the
+    /// latch moved on. Identified by the open's token, never by persona name:
+    /// a late cancelled open must close ITS session, not the one a newer
+    /// open for the same persona kept (alice -> bob -> alice).
+    CloseSession { token: u64, persona: String },
     /// `openChat` for the armed persona. Answer with
     /// [`AppEffects::session_opened`] or [`AppEffects::session_failed`].
     OpenSession { token: u64, persona: String },
@@ -53,6 +56,9 @@ pub enum Opened {
 pub struct DoctorRun {
     /// The persona the checks run for (`who ?? personaName`).
     pub persona: String,
+    /// The run's token: every answer to it carries it, so a superseded run's
+    /// answer is recognised and ignored.
+    pub token: u64,
 }
 
 /// The three effects and the state they land in.
@@ -60,8 +66,9 @@ pub struct DoctorRun {
 pub struct AppEffects {
     // --- the chat-session effect: deps [personaName, chatArmed] ------------
     session_deps: Option<(String, bool)>,
-    /// The session the app holds, once one opened and was kept.
-    session_persona: Option<String>,
+    /// The session the app holds, once one opened and was kept: the open's
+    /// token and the persona it belongs to.
+    session: Option<(u64, String)>,
     /// The token of the open still in flight; None when none is current.
     open_pending: Option<u64>,
 
@@ -77,6 +84,12 @@ pub struct AppEffects {
 
     // --- the doctor screen -------------------------------------------------
     doctor_running: bool,
+    /// The token of the run in flight; answers carrying another token belong
+    /// to a superseded run and are ignored.
+    doctor_token: Option<u64>,
+    /// What the run's live probes gather for (`gatherStatus({persona, chain})`).
+    doctor_persona: Option<String>,
+    doctor_chain: Option<Vec<String>>,
     doctor_report: Option<DoctorReport>,
     doctor_status: Option<StatusRows>,
 
@@ -103,8 +116,11 @@ impl AppEffects {
         // chat is first armed and reopened only when the persona changes.
         if self.session_deps.as_ref() != Some(&(persona.to_string(), chat_armed)) {
             // Cleanup: a session the previous run opened is closed.
-            if let Some(held) = self.session_persona.take() {
-                jobs.push(Job::CloseSession { persona: held });
+            if let Some((token, held)) = self.session.take() {
+                jobs.push(Job::CloseSession {
+                    token,
+                    persona: held,
+                });
             }
             // An open still in flight stops being current: its answer will
             // come back to a stale token and be closed by [`Opened::Close`].
@@ -158,7 +174,7 @@ impl AppEffects {
     pub fn session_opened(&mut self, token: u64, persona: &str) -> Opened {
         if self.open_pending == Some(token) {
             self.open_pending = None;
-            self.session_persona = Some(persona.to_string());
+            self.session = Some((token, persona.to_string()));
             Opened::Keep
         } else {
             Opened::Close
@@ -211,11 +227,21 @@ impl AppEffects {
     }
 
     /// `runTheDoctor(who)`: start the checks for `who`, defaulting to the
-    /// open persona. The screen reads `running` while they run.
-    pub fn start_doctor(&mut self, who: Option<&str>, persona_name: &str) -> DoctorRun {
+    /// open persona, with the snapshot's `chain` hint for the live probes that
+    /// follow. The screen reads `running` while they run.
+    pub fn start_doctor(
+        &mut self,
+        who: Option<&str>,
+        persona_name: &str,
+        chain: Option<&[String]>,
+    ) -> DoctorRun {
         let persona = who.unwrap_or(persona_name).to_string();
+        let token = self.take_token();
+        self.doctor_token = Some(token);
+        self.doctor_persona = Some(persona.clone());
+        self.doctor_chain = chain.map(|c| c.to_vec());
         self.doctor_running = true;
-        DoctorRun { persona }
+        DoctorRun { persona, token }
     }
 
     /// The dashboard's `onDoctor`: a stale report from a previous run must
@@ -227,10 +253,18 @@ impl AppEffects {
         self.doctor_status = None;
     }
 
-    /// The report `runDoctor` produced: `Ok` lands as the screen's report,
-    /// `Err` is the notice (`doctor failed: <message>`) and leaves the
-    /// previous report alone.
-    pub fn set_doctor_report(&mut self, report: Result<DoctorReport, String>) -> Option<String> {
+    /// The report `runDoctor` produced for `token`: `Ok` lands as the screen's
+    /// report, `Err` is the notice (`doctor failed: <message>`) and leaves the
+    /// previous report alone. An answer carrying a superseded run's token is
+    /// ignored.
+    pub fn set_doctor_report(
+        &mut self,
+        token: u64,
+        report: Result<DoctorReport, String>,
+    ) -> Option<String> {
+        if self.doctor_token != Some(token) {
+            return None;
+        }
         match report {
             Ok(report) => {
                 self.doctor_report = Some(report);
@@ -242,18 +276,24 @@ impl AppEffects {
 
     /// The live `/status` probes, gathered SECOND and guarded separately: a
     /// slow or failing probe clears the rows and never costs the report that
-    /// already succeeded.
-    pub fn set_doctor_status(&mut self, rows: Option<StatusRows>) {
-        self.doctor_status = rows;
+    /// already succeeded. Only the live run's token lands.
+    pub fn set_doctor_status(&mut self, token: u64, rows: Option<StatusRows>) {
+        if self.doctor_token == Some(token) {
+            self.doctor_status = rows;
+        }
     }
 
-    /// The `finally`: the screen is no longer running the checks.
-    pub fn doctor_done(&mut self) {
-        self.doctor_running = false;
+    /// The `finally`: the screen is no longer running the checks. Only the
+    /// live run's token clears the flag.
+    pub fn doctor_done(&mut self, token: u64) {
+        if self.doctor_token == Some(token) {
+            self.doctor_token = None;
+            self.doctor_running = false;
+        }
     }
 
     pub fn session_persona(&self) -> Option<&str> {
-        self.session_persona.as_deref()
+        self.session.as_ref().map(|(_, p)| p.as_str())
     }
 
     pub fn detail_status(&self) -> Option<&StatusRows> {
@@ -278,6 +318,24 @@ impl AppEffects {
 
     pub fn doctor_status(&self) -> Option<&StatusRows> {
         self.doctor_status.as_ref()
+    }
+
+    /// The token of the doctor run in flight, when one is.
+    pub fn doctor_token(&self) -> Option<u64> {
+        self.doctor_token
+    }
+
+    /// What the run's live probes gather for — the target persona and the
+    /// snapshot's chain hint — while `token` is the live run.
+    pub fn doctor_probe_input(&self, token: u64) -> Option<(String, Option<Vec<String>>)> {
+        if self.doctor_token == Some(token) {
+            Some((
+                self.doctor_persona.clone().unwrap_or_default(),
+                self.doctor_chain.clone(),
+            ))
+        } else {
+            None
+        }
     }
 }
 
@@ -416,6 +474,7 @@ mod tests {
             jobs,
             vec![
                 Job::CloseSession {
+                    token: 1,
                     persona: "alice".to_string()
                 },
                 Job::OpenSession {
@@ -635,22 +694,26 @@ mod tests {
     #[test]
     fn the_doctor_defaults_to_the_open_persona() {
         let mut e = AppEffects::new();
-        let run = e.start_doctor(None, "alice");
+        let run = e.start_doctor(None, "alice", None);
         assert_eq!(run.persona, "alice");
         assert!(e.doctor_running());
 
-        let run = e.start_doctor(Some("bob"), "alice");
+        let run = e.start_doctor(Some("bob"), "alice", None);
         assert_eq!(run.persona, "bob");
+        assert_ne!(run.token, 1, "each run gets its own token");
     }
 
     #[test]
     fn a_doctor_report_lands_with_its_status_and_clears_running() {
         let mut e = AppEffects::new();
-        let run = e.start_doctor(None, "alice");
-        assert_eq!(e.set_doctor_report(Ok(report(&run.persona))), None);
+        let run = e.start_doctor(None, "alice", None);
+        assert_eq!(
+            e.set_doctor_report(run.token, Ok(report(&run.persona))),
+            None
+        );
         assert_eq!(e.doctor_report().map(|r| r.persona.as_str()), Some("alice"));
-        e.set_doctor_status(Some(rows("phantom")));
-        e.doctor_done();
+        e.set_doctor_status(run.token, Some(rows("phantom")));
+        e.doctor_done(run.token);
         assert!(!e.doctor_running());
         assert_eq!(e.doctor_status(), Some(&rows("phantom")));
     }
@@ -658,13 +721,14 @@ mod tests {
     #[test]
     fn a_failed_status_gather_keeps_the_report_and_clears_the_rows() {
         let mut e = AppEffects::new();
-        let run = e.start_doctor(None, "alice");
-        e.set_doctor_report(Ok(report(&run.persona)));
-        e.set_doctor_status(Some(rows("phantom")));
+        let run = e.start_doctor(None, "alice", None);
+        e.set_doctor_report(run.token, Ok(report(&run.persona)));
+        e.set_doctor_status(run.token, Some(rows("phantom")));
         // A second doctor run whose probes fail: the rows are cleared.
-        e.set_doctor_report(Ok(report("bob")));
-        e.set_doctor_status(None);
-        e.doctor_done();
+        let second = e.start_doctor(None, "alice", None);
+        e.set_doctor_report(second.token, Ok(report("bob")));
+        e.set_doctor_status(second.token, None);
+        e.doctor_done(second.token);
         assert_eq!(e.doctor_report().map(|r| r.persona.as_str()), Some("bob"));
         assert!(e.doctor_status().is_none());
     }
@@ -672,21 +736,22 @@ mod tests {
     #[test]
     fn the_dashboard_clears_the_last_report_before_the_next_run() {
         let mut e = AppEffects::new();
-        let run = e.start_doctor(None, "alice");
-        e.set_doctor_report(Ok(report(&run.persona)));
-        e.set_doctor_status(Some(rows("phantom")));
-        e.doctor_done();
+        let run = e.start_doctor(None, "alice", None);
+        e.set_doctor_report(run.token, Ok(report(&run.persona)));
+        e.set_doctor_status(run.token, Some(rows("phantom")));
+        e.doctor_done(run.token);
 
         // Dashboard row for bob: clear, then start; bob's run fails.
         e.clear_doctor();
-        e.start_doctor(Some("bob"), "alice");
+        let bob = e.start_doctor(Some("bob"), "alice", None);
         assert!(e.doctor_report().is_none());
         assert!(e.doctor_status().is_none());
         assert_eq!(
-            e.set_doctor_report(Err("boom".to_string())).as_deref(),
+            e.set_doctor_report(bob.token, Err("boom".to_string()))
+                .as_deref(),
             Some("doctor failed: boom")
         );
-        e.doctor_done();
+        e.doctor_done(bob.token);
         // Alice's report must not still be on bob's screen.
         assert!(e.doctor_report().is_none());
         assert!(e.doctor_status().is_none());
@@ -695,37 +760,59 @@ mod tests {
     #[test]
     fn the_doctor_rerun_keeps_the_previous_report_while_it_runs() {
         let mut e = AppEffects::new();
-        let run = e.start_doctor(None, "alice");
-        e.set_doctor_report(Ok(report(&run.persona)));
-        e.set_doctor_status(Some(rows("phantom")));
-        e.doctor_done();
+        let run = e.start_doctor(None, "alice", None);
+        e.set_doctor_report(run.token, Ok(report(&run.persona)));
+        e.set_doctor_status(run.token, Some(rows("phantom")));
+        e.doctor_done(run.token);
 
         // onRerun: no clear — the old report stays visible until the new one lands.
-        e.start_doctor(None, "alice");
+        let again = e.start_doctor(None, "alice", None);
         assert_eq!(e.doctor_report().map(|r| r.persona.as_str()), Some("alice"));
         assert_eq!(e.doctor_status(), Some(&rows("phantom")));
-        e.doctor_done();
+        e.doctor_done(again.token);
     }
 
     #[test]
     fn a_failed_doctor_reports_the_notice_and_leaves_the_last_report() {
         let mut e = AppEffects::new();
-        let run = e.start_doctor(None, "alice");
-        e.set_doctor_report(Ok(report(&run.persona)));
-        e.set_doctor_status(Some(rows("phantom")));
-        e.doctor_done();
+        let run = e.start_doctor(None, "alice", None);
+        e.set_doctor_report(run.token, Ok(report(&run.persona)));
+        e.set_doctor_status(run.token, Some(rows("phantom")));
+        e.doctor_done(run.token);
 
         // The next run fails before producing a report.
-        e.start_doctor(None, "alice");
+        let next = e.start_doctor(None, "alice", None);
         assert_eq!(
-            e.set_doctor_report(Err("boom".to_string())).as_deref(),
+            e.set_doctor_report(next.token, Err("boom".to_string()))
+                .as_deref(),
             Some("doctor failed: boom")
         );
-        e.doctor_done();
+        e.doctor_done(next.token);
         assert!(!e.doctor_running());
         // The report and rows from the last good run are still there.
         assert_eq!(e.doctor_report().map(|r| r.persona.as_str()), Some("alice"));
         assert_eq!(e.doctor_status(), Some(&rows("phantom")));
+    }
+
+    #[test]
+    fn a_superseded_doctor_run_ignores_its_late_answers() {
+        let mut e = AppEffects::new();
+        let first = e.start_doctor(None, "alice", None);
+        let second = e.start_doctor(None, "alice", None);
+        // The first run's report lands after the second started: ignored.
+        assert_eq!(e.set_doctor_report(first.token, Ok(report("alice"))), None);
+        assert!(e.doctor_report().is_none());
+        assert!(e.doctor_running(), "the second run is still running");
+        // The second run's answers land, and its finally clears the flag.
+        assert_eq!(e.set_doctor_report(second.token, Ok(report("bob"))), None);
+        assert_eq!(e.doctor_report().map(|r| r.persona.as_str()), Some("bob"));
+        e.set_doctor_status(second.token, Some(rows("chain")));
+        e.doctor_done(second.token);
+        assert!(!e.doctor_running());
+        assert_eq!(e.doctor_status(), Some(&rows("chain")));
+        // A late first-run status answer cannot touch the finished run.
+        e.set_doctor_status(first.token, Some(rows("stale")));
+        assert_eq!(e.doctor_status(), Some(&rows("chain")));
     }
 
     // -----------------------------------------------------------------------
