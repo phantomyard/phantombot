@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use super::canvas::Canvas;
 use super::chrome::FrameVariant;
-use super::frame::{draw_frame, rule, FooterKey, FrameSpec};
+use super::frame::{draw_frame, rule, Body, FooterKey, FrameSpec};
 use super::image_drop;
 use super::layout::truncate_ellipsis;
 use super::markdown;
@@ -172,21 +172,25 @@ fn draw_transcript_line(
     }
 }
 
-/// Render the chat screen into a fresh `cols` x `rows` canvas.
-///
-/// The body's rows are consumed bottom-up exactly as the TSX lays them out:
-/// the prompt strip's bottom rule (with a blank row of air below it), the
-/// prompt rows, the top rule, then the key inspector and slash hints above
-/// it, the one-row activity line, and the transcript taking whatever is left.
-pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> Canvas {
-    let mut canvas = Canvas::new(cols, rows);
-    let spec = FrameSpec {
-        title: &[view.persona.as_str()],
-        status: Some(view.status.clone()),
-        footer: &CHAT_FOOTER,
-    };
-    let body = draw_frame(&mut canvas, rows, &spec, version);
+/// The chat screen's row accounting at one size (`Chat.tsx`'s render body):
+/// the prompt box's wrap width and wrapped rows, the key inspector, the slash
+/// hints, and the rows the transcript gets. The TS writes the last of these
+/// into `pageRef`/`promptWidthRef` during render so the key handler reads the
+/// layout the user actually sees.
+struct ChatLayout {
+    prompt_width: usize,
+    prompt: Vec<String>,
+    hints: Vec<TuiCommand>,
+    prompt_top: usize,
+    top_rule_row: usize,
+    bottom_rule_row: usize,
+    key_top: usize,
+    hint_top: usize,
+    activity_row: usize,
+    transcript_rows: usize,
+}
 
+fn chat_layout(view: &ChatView, cols: usize, body: Body) -> ChatLayout {
     let hints: Vec<TuiCommand> = command_hints(&view.input)
         .into_iter()
         .take(MAX_COMMAND_HINTS)
@@ -222,6 +226,79 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     let activity_row = y.saturating_sub(1);
     y = activity_row;
     let transcript_rows = y.saturating_sub(body.top);
+
+    ChatLayout {
+        prompt_width,
+        prompt,
+        hints,
+        prompt_top,
+        top_rule_row,
+        bottom_rule_row,
+        key_top,
+        hint_top,
+        activity_row,
+        transcript_rows,
+    }
+}
+
+/// The values `Chat.tsx` writes into its refs during render and the key
+/// handler reads before the next key (`pageRef`, `promptWidthRef`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatMetrics {
+    /// `pageRef.current`: the transcript rows on screen (PgUp/PgDn move by
+    /// `page - 1`).
+    pub page: i64,
+    /// `promptWidthRef.current`: the width the prompt box wraps to.
+    pub prompt_width: usize,
+}
+
+/// The chat's render-time ref writes, without a frame to paint: the loop
+/// calls this after painting and hands the result to
+/// [`super::app_shell::Shell::after_render`].
+pub fn chat_metrics(view: &ChatView, cols: usize, rows: usize) -> ChatMetrics {
+    // The geometry is read off the same frame the render draws, so the two
+    // cannot drift; the frame's text is thrown away.
+    let mut scratch = Canvas::new(cols, rows);
+    let spec = FrameSpec {
+        title: &[view.persona.as_str()],
+        status: Some(view.status.clone()),
+        footer: &CHAT_FOOTER,
+    };
+    let body = draw_frame(&mut scratch, rows, &spec, "");
+    let layout = chat_layout(view, cols, body);
+    ChatMetrics {
+        page: layout.transcript_rows as i64,
+        prompt_width: layout.prompt_width,
+    }
+}
+
+/// Render the chat screen into a fresh `cols` x `rows` canvas.
+///
+/// The body's rows are consumed bottom-up exactly as the TSX lays them out:
+/// the prompt strip's bottom rule (with a blank row of air below it), the
+/// prompt rows, the top rule, then the key inspector and slash hints above
+/// it, the one-row activity line, and the transcript taking whatever is left.
+pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> Canvas {
+    let mut canvas = Canvas::new(cols, rows);
+    let spec = FrameSpec {
+        title: &[view.persona.as_str()],
+        status: Some(view.status.clone()),
+        footer: &CHAT_FOOTER,
+    };
+    let body = draw_frame(&mut canvas, rows, &spec, version);
+    let layout = chat_layout(view, cols, body);
+    let ChatLayout {
+        prompt,
+        hints,
+        key_top,
+        hint_top,
+        prompt_top,
+        top_rule_row,
+        bottom_rule_row,
+        activity_row,
+        transcript_rows,
+        ..
+    } = layout;
 
     // Transcript region. `render_chat` draws the bare frame; the frame
     // variant is a parameter of the transcript helpers so the runtime slice
@@ -812,6 +889,28 @@ mod tests {
             .into_iter()
             .map(|r| r.trim_end().to_string())
             .collect()
+    }
+
+    #[test]
+    fn chat_metrics_report_the_layout_the_render_draws() {
+        // 100x40, no hints, no inspector: the TS `pageRef` for the same frame
+        // (`viewportRows(40, CHAT_CHROME_ROWS + 0 + 0 + 0 + 1)` = 30).
+        let view = bob();
+        let metrics = chat_metrics(&view, 100, 40);
+        assert_eq!(metrics.page, 30);
+        assert_eq!(metrics.prompt_width, 96);
+        // A half-typed command takes one hint row from the transcript.
+        let hinted = ChatView {
+            input: "/stat".to_string(),
+            ..bob()
+        };
+        assert_eq!(chat_metrics(&hinted, 100, 40).page, 29);
+        // A prompt longer than one row takes a row per extra wrap.
+        let wrapped = ChatView {
+            input: "x".repeat(200),
+            ..bob()
+        };
+        assert_eq!(chat_metrics(&wrapped, 100, 40).page, 28);
     }
 
     #[test]

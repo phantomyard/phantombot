@@ -525,16 +525,22 @@ pub fn cursor_cell(state: &FileEditorState, cols: usize, rows: usize) -> Option<
         if row.is_cursor_row {
             let rel = buf.col.saturating_sub(view.first_col);
             let mut offset = 0usize;
+            let chars: Vec<char> = raw.chars().collect();
             for (j, line) in wrapped.iter().enumerate() {
-                let len = line.chars().count();
-                if rel < offset + len || j == wrapped.len() - 1 {
-                    // Past the text on the last wrapped line the cursor is a
-                    // blank cell after the last character (TS:
-                    // `r.text.slice(rel, rel + 1) || " "`), not the character.
-                    let within = rel.saturating_sub(offset).min(len);
-                    return Some((body.2 + within, y + j));
+                // The wrap drops the space it breaks on: skip it, or the
+                // cursor drifts one cell right per wrapped line.
+                let mut next = offset + line.chars().count();
+                if let Some(following) = wrapped.get(j + 1) {
+                    let start: Vec<char> = following.chars().collect();
+                    if chars.get(next) == Some(&' ') && !chars[next..].starts_with(&start) {
+                        next += 1;
+                    }
                 }
-                offset += len;
+                if rel < next || j == wrapped.len() - 1 {
+                    // Past the end of the text the cursor is a blank cell.
+                    return Some((body.2 + rel.saturating_sub(offset), y + j));
+                }
+                offset = next;
             }
         }
         y += wrapped.len();
@@ -915,5 +921,17 @@ mod tests {
             state.apply_key(FileEditorKey::Other, 35),
             FileEditorAction::None
         );
+    }
+
+    #[test]
+    fn cursor_stays_on_its_character_on_a_wrapped_line() {
+        let text = format!("{} zebra tail", ["word"; 19].join(" "));
+        let mut state = FileEditorState::loaded(&text);
+        for (n, want) in text.chars().enumerate() {
+            let (x, y) = cursor_cell(&state, COLS, ROWS).unwrap();
+            let row = render(&state, "a.md").line(y);
+            assert_eq!(row.chars().nth(x).unwrap_or(' '), want, "column {n}");
+            state.apply_key(FileEditorKey::RightArrow, 35);
+        }
     }
 }
