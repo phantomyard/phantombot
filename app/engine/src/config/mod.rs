@@ -20,6 +20,7 @@ pub mod load;
 pub mod native_key_copy;
 pub mod openai_compatible_credentials;
 pub mod persona_config;
+pub mod pi_bundled_models;
 pub mod pi_custom_provider;
 pub mod pi_extension_assets;
 pub mod pi_extension_provision;

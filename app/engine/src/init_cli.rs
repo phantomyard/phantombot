@@ -5,6 +5,7 @@
 //! [`Prompter`] ([`crate::cli_prompt`]), where TypeScript opens a screen or
 //! asks with clack.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -266,22 +267,39 @@ fn wizard(host: &mut dyn InitHost, p: &mut dyn Prompter) -> Result<i32, String> 
 /// `probeHarness`: `<bin> --version` exits 0 and prints something in time.
 /// Never a prompt, which would cost a paid model call.
 pub fn probe_harness(bin: &str, timeout: Duration) -> bool {
-    let Ok(mut child) = Command::new(bin)
+    version_output(bin, None, timeout).is_some_and(|out| !crate::js::trim(&out).is_empty())
+}
+
+/// What `<bin> --version` prints when it exits 0 in time. `env` replaces the
+/// inherited environment.
+pub(crate) fn version_output(
+    bin: &str,
+    env: Option<&BTreeMap<String, String>>,
+    timeout: Duration,
+) -> Option<String> {
+    let mut command = Command::new(bin);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
+        .stderr(Stdio::null());
+    if let Some(env) = env {
+        command.env_clear().envs(env);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
     let deadline = Instant::now() + timeout;
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(mut pipe) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = pipe.read_to_end(&mut buf);
-            let _ = tx.send(!crate::js::trim(&String::from_utf8_lossy(&buf)).is_empty());
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
         });
     }
     let exited = loop {
@@ -295,11 +313,14 @@ pub fn probe_harness(bin: &str, timeout: Duration) -> bool {
             }
         }
     };
+    if !exited {
+        return None;
+    }
     // A grandchild can keep the pipe open, so this wait is bounded too.
     let left = deadline
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(100));
-    exited && rx.recv_timeout(left).unwrap_or(false)
+    rx.recv_timeout(left).ok()
 }
 
 /// The production host: the real wizards, sudo and the service install. The
