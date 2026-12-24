@@ -49,6 +49,7 @@ fn server() -> Server {
 }
 
 mod dispatch;
+mod phantomchat;
 mod turns;
 
 struct Home {

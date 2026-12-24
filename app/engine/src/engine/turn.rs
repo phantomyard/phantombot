@@ -268,7 +268,7 @@ pub(super) struct Active {
 }
 
 /// One entry of [`Active`]; dropping it says the work has ended.
-struct Running {
+pub(super) struct Running {
     active: Arc<Active>,
     id: u64,
 }
@@ -324,7 +324,7 @@ impl Active {
 impl Engine {
     /// Register work before it touches the disk, so a close or a delete that
     /// starts now either waits for it or refuses it.
-    fn begin(&self, persona: &str, signal: &AbortSignal, turn: bool) -> Result<Running> {
+    pub(super) fn begin(&self, persona: &str, signal: &AbortSignal, turn: bool) -> Result<Running> {
         let mut entries = lock(&self.active.entries);
         if entries.closed {
             return Err(super::closed());
@@ -386,7 +386,7 @@ impl Persona<'_> {
     }
 
     /// Config and harness chain.
-    fn runtime(&self) -> Result<(Config, Vec<Arc<dyn Harness>>)> {
+    pub(super) fn runtime(&self) -> Result<(Config, Vec<Arc<dyn Harness>>)> {
         let not_configured =
             |e: EngineError| EngineError::new(EngineErrorCode::NotConfigured, e.message);
         let (config, _) = self.home().map_err(|e| match e.code {
