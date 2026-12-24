@@ -76,13 +76,15 @@ fn app_message_id(rumor: &Rumor, envelope: &Envelope) -> Option<String> {
     }
 }
 
-/// The words of a message: its text, or a file's caption.
+/// The words of a message: its text, or a file's caption, without any
+/// card-action marker line (`channel.ts:702`).
 fn words(envelope: &Envelope) -> &str {
-    match envelope {
+    let raw = match envelope {
         Envelope::Plain(text) | Envelope::Text { content: text, .. } => text,
         Envelope::Media { caption, .. } => caption,
         Envelope::Delete { .. } | Envelope::Ignored => "",
-    }
+    };
+    crate::channels::openui::strip_card_action(raw)
 }
 
 /// `isControlCommand`: any `/…` line in a direct chat; in a group only the

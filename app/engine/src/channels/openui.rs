@@ -334,6 +334,16 @@ pub fn extract_card_action(text: &str) -> (String, Option<CardAction>) {
     (rest, action)
 }
 
+/// The readable words of a message: the text before any card-action marker
+/// line (`channel.ts:702` strips the marker before anything else reads the
+/// text, so commands, the coalescer and handoffs never see the app's plumbing).
+pub fn strip_card_action(text: &str) -> &str {
+    match find_action_marker(text) {
+        Some(m) => trim_end(&text[..m.start]),
+        None => text,
+    }
+}
+
 /// A parsed JSON value that keeps object key order — JavaScript object
 /// members stay in insertion order, while `serde_json::Value` sorts them
 /// (the crate's `preserve_order` feature is off). Only the action payload needs
