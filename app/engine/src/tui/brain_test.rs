@@ -568,7 +568,7 @@ pub fn render_brain_test(
                     y,
                     &[
                         ("Test successful, apply? ", Style::new().bold()),
-                        ("(Y/n)", accent_style()),
+                        ("(Y/n)", accent_style().bold()),
                     ],
                 );
             }
@@ -601,7 +601,7 @@ pub fn render_brain_test(
                     y,
                     &[
                         ("Test failed, retry? ", bad_style().bold()),
-                        ("(Y/n)", accent_style()),
+                        ("(Y/n)", accent_style().bold()),
                     ],
                 );
             }
@@ -1029,7 +1029,7 @@ mod tests {
         // bold pointer, bold label, blackBright fill across pointer+label+pad.
         let prompt = canvas.ansi_line(11);
         assert!(
-            prompt.contains("\x1b[0;1mTest successful, apply? \x1b[0;36m(Y/n)"),
+            prompt.contains("\x1b[0;1mTest successful, apply? \x1b[0;1;36m(Y/n)"),
             "{prompt:?}"
         );
         let first = canvas.ansi_line(13);
@@ -1077,7 +1077,7 @@ mod tests {
         assert!(detail.contains("\x1b[0;33mboom"), "{detail:?}");
         let prompt = canvas.ansi_line(11);
         assert!(
-            prompt.contains("\x1b[0;1;31mTest failed, retry? \x1b[0;36m(Y/n)"),
+            prompt.contains("\x1b[0;1;31mTest failed, retry? \x1b[0;1;36m(Y/n)"),
             "{prompt:?}"
         );
         let second = canvas.ansi_line(14);
