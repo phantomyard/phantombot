@@ -24,20 +24,20 @@ use crate::{
 const JUDGE_MARKER: &str = "\"score\": <int 0-100>";
 
 /// Answers the threat judge, fact extraction and turns separately.
-struct Fake {
-    id: &'static str,
-    replies: Mutex<Vec<String>>,
+pub(super) struct Fake {
+    pub(super) id: &'static str,
+    pub(super) replies: Mutex<Vec<String>>,
     /// Sent before the reply.
-    lead: Vec<HarnessChunk>,
-    judge_score: AtomicU32,
+    pub(super) lead: Vec<HarnessChunk>,
+    pub(super) judge_score: AtomicU32,
     /// Say nothing until the turn is cancelled.
-    hang: bool,
-    turns: Mutex<Vec<HarnessRequest>>,
-    judged: AtomicU32,
-    extracting: Mutex<Vec<(Option<String>, Option<String>)>>,
+    pub(super) hang: bool,
+    pub(super) turns: Mutex<Vec<HarnessRequest>>,
+    pub(super) judged: AtomicU32,
+    pub(super) extracting: Mutex<Vec<(Option<String>, Option<String>)>>,
 }
 
-fn fake(id: &'static str) -> Fake {
+pub(super) fn fake(id: &'static str) -> Fake {
     Fake {
         id,
         replies: Mutex::default(),
@@ -51,13 +51,13 @@ fn fake(id: &'static str) -> Fake {
 }
 
 impl Fake {
-    fn say(&self, replies: &[&str]) {
+    pub(super) fn say(&self, replies: &[&str]) {
         lock(&self.replies).extend(replies.iter().map(|r| r.to_string()));
     }
-    fn ran(&self) -> usize {
+    pub(super) fn ran(&self) -> usize {
         lock(&self.turns).len()
     }
-    fn turn(&self, at: usize) -> HarnessRequest {
+    pub(super) fn turn(&self, at: usize) -> HarnessRequest {
         lock(&self.turns)[at].clone()
     }
 }
@@ -118,7 +118,7 @@ impl Harness for Fake {
     }
 }
 
-fn home(personas: &[&str], chain: &[&Arc<Fake>]) -> Home {
+pub(super) fn home(personas: &[&str], chain: &[&Arc<Fake>]) -> Home {
     let home = Home::new(personas);
     let chain = chain.iter().map(|h| (*h).clone() as Arc<dyn Harness>);
     *lock(&home.engine.harnesses) = Some(chain.collect());
@@ -148,7 +148,7 @@ impl Home {
     }
 }
 
-fn wait_for(what: impl Fn() -> bool) {
+pub(super) fn wait_for(what: impl Fn() -> bool) {
     let start = Instant::now();
     while !what() {
         assert!(start.elapsed() < Duration::from_secs(20), "timed out");

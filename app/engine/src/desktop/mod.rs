@@ -10,6 +10,7 @@
 pub mod cipher;
 pub mod decision_model;
 pub mod embeddings;
+pub mod host;
 pub mod local_access;
 pub mod local_tools;
 pub mod platform_models;

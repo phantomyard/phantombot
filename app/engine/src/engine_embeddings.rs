@@ -95,6 +95,19 @@ pub struct EmbeddingsCheck {
     pub dims: Option<u64>,
 }
 
+impl EmbeddingsCheck {
+    pub fn to_value(&self) -> Value {
+        let mut out = Map::new();
+        out.insert("status".into(), self.status.as_str().into());
+        out.insert("detail".into(), self.detail.clone().into());
+        out.insert("models".into(), self.models.clone().into());
+        if let Some(dims) = self.dims {
+            out.insert("dims".into(), dims.into());
+        }
+        Value::Object(out)
+    }
+}
+
 /// The three live calls `checkEmbeddings` makes, injectable for tests.
 pub trait EmbeddingsBackends {
     /// `geminiEmbed(key, PROBE_TEXT, { model, dims: GEMINI_EMBEDDING_DIMS })`:

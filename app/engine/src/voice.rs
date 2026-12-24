@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
@@ -900,13 +900,13 @@ pub fn validate_open_ai_voice(
     voice_rejection(status, trimmed.as_deref())
 }
 
-/// One live request over reqwest (rustls), bounded by `VOICE_PROBE_TIMEOUT_MS`
-/// and carrying a browser UA on every public-internet call.
+/// One live request over reqwest (rustls), bounded by `timeout` and carrying a browser UA on every public-internet call.
 fn live_send(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
+    timeout: Duration,
 ) -> VoiceHttpReply {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         #[allow(deprecated)]
@@ -924,10 +924,7 @@ fn live_send(
         }
     };
     rt.block_on(async {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_millis(VOICE_PROBE_TIMEOUT_MS))
-            .build()
-        {
+        let client = match reqwest::Client::builder().timeout(timeout).build() {
             Ok(c) => c,
             Err(e) => {
                 return VoiceHttpReply::Failed {
@@ -979,11 +976,50 @@ pub struct LiveVoiceHttp;
 
 impl VoiceHttp for LiveVoiceHttp {
     fn get(&mut self, url: &str, headers: &[(&str, &str)]) -> VoiceHttpReply {
-        live_send("GET", url, headers, None)
+        live_send("GET", url, headers, None, PROBE_TIMEOUT)
     }
 
     fn post(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> VoiceHttpReply {
-        live_send("POST", url, headers, Some(body))
+        live_send("POST", url, headers, Some(body), PROBE_TIMEOUT)
+    }
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(VOICE_PROBE_TIMEOUT_MS);
+
+/// The live seam for a check made of several requests: 20 seconds for all of
+/// them together (`timeoutSignal(20_000)`).
+pub struct DeadlineVoiceHttp(Instant);
+
+impl DeadlineVoiceHttp {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        DeadlineVoiceHttp(Instant::now() + Duration::from_secs(20))
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> VoiceHttpReply {
+        let left = self.0.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return VoiceHttpReply::Failed {
+                message: "The operation timed out.".into(),
+            };
+        }
+        live_send(method, url, headers, body, left)
+    }
+}
+
+impl VoiceHttp for DeadlineVoiceHttp {
+    fn get(&mut self, url: &str, headers: &[(&str, &str)]) -> VoiceHttpReply {
+        self.send("GET", url, headers, None)
+    }
+
+    fn post(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> VoiceHttpReply {
+        self.send("POST", url, headers, Some(body))
     }
 }
 
