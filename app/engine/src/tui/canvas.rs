@@ -64,6 +64,7 @@ pub struct Style {
     pub bg: Option<Color>,
     pub bold: bool,
     pub dim: bool,
+    pub italic: bool,
     pub underline: bool,
     pub reverse: bool,
 }
@@ -75,6 +76,7 @@ impl Style {
             bg: None,
             bold: false,
             dim: false,
+            italic: false,
             underline: false,
             reverse: false,
         }
@@ -92,6 +94,11 @@ impl Style {
 
     pub const fn bold(mut self) -> Self {
         self.bold = true;
+        self
+    }
+
+    pub const fn italic(mut self) -> Self {
+        self.italic = true;
         self
     }
 
@@ -126,6 +133,9 @@ impl Style {
         }
         if self.dim {
             codes.push("2".to_string());
+        }
+        if self.italic {
+            codes.push("3".to_string());
         }
         if self.underline {
             codes.push("4".to_string());
@@ -353,6 +363,7 @@ mod tests {
             .bg(Color::BlueBright);
         assert_eq!(s.sgr(), "\x1b[0;1;2;4;7;36;104m");
         assert_eq!(Style::new().sgr(), "\x1b[0m");
+        assert_eq!(Style::new().italic().sgr(), "\x1b[0;3m");
     }
 
     #[test]
