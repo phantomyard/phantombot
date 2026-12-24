@@ -15,10 +15,20 @@ use crate::config::provider_key_probe::{
 use crate::decision_model_cli::{fetch_decision_models_with, LiveDecisionModelsFetch};
 use crate::engine_errors::{EngineError, EngineErrorCode};
 use crate::js;
-use crate::turn::decision_model::DECISION_MODEL_TYPESAFE_BASE_URL;
+use crate::turn::decision_model::{DECISION_MODEL_DEFAULT_MODEL, DECISION_MODEL_TYPESAFE_BASE_URL};
 
 const PROVIDERS: [&str; 2] = ["openrouter", "typesafe"];
 const MAX_KEY_CHARS: usize = 4096;
+
+/// `decisionModelProviders()`: the providers that serve decision models. A
+/// decision model answers on the decisions API, which no other provider offers,
+/// so this is the whole list.
+pub fn decision_model_providers() -> Value {
+    json!([
+        {"id": "openrouter", "label": "OpenRouter"},
+        {"id": "typesafe", "label": "TypeSafe", "defaultModel": DECISION_MODEL_DEFAULT_MODEL},
+    ])
+}
 
 /// The two calls [`check_decision_model`] makes, side by side.
 pub trait DecisionModelBackends: Sync {
@@ -144,6 +154,25 @@ mod tests {
             }
             vec!["typesafe/jev-1.13".into(), "liquid/d1".into()]
         }
+    }
+
+    #[test]
+    fn the_provider_list_is_the_one_check_accepts() {
+        let list = decision_model_providers();
+        assert_eq!(
+            list,
+            json!([
+                {"id": "openrouter", "label": "OpenRouter"},
+                {"id": "typesafe", "label": "TypeSafe", "defaultModel": "typesafe/jev-1.13"},
+            ])
+        );
+        let ids: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|provider| provider["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, PROVIDERS);
     }
 
     #[test]
