@@ -71,7 +71,10 @@ pub struct FrameWriter {
 
 impl FrameWriter {
     pub fn new() -> Self {
-        Self { prev: None, cols: None }
+        Self {
+            prev: None,
+            cols: None,
+        }
     }
 
     /// Forget the frame on screen: the next [`FrameWriter::write`] repaints

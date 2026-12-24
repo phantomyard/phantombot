@@ -349,6 +349,7 @@ mod tests {
         c.put(0, 0, "\x1b[2Jhi");
         assert_eq!(c.line(0), " [2Jhi");
         assert!(!c.ansi_line(0).contains('\x1b'));
+        let mut c = Canvas::new(10, 1);
         c.put(0, 0, "a\tb");
         assert_eq!(c.line(0), "a b");
         assert!(!c.ansi_line(0).contains('\t'));
