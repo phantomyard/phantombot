@@ -423,7 +423,7 @@ pub(super) struct BotProfiles {
     own: String,
     siblings: HashSet<String>,
     lookup: Option<RelayCatchUp>,
-    fetched: StdMutex<HashMap<String, (Instant, RelayProfile)>>,
+    fetched: StdMutex<HashMap<String, (Instant, Option<RelayProfile>)>>,
 }
 
 impl BotProfiles {
@@ -436,7 +436,7 @@ impl BotProfiles {
         }
     }
 
-    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Instant, RelayProfile)>> {
+    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Instant, Option<RelayProfile>)>> {
         self.fetched
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -449,15 +449,23 @@ impl BotProfiles {
             || self
                 .cache()
                 .get(&hex)
-                .is_some_and(|(_, profile)| profile.bot)
+                .is_some_and(|(_, profile)| profile.as_ref().is_some_and(|profile| profile.bot))
     }
 
     /// What a profile calls its owner. Self-asserted: for vouched keys only.
     pub fn name(&self, hex: &str) -> Option<String> {
         let cache = self.cache();
-        let name = cache.get(&hex.to_lowercase())?.1.name.as_deref()?;
+        let (_, profile) = cache.get(&hex.to_lowercase())?;
+        let name = profile.as_ref()?.name.as_deref()?;
         let name = crate::js::trim(name);
         (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// The cached kind-0 profile for a hex, when a relay returned one. `None`
+    /// also covers a lookup that found no profile: a member with no profile is
+    /// described as unknown, never as a human or the principal.
+    pub fn profile(&self, hex: &str) -> Option<RelayProfile> {
+        self.cache().get(&hex.to_lowercase())?.1.clone()
     }
 
     pub async fn resolve(&self, hexes: impl IntoIterator<Item = String>) {
@@ -482,11 +490,11 @@ impl BotProfiles {
         let mut cache = self.cache();
         for key in due {
             let hex = key.to_hex();
-            // A profile no relay returned keeps the answer we had.
+            // A profile no relay returned keeps the answer we had (`None`
+            // when there never was one, so the member stays unknown).
             let profile = found
                 .remove(&key)
-                .or_else(|| cache.get(&hex).map(|(_, profile)| profile.clone()))
-                .unwrap_or_default();
+                .or_else(|| cache.get(&hex).and_then(|(_, profile)| profile.clone()));
             cache.insert(hex, (Instant::now(), profile));
         }
     }

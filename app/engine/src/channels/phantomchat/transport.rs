@@ -13,6 +13,7 @@ use super::{
     relay_session::{Error, Incoming},
 };
 use crate::channels::{
+    daemon_phantomchat_intake::BotProfiles,
     routing::{GroupAddressing, HandoffDecision},
     vault_secret::parse_secret_command,
 };
@@ -596,7 +597,7 @@ impl RelayTransport {
     /// Admit group messages for routing state, including history replay. The sink
     /// handles wake, quiet context, and pause notices using that decision.
     #[allow(clippy::too_many_arguments)]
-    pub async fn run_configured_channel(
+    pub(in crate::channels) async fn run_configured_channel(
         persona_dir: &Path,
         config: &Value,
         v2: V2Context,
@@ -604,6 +605,7 @@ impl RelayTransport {
         direct: Option<DirectWraps>,
         shutdown: impl Future<Output = ()>,
         siblings: &HashSet<PublicKey>,
+        bots: &BotProfiles,
         self_name: &str,
         configured_names: &[String],
         mut take_own_handoffs: impl FnMut(&str) -> u64,
@@ -624,8 +626,15 @@ impl RelayTransport {
                 persona_dir,
                 async |sender| {
                     let key = PublicKey::from_hex(sender).map_err(|_| Error::InvalidRequest)?;
-                    Ok(!siblings.contains(&key)
-                        && profiles.profile_bot_flag(key).await != Some(true))
+                    if siblings.contains(&key) {
+                        return Ok(false);
+                    }
+                    // TS `isHuman` reads the shared five-minute profile cache
+                    // (`ensureProfiles`), never a fresh relay lookup per
+                    // message or replayed naming control.
+                    let hex = key.to_hex();
+                    bots.resolve([hex.clone()]).await;
+                    Ok(!bots.is_bot(&hex))
                 },
                 async |inbound| {
                     if let Inbound::Message { rumor, live } = &inbound {
@@ -1205,27 +1214,18 @@ mod tests {
                 )
                 .unwrap();
                 let profile_author = principal_key.clone();
-                let peer = tokio::spawn(async move {
-                    let (socket, _) = listener.accept().await.unwrap();
-                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-                    assert!(socket.next().await.unwrap().unwrap().is_text());
-                    for frame in [
-                        json!(["EOSE", "inbox"]),
-                        json!(["EVENT", "inbox", rejected[0]]),
-                        json!(["EVENT", "inbox", quiet[0]]),
-                        json!(["EVENT", "inbox", before[0]]),
-                        json!(["EVENT", "inbox", followup[0]]),
-                        json!(["EVENT", "inbox", before[0]]),
-                        json!(["EVENT", "inbox", events[0]]),
-                        json!(["EVENT", "inbox", later[0]]),
-                        json!(["EVENT", "inbox", receipt[0]]),
-                        json!(["EVENT", "inbox", back[0]]),
-                        json!(["EVENT", "inbox", later_receipt[0]]),
-                    ] {
-                        socket.send(frame.to_string().into()).await.unwrap();
+                let listener = std::sync::Arc::new(listener);
+                // Profiles are answered on their own connections while the
+                // inbox stream runs; the shared sender profile is queried
+                // once and then served from the profile cache.
+                let (profiles_start, profiles_go) = tokio::sync::oneshot::channel::<()>();
+                let profile_listener = listener.clone();
+                let _profile_server = tokio::spawn(async move {
+                    if profiles_go.await.is_err() {
+                        return;
                     }
-                    for _ in 0..9 {
-                        let (profile_socket, _) = listener.accept().await.unwrap();
+                    loop {
+                        let (profile_socket, _) = profile_listener.accept().await.unwrap();
                         let mut profile_socket = tokio_tungstenite::accept_async(profile_socket)
                             .await
                             .unwrap();
@@ -1245,6 +1245,28 @@ mod tests {
                             .send(json!(["EOSE", request[1]]).to_string().into())
                             .await
                             .unwrap();
+                    }
+                });
+                let peer_listener = listener.clone();
+                let peer = tokio::spawn(async move {
+                    let (socket, _) = peer_listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(socket.next().await.unwrap().unwrap().is_text());
+                    let _ = profiles_start.send(());
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", rejected[0]]),
+                        json!(["EVENT", "inbox", quiet[0]]),
+                        json!(["EVENT", "inbox", before[0]]),
+                        json!(["EVENT", "inbox", followup[0]]),
+                        json!(["EVENT", "inbox", before[0]]),
+                        json!(["EVENT", "inbox", events[0]]),
+                        json!(["EVENT", "inbox", later[0]]),
+                        json!(["EVENT", "inbox", receipt[0]]),
+                        json!(["EVENT", "inbox", back[0]]),
+                        json!(["EVENT", "inbox", later_receipt[0]]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
                     }
                     while let Some(Ok(message)) = socket.next().await {
                         if message.is_close() {
@@ -1287,6 +1309,11 @@ mod tests {
                 let mut admission_checks = 0;
                 let configured_names = ["Lena".into()];
                 let config = super::super::read_channel_config(dir.path()).unwrap().unwrap();
+                let bots = BotProfiles::new(
+                    &recipient.public_key().to_hex(),
+                    &siblings,
+                    RelayCatchUp::new(vec![relay.clone()], recipient.clone()).ok(),
+                );
                 let run = RelayTransport::run_configured_channel(
                     dir.path(),
                     &config,
@@ -1295,6 +1322,7 @@ mod tests {
                     None,
                     async { shutdown.await.unwrap() },
                     &siblings,
+                    &bots,
                     "Kai",
                     &configured_names,
                     |_| 0,
