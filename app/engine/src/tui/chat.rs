@@ -363,6 +363,50 @@ pub fn chat_metrics(view: &ChatView, cols: usize, rows: usize) -> ChatMetrics {
     }
 }
 
+/// The turn in flight as the activity line reads it (`turnState` in
+/// `Chat.tsx`: `busy`, `busySince` and the `activity` label).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatBusy<'a> {
+    /// `busySince` — when the turn started (Unix ms), for the elapsed counter.
+    pub since_ms: u64,
+    /// `activity` — the step the phantom is on ("thinking", a tool title).
+    pub activity: &'a str,
+}
+
+/// The chat screen's live state (`Chat.tsx`'s runtime props): where the
+/// transcript is scrolled and the activity line while a turn runs.
+///
+/// The recorded frames were taken with nothing running and the transcript at
+/// the live bottom, which is [`ChatRuntime::default`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatRuntime<'a> {
+    /// `scroll`: rows scrolled UP from the live bottom (0 = following).
+    pub scroll: i64,
+    /// The turn in flight; `None` when idle.
+    pub busy: Option<ChatBusy<'a>>,
+    /// `useSpinnerFrame(true)`: the frame the activity line shows.
+    pub spinner: &'a str,
+    /// The clock the elapsed seconds count from `since_ms`.
+    pub now_ms: u64,
+}
+
+impl Default for ChatRuntime<'_> {
+    fn default() -> Self {
+        ChatRuntime {
+            scroll: 0,
+            busy: None,
+            spinner: super::brain_test::spinner_frame(0),
+            now_ms: 0,
+        }
+    }
+}
+
+/// `useElapsedSeconds` in `Spinner.tsx`: whole seconds since `since_ms`,
+/// never negative.
+pub fn elapsed_seconds(now_ms: u64, since_ms: u64) -> u64 {
+    now_ms.saturating_sub(since_ms) / 1000
+}
+
 /// Render the chat screen into a fresh `cols` x `rows` canvas.
 ///
 /// The body's rows are consumed bottom-up exactly as the TSX lays them out:
@@ -370,6 +414,23 @@ pub fn chat_metrics(view: &ChatView, cols: usize, rows: usize) -> ChatMetrics {
 /// prompt rows, the top rule, then the key inspector and slash hints above
 /// it, the one-row activity line, and the transcript taking whatever is left.
 pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> Canvas {
+    render_chat_with(view, &ChatRuntime::default(), version, cols, rows).0
+}
+
+/// Render the chat screen with its live state: the transcript scrolled to
+/// `runtime.scroll`, the prompt rules dimmed and the activity line drawn
+/// while a turn runs.
+///
+/// Returns the frame and the offset it drew at after the clamp
+/// (`view.offset`), which the loop writes back into the scroll state
+/// (`setScroll(view.offset)` in `Chat.tsx`).
+pub fn render_chat_with(
+    view: &ChatView,
+    runtime: &ChatRuntime<'_>,
+    version: &str,
+    cols: usize,
+    rows: usize,
+) -> (Canvas, i64) {
     let mut canvas = Canvas::new(cols, rows);
     let spec = FrameSpec {
         title: &[view.persona.as_str()],
@@ -396,6 +457,7 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     // variant is a parameter of the transcript helpers so the runtime slice
     // can pass the boxed one without re-deriving the width.
     let frame = FrameVariant::Bare;
+    let mut offset = 0i64;
     if too_narrow_in(cols, frame) {
         canvas.put_styled(
             body.left,
@@ -427,7 +489,8 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
             } else {
                 transcript_rows
             };
-            let window = transcript_window(&lines, view_rows, 0);
+            let window = transcript_window(&lines, view_rows, runtime.scroll);
+            offset = window.offset as i64;
             let mut row = body.top;
             if overflowing {
                 let mut marker = format!("▲ {} above", window.above);
@@ -447,9 +510,13 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
         }
     }
 
-    // The one-row activity line is reserved; its spinner and note belong to
-    // the turn-loop slice (nothing is running in the recorded frames).
-    let _ = activity_row;
+    // The one-row activity line (`Activity` in `Chat.tsx`): while a turn runs
+    // it carries the spinner, the step the phantom is on, the elapsed seconds
+    // and `ctrl+c interrupts`; idle it is a single dim space.
+    match &runtime.busy {
+        Some(busy) => draw_activity(&mut canvas, &body, activity_row, runtime, busy),
+        None => canvas.put_styled(body.left + 1, activity_row, " ", dim_style()),
+    }
 
     // Slash-command type-ahead (paddingX 2 inside the body): the `/name`
     // accent over the dim description.
@@ -504,11 +571,15 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
     }
 
     // The prompt strip's two rules: accent, dimmed while a turn is running
-    // (`borderColor={busy ? theme.dim : theme.accent}`; ChatView has no busy
-    // flag yet, so the accent case is what the recorded frames show).
+    // (`borderColor={busy ? theme.dim : theme.accent}`).
     let dashes: String = std::iter::repeat_n('─', body.width).collect();
-    canvas.put_styled(body.left, top_rule_row, &dashes, accent_style());
-    canvas.put_styled(body.left, bottom_rule_row, &dashes, accent_style());
+    let rule_style = if runtime.busy.is_some() {
+        dim_style()
+    } else {
+        accent_style()
+    };
+    canvas.put_styled(body.left, top_rule_row, &dashes, rule_style);
+    canvas.put_styled(body.left, bottom_rule_row, &dashes, rule_style);
 
     // Prompt strip (paddingX 1 inside the body): the caret inverts and the
     // tone segments are dim/accent (`<Text inverse>` / `seg.tone`).
@@ -538,7 +609,52 @@ pub fn render_chat(view: &ChatView, version: &str, cols: usize, rows: usize) -> 
         }
     }
 
-    canvas
+    (canvas, offset)
+}
+
+/// The live activity line (`Activity` in `Chat.tsx`): one row inside the
+/// body's `paddingX={1}` — the spinner and the step at the left, the seconds
+/// counter right after the note, `ctrl+c interrupts` pinned to the right
+/// edge, and the note cut — never wrapped — to whatever is left.
+fn draw_activity(
+    canvas: &mut Canvas,
+    body: &Body,
+    row: usize,
+    runtime: &ChatRuntime<'_>,
+    busy: &ChatBusy<'_>,
+) {
+    let left = body.left + 1;
+    let inner = body.width.saturating_sub(2);
+    if inner == 0 {
+        return;
+    }
+    let spinner = format!("{} ", runtime.spinner);
+    let (w, n) = put_styled_clipped(canvas, left, row, inner, &spinner, accent_style());
+    let mut x = left + n;
+    let mut used = w;
+    let right = "ctrl+c interrupts";
+    let right_w = markdown::text_width(right);
+    let elapsed = format!(" · {}s", elapsed_seconds(runtime.now_ms, busy.since_ms));
+    let elapsed_w = markdown::text_width(&elapsed);
+    if inner >= used + elapsed_w + right_w {
+        let note_w = inner - used - elapsed_w - right_w;
+        let note = truncate_ellipsis(busy.activity, note_w);
+        let (nw, nn) = put_styled_clipped(canvas, x, row, note_w, &note, dim_style());
+        x += nn;
+        used += nw;
+        let (ew, en) = put_styled_clipped(canvas, x, row, inner - used, &elapsed, dim_style());
+        x += en;
+        used += ew;
+        // One char per cell: step over the free columns from here, so a wide
+        // note does not push the pinned text past the right edge.
+        x += inner - used - right_w;
+        put_styled_clipped(canvas, x, row, right_w, right, dim_style());
+    } else {
+        // Too narrow for the whole line: keep the spinner and the step, cut
+        // the rest (Ink's `wrap="truncate"` on the flexible texts).
+        let note = truncate_ellipsis(busy.activity, inner - used);
+        put_styled_clipped(canvas, x, row, inner - used, &note, dim_style());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1152,180 @@ mod tests {
             .into_iter()
             .map(|r| r.trim_end().to_string())
             .collect()
+    }
+
+    /// A conversation taller than the 30-row transcript window: `n` short
+    /// turns, so the marker row is reserved and the window can scroll.
+    fn tall_view(n: usize) -> ChatView {
+        let mut view = bob();
+        view.messages = (0..n)
+            .map(|i| {
+                if i % 2 == 0 {
+                    user(&format!("question {i}"), 9, 30)
+                } else {
+                    assistant(&format!("answer {i}"), 9, 30)
+                }
+            })
+            .collect();
+        view
+    }
+
+    #[test]
+    fn scrolling_up_draws_an_earlier_window_and_reports_the_clamped_offset() {
+        let view = tall_view(20);
+        let (live, live_offset) =
+            render_chat_with(&view, &ChatRuntime::default(), VERSION, 100, 40);
+        assert_eq!(live_offset, 0, "the live end is offset 0");
+        // Overflowing reserves the marker row: `▲ N above`, and at the live
+        // end nothing below.
+        let marker = live.line(2);
+        assert!(marker.starts_with(" ▲ "), "marker row: {marker:?}");
+        assert!(marker.contains(" above"), "marker row: {marker:?}");
+        assert!(!marker.contains("below"), "marker row: {marker:?}");
+        // Scrolled up six rows: the same lines, six rows earlier in the
+        // transcript, and the marker now counts what is below.
+        let scrolled = ChatRuntime {
+            scroll: 6,
+            ..ChatRuntime::default()
+        };
+        let (frame, offset) = render_chat_with(&view, &scrolled, VERSION, 100, 40);
+        assert_eq!(offset, 6);
+        assert_ne!(frame.screen(), live.screen());
+        let marker = frame.line(2);
+        assert!(
+            marker.contains(" below · End to catch up"),
+            "marker row: {marker:?}"
+        );
+        // Past the top the offset clamps to the same window, never blank.
+        let past_top = ChatRuntime {
+            scroll: 1_000_000,
+            ..ChatRuntime::default()
+        };
+        let (top, top_offset) = render_chat_with(&view, &past_top, VERSION, 100, 40);
+        assert!(top_offset > 6 && top_offset < 1_000_000);
+        assert_eq!(
+            render_chat_with(
+                &view,
+                &ChatRuntime {
+                    scroll: 1_000_001,
+                    ..ChatRuntime::default()
+                },
+                VERSION,
+                100,
+                40
+            )
+            .1,
+            top_offset,
+            "the clamp lands on the same offset"
+        );
+        assert!(
+            top.screen().contains("question 0"),
+            "the top of the transcript is on screen"
+        );
+    }
+
+    #[test]
+    fn a_busy_chat_dims_its_rules_and_draws_the_activity_line() {
+        let view = bob();
+        let idle = render_chat_with(&view, &ChatRuntime::default(), VERSION, 100, 40).0;
+        let busy_runtime = ChatRuntime {
+            busy: Some(ChatBusy {
+                since_ms: 1_000,
+                activity: "thinking",
+            }),
+            spinner: "⠋",
+            now_ms: 4_200,
+            ..ChatRuntime::default()
+        };
+        let (busy, _) = render_chat_with(&view, &busy_runtime, VERSION, 100, 40);
+
+        // The activity row: spinner + step at the left, the seconds counter
+        // after the note, `ctrl+c interrupts` pinned to the body's right edge
+        // (`left 2 + inner 96 - 17`).
+        let row = (0..40)
+            .find(|y| busy.line(*y).contains("ctrl+c interrupts"))
+            .expect("the activity row is on the frame");
+        let line = busy.line(row);
+        assert!(
+            line.starts_with("  ⠋ thinking · 3s"),
+            "activity row: {line:?}"
+        );
+        assert!(
+            line.ends_with("ctrl+c interrupts"),
+            "pinned to the body's right edge: {line:?}"
+        );
+        assert_eq!(
+            line.chars().count(),
+            98,
+            "the row is the body's inner width"
+        );
+        assert!(
+            busy.ansi_line(row).contains("\x1b[0;90mthinking"),
+            "the note is dim"
+        );
+        // Idle: the same row is a single dim space, which trims to nothing.
+        assert_eq!(idle.line(row), "");
+
+        // The prompt rules dim while a turn runs (`borderColor={busy ?
+        // theme.dim : theme.accent}`).
+        let rule_row = (0..40)
+            .find(|y| idle.line(*y).contains('─'))
+            .expect("the prompt rule is on the frame");
+        assert!(idle.ansi_line(rule_row).contains("\x1b[0;36m"));
+        assert!(busy.ansi_line(rule_row).contains("\x1b[0;90m"));
+        assert!(!busy.ansi_line(rule_row).contains("\x1b[0;36m"));
+    }
+
+    #[test]
+    fn a_long_activity_note_is_cut_before_the_elapsed_counter() {
+        let view = bob();
+        let runtime = ChatRuntime {
+            busy: Some(ChatBusy {
+                since_ms: 0,
+                activity: &"x".repeat(200),
+            }),
+            spinner: "⠋",
+            now_ms: 0,
+            ..ChatRuntime::default()
+        };
+        let (canvas, _) = render_chat_with(&view, &runtime, VERSION, 100, 40);
+        let row = (0..40)
+            .find(|y| canvas.line(*y).contains("ctrl+c interrupts"))
+            .expect("the activity row is on the frame");
+        let line = canvas.line(row);
+        // The whole inner row is used: spinner + 72 cut columns of note +
+        // ` · 0s` + the pinned right text, and the note never wraps.
+        assert_eq!(line.chars().count(), 98, "activity row: {line:?}");
+        assert!(line.contains(" · 0s"), "activity row: {line:?}");
+        assert!(
+            line.contains('…'),
+            "cut note ends with an ellipsis: {line:?}"
+        );
+    }
+
+    #[test]
+    fn a_wide_activity_note_never_pushes_the_right_text_off_the_edge() {
+        let view = bob();
+        let runtime = ChatRuntime {
+            busy: Some(ChatBusy {
+                since_ms: 0,
+                activity: "读取文件 notes",
+            }),
+            spinner: "⠋",
+            now_ms: 3_000,
+            ..ChatRuntime::default()
+        };
+        let (canvas, _) = render_chat_with(&view, &runtime, VERSION, 100, 40);
+        let row = (0..40)
+            .find(|y| canvas.line(*y).contains("ctrl+c interrupts"))
+            .expect("the activity row is on the frame");
+        let line = canvas.line(row);
+        assert_eq!(markdown::text_width(&line), 98, "activity row: {line:?}");
+        assert!(
+            line.ends_with("ctrl+c interrupts"),
+            "activity row: {line:?}"
+        );
+        assert!(line.contains("读取文件 notes"), "activity row: {line:?}");
     }
 
     #[test]
