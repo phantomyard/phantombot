@@ -18,6 +18,7 @@ use crate::audio::{AudioHttp, ReqwestAudioHttp};
 use crate::config::Config;
 use crate::js;
 use crate::log;
+use crate::memory::ledger::LedgerKind;
 use crate::turn::{harness::AbortSignal, orchestrator::ReplyAudience};
 
 use super::{
@@ -55,6 +56,24 @@ pub(super) enum SenderTier {
     Relay,
     Open,
     Drop,
+}
+
+/// The listener's handle on the inbound message ledger (`recordLedger`,
+/// `deletedIdOf`, startup `drainRedactionCleanup`, `reapplyDeletes`).
+/// `None` in listener tests that do not exercise deletes.
+pub(super) trait InboundLedger: Send + Sync {
+    fn record(
+        &self,
+        sender: &str,
+        ids: &[String],
+        conversation: &str,
+        text: &str,
+        kind: LedgerKind,
+        attachment_path: Option<&str>,
+    );
+    fn deleted(&self, sender: &str, ids: &[String]) -> Option<String>;
+    fn drain(&self);
+    fn reapply_deletes(&self, sender: &str, ids: &[String]);
 }
 
 struct SenderAdmission {
@@ -240,6 +259,9 @@ pub(super) struct AdmittedMessage {
     /// Catch-up preamble for a waking group turn: what this bot saw but did
     /// not answer since its last turn there.
     pub context: Option<String>,
+    /// Carried catch-up lines (sender hex, ledger ids) for `reapplyDeletes`
+    /// once the turn has persisted.
+    pub context_sources: Vec<(String, Vec<String>)>,
 }
 
 impl AdmittedMessage {
@@ -307,6 +329,7 @@ pub(super) async fn listen<
     name: &str,
     configured_names: &[String],
     voice: Option<VoiceControl>,
+    ledger: Option<Arc<dyn InboundLedger>>,
     run: impl Fn(AdmittedMessage, AbortSignal) -> Turn,
     run_reaction: impl Fn(ChannelReaction) -> Reaction,
     on_first_principal: impl Fn(String) -> TrustPublish,
@@ -341,6 +364,7 @@ where
             name,
             configured_names,
             voice_handler.as_ref(),
+            ledger.as_deref(),
             async |message| {
                 // Shutdown may close the turn queue before the receiver exits.
                 let _ = sender.send(vec![message]);
@@ -424,12 +448,18 @@ pub(super) async fn receive(
     name: &str,
     configured_names: &[String],
     voice_models: Option<&VoiceModels>,
+    ledger: Option<&dyn InboundLedger>,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
     mut on_deletion: impl AsyncFnMut(String, Vec<String>) -> Result<(), Error>,
     report: impl AsyncFnMut(TransportStep),
 ) -> Result<(), Error> {
+    // Finish any delete cleanup (index rewrite, inbox file) an earlier run
+    // could not: tracked in the ledger, never blocks a turn.
+    if let Some(ledger) = ledger {
+        ledger.drain();
+    }
     // Transport callbacks run serially but share first-use admission state.
     let admission = std::sync::Mutex::new(SenderAdmission::new(config));
     // Per-conversation catch-up buffers, in-memory for this listener's lifetime.
@@ -546,27 +576,36 @@ pub(super) async fn receive(
             {
                 return Ok(());
             }
-            let context = match group {
+            // A delete that landed while the daemon was offline persisted its
+            // tombstone in the ledger: never buffer or turn the message either.
+            if ledger.is_some_and(|ledger| ledger.deleted(&rumor.pubkey, &ids).is_some()) {
+                return Ok(());
+            }
+            let (context, context_sources) = match group {
                 Some(group) => {
                     let conversation = format!("phantomchat:group:{group}");
                     let allowed = admission
                         .lock()
                         .map_err(|_| Error::Io)?
                         .is_principal(&rumor.pubkey);
-                    let mut states = catchup.lock().map_err(|_| Error::Io)?;
-                    observe_group(
-                        &mut states,
-                        &conversation,
-                        live,
-                        own_hex.eq_ignore_ascii_case(&rumor.pubkey),
-                        allowed,
-                        &rumor.pubkey,
-                        &rumor.content,
-                        &ids,
-                        group_delivery.as_ref(),
-                    )
+                    let observed = {
+                        let mut states = catchup.lock().map_err(|_| Error::Io)?;
+                        observe_group(
+                            &mut states,
+                            &conversation,
+                            live,
+                            own_hex.eq_ignore_ascii_case(&rumor.pubkey),
+                            allowed,
+                            &rumor.pubkey,
+                            &rumor.content,
+                            &ids,
+                            group_delivery.as_ref(),
+                        )
+                    };
+                    record_group_context(ledger, &conversation, &observed);
+                    (observed.context, observed.context_sources)
                 }
-                None => None,
+                None => (None, Vec::new()),
             };
             sink(AdmittedMessage {
                 rumor,
@@ -574,12 +613,37 @@ pub(super) async fn receive(
                 group_delivery,
                 tier,
                 context,
+                context_sources,
             })
             .await
         },
         report,
     )
     .await
+}
+
+/// What observing one group message produced: the wake preamble, the carried
+/// lines' `(sender, ids)` for delete re-checks, and the ledger row for a quiet
+/// line that was just buffered.
+#[derive(Default)]
+struct ObservedGroup {
+    context: Option<String>,
+    context_sources: Vec<(String, Vec<String>)>,
+    context_ledger: Option<(String, Vec<String>, String)>,
+}
+
+/// Record one quiet catch-up line in the inbound ledger so a later
+/// delete-for-everyone can redact the whole line out of a turn preamble
+/// (TS `recordContextLedger`, server.ts:1178-1188).
+fn record_group_context(
+    ledger: Option<&dyn InboundLedger>,
+    conversation: &str,
+    observed: &ObservedGroup,
+) {
+    let (Some(ledger), Some((sender, ids, line))) = (ledger, &observed.context_ledger) else {
+        return;
+    };
+    ledger.record(sender, ids, conversation, line, LedgerKind::Context, None);
 }
 
 /// Keep the catch-up buffer for one group conversation in step with what the
@@ -596,41 +660,55 @@ fn observe_group(
     content: &str,
     ids: &[String],
     delivery: Option<&LiveGroupDelivery>,
-) -> Option<String> {
+) -> ObservedGroup {
     let text = group_catchup::buffer_text(content);
     let label = group_catchup::sender_label(sender);
     let sender_key = sender.to_ascii_lowercase();
     if live {
         match delivery {
             Some(LiveGroupDelivery::Quiet { .. }) => {
+                let line = (!text.is_empty())
+                    .then(|| super::routing::format_group_context_line(&label, &text));
                 let state = states.entry(conversation.to_owned()).or_default();
                 state.record_quiet(label, text, Some(&sender_key), ids);
-                None
+                ObservedGroup {
+                    context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
+                    ..Default::default()
+                }
             }
             Some(LiveGroupDelivery::Wake { .. }) => {
                 let state = states.entry(conversation.to_owned()).or_default();
-                let context = state.take_context();
+                let (context, context_sources) = state.take_context_with_sources();
                 state.record_replied(label, text);
-                context
+                ObservedGroup {
+                    context,
+                    context_sources,
+                    context_ledger: None,
+                }
             }
-            None => None,
+            None => ObservedGroup::default(),
         }
     } else if own {
         // Our own replayed message marks everything before it as answered.
         if let Some(state) = states.get_mut(conversation) {
             state.mark_delivered();
         }
-        None
+        ObservedGroup::default()
     } else {
         // Only an allow-listed sender opens a group's buffer on replay;
         // everyone else is buffered only into a group that already has one.
         if allowed && !states.contains_key(conversation) {
             states.insert(conversation.to_owned(), GroupChatState::default());
         }
+        let line =
+            (!text.is_empty()).then(|| super::routing::format_group_context_line(&label, &text));
         if let Some(state) = states.get_mut(conversation) {
             state.record_quiet(label, text, Some(&sender_key), ids);
         }
-        None
+        ObservedGroup {
+            context_ledger: line.map(|line| (sender.to_owned(), ids.to_vec(), line)),
+            ..Default::default()
+        }
     }
 }
 
@@ -950,72 +1028,119 @@ pub(super) async fn run_live_message(
     let Some(audience) = message.reply_audience() else {
         return Ok(());
     };
-    let config = runner.config();
-    let text = match prepared_text(&config, runner.persona(), message, &turn).await? {
-        Some(PreparedText::Prompt { text, .. }) => text,
-        // A voice note STT could not reach: answer with the notice instead of
-        // running a turn, out the same door a reply would take.
-        Some(PreparedText::Notice(notice)) => {
-            return publish_reply(
-                persona_dir,
-                v2,
-                outbound,
-                recent,
-                &message.rumor,
-                notice,
-                turn,
-                None,
-            )
-            .await;
-        }
-        None => return Ok(()),
-    };
-    // Catch-up context goes at the very top of the turn input so the harness
-    // reads the room before the message it is answering.
-    let prompt = match message.context.as_deref() {
-        Some(context) if !crate::js::trim(&text).is_empty() => format!("{context}\n\n{text}"),
-        Some(context) => context.to_owned(),
-        None => text.to_string(),
-    };
-    let conversation = message.conversation();
-    let woken_by_phantom = message.woken_by_phantom();
-    let prompt_suffix = live_prompt_suffix(woken_by_phantom);
-    let self_name = runner.persona().to_owned();
-    dispatch(
-        daemon,
-        runner,
-        turn,
-        DaemonTurn {
-            channel: ReplyChannel::PhantomChat { woken_by_phantom },
-            conversation: &conversation,
-            text: &prompt,
-            detail: None,
-            audience,
-            trusted: matches!(
-                message.tier,
-                SenderTier::Principal | SenderTier::FirstPrincipal
-            ),
-            tool_narration: false,
-            prompt_suffix,
-        },
-        |text, effective| {
-            let self_name = self_name.clone();
-            async move {
-                publish_reply(
-                    persona_dir,
-                    v2,
-                    outbound,
-                    recent,
-                    &message.rumor,
+    let envelope = parse_envelope(&message.rumor.content);
+    let ids = ledger_ids(&message.rumor.id, &envelope);
+    // Deleted before it ran: the sender deleted this message for everyone
+    // while it waited in the queue. Run no turn for it (TS `handleInner`,
+    // server.ts:1298-1306); the after-turn re-check below still covers a
+    // delete that lands while the turn is running.
+    if InboundLedger::deleted(&*runner, &message.rumor.pubkey, &ids).is_some() {
+        return Ok(());
+    }
+    let sender = message.rumor.pubkey.clone();
+    let context_sources = message.context_sources.clone();
+    let reapply_runner = runner.clone();
+    let block_sender = sender.clone();
+    let block_ids = ids.clone();
+    let outcome: Result<(), String> = async move {
+        let config = runner.config();
+        let (text, attachment_path) =
+            match prepared_text(&config, runner.persona(), message, &turn).await? {
+                Some(PreparedText::Prompt {
                     text,
-                    effective,
-                    Some(&self_name),
-                )
-                .await
+                    attachment_path,
+                }) => (text, attachment_path),
+                // A voice note STT could not reach: answer with the notice
+                // instead of running a turn, out the same door a reply would
+                // take.
+                Some(PreparedText::Notice(notice)) => {
+                    return publish_reply(
+                        persona_dir,
+                        v2,
+                        outbound,
+                        recent,
+                        &message.rumor,
+                        notice,
+                        turn,
+                        None,
+                    )
+                    .await;
+                }
+                None => return Ok(()),
+            };
+        let conversation = message.conversation();
+        // Note where the message's own text block lands before the turn runs
+        // (hash only), so a later delete-for-everyone can redact it: TS
+        // records the message block before the speaker label and catch-up
+        // context are prepended.
+        InboundLedger::record(
+            &*runner,
+            &block_sender,
+            &block_ids,
+            &conversation,
+            &text,
+            LedgerKind::Turn,
+            attachment_path.as_deref(),
+        );
+        // Catch-up context goes at the very top of the turn input so the
+        // harness reads the room before the message it is answering.
+        let prompt = match message.context.as_deref() {
+            Some(context) if !crate::js::trim(&text).is_empty() => {
+                format!("{context}\n\n{text}")
             }
-        },
-    )
-    .await
+            Some(context) => context.to_owned(),
+            None => text.to_string(),
+        };
+        let woken_by_phantom = message.woken_by_phantom();
+        let prompt_suffix = live_prompt_suffix(woken_by_phantom);
+        let self_name = runner.persona().to_owned();
+        dispatch(
+            daemon,
+            runner,
+            turn,
+            DaemonTurn {
+                channel: ReplyChannel::PhantomChat { woken_by_phantom },
+                conversation: &conversation,
+                text: &prompt,
+                detail: None,
+                audience,
+                trusted: matches!(
+                    message.tier,
+                    SenderTier::Principal | SenderTier::FirstPrincipal
+                ),
+                tool_narration: false,
+                prompt_suffix,
+            },
+            |text, effective| {
+                let self_name = self_name.clone();
+                async move {
+                    publish_reply(
+                        persona_dir,
+                        v2,
+                        outbound,
+                        recent,
+                        &message.rumor,
+                        text,
+                        effective,
+                        Some(&self_name),
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+    }
+    .await;
+    // A delete that landed while the message was queued or its turn was
+    // running: the tombstone is there and the turn has now persisted, so apply
+    // it to the message and every catch-up line it carried (TS
+    // `reapplyDeletes`).
+    for (who, ids) in std::iter::once((&sender, &ids))
+        .chain(context_sources.iter().map(|(sender, ids)| (sender, ids)))
+    {
+        reapply_runner.reapply_deletes(who, ids);
+    }
+    outcome
 }
 
 /// Run a trusted reaction turn off the conversation queue and deliver any
@@ -1385,6 +1510,7 @@ mod tests {
             group_delivery: None,
             tier: SenderTier::Principal,
             context: None,
+            context_sources: Vec::new(),
         };
         assert_eq!(message.reply_audience(), None);
         message.live = true;
@@ -1417,6 +1543,7 @@ mod tests {
             group_delivery: None,
             tier: SenderTier::Principal,
             context: None,
+            context_sources: Vec::new(),
         };
         assert_eq!(message.conversation(), "phantomchat:alice");
         message
@@ -1549,6 +1676,7 @@ mod tests {
                     &siblings,
                     "Kai",
                     &[],
+                    None,
                     None,
                     async |message| {
                         seen.push((message.rumor.content, message.tier));
@@ -1753,6 +1881,7 @@ mod tests {
             }),
             tier: SenderTier::Principal,
             context: None,
+            context_sources: Vec::new(),
         };
         assert!(!message.woken_by_phantom());
         message.group_delivery = Some(LiveGroupDelivery::Wake {
@@ -1913,7 +2042,8 @@ mod tests {
                 "hello Kai",
                 &[],
                 Some(&quiet),
-            ),
+            )
+            .context,
             None
         );
         assert_eq!(
@@ -1927,7 +2057,8 @@ mod tests {
                 r#"{"type":"voice"}"#,
                 &[],
                 Some(&quiet),
-            ),
+            )
+            .context,
             None
         );
         let wake = LiveGroupDelivery::Wake {
@@ -1943,7 +2074,8 @@ mod tests {
             "@Kai hi",
             &[],
             Some(&wake),
-        );
+        )
+        .context;
         assert_eq!(
             context.as_deref(),
             Some("[Recent group messages you saw but didn't reply to, for context:\naabbccdd…: hello Kai\naabbccdd…: ［voice］\n]")
@@ -1959,7 +2091,8 @@ mod tests {
                 "@Kai again",
                 &[],
                 Some(&wake),
-            ),
+            )
+            .context,
             None
         );
     }
@@ -2024,7 +2157,8 @@ mod tests {
                 "@Kai",
                 &[],
                 Some(&wake),
-            ),
+            )
+            .context,
             None
         );
     }
@@ -2119,6 +2253,7 @@ mod tests {
                     "Kai",
                     &[],
                     None,
+                    None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -2156,6 +2291,7 @@ mod tests {
             group_delivery: None,
             tier: SenderTier::Principal,
             context: None,
+            context_sources: Vec::new(),
         }
     }
 
@@ -2478,6 +2614,7 @@ mod tests {
                     "Kai",
                     &[],
                     None,
+                    None,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -2573,5 +2710,215 @@ mod tests {
                 .await;
                 assert_eq!(sent.lock().unwrap().len(), before);
             });
+    }
+
+    type RecordedContext = (
+        String,
+        Vec<String>,
+        String,
+        String,
+        LedgerKind,
+        Option<String>,
+    );
+
+    #[derive(Default)]
+    struct FakeLedger {
+        tombstoned_senders: Vec<String>,
+        deleted_queries: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+        drains: std::sync::atomic::AtomicUsize,
+        records: std::sync::Mutex<Vec<RecordedContext>>,
+        purges: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+    }
+
+    impl InboundLedger for FakeLedger {
+        fn record(
+            &self,
+            sender: &str,
+            ids: &[String],
+            conversation: &str,
+            text: &str,
+            kind: LedgerKind,
+            attachment_path: Option<&str>,
+        ) {
+            self.records.lock().unwrap().push((
+                sender.to_owned(),
+                ids.to_vec(),
+                conversation.to_owned(),
+                text.to_owned(),
+                kind,
+                attachment_path.map(str::to_owned),
+            ));
+        }
+
+        fn deleted(&self, sender: &str, ids: &[String]) -> Option<String> {
+            self.deleted_queries
+                .lock()
+                .unwrap()
+                .push((sender.to_owned(), ids.to_vec()));
+            if self
+                .tombstoned_senders
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(sender))
+            {
+                ids.first().cloned()
+            } else {
+                None
+            }
+        }
+
+        fn drain(&self) {
+            self.drains
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn reapply_deletes(&self, sender: &str, ids: &[String]) {
+            self.purges
+                .lock()
+                .unwrap()
+                .push((sender.to_owned(), ids.to_vec()));
+        }
+    }
+
+    #[test]
+    fn receive_drains_and_skips_a_message_tombstoned_while_offline() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, gone, live_sender) =
+                    (Keys::generate(), Keys::generate(), Keys::generate());
+                let (gone_hex, live_hex) = (
+                    gone.public_key().to_hex(),
+                    live_sender.public_key().to_hex(),
+                );
+                let now = crate::js::now_ms() as u64;
+                let deleted = v2_dm(&gone, &own, "gone");
+                let plain = v2_dm(&live_sender, &own, "hello");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    socket.next().await.unwrap().unwrap();
+                    for frame in [
+                        json!(["EOSE", "inbox"]),
+                        json!(["EVENT", "inbox", deleted]),
+                        json!(["EVENT", "inbox", plain]),
+                    ] {
+                        socket.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                });
+
+                let dir = tempfile::tempdir().unwrap();
+                let config = json!({
+                    "nsec": own.secret_key().to_secret_hex(),
+                    "relays": [relay],
+                    "allowed_npubs": [gone_hex, live_hex],
+                });
+                std::fs::write(dir.path().join("phantomchat.json"), config.to_string()).unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let mut seen = Vec::new();
+                let ledger = FakeLedger {
+                    tombstoned_senders: vec![gone_hex.clone()],
+                    ..Default::default()
+                };
+                let v2 = V2Context::new(own.clone());
+                let (own_hex, siblings) = (own.public_key().to_hex(), HashSet::new());
+                let run = receive(
+                    dir.path(),
+                    &v2,
+                    &config,
+                    now / 1000,
+                    &own_hex,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    "Kai",
+                    &[],
+                    None,
+                    Some(&ledger),
+                    async |message| {
+                        seen.push(message.rumor.content);
+                        let _ = stop.take().unwrap().send(());
+                        Ok(())
+                    },
+                    async |_| Ok(()),
+                    async |_| Ok(()),
+                    async |_, _| Ok(()),
+                    async |_| {},
+                );
+                let finished = tokio::time::timeout(std::time::Duration::from_secs(5), run).await;
+                assert!(matches!(finished, Ok(Ok(()))), "seen: {seen:?}");
+                assert_eq!(seen, ["hello"]);
+                assert_eq!(ledger.drains.load(std::sync::atomic::Ordering::SeqCst), 1);
+                let queries = ledger.deleted_queries.lock().unwrap();
+                assert!(queries
+                    .iter()
+                    .any(|(who, ids)| who == &gone_hex && !ids.is_empty()));
+                assert!(ledger.records.lock().unwrap().is_empty());
+            });
+    }
+
+    #[test]
+    fn a_quiet_group_line_is_recorded_in_the_ledger_with_its_exact_text() {
+        let ledger = FakeLedger::default();
+        let mut states = HashMap::new();
+        let conversation = "phantomchat:group:room";
+        let quiet = LiveGroupDelivery::Quiet { pause_notice: None };
+        let ids = vec!["app-1".to_string(), "rumor-1".to_string()];
+        let observed = observe_group(
+            &mut states,
+            conversation,
+            true,
+            false,
+            true,
+            "aabbccddeeff",
+            "hello Kai",
+            &ids,
+            Some(&quiet),
+        );
+        record_group_context(Some(&ledger), conversation, &observed);
+        {
+            let records = ledger.records.lock().unwrap();
+            assert_eq!(
+                *records,
+                vec![(
+                    "aabbccddeeff".to_string(),
+                    ids.clone(),
+                    conversation.to_string(),
+                    "aabbccdd…: hello Kai".to_string(),
+                    LedgerKind::Context,
+                    None,
+                )]
+            );
+        }
+        // The wake preamble is a turn of its own; its carried lines keep
+        // sender/ids for the after-turn delete re-check instead.
+        let wake = LiveGroupDelivery::Wake {
+            woken_by_phantom: false,
+        };
+        let observed = observe_group(
+            &mut states,
+            conversation,
+            true,
+            false,
+            true,
+            "112233445566",
+            "@Kai hi",
+            &[],
+            Some(&wake),
+        );
+        record_group_context(Some(&ledger), conversation, &observed);
+        assert_eq!(ledger.records.lock().unwrap().len(), 1);
+        assert_eq!(
+            observed.context_sources,
+            vec![("aabbccddeeff".to_string(), ids)]
+        );
     }
 }

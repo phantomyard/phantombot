@@ -134,17 +134,35 @@ impl GroupChatState {
     /// The catch-up preamble for a waking turn: undelivered lines only, oldest
     /// first. Marks everything delivered so the next turn does not repeat it.
     pub fn take_context(&mut self) -> Option<String> {
-        let entries: Vec<(String, String)> = self
+        self.take_context_with_sources().0
+    }
+
+    /// [`Self::take_context`] plus, per carried line, its sender and ids so a
+    /// delete-for-everyone that lands while the turn runs is re-applied
+    /// (TS `contextCarried` + `reapplyDeletes`).
+    pub fn take_context_with_sources(&mut self) -> (Option<String>, Vec<(String, Vec<String>)>) {
+        let carried: Vec<BufferEntry> = self
             .buffer
             .iter()
             .filter(|entry| !entry.delivered)
+            .cloned()
+            .collect();
+        let sources: Vec<(String, Vec<String>)> = carried
+            .iter()
+            .filter_map(|entry| {
+                let sender = entry.sender.clone()?;
+                (!entry.ids.is_empty()).then(|| (sender, entry.ids.clone()))
+            })
+            .collect();
+        let entries: Vec<(String, String)> = carried
+            .iter()
             .map(|entry| (entry.from.clone(), entry.text.clone()))
             .collect();
         self.mark_delivered();
         if entries.is_empty() {
-            return None;
+            return (None, sources);
         }
-        Some(format_group_context(&entries))
+        (Some(format_group_context(&entries)), sources)
     }
 }
 
@@ -230,6 +248,32 @@ mod tests {
         }
         assert_eq!(state.buffer.len(), GROUP_BUFFER_MAX);
         assert_eq!(state.buffer[0].text, "line 5");
+    }
+
+    #[test]
+    fn carried_context_keeps_each_lines_sender_and_ids_once() {
+        let mut state = GroupChatState::default();
+        state.record_quiet(
+            "11111111…",
+            "first",
+            Some("1111"),
+            &["a1".into(), "r1".into()],
+        );
+        state.record_replied("22222222…", "answered");
+        state.record_quiet("33333333…", "no ids", Some("3333"), &[]);
+        let (context, sources) = state.take_context_with_sources();
+        assert!(context.unwrap().contains("11111111…: first"));
+        assert_eq!(
+            sources,
+            vec![("1111".to_string(), vec!["a1".to_string(), "r1".to_string()])]
+        );
+        // Delivered lines are never carried twice.
+        state.record_quiet("44444444…", "later", Some("4444"), &["x".into()]);
+        assert_eq!(
+            state.take_context_with_sources().1,
+            vec![("4444".to_string(), vec!["x".to_string()])]
+        );
+        assert!(state.take_context_with_sources().1.is_empty());
     }
 
     #[test]

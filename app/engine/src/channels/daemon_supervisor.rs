@@ -349,6 +349,7 @@ fn listener_tasks<'a>(
                     &self_name,
                     &roster.names,
                     Some(voice),
+                    Some(runner.clone() as Arc<dyn daemon_phantomchat::InboundLedger>),
                     |message, signal| {
                         let runner = runner.clone();
                         let dir = &dir;
