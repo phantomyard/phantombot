@@ -11,6 +11,9 @@
 //! - stdin goes into raw mode when the launch took the screen, and the guard
 //!   is dropped after the loop returns — a panic unwind puts the tty back
 //!   exactly like a clean exit;
+//! - the keyboard and cursor modes Ink's `render()` set go on with it
+//!   ([`ScreenModes`]): the kitty flag that tells Shift+Enter from Enter, and
+//!   the hidden cursor (the app draws its own caret);
 //! - the production port is [`TerminalPort::start`], over the answers channel
 //!   the host sends its [`HostAnswer`]s on; the port's own drop parks the
 //!   stdin reader, so whoever runs next (`init`'s prompts, a child) is the
@@ -19,13 +22,63 @@
 //! The loop itself is [`Driver::run`]; nothing here re-decides anything the
 //! driver, the scene or the host already decide.
 
+use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc::Receiver;
 
 use super::app::RouterOptions;
 use super::app_host::HostAnswer;
 use super::driver::{Driver, DriverHost, DriverPort, DriverScene};
-use super::terminal::{terminal_size, TerminalSize};
+use super::terminal::{terminal_size, TerminalSize, KITTY_POP, KITTY_PUSH};
 use super::terminal_port::{self, TerminalPort};
+
+/// `cliCursor.hide` / `cliCursor.show`.
+pub const HIDE_CURSOR: &str = "\x1b[?25l";
+pub const SHOW_CURSOR: &str = "\x1b[?25h";
+
+/// The terminal modes Ink's `render()` turned on and its unmount turned off.
+///
+/// - `kittyKeyboard: { mode: "enabled" }` pushes the disambiguate flag when
+///   stdin AND stdout are TTYs. Without it a terminal sends a bare `\r` for
+///   Shift+Enter, so the chat box would send instead of adding a line.
+/// - log-update hides the cursor on a TTY stdout.
+///
+/// Dropping the guard undoes what was set, still inside the alternate screen
+/// (kitty keeps one flag stack per screen), on a panic unwind too.
+pub struct ScreenModes<W: Write> {
+    out: W,
+    kitty: bool,
+    cursor: bool,
+}
+
+impl<W: Write> ScreenModes<W> {
+    pub fn enter(mut out: W, stdin_tty: bool, stdout_tty: bool) -> Self {
+        let kitty = stdin_tty && stdout_tty;
+        if kitty {
+            let _ = out.write_all(KITTY_PUSH.as_bytes());
+        }
+        if stdout_tty {
+            let _ = out.write_all(HIDE_CURSOR.as_bytes());
+        }
+        let _ = out.flush();
+        ScreenModes {
+            out,
+            kitty,
+            cursor: stdout_tty,
+        }
+    }
+}
+
+impl<W: Write> Drop for ScreenModes<W> {
+    fn drop(&mut self) {
+        if self.kitty {
+            let _ = self.out.write_all(KITTY_POP.as_bytes());
+        }
+        if self.cursor {
+            let _ = self.out.write_all(SHOW_CURSOR.as_bytes());
+        }
+        let _ = self.out.flush();
+    }
+}
 
 /// The size the first frame lays out at: the console's when it can be read,
 /// else the 80x24 default (`terminalSize(stdout)`).
@@ -51,6 +104,8 @@ where
     H: DriverHost,
     P: DriverPort,
 {
+    // The scene pages by the same height the frame is painted at.
+    scene.resize(size.rows);
     let mut driver = Driver::new(props, size.columns, size.rows);
     driver.run(scene, host, port)
 }
@@ -78,6 +133,7 @@ where
     } else {
         None
     };
+    let _modes = ScreenModes::enter(io::stdout(), is_tty, io::stdout().is_terminal());
     let size = initial_size(terminal_port::console_size());
     let mut port = TerminalPort::start(answers);
     run_driver(props, scene, host, &mut port, size)
@@ -140,6 +196,50 @@ mod tests {
         );
     }
 
+    // --- the modes Ink's render() set -----------------------------------
+
+    fn modes(stdin_tty: bool, stdout_tty: bool) -> (String, String) {
+        let mut out = Vec::new();
+        let guard = ScreenModes::enter(&mut out, stdin_tty, stdout_tty);
+        let entered = String::from_utf8(guard.out.clone()).unwrap();
+        drop(guard);
+        let all = String::from_utf8(out).unwrap();
+        let left = all[entered.len()..].to_string();
+        (entered, left)
+    }
+
+    #[test]
+    fn a_terminal_gets_the_kitty_flag_and_a_hidden_cursor_and_both_are_undone() {
+        assert_eq!(
+            modes(true, true),
+            (
+                format!("{KITTY_PUSH}{HIDE_CURSOR}"),
+                format!("{KITTY_POP}{SHOW_CURSOR}")
+            )
+        );
+    }
+
+    #[test]
+    fn the_kitty_flag_needs_both_ends_and_a_pipe_gets_nothing() {
+        assert_eq!(
+            modes(false, true),
+            (HIDE_CURSOR.to_string(), SHOW_CURSOR.to_string())
+        );
+        assert_eq!(modes(true, false), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn a_panic_in_the_loop_still_undoes_the_modes() {
+        let mut out = Vec::new();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _modes = ScreenModes::enter(&mut out, true, true);
+            panic!("the loop died");
+        }));
+        assert!(run.is_err());
+        let all = String::from_utf8(out).unwrap();
+        assert!(all.ends_with(&format!("{KITTY_POP}{SHOW_CURSOR}")));
+    }
+
     // --- the loop at the seeded size ------------------------------------
 
     struct Port {
@@ -176,6 +276,7 @@ mod tests {
     }
 
     struct Scene {
+        rows: usize,
         host: HostSnapshot,
         keys_state: KeysState,
         system_state: SystemLogState,
@@ -184,6 +285,7 @@ mod tests {
     impl Scene {
         fn new() -> Self {
             Scene {
+                rows: 0,
                 host: HostSnapshot {
                     version: crate::version::VERSION.to_string(),
                     service_active: None,
@@ -208,7 +310,9 @@ mod tests {
 
     impl DriverScene for Scene {
         fn sync(&mut self, _shell: &Shell, _now_ms: u64) {}
-        fn resize(&mut self, _rows: usize) {}
+        fn resize(&mut self, rows: usize) {
+            self.rows = rows;
+        }
         fn persona_present(&self) -> bool {
             true
         }
@@ -226,7 +330,7 @@ mod tests {
                 },
                 configure: None,
                 inbox: "/tmp/inbox",
-                rows: ROWS,
+                rows: self.rows,
             }
         }
         fn render_env(&self) -> RenderEnv<'_> {
@@ -330,5 +434,8 @@ mod tests {
             .expect("the mount paints a first frame");
         assert_eq!(first.matches(CLEAR_LINE).count(), 21);
         assert!(first.contains(&move_to(22)));
+        // The scene pages by the seeded height too, not by the one it was
+        // built with.
+        assert_eq!(scene.dispatch_env().rows, 21);
     }
 }
