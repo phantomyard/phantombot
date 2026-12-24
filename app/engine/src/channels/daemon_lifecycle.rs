@@ -83,6 +83,16 @@ impl DaemonLifecycle {
         listeners: FuturesUnordered<impl Future<Output = Result<(), String>>>,
     ) -> Result<(), String> {
         let shutdown = shutdown_event().map_err(|error| error.to_string())?;
+        // Arm the grace watchdog only here, where `shutdown` is a real OS
+        // signal. An application hosting a channel (e.g. `channels/hosted.rs`
+        // calling `drain` when the app stops one persona's channel) must
+        // never arm it: its shutdown future is not process exit, and the
+        // watchdog would close the whole app five seconds later.
+        let shutdown = async move {
+            let result = shutdown.await;
+            force_exit_after_grace();
+            result
+        };
         self.drain(listeners, shutdown).await
     }
 
@@ -99,7 +109,6 @@ impl DaemonLifecycle {
                     future::Either::Left((result, _)) => {
                         self.request_shutdown();
                         failure = result.err().map(|error| error.to_string());
-                        force_exit_after_grace();
                     }
                     future::Either::Right((result, _)) => {
                         if let Some(Err(error)) = result {
