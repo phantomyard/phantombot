@@ -37,9 +37,10 @@ impl TurnWorkers {
         let effective = AbortSignal::any([self.shutdown.clone(), turn_signal]);
         let (send, receive) = oneshot::channel();
         let worker_signal = effective.clone();
-        self.workers.spawn_blocking(move || {
-            let _ = send.send(run(worker_signal));
-        });
+        self.workers
+            .spawn_blocking(crate::engine_scope::inherit_scope(move || {
+                let _ = send.send(run(worker_signal));
+            }));
         Some((effective, receive))
     }
 

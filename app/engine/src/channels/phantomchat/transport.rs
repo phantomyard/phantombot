@@ -1,7 +1,7 @@
 //! Owns the relay workers and the ingestion state shared by push and pull.
 use super::{
     crypto::V2Context,
-    group_control::{classify, load_membership, persist_control},
+    group_control::{addressed_members, classify, load_membership, note_roster, persist_control},
     inbox_filter,
     ingress::{Inbound, Ingress},
     relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
@@ -477,14 +477,9 @@ impl RelayTransport {
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
         let sender = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
-        let observed_members = rumor
-            .tags
+        let observed_members = addressed_members(rumor)
             .iter()
-            .filter_map(|tag| match tag.as_slice() {
-                [kind, key, ..] if kind == "p" => PublicKey::from_hex(key).ok(),
-                _ => None,
-            })
-            .chain(std::iter::once(sender))
+            .filter_map(|key| PublicKey::from_hex(key).ok())
             .collect::<Vec<_>>();
         let load_members = || {
             let membership = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
@@ -500,21 +495,30 @@ impl RelayTransport {
                 _ => Some(observed_members.clone()),
             })
         };
-        let Some(members) = load_members()? else {
+        let Some(mut members) = load_members()? else {
             return Ok(None);
         };
         let profiles = catchup
             .profiles(
                 members
                     .iter()
+                    .chain(&observed_members)
                     .copied()
-                    .chain(std::iter::once(sender))
                     .filter(|key| *key != own_key),
             )
             .await;
         // A concurrent membership update can invalidate the profile lookup.
         if load_members()?.as_ref() != Some(&members) {
             return Ok(None);
+        }
+        let profile = profiles.get(&sender);
+        let is_phantom = siblings.contains(&sender) || profile.is_some_and(|p| p.bot);
+        if !is_phantom && configured_principal(persona_dir, &rumor.pubkey) {
+            note_roster(persona_dir, group_id, rumor, &own_key.to_hex()).map_err(|_| Error::Io)?;
+            let Some(current) = load_members()? else {
+                return Ok(None);
+            };
+            members = current;
         }
         let roster = GroupRoster::from_profiles(
             self_name,
@@ -524,9 +528,8 @@ impl RelayTransport {
             siblings,
             &profiles,
         );
-        let profile = profiles.get(&sender);
-        let phantom_name = (siblings.contains(&sender) || profile.is_some_and(|p| p.bot))
-            .then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
+        let phantom_name =
+            is_phantom.then(|| profile.and_then(|p| p.name.as_deref()).unwrap_or_default());
         let text = message_text(&rumor.content).unwrap_or_default();
         if !live {
             if phantom_name.is_none() {
@@ -569,6 +572,7 @@ impl RelayTransport {
         siblings: &HashSet<PublicKey>,
         self_name: &str,
         configured_names: &[String],
+        mut take_own_handoffs: impl FnMut(&str) -> u64,
         mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
@@ -613,6 +617,9 @@ impl RelayTransport {
                             // the addressing decision once delivery succeeds.
                             let mut state =
                                 group_states.get(&group_id).cloned().unwrap_or_default();
+                            // Kept even if this message is delivered again.
+                            state.own_handoffs(take_own_handoffs(&group_id));
+                            group_states.insert(group_id.clone(), state.clone());
                             let decision = Self::address_admitted_group(
                                 &profiles,
                                 persona_dir,
@@ -1047,7 +1054,7 @@ mod tests {
                     &recipient.public_key(),
                     "one more detail",
                     vec![vec!["group".into(), "room".into()]],
-                    20_019,
+                    20_016,
                 )
                 .unwrap();
                 let (events, _) = wrap_nip17(
@@ -1159,6 +1166,7 @@ mod tests {
                     &siblings,
                     "Kai",
                     &configured_names,
+                    |_| 0,
                     async |group, rumor| {
                         assert_eq!(group, "room");
                         admission_checks += 1;

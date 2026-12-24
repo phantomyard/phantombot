@@ -31,6 +31,7 @@ use super::{
     daemon_interrupt::ActiveTurns,
     daemon_lifecycle::DaemonLifecycle,
     daemon_phantomchat::{publish_dm, publish_reply, roster_member, AdmittedMessage, SenderTier},
+    daemon_phantomchat_live::Speech,
     daemon_queue::Batching,
     daemon_slash::{self, SlashRequest},
     daemon_turn::DaemonTurnRunner,
@@ -550,7 +551,13 @@ pub(super) struct Intake<'a> {
     pub v2: &'a V2Context,
     pub outbound: &'a Mutex<OutboundRelayPool>,
     pub recent: &'a Mutex<RecentOutbound>,
-    pub bots: BotProfiles,
+    pub bots: Arc<BotProfiles>,
+    /// The turns that are running, which commands and new messages act on.
+    pub turns: Arc<ActiveTurns>,
+    pub speech: Speech,
+    /// Requests this phantom made to teammates, per group, that the group's
+    /// handoff budget has not counted yet.
+    pub own_handoffs: StdMutex<HashMap<String, u64>>,
     pub self_name: &'a str,
     /// Names configured for other phantoms on this host.
     pub other_names: &'a [String],
@@ -558,7 +565,47 @@ pub(super) struct Intake<'a> {
     pub npub: Option<String>,
 }
 
+#[cfg(test)]
+impl<'a> Intake<'a> {
+    /// The listener of the phantom "kai", which knows nobody.
+    pub fn for_tests(
+        daemon: &'a DaemonLifecycle,
+        runner: Arc<DaemonTurnRunner>,
+        persona_dir: &'a Path,
+        v2: &'a V2Context,
+        outbound: &'a Mutex<OutboundRelayPool>,
+        recent: &'a Mutex<RecentOutbound>,
+    ) -> Self {
+        let own = v2.keys().public_key().to_hex();
+        Self {
+            daemon,
+            runner,
+            persona_dir,
+            v2,
+            outbound,
+            recent,
+            bots: Arc::new(BotProfiles::new(&own, &HashSet::new(), None)),
+            turns: Arc::default(),
+            speech: Speech::default(),
+            own_handoffs: StdMutex::default(),
+            self_name: "kai",
+            other_names: &[],
+            npub: None,
+        }
+    }
+}
+
 impl Intake<'_> {
+    pub fn count_own_handoff(&self, group: &str) {
+        let mut sent = self.own_handoffs.lock().unwrap_or_else(|e| e.into_inner());
+        *sent.entry(group.to_owned()).or_default() += 1;
+    }
+
+    pub fn take_own_handoffs(&self, group: &str) -> u64 {
+        let mut sent = self.own_handoffs.lock().unwrap_or_else(|e| e.into_inner());
+        sent.remove(group).unwrap_or_default()
+    }
+
     pub fn is_command(&self, message: &AdmittedMessage) -> bool {
         is_command_for_us(
             &message.rumor,
@@ -718,7 +765,6 @@ impl Intake<'_> {
             &message.rumor,
             text,
             self.daemon.shutdown_signal(),
-            None,
         )
         .await;
         if let Err(error) = sent {
@@ -950,4 +996,4 @@ fn delivery_receipt(
 
 #[cfg(test)]
 #[path = "daemon_phantomchat_intake_tests.rs"]
-mod tests;
+pub(super) mod tests;
