@@ -15,8 +15,8 @@
 //!    incomplete escape sequence back and an event becomes one
 //!    [`DecodedInput`](super::keypress::DecodedInput) each, in the order Ink's
 //!    `useInput` delivers them. A lone `ESC` is flushed on the NEXT
-//!    MACROTASK (Ink's `setImmediate`), which is why it is a timer here and
-//!    why pending input is read before the timer is honoured.
+//!    MACROTASK (Ink's `setImmediate`), which is why it is a timer here: due
+//!    at once, and the driver fires timers before it reads input (step 2).
 //! 2. **The drop-run settle window** (`Chat.tsx` #729): a run of typed text is
 //!    judged as a dropped-image path list only once the input has been quiet
 //!    for [`DROP_SETTLE_MS`]. Every plain-text chunk restarts the window, and
