@@ -10,11 +10,11 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use nostr::{Keys, PublicKey};
+use nostr::PublicKey;
 use serde_json::Value;
 
-use super::relay_catchup::{RelayCatchUp, RelayProfile};
-use super::{channel_relays, group_roster};
+use super::group_roster;
+use super::relay_catchup::RelayProfile;
 use crate::channels::group_context::{
     unmatched_mentions, unmatched_notice, GroupMember, MemberKind,
 };
@@ -78,34 +78,27 @@ pub(crate) fn group_member(
     }
 }
 
-/// The members of one group: the persisted roster, each resolved with its
-/// kind-0 profile from the relays. A relay failure leaves profiles empty, so
-/// nameless members silence the check rather than guessing.
-pub(crate) async fn group_members(
+/// The same members as `group_members`, built from a profile source the
+/// caller caches (`BotProfiles`). A member whose profile is not known stays
+/// `unknown` — never a human or the principal.
+pub(crate) fn members_from_profiles(
     channel: &Value,
-    keys: &Keys,
     own_hex: &str,
     self_name: &str,
     member_hexes: &[String],
+    profile_of: impl Fn(&str) -> Option<RelayProfile>,
 ) -> Vec<GroupMember> {
     let own_hex = own_hex.to_ascii_lowercase();
     let allowed = configured_key_set(channel, "allowed_npubs");
     let relays = configured_key_set(channel, "relay_npubs");
     let siblings = group_roster(channel).siblings;
-    let asked: Vec<PublicKey> = member_hexes
+    let profiles: BTreeMap<PublicKey, RelayProfile> = member_hexes
         .iter()
-        .map(|hex| hex.to_ascii_lowercase())
-        .filter(|hex| *hex != own_hex)
-        .filter_map(|hex| PublicKey::from_hex(&hex).ok())
+        .filter_map(|hex| {
+            let key = PublicKey::from_hex(hex).ok()?;
+            Some((key, profile_of(hex)?))
+        })
         .collect();
-    let profiles = if asked.is_empty() {
-        BTreeMap::new()
-    } else {
-        match RelayCatchUp::new(channel_relays(channel), keys.clone()) {
-            Ok(catchup) => catchup.profiles(asked).await,
-            Err(_) => BTreeMap::new(),
-        }
-    };
     member_hexes
         .iter()
         .map(|hex| {
@@ -130,7 +123,7 @@ pub(crate) fn reply_notice(text: &str, members: &[GroupMember]) -> Option<(Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::nips::nip19::ToBech32;
+    use nostr::{nips::nip19::ToBech32, Keys};
     use serde_json::json;
 
     fn member(name: &str, kind: MemberKind, fallback: &str) -> GroupMember {

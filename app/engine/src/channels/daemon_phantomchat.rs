@@ -403,6 +403,7 @@ where
             voice_handler.as_ref(),
             ledger.as_deref(),
             &intake.catchup,
+            intake.bots.clone(),
             |hex| intake.bots.name(hex),
             |group| intake.take_own_handoffs(group),
             async |message| {
@@ -617,6 +618,7 @@ pub(super) async fn receive(
     voice_models: Option<&VoiceModels>,
     ledger: Option<&dyn InboundLedger>,
     catchup: &Catchup,
+    bots: Arc<BotProfiles>,
     profile_name: impl Fn(&str) -> Option<String>,
     take_own_handoffs: impl FnMut(&str) -> u64,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
@@ -643,6 +645,7 @@ pub(super) async fn receive(
         direct,
         shutdown,
         siblings,
+        &bots,
         name,
         configured_names,
         take_own_handoffs,
@@ -1823,11 +1826,6 @@ async fn send_group_payload(
     Ok(())
 }
 
-/// `sendTextReply`'s team-group check (`server.ts:2377-2387`): an @name in
-/// the reply that matches no member is reported in the group at once. Only a
-/// team group (another phantom on the roster) is checked, as `holdFinal()`
-/// does. Best effort: a lookup or publish failure is logged, never failing
-/// the reply.
 /// A member the profile lookup could not name (a hex that arrived after the
 /// profiles were fetched): described by its short hex, never a claimed name.
 fn unknown_group_member(hex: &str) -> GroupMember {
@@ -1939,17 +1937,19 @@ async fn take_group_detail(intake: &Intake<'_>, message: &AdmittedMessage) -> Op
         }
     }
     let own_hex = intake.v2.keys().public_key().to_hex();
-    let resolved = group_notice::group_members(
+    // One shared five-minute profile cache (TS `profileCache`, filled by
+    // `ensureProfiles`), never a fresh relay round trip per turn.
+    intake.bots.resolve(fetch_hexes.iter().cloned()).await;
+    let members = group_notice::members_from_profiles(
         &channel,
-        intake.v2.keys(),
         &own_hex,
         intake.self_name,
         &fetch_hexes,
-    )
-    .await;
+        |hex| intake.bots.profile(hex),
+    );
     let by_hex: HashMap<String, GroupMember> = fetch_hexes
         .into_iter()
-        .zip(resolved)
+        .zip(members)
         .map(|(hex, member)| (hex.to_ascii_lowercase(), member))
         .collect();
     let member_of = |hex: &str| {
@@ -1960,6 +1960,13 @@ async fn take_group_detail(intake: &Intake<'_>, message: &AdmittedMessage) -> Op
     };
     let unmatched = intake.take_unmatched(&conversation);
     let _guard = group_state::lock_group_state();
+    // A removal may have landed while the profiles were fetched: a turn in a
+    // group we have left shows no block, and `set_seen` must not clear it.
+    let fresh = load_membership(persona_dir, group).ok().flatten()?;
+    if fresh.left {
+        return None;
+    }
+    let roster = fresh.roster?;
     let mut store = GroupStateStore::new(persona_dir);
     Some(take_group_detail_state(
         &mut store,
@@ -1970,17 +1977,21 @@ async fn take_group_detail(intake: &Intake<'_>, message: &AdmittedMessage) -> Op
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `sendTextReply`'s team-group check (`server.ts:2377-2387`): an @name in
+/// the reply that matches no member is reported in the group at once. Only a
+/// team group (another phantom on the roster) is checked, as `holdFinal()`
+/// does. Best effort: a lookup or publish failure is logged, never failing
+/// the reply.
 pub(super) async fn publish_unmatched_notice(
-    persona_dir: &Path,
-    v2: &V2Context,
-    outbound: &Mutex<OutboundRelayPool>,
+    intake: &Intake<'_>,
     inbound: &Rumor,
-    self_name: &str,
     text: &str,
-    unmatched: &std::sync::Mutex<HashMap<String, Vec<String>>>,
     effective: AbortSignal,
 ) {
+    let persona_dir = intake.persona_dir;
+    let v2 = intake.v2;
+    let outbound = intake.outbound;
+    let self_name = intake.self_name;
     let Some(group) = group_id(inbound) else {
         return;
     };
@@ -1995,15 +2006,15 @@ pub(super) async fn publish_unmatched_notice(
         return;
     };
     let own_hex = v2.keys().public_key().to_hex();
+    intake.bots.resolve(member_hexes.iter().cloned()).await;
     let members =
-        group_notice::group_members(&channel, v2.keys(), &own_hex, self_name, &member_hexes).await;
+        group_notice::members_from_profiles(&channel, &own_hex, self_name, &member_hexes, |hex| {
+            intake.bots.profile(hex)
+        });
     // Told to our own next turn in the group too (`unmatched.set`,
     // server.ts:2381), whether or not the group notice is posted.
     if let Some((vain, _)) = group_notice::reply_notice(text, &members) {
-        unmatched
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(format!("phantomchat:group:{group}"), vain);
+        intake.note_unmatched(&format!("phantomchat:group:{group}"), vain);
     }
     announce_unmatched_mentions(
         v2,
@@ -2091,6 +2102,266 @@ pub(super) async fn publish_dm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stub relay that serves its kind-0 profiles on the first REQ and then
+    /// goes away, so the next lookup would be refused.
+    async fn profiles_then_gone(profiles: Vec<nostr::Event>) -> String {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            if let Ok((socket, _)) = listener.accept().await {
+                let Ok(mut socket) = tokio_tungstenite::accept_async(socket).await else {
+                    return;
+                };
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let Ok(request) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if request[0] != "REQ" {
+                        continue;
+                    }
+                    for event in &profiles {
+                        let _ = socket
+                            .send(
+                                serde_json::json!(["EVENT", request[1], event])
+                                    .to_string()
+                                    .into(),
+                            )
+                            .await;
+                    }
+                    let _ = socket
+                        .send(serde_json::json!(["EOSE", request[1]]).to_string().into())
+                        .await;
+                    break;
+                }
+            }
+            // The listener drops here: a second lookup is refused.
+        });
+        url
+    }
+
+    async fn group_turn_intake(
+        dir: &std::path::Path,
+        own: &nostr::Keys,
+        owner: &nostr::Keys,
+        relay: &str,
+        roster: &[String],
+        timeout: std::time::Duration,
+    ) -> (
+        DaemonLifecycle,
+        V2Context,
+        Mutex<OutboundRelayPool>,
+        Mutex<RecentOutbound>,
+        Arc<BotProfiles>,
+    ) {
+        std::fs::write(
+            dir.join("phantomchat.json"),
+            serde_json::json!({
+                "nsec": own.secret_key().to_secret_hex(),
+                "relays": [relay],
+                "allowed_npubs": [owner.public_key().to_hex()],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("phantomchat-groups.json"),
+            serde_json::json!({"group:room": { "roster": roster }}).to_string(),
+        )
+        .unwrap();
+        let timing = super::super::phantomchat::relay_pool::ReadbackTiming {
+            settle: std::time::Duration::ZERO,
+            timeout: std::time::Duration::from_secs(1),
+        };
+        let outbound = Mutex::new(
+            OutboundRelayPool::new(vec![relay.to_owned()], own.clone(), timing).unwrap(),
+        );
+        let recent = Mutex::new(RecentOutbound::new());
+        let daemon = DaemonLifecycle::acquire(&dir.join("run.lock")).unwrap();
+        let lookup = super::super::phantomchat::relay_catchup::RelayCatchUp::with_timing(
+            vec![relay.to_owned()],
+            own.clone(),
+            std::time::Duration::from_secs(15),
+            timeout,
+        )
+        .ok();
+        let bots = Arc::new(BotProfiles::new(
+            &own.public_key().to_hex(),
+            &HashSet::new(),
+            lookup,
+        ));
+        (daemon, V2Context::new(own.clone()), outbound, recent, bots)
+    }
+
+    fn group_turn_message(
+        owner: &nostr::Keys,
+        own: &nostr::Keys,
+        others: &[String],
+    ) -> AdmittedMessage {
+        let mut tags = vec![
+            vec!["group".to_string(), "room".to_string()],
+            vec!["p".to_string(), own.public_key().to_hex()],
+        ];
+        tags.extend(others.iter().map(|hex| vec!["p".to_string(), hex.clone()]));
+        AdmittedMessage {
+            rumor: Rumor {
+                kind: 14,
+                created_at: 1,
+                tags,
+                content: "@Kai hi".into(),
+                pubkey: owner.public_key().to_hex(),
+                id: "m1".into(),
+            },
+            live: true,
+            group_delivery: Some(LiveGroupDelivery::Wake {
+                woken_by_phantom: false,
+            }),
+            tier: SenderTier::Principal,
+            sender_label: None,
+            allowed: false,
+            context_sources: Vec::new(),
+            absorbed_ids: Vec::new(),
+            also_waiting: String::new(),
+        }
+    }
+
+    /// Omar's #1167 finding: the block took a fresh relay round trip every
+    /// turn. With the relay gone after the first query the second turn is
+    /// still named from the five-minute cache, and a member with no profile
+    /// stays unknown rather than becoming a human or the principal.
+    #[test]
+    fn the_group_block_reads_profiles_through_the_cache_and_never_guesses() {
+        use nostr::{EventBuilder, Kind};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, owner, omar, eve) = (
+                    nostr::Keys::generate(),
+                    nostr::Keys::generate(),
+                    nostr::Keys::generate(),
+                    nostr::Keys::generate(),
+                );
+                let profile = |keys: &nostr::Keys, name: &str, bot: bool| {
+                    EventBuilder::new(
+                        Kind::Metadata,
+                        serde_json::json!({"name": name, "bot": bot}).to_string(),
+                    )
+                    .sign_with_keys(keys)
+                    .unwrap()
+                };
+                let relay = profiles_then_gone(vec![
+                    profile(&owner, "Andrew", false),
+                    profile(&omar, "Omar", true),
+                ])
+                .await;
+                let dir = tempfile::tempdir().unwrap();
+                let roster = vec![
+                    owner.public_key().to_hex(),
+                    omar.public_key().to_hex(),
+                    eve.public_key().to_hex(),
+                    own.public_key().to_hex(),
+                ];
+                let (daemon, v2, outbound, recent, bots) = group_turn_intake(
+                    dir.path(),
+                    &own,
+                    &owner,
+                    &relay,
+                    &roster,
+                    std::time::Duration::from_millis(500),
+                )
+                .await;
+                let runner = Arc::new(DaemonTurnRunner::for_tests(no_stt_config(), "kai"));
+                let intake = Intake {
+                    bots,
+                    ..Intake::for_tests(&daemon, runner, dir.path(), &v2, &outbound, &recent)
+                };
+                let message = group_turn_message(&owner, &own, &[omar.public_key().to_hex()]);
+                let first = take_group_detail(&intake, &message).await.expect("block");
+                assert!(
+                    first.contains("  - Omar (phantom; @Omar wakes it)"),
+                    "{first}"
+                );
+                assert!(
+                    first.contains("  - Andrew (human, your principal)"),
+                    "{first}"
+                );
+                let short = format!("{}\u{2026}", &eve.public_key().to_hex()[..8]);
+                assert!(
+                    first.contains(&format!("  - {short} (not identified)")),
+                    "{first}"
+                );
+
+                // The relay has gone; a fresh lookup would find nothing. The
+                // cached profiles still name the same members.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let second = take_group_detail(&intake, &message).await.expect("block");
+                assert!(
+                    second.contains("  - Omar (phantom; @Omar wakes it)"),
+                    "{second}"
+                );
+                assert!(
+                    second.contains("  - Andrew (human, your principal)"),
+                    "{second}"
+                );
+                assert!(
+                    second.contains(&format!("  - {short} (not identified)")),
+                    "{second}"
+                );
+            });
+    }
+
+    /// Robbie's #1167 finding: `set_seen` cleared `left`, so a removal that
+    /// landed during the profile lookup was undone. The block is suppressed
+    /// and the removal stands.
+    #[test]
+    fn a_removal_during_the_profile_lookup_is_not_undone_by_the_block() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (own, owner) = (nostr::Keys::generate(), nostr::Keys::generate());
+                // Accepts the connection and never answers the profile query.
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let mut held = Vec::new();
+                    while let Ok((socket, _)) = listener.accept().await {
+                        held.push(socket);
+                    }
+                });
+                let dir = tempfile::tempdir().unwrap();
+                let roster = vec![owner.public_key().to_hex(), own.public_key().to_hex()];
+                let (daemon, v2, outbound, recent, bots) = group_turn_intake(
+                    dir.path(),
+                    &own,
+                    &owner,
+                    &relay,
+                    &roster,
+                    std::time::Duration::from_millis(250),
+                )
+                .await;
+                let runner = Arc::new(DaemonTurnRunner::for_tests(no_stt_config(), "kai"));
+                let intake = Intake {
+                    bots,
+                    ..Intake::for_tests(&daemon, runner, dir.path(), &v2, &outbound, &recent)
+                };
+                let message = group_turn_message(&owner, &own, &[]);
+                let (detail, ()) = tokio::join!(take_group_detail(&intake, &message), async {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    GroupStateStore::new(dir.path()).mark_left("phantomchat:group:room");
+                });
+                assert_eq!(detail, None);
+                let store = GroupStateStore::new(dir.path());
+                assert!(store.left("phantomchat:group:room"));
+                assert_eq!(store.seen("phantomchat:group:room"), None);
+            });
+    }
 
     #[test]
     fn the_group_block_carries_name_members_changes_and_the_unmatched_mention() {
@@ -2474,6 +2745,7 @@ mod tests {
                     None,
                     None,
                     &catchup,
+                    Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
                     |_| 0,
                     async |message| {
@@ -3284,6 +3556,7 @@ mod tests {
                     None,
                     None,
                     &catchup,
+                    Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
                     |_| 0,
                     async |message| {
@@ -3722,6 +3995,7 @@ mod tests {
                     None,
                     None,
                     &catchup,
+                    Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
                     |_| 0,
                     async |message| {
@@ -3955,6 +4229,7 @@ mod tests {
                     None,
                     Some(&ledger),
                     &catchup,
+                    Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
                     |_| 0,
                     async |message| {

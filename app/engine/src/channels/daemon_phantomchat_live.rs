@@ -449,17 +449,7 @@ pub(super) async fn answer(
     }
     let finished = result.await.map_err(|error| error.to_string())??;
     if let Some(text) = finished.check_mentions {
-        publish_unmatched_notice(
-            intake.persona_dir,
-            intake.v2,
-            intake.outbound,
-            &message.rumor,
-            intake.self_name,
-            &text,
-            &intake.unmatched,
-            signal,
-        )
-        .await;
+        publish_unmatched_notice(intake, &message.rumor, &text, signal).await;
     }
     // Off the reply path: extraction never delays an answer.
     if let Some(job) = finished.after_delivery {
