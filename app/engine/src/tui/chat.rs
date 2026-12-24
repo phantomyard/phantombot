@@ -1297,7 +1297,10 @@ mod tests {
         // ` · 0s` + the pinned right text, and the note never wraps.
         assert_eq!(line.chars().count(), 98, "activity row: {line:?}");
         assert!(line.contains(" · 0s"), "activity row: {line:?}");
-        assert!(line.contains('…'), "cut note ends with an ellipsis: {line:?}");
+        assert!(
+            line.contains('…'),
+            "cut note ends with an ellipsis: {line:?}"
+        );
     }
 
     #[test]
@@ -1318,7 +1321,10 @@ mod tests {
             .expect("the activity row is on the frame");
         let line = canvas.line(row);
         assert_eq!(markdown::text_width(&line), 98, "activity row: {line:?}");
-        assert!(line.ends_with("ctrl+c interrupts"), "activity row: {line:?}");
+        assert!(
+            line.ends_with("ctrl+c interrupts"),
+            "activity row: {line:?}"
+        );
         assert!(line.contains("读取文件 notes"), "activity row: {line:?}");
     }
 
