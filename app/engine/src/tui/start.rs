@@ -464,8 +464,11 @@ mod tests {
         let (config, persona) = crate::engine_scope::run_in_engine_scope(scope, || {
             config_after_launch_bootstrap(&flags, None, |name| {
                 assert_eq!(name, "lena");
-                std::fs::write(&cfg_path, "default_persona = \"kai\"\nharness_hard_timeout_s = 1234\n")
-                    .unwrap();
+                std::fs::write(
+                    &cfg_path,
+                    "default_persona = \"kai\"\nharness_hard_timeout_s = 1234\n",
+                )
+                .unwrap();
             })
             .unwrap()
         });
