@@ -439,6 +439,11 @@ impl RuntimeHost {
                 ConfigureTarget::Memory => memory_row::start_change_memory(
                     shell,
                     name,
+                    persona
+                        .memory
+                        .embedding
+                        .as_ref()
+                        .map(|embedding| embedding.fingerprint.clone()),
                     persona.memory.indexed_total.map(|v| v.max(0) as u64),
                     wake,
                 ),
