@@ -1,8 +1,8 @@
 ; Phantomyard Desktop NSIS hooks (bundle.windows.nsis.installerHooks in
 ; tauri.windows.conf.json).
 ;
-; Puts <install dir>\bin on the user's PATH so `phantomyard-ai` works in a
-; new cmd or PowerShell window. That folder holds only phantomyard-ai.com, the
+; Puts <install dir>\bin first on the user's PATH so `phantomyard-ai` works in
+; a new cmd or PowerShell window and shadows any legacy phantombot entry. That folder holds only phantomyard-ai.com, the
 ; console launcher (app/console): the uninstaller and the engine next to the
 ; app stay off PATH.
 ;
@@ -16,7 +16,7 @@
 !macro PHANTOMYARD_USER_PATH OP
   System::Call 'Kernel32::SetEnvironmentVariable(t "PHANTOMYARD_BIN", t "$INSTDIR\bin")i'
   System::Call 'Kernel32::SetEnvironmentVariable(t "PHANTOMYARD_PATH_OP", t "${OP}")i'
-  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:PHANTOMYARD_BIN.TrimEnd('\'); $$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$v = [string]$$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$p = @($$v -split ';' | Where-Object { $$_ -and ($$_.TrimEnd('\') -ine $$d) }); if ($$env:PHANTOMYARD_PATH_OP -eq 'add') { $$p += $$d }; if ($$p.Count) { $$k.SetValue('Path', ($$p -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString) } elseif ($$v) { $$k.DeleteValue('Path', $$false) }"`
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:PHANTOMYARD_BIN.TrimEnd('\'); $$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$v = [string]$$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $$p = @($$v -split ';' | Where-Object { $$_ -and ($$_.TrimEnd('\') -ine $$d) }); if ($$env:PHANTOMYARD_PATH_OP -eq 'add') { $$p = @($$d) + $$p }; if ($$p.Count) { $$k.SetValue('Path', ($$p -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString) } elseif ($$v) { $$k.DeleteValue('Path', $$false) }"`
   Pop $0
   DetailPrint "user PATH ${OP} $INSTDIR\bin: $0"
   ; Tell open Explorer windows (and the shells they start) PATH changed.

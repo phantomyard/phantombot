@@ -136,7 +136,7 @@ phantombot**: one pipeline, one version, one release.
   (invariant 101) and otherwise to `phantombot-host`, which is the full phantombot CLI
   until the Rust port replaces it. On Windows the NSIS installer adds
   `<install dir>\bin` (holding only the `phantomyard-ai.com` console launcher)
-  to the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);
+  to the front of the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);
   the bundle job installs, reinstalls and uninstalls it and checks PATH, the
   launcher's PE subsystem and exit codes. Ctrl+C rules: invariant 100.
 - **Windows signatures fail closed** — see invariant 95.
