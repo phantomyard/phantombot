@@ -12,7 +12,8 @@
 //!
 //! Deliberately pure: the values come from the already-loaded
 //! [`snapshot::HostSnapshot`] and an explicit env value, never from the disk or
-//! `std::env` directly, except through the two `*_now` helpers the mount calls.
+//! `std::env` directly, except through the two `*_now` helpers the mount calls
+//! and [`inbox_for_persona`]'s `inboxDir` (which reads `XDG_DATA_HOME`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -57,6 +58,18 @@ fn lifecycle_platform(platform: Platform) -> crate::services::lifecycle::Platfor
         Platform::Windows => crate::services::lifecycle::Platform::Windows,
         Platform::Unsupported => crate::services::lifecycle::Platform::Unsupported,
     }
+}
+
+/// `inboxDir(tuiConversationKey(persona))` — where a dropped image is stashed
+/// for the active persona's chat session (`Chat.tsx` reads it off
+/// `props.session.conversation`, and `App.tsx` opens the session for the
+/// active persona on every switch).
+pub fn inbox_for_persona(persona: &str) -> String {
+    crate::channels::telegram_parse::inbox_dir(&super::transcript_store::tui_conversation_key(
+        persona,
+    ))
+    .to_string_lossy()
+    .into_owned()
 }
 
 /// [`can_set_release`] against the process environment (`PHANTOMBOT_PERSONA`).
@@ -326,7 +339,9 @@ pub struct AppScene {
     /// Terminal rows — the editor's text window and the log pane's budget.
     /// Follows the terminal: [`DriverScene::resize`] sets it on a resize.
     rows: usize,
-    /// `inboxDir(conversation)` — where a dropped image is stashed.
+    /// `inboxDir(conversation)` — where a dropped image is stashed. The
+    /// launch persona's at mount; [`Self::sync`] recomputes it from the active
+    /// persona (`Chat.tsx`'s `props.session.conversation`).
     inbox: String,
 
     // --- the shell's state, copied in `sync` ---
@@ -380,7 +395,8 @@ pub struct AppScene {
 impl AppScene {
     /// Mount a scene on the host snapshot the boot loaded: the window's rows
     /// start at `rows` and follow the terminal through [`DriverScene::resize`];
-    /// the conversation's inbox is fixed for the run.
+    /// the inbox starts on the launch persona's and follows the active one on
+    /// sync.
     pub fn new(host: HostSnapshot, inbox: impl Into<String>, rows: usize) -> Self {
         let view = dashboard_host(&host, None);
         AppScene {
@@ -484,6 +500,11 @@ impl AppScene {
 impl DriverScene for AppScene {
     fn sync(&mut self, shell: &Shell, now_ms: u64) {
         self.now_ms = now_ms;
+        // `inboxDir(props.session.conversation)` in `Chat.tsx`: the session is
+        // opened for the active persona (`App.tsx` keys the open effect on
+        // `personaName`), so the drop inbox moves with a persona switch
+        // instead of staying on the folder the app launched under.
+        self.inbox = inbox_for_persona(shell.router.persona_name());
         if let Some(mirror) = &self.chat_mirror {
             let mirror = mirror.borrow();
             self.chat = mirror.chat.clone();
@@ -1147,8 +1168,49 @@ mod tests {
         assert_eq!(dispatch.keys_rows.len(), 1);
         assert_eq!(dispatch.keys_rows[0].name, "GEMINI_API_KEY");
         assert!(dispatch.keys_rows[0].set);
-        assert_eq!(dispatch.inbox, "/tmp/inbox/alice");
+        assert_eq!(
+            inbox_folder(dispatch.inbox),
+            "cli_tui_bob",
+            "the drop inbox is the active persona's conversation folder"
+        );
         assert_eq!(dispatch.rows, 40);
+    }
+
+    /// The last path component of an inbox path (the folder suffix stays
+    /// stable across `XDG_DATA_HOME` races in the parallel test binary).
+    fn inbox_folder(path: &str) -> String {
+        std::path::Path::new(path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_drop_inbox_is_recomputed_for_the_active_persona_after_a_switch() {
+        let mut s = scene(host(vec![persona("alice"), persona("bob")]));
+        let mut sh = shell_on("alice");
+        s.sync(&sh, 1_000);
+        assert_eq!(
+            inbox_folder(s.dispatch_env().inbox),
+            "cli_tui_alice",
+            "the launch persona's inbox at first sync"
+        );
+
+        // Dashboard selects bob: the next sync recomputes the drop inbox for
+        // the persona the chat session now opens against, not the folder the
+        // app launched under.
+        sh.router.set_persona("bob");
+        s.sync(&sh, 2_000);
+        assert_eq!(
+            inbox_folder(s.dispatch_env().inbox),
+            "cli_tui_bob",
+            "the inbox follows the active persona across the switch"
+        );
+        assert_eq!(
+            inbox_folder(&inbox_for_persona("bob")),
+            "cli_tui_bob",
+            "inboxDir(tuiConversationKey(persona)), as Chat.tsx reads it"
+        );
     }
 
     #[test]
