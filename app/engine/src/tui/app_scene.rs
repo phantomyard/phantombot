@@ -330,6 +330,15 @@ pub struct AppScene {
     /// `!process.env.PHANTOMBOT_PERSONA?.trim()` (held by the host).
     can_set_release: bool,
     platform: Platform,
+    /// `hostSnapshot()` again, for the `refresh()` that follows every write
+    /// (`await refresh()` → `setHost(await hostSnapshot())`). `None` until the
+    /// mount hands one over ([`AppScene::with_host_loader`]): a scene with no
+    /// loader keeps the snapshot it was mounted on.
+    host_loader: Option<Box<dyn Fn() -> Result<HostSnapshot, String>>>,
+    /// The effects' refresh nonce the snapshot was last read at: a bump is
+    /// `refresh()`'s second half (`setDetailNonce`), the first being the
+    /// reload.
+    host_nonce: u64,
 }
 
 impl AppScene {
@@ -366,7 +375,23 @@ impl AppScene {
             now_ms: 0,
             can_set_release: can_set_release_now(),
             platform: Platform::current(),
+            host_loader: None,
+            host_nonce: 0,
         }
+    }
+
+    /// Give the scene the host read its `refresh()` uses (`hostSnapshot()`):
+    /// every write a row lands bumps the effects' refresh nonce
+    /// ([`super::app_effects::AppEffects::refresh`]) and the scene re-reads
+    /// the host snapshot on the next [`DriverScene::sync`]. A read that fails
+    /// keeps the snapshot the scene already had — the row's notice is the
+    /// outcome to show, never a reload error on top of it.
+    pub fn with_host_loader(
+        mut self,
+        load: impl Fn() -> Result<HostSnapshot, String> + 'static,
+    ) -> Self {
+        self.host_loader = Some(Box::new(load));
+        self
     }
 
     /// The selected phantom's host snapshot as of the last sync (`App.tsx`'s
@@ -380,6 +405,15 @@ impl AppScene {
 impl DriverScene for AppScene {
     fn sync(&mut self, shell: &Shell, now_ms: u64) {
         self.now_ms = now_ms;
+        let nonce = shell.effects.detail_nonce();
+        if nonce != self.host_nonce {
+            self.host_nonce = nonce;
+            if let Some(load) = &self.host_loader {
+                if let Ok(host) = load() {
+                    self.host = host;
+                }
+            }
+        }
         self.states = shell.states.clone();
         self.spinner = shell.spinner_frame();
 
@@ -926,6 +960,54 @@ mod tests {
             persona: persona.map(str::to_string),
             raw: String::new(),
         }
+    }
+
+    #[test]
+    fn a_refresh_reloads_the_host_snapshot_once_per_bump() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reads);
+        let later = host(vec![persona("alice"), persona("bob")]);
+        let mut s = scene(host(vec![persona("alice")])).with_host_loader(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(later.clone())
+        });
+        let mut sh = shell_on("alice");
+
+        s.sync(&sh, 1_000);
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "no read before a write");
+        assert_eq!(s.render_env().host.personas.len(), 1);
+
+        // A row's flow ends: `FlowDone` bumps the refresh nonce.
+        sh.effects.refresh();
+        s.sync(&sh, 2_000);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            s.render_env().host.personas.len(),
+            2,
+            "the phantom the write created is in the reloaded snapshot"
+        );
+
+        // The same nonce never reads again.
+        s.sync(&sh, 3_000);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_reload_keeps_the_snapshot_the_scene_had() {
+        let mut s = scene(host(vec![persona("alice")]))
+            .with_host_loader(|| Err("config unreadable".to_string()));
+        let mut sh = shell_on("alice");
+        s.sync(&sh, 1_000);
+        sh.effects.refresh();
+        s.sync(&sh, 2_000);
+        assert_eq!(
+            s.render_env().host.personas.len(),
+            1,
+            "the reload error never blanks the host"
+        );
+        assert_eq!(s.render_env().host.personas[0].name, "alice");
     }
 
     #[test]

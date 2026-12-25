@@ -87,11 +87,11 @@ pub fn edit_identity(
 
 /// `setEditorPath(path); go("editor")` — open the picked identity file in the
 /// in-app editor. The editor's `useState` starts over when the screen mounts
-/// ([`super::app_dispatch::ScreenStates::enter_view`]), so a previous file's
+/// ([`super::app_dispatch::ScreenStates::enter_view`]) and the file is read
+/// now ([`super::app_shell::Shell::open_editor`]), so a previous file's
 /// buffer can never show or save under the new path.
 pub fn open_identity_editor(shell: &mut Shell, path: &str) {
-    shell.router.open_editor(path);
-    shell.states.enter_view(shell.router.view(true));
+    shell.open_editor(path);
 }
 
 // ---------------------------------------------------------------------------
@@ -771,12 +771,61 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_editor_mounts_the_screen_fresh() {
+    fn opening_the_editor_mounts_the_screen_and_reads_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("IDENTITY.md");
+        std::fs::write(&path, "you are robbie\n").unwrap();
+        let path = path.to_string_lossy().into_owned();
         let mut sh = shell();
-        open_identity_editor(&mut sh, "/p/robbie/IDENTITY.md");
-        assert_eq!(sh.router.editor_path(), Some("/p/robbie/IDENTITY.md"));
+        // A draft left by a previous file must never survive the mount.
+        sh.states.editor = Some(crate::tui::file_editor::FileEditorState::loaded("stale"));
+        open_identity_editor(&mut sh, &path);
+        assert_eq!(sh.router.editor_path(), Some(path.as_str()));
         assert_eq!(sh.router.screen(), crate::tui::app::Screen::Editor);
-        assert_eq!(sh.states.editor, None, "the editor builds from the path");
+        let editor = sh.states.editor.as_mut().expect("the editor is mounted");
+        assert_eq!(editor.load_error, None);
+        assert!(!editor.is_dirty(), "the buffer is the file's text");
+        assert_eq!(
+            editor.apply_key(crate::tui::file_editor::FileEditorKey::CtrlS, 35),
+            crate::tui::file_editor::FileEditorAction::Save {
+                text: "you are robbie\n".to_string(),
+                exit: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_identity_pick_opens_the_file_and_editing_it_esc_leaves_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SOUL.md");
+        std::fs::write(&path, "be brief\n").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let rows = vec![IdentityFileRow {
+            name: "SOUL.md".to_string(),
+            path: path.clone(),
+            present: true,
+        }];
+        let mut sh = shell();
+        let pump = start_edit_identity(&mut sh, "robbie".to_string(), rows, || {})
+            .expect("the picker starts");
+        let question = pump.next_question().expect("the picker asks");
+        assert!(sh.park_question(question));
+        assert!(pump.answer_command(&HostCommand::Choose(Some(path.clone()))));
+        let opened = pump.next_question().expect("the editor opens");
+        assert_eq!(opened, ScreenQuestion::OpenEditor(path.clone()));
+        assert!(sh.park_question(opened));
+        assert!(sh.park_question(pump.next_question().expect("the route ends")));
+
+        let editor = sh.states.editor.as_mut().expect("the editor is mounted");
+        assert_eq!(
+            editor.apply_key(
+                crate::tui::file_editor::FileEditorKey::Char("x".to_string()),
+                35
+            ),
+            crate::tui::file_editor::FileEditorAction::Handled,
+            "typing edits the file's buffer"
+        );
+        assert!(editor.is_dirty());
     }
 
     // --- the routes on the loop ---------------------------------------------

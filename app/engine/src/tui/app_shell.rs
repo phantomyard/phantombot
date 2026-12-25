@@ -165,6 +165,17 @@ impl Shell {
         }
     }
 
+    /// `setEditorPath(path); go("editor")` — mount the Editor screen on
+    /// `path` and read the file now ([`super::file_editor::FileEditorState::open`]):
+    /// the screen's `useState` starts over when it mounts
+    /// ([`ScreenStates::enter_view`]), so the buffer is always built from the
+    /// file as it is on disk, never from a previous file's draft.
+    pub fn open_editor(&mut self, path: &str) {
+        self.router.open_editor(path);
+        self.states.enter_view(self.router.view(true));
+        self.states.editor = Some(super::file_editor::FileEditorState::open(path));
+    }
+
     /// Park one question a flow asked on the app (`question_queue`'s worker
     /// thread end): the screen the question owns (`askConfirmValue`,
     /// `askValue`, `askChoice`, `askSearch`, `askBrainTest`), the brain
@@ -214,8 +225,7 @@ impl Shell {
             // The identity picker's pick: `setEditorPath(choice); go("editor")`.
             // The editor's `useState` starts over when the screen mounts.
             ScreenQuestion::OpenEditor(path) => {
-                self.router.open_editor(path);
-                self.states.enter_view(self.router.view(true));
+                self.open_editor(&path);
                 true
             }
             // The flow returned: land its result notice, end the prompting
@@ -1179,5 +1189,45 @@ mod tests {
         assert!(sh.router.choose().is_none());
         assert!(sh.router.brain_test().is_none());
         assert!(sh.states.overlay.brain_test.is_none());
+    }
+
+    #[test]
+    fn an_open_editor_question_reads_the_file_it_names() {
+        let bag = Env::new();
+        let env = bag.env();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("IDENTITY.md");
+        std::fs::write(&path, "you are robbie\n").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut sh = shell(&env);
+        // A stale draft from another file must be gone on the mount.
+        sh.states.editor = Some(super::super::file_editor::FileEditorState::loaded("stale"));
+        assert!(sh.park_question(ScreenQuestion::OpenEditor(path.clone())));
+        assert_eq!(sh.router.editor_path(), Some(path.as_str()));
+        assert_eq!(sh.router.screen(), Screen::Editor);
+        let editor = sh.states.editor.as_mut().expect("the editor is mounted");
+        assert_eq!(editor.load_error, None);
+        assert!(!editor.is_dirty());
+        assert_eq!(
+            editor.apply_key(super::super::file_editor::FileEditorKey::CtrlS, 35),
+            super::super::file_editor::FileEditorAction::Save {
+                text: "you are robbie\n".to_string(),
+                exit: false,
+            }
+        );
+    }
+
+    #[test]
+    fn an_open_editor_question_for_a_missing_file_starts_an_empty_buffer() {
+        let bag = Env::new();
+        let env = bag.env();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SOUL.md");
+        let path = path.to_string_lossy().into_owned();
+        let mut sh = shell(&env);
+        assert!(sh.park_question(ScreenQuestion::OpenEditor(path)));
+        let editor = sh.states.editor.as_ref().expect("the editor is mounted");
+        assert_eq!(editor.load_error, None, "a missing file is a new file");
+        assert!(!editor.is_dirty());
     }
 }
