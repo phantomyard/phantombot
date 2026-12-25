@@ -313,6 +313,10 @@ impl Driver {
                     if host.painted(&mut self.shell, scene.host()) {
                         self.paint(scene, host, port);
                     }
+                    // A `/quit` launch prompt is dispatched from `painted`.
+                    if self.shell.router.take_quit_request() {
+                        return false;
+                    }
                 }
             }
         }

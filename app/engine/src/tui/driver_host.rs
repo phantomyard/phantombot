@@ -794,8 +794,14 @@ impl DriverHost for RuntimeHost {
         // The launch `--prompt` seed (`Chat.tsx`'s mount effect, issue #575):
         // the chat screen is up with its session, so the prompt goes out the
         // same way a typed Enter does.
+        // Its own `after_send` waits for the next frame, the one that shows the
+        // reply: only what an earlier frame already showed runs below.
+        let after_send = self.after_send.take();
         changed |= self.send_seed_prompt(shell, host);
-        if let Some(after) = self.after_send.take() {
+        if self.after_send.is_some() {
+            let _ = self.waker.send(Wake::Changed);
+        }
+        if let Some(after) = after_send {
             if let Some((token, _)) = Self::active_session(shell) {
                 if let Some(session) = self.session_mut(token) {
                     session.run_after_send(after);
@@ -2211,8 +2217,156 @@ mod tests {
         }
     }
 
+    /// The lifecycle lock is process-global: `/restart` tests run one at a
+    /// time, and any holder left by an earlier test is cleared first.
+    fn lifecycle_serial() -> std::sync::MutexGuard<'static, ()> {
+        let g = crate::lifecycle_lock::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::lifecycle_lock::reset_lifecycle_lock();
+        g
+    }
+
+    /// A port that drains the host's answers and presses `^q` once `leave`
+    /// says the run is over, or at the deadline so a run that never gets
+    /// there fails instead of hanging. `quit_pressed` records whether the
+    /// sentinel was needed.
+    /// Predicate on the entries the port has logged so far: the run is over
+    /// once it holds.
+    type LeaveFn = Box<dyn Fn(&[String]) -> bool>;
+
+    struct TimedPort {
+        now: u64,
+        wakes: Receiver<Wake>,
+        answers: Receiver<crate::tui::app_host::HostAnswer>,
+        log: Arc<std::sync::Mutex<Vec<String>>>,
+        leave: LeaveFn,
+        deadline: Instant,
+        quit_pressed: bool,
+    }
+
+    impl crate::tui::driver::DriverPort for TimedPort {
+        fn now_ms(&mut self) -> u64 {
+            self.now
+        }
+        fn next_wake(&mut self, _timeout_ms: Option<u64>) -> Option<Wake> {
+            if let Ok(wake) = self.wakes.try_recv() {
+                return Some(wake);
+            }
+            if let Ok(answer) = self.answers.recv_timeout(Duration::from_millis(25)) {
+                return Some(Wake::Answer(answer));
+            }
+            let due = (self.leave)(&self.log.lock().unwrap()) || Instant::now() >= self.deadline;
+            if due {
+                self.quit_pressed = true;
+                return Some(Wake::Input("\u{11}".to_string()));
+            }
+            None
+        }
+        fn write(&mut self, bytes: &str) {
+            self.log.lock().unwrap().push(format!("write:{bytes}"));
+        }
+    }
+
+    /// Run the real `Driver::run` loop on the launch `--prompt` seed (nothing
+    /// typed): returns the exit code, every frame written and the host's side
+    /// effects, and whether the `^q` sentinel was needed to leave.
+    fn run_seed_prompt(
+        tag: &str,
+        seed: &str,
+        leave: impl Fn(&[String]) -> bool + 'static,
+    ) -> (i32, Vec<String>, bool) {
+        use crate::tui::app_scene::AppScene;
+        use crate::tui::driver::Driver;
+
+        let dir = std::env::temp_dir().join(format!("pb-seed-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let scope = crate::engine_scope::EngineScope {
+            config_home: dir.join("config").to_string_lossy().into_owned(),
+            data_home: dir.join("data").to_string_lossy().into_owned(),
+            state_home: dir.join("state").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+        let log_for_run = Arc::clone(&log);
+        let seed = seed.to_string();
+        let (code, quit_pressed) = crate::engine_scope::run_in_engine_scope(scope, || {
+            let scratch = dir.join("scratch");
+            std::fs::create_dir_all(&scratch).unwrap();
+            let (engine, answers) = EngineHost::with_backend(
+                Arc::new(RestartBackend {
+                    log: Arc::clone(&log_for_run),
+                    scratch,
+                }),
+                quiet(),
+            );
+            let (tx, wake_rx) = mpsc::channel();
+            let chat: SharedChat = Rc::new(RefCell::new(ChatMirror::default()));
+            let mut host = RuntimeHost::new(engine, tx, chat.clone()).with_clock(|| 1_000);
+            let mut scene = AppScene::new(snap.clone(), "/tmp/inbox/phantom", 40)
+                .with_chat_mirror(chat.clone());
+            let mut driver = Driver::new(
+                RouterOptions {
+                    start_persona: Some("phantom".to_string()),
+                    default_persona: "phantom".to_string(),
+                    seed_prompt: Some(seed.clone()),
+                    ..Default::default()
+                },
+                100,
+                40,
+            );
+            let mut port = TimedPort {
+                now: 1_000,
+                wakes: wake_rx,
+                answers,
+                log: Arc::clone(&log_for_run),
+                leave: Box::new(leave),
+                deadline: Instant::now() + Duration::from_secs(8),
+                quit_pressed: false,
+            };
+            let code = driver.run(&mut scene, &mut host, &mut port);
+            (code, port.quit_pressed)
+        });
+        let entries = log.lock().unwrap().clone();
+        (code, entries, quit_pressed)
+    }
+
+    #[test]
+    fn a_quit_launch_prompt_closes_the_app() {
+        let _serial = lifecycle_serial();
+        let (code, log, quit_pressed) = run_seed_prompt("quit", "/quit", |_| false);
+        assert_eq!(code, 0, "the /quit seed left the loop cleanly");
+        assert!(
+            !quit_pressed,
+            "the /quit seed must close the app without a key: {log:?}"
+        );
+    }
+
+    #[test]
+    fn a_restart_launch_prompt_paints_its_reply_before_the_service_is_bounced() {
+        let _serial = lifecycle_serial();
+        let (code, log, quit_pressed) = run_seed_prompt("restart", "/restart", |log| {
+            log.iter().any(|entry| entry == "restart")
+        });
+        assert_eq!(code, 0, "the ^q left the loop cleanly");
+        assert!(quit_pressed, "the bounce happened and ^q left: {log:?}");
+        let restart_at = log
+            .iter()
+            .position(|entry| entry == "restart")
+            .expect("the restart ran");
+        assert!(
+            log[..restart_at]
+                .iter()
+                .any(|entry| entry.contains("restarting")),
+            "the reply frame must be written before the bounce: {log:?}"
+        );
+    }
+
     #[test]
     fn a_restart_reply_is_painted_before_the_service_is_bounced() {
+        let _serial = lifecycle_serial();
         use crate::tui::app_scene::AppScene;
         use crate::tui::driver::Driver;
 
