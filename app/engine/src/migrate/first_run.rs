@@ -42,7 +42,11 @@
 //! hard-links the console launcher to it when none is installed (the
 //! engine-only build is a console program itself), adds `<app dir>\bin` to
 //! the user PATH — the old folder is empty once the old program is retired —
-//! then migrates and re-execs the installed binary.
+//! then migrates and re-execs the installed binary. Because the scheduled
+//! tasks, the `/update` relaunch and any process started during the migration
+//! all carry the old program's absolute path, the old path is kept alive as a
+//! hard link to the installed binary and every served persona's tasks are
+//! moved onto the install before the re-exec.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -94,6 +98,10 @@ pub enum FirstRunOutcome {
         /// Windows: the user PATH could not be updated, so `phantombot` may
         /// not resolve in a new shell until `<app dir>\bin` is added by hand.
         path_warning: Option<String>,
+        /// Windows: the old program path could not be kept alive as a hard
+        /// link to the install, or some scheduled tasks could not be pointed
+        /// at the installed binary.
+        task_warning: Option<String>,
     },
     /// Install or migration failed; the marker was written and the copy this
     /// run placed was removed.
@@ -236,6 +244,78 @@ fn install_console_launcher(installed: &Path) -> Result<bool, String> {
     }
     std::fs::hard_link(installed, &launcher).map_err(|e| format!("{}: {e}", launcher.display()))?;
     Ok(true)
+}
+
+/// Windows: keep the old `phantombot.exe` path pointing at the installed
+/// binary. The four scheduled tasks were registered with that absolute path
+/// (`build_launcher_arguments`), the relaunch scheduled after `/update`
+/// captures it, and a process that started during the migration still carries
+/// it — so once the old program is retired the path must not disappear. A hard
+/// link needs no admin rights. Returns whether the path was created here; an
+/// existing file at the path is left alone.
+#[cfg(windows)]
+fn link_old_program_path(installed: &Path, old: &Path) -> Result<bool, String> {
+    if std::fs::symlink_metadata(old).is_ok() {
+        return Ok(false);
+    }
+    if let Some(parent) = old.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::hard_link(installed, old).map_err(|e| format!("{}: {e}", old.display()))?;
+    Ok(true)
+}
+
+/// Unix: `phantombot` is the alias symlink migrate_program just put in place.
+#[cfg(not(windows))]
+fn link_old_program_path(_installed: &Path, _old: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
+/// Windows: move every served persona's scheduled tasks onto the installed
+/// binary, after the old path hard link is in place (a password-mode task
+/// whose patch call is refused keeps working through that link and is
+/// reported in `task_warning`). Returns the task names that failed.
+#[cfg(windows)]
+fn move_scheduled_tasks(
+    roots: &Roots,
+    installed: &Path,
+    schtasks: &mut dyn crate::services::task_scheduler::SchtasksRunner,
+) -> Vec<String> {
+    use crate::services::task_scheduler;
+    let mut personas: Vec<String> = Vec::new();
+    if let Ok(cfg) = crate::config::load(None) {
+        personas.extend(crate::maintenance_heal::served_personas(
+            &cfg.default_persona,
+            cfg.autostart_personas.as_deref().unwrap_or(&[]),
+        ));
+    }
+    personas.extend(task_scheduler::personas_with_tasks_in(
+        &roots.app_data_dir(),
+    ));
+    personas.sort();
+    personas.dedup();
+    if personas.is_empty() {
+        return Vec::new();
+    }
+    task_scheduler::move_tasks_to_bin_in(
+        &roots.app_data_dir(),
+        &roots.home,
+        &personas,
+        &installed.display().to_string(),
+        None,
+        None,
+        None,
+        schtasks,
+    )
+}
+
+#[cfg(not(windows))]
+fn move_scheduled_tasks(
+    _roots: &Roots,
+    _installed: &Path,
+    _schtasks: &mut dyn crate::services::task_scheduler::SchtasksRunner,
+) -> Vec<String> {
+    Vec::new()
 }
 
 /// Unix has no console launcher: the alias is a symlink beside the binary.
@@ -388,10 +468,34 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
                 _ => None,
             });
             let path_warning = ensure_bin_on_user_path(&alias_dir(&new_binary));
+            // Windows: the scheduled tasks, the `/update` relaunch and any
+            // process started during the migration name the old program path,
+            // which the migration just retired. Keep that path alive as a hard
+            // link to the install, then move every persona's tasks onto it.
+            let mut warnings: Vec<String> = Vec::new();
+            if let Err(e) = link_old_program_path(&new_binary, &roots.old_binary_path()) {
+                warnings.push(format!(
+                    "could not keep the old phantombot path working: {e}"
+                ));
+            }
+            let mut schtasks = crate::services::task_scheduler::ProcessSchtasksRunner;
+            let failed_tasks = move_scheduled_tasks(&roots, &new_binary, &mut schtasks);
+            if !failed_tasks.is_empty() {
+                warnings.push(format!(
+                    "could not move scheduled task(s) to the install: {}",
+                    failed_tasks.join(", ")
+                ));
+            }
+            let task_warning = if warnings.is_empty() {
+                None
+            } else {
+                Some(warnings.join("; "))
+            };
             FirstRunOutcome::Migrated {
                 steps: report.steps,
                 backup_dir,
                 path_warning,
+                task_warning,
             }
         }
         Err(e) => {
@@ -415,6 +519,7 @@ pub fn outcome_line(args: &FirstRunArgs, outcome: &FirstRunOutcome) -> Option<St
             steps,
             backup_dir,
             path_warning,
+            task_warning,
         } => {
             let installed = install_roots(args.roots, args.exe).new_binary_path();
             let mut line = format!(
@@ -435,6 +540,9 @@ pub fn outcome_line(args: &FirstRunArgs, outcome: &FirstRunOutcome) -> Option<St
                     "phantombot: could not add {} to your PATH: {w}; add it by hand to keep calling phantombot\n",
                     alias_dir(&installed).display()
                 ));
+            }
+            if let Some(w) = task_warning {
+                line.push_str(&format!("phantombot: {w}\n"));
             }
             Some(line)
         }
@@ -517,8 +625,8 @@ fn retired_from(exe: &Path, roots: &Roots) -> Option<PathBuf> {
 /// started from the install folder and renamed before it read its own path:
 /// continue as whatever is installed there now. Never migrate the backup.
 fn retired_hook(argv0: &str, exe: &Path, roots: &Roots) -> LaunchHook {
-    let on_purpose =
-        argv0.contains('/') && std::fs::canonicalize(argv0).ok() == std::fs::canonicalize(exe).ok();
+    let on_purpose = (argv0.contains('/') || argv0.contains('\\'))
+        && std::fs::canonicalize(argv0).ok() == std::fs::canonicalize(exe).ok();
     match retired_from(exe, roots) {
         Some(installed) if !on_purpose => {
             wait_for_migration(roots, MIGRATION_WAIT);
@@ -534,8 +642,21 @@ fn retired_hook(argv0: &str, exe: &Path, roots: &Roots) -> LaunchHook {
 /// `hook`, corrected for where this process's program file is now: when a
 /// migration (ours or another process's, successful or rolled back) moved it,
 /// continue as what sits at the install path, whatever the outcome was.
-fn follow_the_move(hook: LaunchHook, exe: &Path, exe_now: Option<&Path>) -> LaunchHook {
-    if exe_now == Some(exe) {
+///
+/// Windows: `current_exe()` keeps returning the load-time path even after the
+/// program file was renamed away, so a process that lost the lock carries on
+/// from a path that no longer exists — anything it starts via `current_exe()`
+/// (tick wakes, the sandbox runner, MCP config, the tasks it heals) would
+/// point at a missing file. When that path is gone and the install is there,
+/// continue as the installed binary.
+fn follow_the_move(
+    hook: LaunchHook,
+    exe: &Path,
+    exe_now: Option<&Path>,
+    installed: &Path,
+) -> LaunchHook {
+    let moved = exe_now != Some(exe) || (cfg!(windows) && !exe.exists() && installed.is_file());
+    if !moved {
         return hook;
     }
     let line = match hook {
@@ -543,9 +664,12 @@ fn follow_the_move(hook: LaunchHook, exe: &Path, exe_now: Option<&Path>) -> Laun
         LaunchHook::Line(line) => line,
         LaunchHook::Continue => String::new(),
     };
+    // On unix the alias sits at `exe`; on Windows the retired path is gone, so
+    // the re-exec target is the installed binary.
+    let target = if cfg!(windows) { installed } else { exe };
     LaunchHook::Reexec {
         line,
-        installed: exe.to_path_buf(),
+        installed: target.to_path_buf(),
     }
 }
 
@@ -574,8 +698,13 @@ pub fn run_on_launch() -> LaunchHook {
         roots: &roots,
         now: SystemTime::now(),
     };
-    let hook = launch_hook(&args, installed);
-    follow_the_move(hook, &exe, std::env::current_exe().ok().as_deref())
+    let hook = launch_hook(&args, installed.clone());
+    follow_the_move(
+        hook,
+        &exe,
+        std::env::current_exe().ok().as_deref(),
+        &installed,
+    )
 }
 
 /// The command that replaces this process with the installed binary: the
@@ -1063,25 +1192,77 @@ mod tests {
     #[test]
     fn a_moved_program_continues_from_the_install_path_whatever_the_outcome() {
         let exe = Path::new("/h/.local/bin/phantombot");
+        let installed = Path::new("/h/.local/bin/phantomyard-ai");
         let moved = Path::new("/h/backups/migrate-x/phantombot");
+        let target = if cfg!(windows) { installed } else { exe };
         let reexec = |line: &str| LaunchHook::Reexec {
             line: line.to_string(),
-            installed: exe.to_path_buf(),
+            installed: target.to_path_buf(),
         };
         // Another process migrated it; our own failed run rolled back.
         assert_eq!(
-            follow_the_move(LaunchHook::Continue, exe, Some(moved)),
+            follow_the_move(LaunchHook::Continue, exe, Some(moved), installed),
             reexec("")
         );
         assert_eq!(
-            follow_the_move(LaunchHook::Line("failed".into()), exe, Some(moved)),
+            follow_the_move(
+                LaunchHook::Line("failed".into()),
+                exe,
+                Some(moved),
+                installed
+            ),
             reexec("failed")
         );
         // Not moved: nothing changes.
         assert_eq!(
-            follow_the_move(LaunchHook::Continue, exe, Some(exe)),
+            follow_the_move(LaunchHook::Continue, exe, Some(exe), installed),
             LaunchHook::Continue
         );
+    }
+
+    #[test]
+    fn a_windows_process_on_a_retired_path_continues_from_the_installed_binary() {
+        let home = temp_home("follow");
+        let old = home
+            .join("Programs")
+            .join("phantombot")
+            .join("phantombot.exe");
+        let installed = home.join("Phantomyard Desktop").join("phantomyard-ai.exe");
+        write_bin(&installed, "NEW");
+        // Windows keeps current_exe() at the load-time path after the rename,
+        // so the move shows up as the path being gone.
+        let got = follow_the_move(LaunchHook::Continue, &old, Some(&old), &installed);
+        if cfg!(windows) {
+            assert_eq!(
+                got,
+                LaunchHook::Reexec {
+                    line: String::new(),
+                    installed: installed.clone(),
+                }
+            );
+        } else {
+            assert_eq!(got, LaunchHook::Continue);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_first_run_keeps_the_old_path_alive_as_a_hard_link() {
+        let (_home, roots, old) = windows_host("oldlink");
+        let fixed = install_roots(&roots, &old);
+        let new_binary = fixed.new_binary_path();
+        install_self(&old, &new_binary).unwrap();
+        install_console_launcher(&new_binary).unwrap();
+        let (stamp, created_at) = stamp_and_created(now());
+        migrate_program(&fixed, MigrateOptions { probe: false }, &stamp, &created_at).unwrap();
+        // The migration retired the old program: the path is gone.
+        assert!(fs::symlink_metadata(&old).is_err());
+        // Linking the install back keeps every task and relaunch on the old
+        // path working.
+        assert!(link_old_program_path(&new_binary, &old).unwrap());
+        assert_eq!(fs::read(&old).unwrap(), fs::read(&new_binary).unwrap());
+        // Already there: left alone.
+        assert!(!link_old_program_path(&new_binary, &old).unwrap());
     }
 
     #[test]

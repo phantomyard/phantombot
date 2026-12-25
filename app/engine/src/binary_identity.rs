@@ -42,6 +42,15 @@ pub(crate) fn is_dev_build_artifact(exec_path: &str) -> bool {
         .any(|w| w[0] == "target" && matches!(w[1], "debug" | "release"))
 }
 
+/// Whether `name` — a process image or executable basename, any case — is one
+/// of the shipped phantombot executable names. Used where only the name is
+/// known (the Windows process listing: `stop`/`restart` must find a daemon
+/// started as `phantomyard-ai.exe` or through a `.com` launcher, not only
+/// `phantombot.exe`).
+pub fn is_phantombot_exec_name(name: &str) -> bool {
+    PHANTOMBOT_EXEC_NAMES.contains(&name.to_lowercase().as_str())
+}
+
 /// `isPhantombotBinary(execPath)`: exact, case-insensitive basename match, and
 /// never a cargo dev artefact (`target/{debug,release}`).
 pub fn is_phantombot_binary(exec_path: &str) -> bool {
