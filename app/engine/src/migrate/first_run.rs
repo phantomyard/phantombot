@@ -327,11 +327,21 @@ fn launch_hook(args: &FirstRunArgs, installed: PathBuf) -> LaunchHook {
     }
 }
 
-/// Wait until no migration holds the lock (bounded by `limit`).
+/// Wait until no migration holds the lock (bounded by `limit`). A lock file
+/// that cannot be opened (a read-only home, as in a sandboxed turn) also fails
+/// to lock, but nobody holds it: do not wait for that.
 fn wait_for_migration(roots: &Roots, limit: std::time::Duration) {
     let lock_path = roots.app_state_dir().join(LOCK_FILE_NAME);
+    let openable = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .is_ok()
+    };
     let until = std::time::Instant::now() + limit;
     while crate::run_lock::acquire_run_lock(&lock_path).is_err()
+        && openable()
         && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -831,5 +841,26 @@ mod tests {
             follow_the_move(LaunchHook::Continue, exe, Some(exe)),
             LaunchHook::Continue
         );
+    }
+
+    #[test]
+    fn waits_for_a_held_lock_but_not_for_one_that_cannot_be_opened() {
+        let limit = std::time::Duration::from_millis(600);
+        let (_home, roots, _old) = legacy_host("wait");
+        let lock_path = roots.app_state_dir().join(LOCK_FILE_NAME);
+        let held = crate::run_lock::acquire_run_lock(&lock_path).ok();
+        assert!(held.is_some());
+        let start = std::time::Instant::now();
+        wait_for_migration(&roots, limit);
+        assert!(start.elapsed() >= limit);
+        drop(held);
+
+        // A folder at the lock path: opening it for writing always fails,
+        // also for root, like a read-only home.
+        let _ = std::fs::remove_file(&lock_path);
+        std::fs::create_dir_all(&lock_path).unwrap();
+        let start = std::time::Instant::now();
+        wait_for_migration(&roots, limit);
+        assert!(start.elapsed() < limit);
     }
 }
