@@ -11,7 +11,9 @@
 //! Order of the passes (identical to `runHeartbeatCli`):
 //!   1. `runHeartbeat` — promote tagged captures, sync/retire drawers, ingest
 //!      the closed day, check `## Recent` staleness, refresh FTS
-//!      (`memory::heartbeat`);
+//!      (`memory::heartbeat`),
+//!      then the "new version available" check
+//!      (`update::notify::check_and_notify_once`);
 //!   2. turn-tail flush sweep — drain sub-threshold conversation tails
 //!      (`memory::turn_index::flush_due_conversation_turns`);
 //!   3. incremental note embed pass — embed chunks whose text hash changed
@@ -28,9 +30,7 @@
 //! `rotateLogs`) are the [`HeartbeatCliSeams`] fields.
 //!
 //! TypeScript also refreshed the embedded pi's model catalogue here; the native
-//! engine asks the provider itself. Still absent: the update-notify check
-//! (`r.updateCheck`, needs the channel transports — `run_heartbeat` carries no
-//! update check and prints no update line).
+//! engine asks the provider itself.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,10 @@ use crate::timer_health::{load_persona_heartbeat_last_fired, record_heartbeat_fi
 use crate::turn::nightly_trigger::{
     day_rolled_over, detect_nightly_host_env, spawn_nightly_sweep, NightlyTriggerReason,
 };
+use crate::update::flow_host::SystemHeartbeatNotifyDeps;
+use crate::update::notify::{
+    check_and_notify_once, CheckAndNotifyOnceInput, CheckAndNotifyOnceResult, CheckStatus,
+};
 
 /// A TypeScript test seam: `false` → skip the pass, a function → substitute
 /// it, absent → the production path.
@@ -64,6 +68,7 @@ pub enum Seam<'a, F: ?Sized + 'a> {
     Custom(&'a mut F),
 }
 
+type UpdateSeam<'a> = Seam<'a, dyn FnMut(&Config) -> CheckAndNotifyOnceResult>;
 type HealSeam<'a> = Seam<'a, dyn FnMut(&Config, &str)>;
 type EmbedSeam<'a> = Seam<'a, dyn FnMut(&Config, &Path, &str) -> Option<EmbedNotesResult>>;
 type NightlySeam<'a> = Seam<'a, dyn FnMut(&str, NightlyTriggerReason)>;
@@ -72,6 +77,8 @@ type RotateSeam<'a> = Seam<'a, dyn FnMut() -> Option<RotateLogDirResult>>;
 /// The TypeScript `RunHeartbeatCliInput` test seams.
 #[derive(Default)]
 pub struct HeartbeatCliSeams<'a> {
+    /// `fetchImpl` / `transport`: the "new version available" check.
+    pub update_check: UpdateSeam<'a>,
     /// `healSystemd`: the in-process service-manager self-heal.
     pub heal_systemd: HealSeam<'a>,
     /// `embedNotes`: the incremental note-embed pass.
@@ -220,8 +227,7 @@ pub fn run_heartbeat_cli_with(input: RunHeartbeatCliInput<'_>) -> i32 {
         .unwrap_or_else(|| crate::memory::index_path(&persona));
 
     // 1. The primary mechanical pass. TS: runHeartbeat({personaDir, indexPath,
-    //    memoryDbPath, persona, config, currentVersion}). The Rust port has no
-    //    update-notify check (no channel transports here); see module docs.
+    //    memoryDbPath, persona, config, currentVersion}).
     let r = match crate::memory::store::open(&config.memory_db_path) {
         Ok(store) => crate::memory::heartbeat::run_heartbeat(
             &store,
@@ -235,6 +241,43 @@ pub fn run_heartbeat_cli_with(input: RunHeartbeatCliInput<'_>) -> i32 {
             let _ = writeln!(err, "phantombot heartbeat: {e}");
             return 1;
         }
+    };
+
+    // Tell the Telegram allowlist once about a release this host does not run
+    // yet. A failed lookup is a line in the summary, never a failed heartbeat.
+    let update = match &mut seams.update_check {
+        Seam::Skip => None,
+        Seam::Custom(f) => Some(f(config)),
+        Seam::Default => Some(check_and_notify_once(
+            &CheckAndNotifyOnceInput {
+                config,
+                current_version: crate::version::VERSION,
+                last_notified_path: None,
+                bin_path: None,
+                env: None,
+                proc_platform: None,
+                proc_arch: None,
+                now_ms: Some(now_ms as f64),
+            },
+            &mut SystemHeartbeatNotifyDeps::new(),
+        )),
+    };
+    let update_line = match update {
+        Some(u) if u.status == CheckStatus::Notified => {
+            let version = u.latest_version.unwrap_or_default();
+            crate::log::info(
+                "heartbeat: notified update available",
+                &[
+                    ("version", json!(version)),
+                    ("recipients", json!(u.notified_recipients)),
+                ],
+            );
+            format!(", notified update {version}")
+        }
+        Some(u) if u.status == CheckStatus::ReleaseCheckFailed => {
+            format!(", update-check failed ({})", u.error.unwrap_or_default())
+        }
+        _ => String::new(),
     };
 
     // 2. Drain sub-threshold conversation turn tails on the heartbeat's
@@ -401,11 +444,12 @@ pub fn run_heartbeat_cli_with(input: RunHeartbeatCliInput<'_>) -> i32 {
     //    rollover).
     let _ = writeln!(
         out,
-        "heartbeat ok: promoted {}, stale {}, indexed {}{}{}",
+        "heartbeat ok: promoted {}, stale {}, indexed {}{}{}{}",
         r.promoted.len(),
         r.stale_recent.len(),
         r.indexed_files,
         note_embed_line,
+        update_line,
         rollover_line
     );
     0
@@ -509,6 +553,7 @@ mod tests {
             out: &mut out,
             err: &mut err,
             seams: HeartbeatCliSeams {
+                update_check: Seam::Skip,
                 embed_notes: Seam::Skip,
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
@@ -549,6 +594,7 @@ mod tests {
             out: &mut out,
             err: &mut err,
             seams: HeartbeatCliSeams {
+                update_check: Seam::Skip,
                 embed_notes: Seam::Custom(&mut embed),
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
@@ -577,6 +623,7 @@ mod tests {
             out: &mut out2,
             err: &mut err2,
             seams: HeartbeatCliSeams {
+                update_check: Seam::Skip,
                 embed_notes: Seam::Custom(&mut empty),
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
@@ -605,6 +652,7 @@ mod tests {
             out: &mut out,
             err: &mut err,
             seams: HeartbeatCliSeams {
+                update_check: Seam::Skip,
                 embed_notes: Seam::Skip,
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Skip,
@@ -630,6 +678,7 @@ mod tests {
             out: &mut out,
             err: &mut err,
             seams: HeartbeatCliSeams {
+                update_check: Seam::Skip,
                 embed_notes: Seam::Skip,
                 heal_systemd: Seam::Skip,
                 rotate_logs: Seam::Custom(&mut rot),
@@ -638,5 +687,53 @@ mod tests {
         });
         assert_eq!(code, 0);
         assert!(String::from_utf8_lossy(&out).contains("heartbeat ok:"));
+    }
+
+    #[test]
+    fn the_update_check_shows_in_the_summary_and_never_fails_the_heartbeat() {
+        let result = |status, latest: Option<&str>, error: Option<&str>| CheckAndNotifyOnceResult {
+            status,
+            latest_version: latest.map(str::to_string),
+            notified_recipients: Some(1),
+            error: error.map(str::to_string),
+        };
+        for (answer, line) in [
+            (
+                result(CheckStatus::Notified, Some("1.2.0"), None),
+                ", notified update 1.2.0\n",
+            ),
+            (
+                result(CheckStatus::ReleaseCheckFailed, None, Some("HTTP 503")),
+                ", update-check failed (HTTP 503)\n",
+            ),
+            (
+                result(CheckStatus::AlreadyNotified, Some("1.2.0"), None),
+                "",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (config, index_path) = seeded(tmp.path());
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut check = |_c: &Config| answer.clone();
+            let code = run_heartbeat_cli_with(RunHeartbeatCliInput {
+                config: Some(&config),
+                persona: Some("p"),
+                now_ms: NOW_MS,
+                index_path: Some(&index_path),
+                out: &mut out,
+                err: &mut err,
+                seams: HeartbeatCliSeams {
+                    update_check: Seam::Custom(&mut check),
+                    embed_notes: Seam::Skip,
+                    heal_systemd: Seam::Skip,
+                    rotate_logs: Seam::Skip,
+                    trigger_nightly: Seam::Skip,
+                },
+            });
+            assert_eq!(code, 0);
+            let text = String::from_utf8_lossy(&out).into_owned();
+            assert!(text.ends_with(line), "{text}");
+            assert_eq!(text.contains("update"), !line.is_empty(), "{text}");
+        }
     }
 }
