@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -301,12 +301,9 @@ pub fn run_sandbox(
     let timeout_thread = {
         let timeout_done = Arc::clone(&timeout_done);
         thread::spawn(move || {
-            let (lock, cv) = &*timeout_done;
-            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let (guard, _) = cv
-                .wait_timeout(guard, Duration::from_millis(timeout_ms))
-                .unwrap_or_else(|e| e.into_inner());
-            if !*guard {
+            // Held until after the kill, so the run cannot end in between.
+            let done = wait_until_done(&timeout_done, Duration::from_millis(timeout_ms));
+            if !*done {
                 kill_tree(pid);
             }
         })
@@ -344,6 +341,17 @@ pub fn run_sandbox(
         output: String::from_utf8_lossy(&out.buf).into_owned(),
         truncated: out.truncated,
     })
+}
+
+/// Waits until the run is done or `limit` has passed; the guard says which.
+/// A run that ended before the wait began has already notified, and a spurious
+/// wakeup is not a timeout, so only the flag counts.
+fn wait_until_done(done: &(Mutex<bool>, Condvar), limit: Duration) -> MutexGuard<'_, bool> {
+    let (lock, cv) = done;
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    cv.wait_timeout_while(guard, limit, |done| !*done)
+        .unwrap_or_else(|e| e.into_inner())
+        .0
 }
 
 /// `sandboxExecChild` (`__sandbox_exec`): validates the launch arguments and
@@ -765,6 +773,17 @@ mod tests {
         assert!(!child_home.is_empty());
         assert_ne!(child_home, host_home);
         assert!(r.output.contains("escort=none"));
+    }
+
+    #[test]
+    fn a_run_that_ended_before_the_wait_does_not_sit_out_the_limit() {
+        let limit = Duration::from_secs(20);
+        let ended = (Mutex::new(true), Condvar::new());
+        let started = Instant::now();
+        assert!(*wait_until_done(&ended, limit));
+        assert!(started.elapsed() < limit);
+        let running = (Mutex::new(false), Condvar::new());
+        assert!(!*wait_until_done(&running, Duration::from_millis(5)));
     }
 
     #[test]
