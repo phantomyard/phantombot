@@ -214,8 +214,14 @@ impl Shell {
             // The flow returned: land its result notice, end the prompting
             // latch and refresh the snapshot — the TS handler's
             // `finally { setPrompting(false); await refresh(); }`.
+            //
+            // An EMPTY notice lands nothing: a row that was dismissed before
+            // it changed anything (Keys → Set cancelled at the prompt) never
+            // called `setNotice`, so the bar keeps what it showed.
             ScreenQuestion::FlowDone(notice) => {
-                self.router.set_notice(&notice);
+                if !notice.is_empty() {
+                    self.router.set_notice(&notice);
+                }
                 self.router.set_prompting(false);
                 self.effects.refresh();
                 true
@@ -1098,6 +1104,23 @@ mod tests {
             sh.effects.detail_nonce(),
             1,
             "the flow's finally refresh re-gathers the settings reading"
+        );
+    }
+
+    #[test]
+    fn a_flow_done_without_a_notice_leaves_the_bar_as_it_was() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.router.set_notice("kept");
+        sh.router.set_prompting(true);
+        assert!(sh.park_question(ScreenQuestion::FlowDone(String::new())));
+        assert_eq!(sh.router.notice(), Some("kept"));
+        assert!(!sh.router.prompting());
+        assert_eq!(
+            sh.effects.detail_nonce(),
+            1,
+            "the row ended, so the snapshot still refreshes"
         );
     }
 }
