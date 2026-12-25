@@ -85,10 +85,17 @@ impl<'a> QuestionBridge<'a> {
         self.host.ask_confirm(request)
     }
 
-    /// `askChoice` straight through the bridge: a row's own picker (the Voice
-    /// row's provider prompt) rather than one a flow asks.
+    /// `askChoice` straight through the bridge: a row's own picker (the
+    /// Voice row's provider prompt, the Autostart selector) rather than one a
+    /// flow asks.
     pub fn ask_choice(&mut self, request: ChooseRequest) -> Option<String> {
         self.host.ask_choice(request)
+    }
+
+    /// `askValue` straight through the bridge: a row's own value box (the boot
+    /// password ask) rather than one a flow asks.
+    pub fn ask_value(&mut self, request: AskRequest) -> Option<String> {
+        self.host.ask_value(request)
     }
 }
 

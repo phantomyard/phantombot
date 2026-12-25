@@ -25,6 +25,7 @@ pub mod app_scene;
 pub mod app_settings;
 pub mod app_shell;
 pub mod ask;
+pub mod autostart_row;
 pub mod boot;
 pub mod brain_flow;
 pub mod brain_onboarding;
