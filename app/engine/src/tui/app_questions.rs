@@ -78,11 +78,17 @@ impl<'a> QuestionBridge<'a> {
         QuestionBridge { host }
     }
 
-    /// `askConfirmValue` straight through the bridge: the rows whose confirm
-    /// is raised by the row itself — the Memory row's write confirm — rather
-    /// than by the flow they run.
+    /// `askConfirmValue` straight through the bridge: a row's own confirm
+    /// (the Memory and Voice rows' write confirms, the restart prompt) rather
+    /// than one a flow asks.
     pub fn ask_confirm(&mut self, request: ConfirmRequest) -> bool {
         self.host.ask_confirm(request)
+    }
+
+    /// `askChoice` straight through the bridge: a row's own picker (the Voice
+    /// row's provider prompt) rather than one a flow asks.
+    pub fn ask_choice(&mut self, request: ChooseRequest) -> Option<String> {
+        self.host.ask_choice(request)
     }
 }
 
