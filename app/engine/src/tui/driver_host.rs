@@ -49,14 +49,14 @@
 //!   a system line in the TUI chat even while the loop is idle. It stops
 //!   when the session closes.
 //!
-//! The `ImportAgent` and `RestoreArchived` commands have no flow runner yet
-//! (the OpenClaw import and archive restore flows are not ported) — they land
-//! with their flows; [`RuntimeHost::command`] accepts them without acting.
 //! The MCP screen's rows are wired: Configure → MCP reads the registry off
 //! disk (`mcp_row::load_mcp_servers`), `t` / `a` run each probe on its own
 //! `tui-mcp-probe` worker and land the verdict by name when the worker wakes
 //! the loop, and `d` runs the two confirms on a flow
-//! (`mcp_row::start_remove_mcp_server`).
+//! (`mcp_row::start_remove_mcp_server`). The OpenClaw import and archive
+//! restore run on [`super::persona_import`]: the questions, the CLI's own
+//! write paths, the landing, the wizard's Brain steps for the import from the
+//! wizard, and the restart offer.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -83,6 +83,7 @@ use super::mcp::McpAction;
 use super::mcp_flow::ProbeResult;
 use super::mcp_row::{self, McpProbe};
 use super::memory_row;
+use super::persona_import;
 use super::persona_routes;
 use super::question_queue::{QuestionPump, ScreenQuestion};
 use super::snapshot::{HostSnapshot, PersonaSnapshot};
@@ -680,9 +681,38 @@ impl DriverHost for RuntimeHost {
                     self.pump = Some(pump);
                 }
             }
-            // No flow runner yet: the OpenClaw import and the archive
-            // restore land with their own flows.
-            HostCommand::ImportAgent { .. } | HostCommand::RestoreArchived => {}
+            HostCommand::ImportAgent { from_wizard } => {
+                let existing: Vec<String> = host.personas.iter().map(|p| p.name.clone()).collect();
+                // OpenClaw's own default workspace: prefilled only when it is
+                // really there, so the common case is one Enter and a wrong
+                // guess is never shown.
+                let openclaw_default = {
+                    let default = crate::paths::home().join(".openclaw").join("workspace");
+                    default.exists().then(|| default.display().to_string())
+                };
+                let wake = self.wake_changed();
+                if let Some(pump) = persona_import::start_import_agent(
+                    shell,
+                    from_wizard,
+                    existing,
+                    openclaw_default,
+                    wake,
+                ) {
+                    self.pump = Some(pump);
+                }
+            }
+            HostCommand::RestoreArchived => {
+                let existing: Vec<String> = host.personas.iter().map(|p| p.name.clone()).collect();
+                let wake = self.wake_changed();
+                if let Some(pump) = persona_import::start_restore_archived(
+                    shell,
+                    host.personas_dir.clone(),
+                    existing,
+                    wake,
+                ) {
+                    self.pump = Some(pump);
+                }
+            }
             HostCommand::Mcp(action) => self.mcp_command(shell, host, action),
         }
     }
@@ -944,6 +974,50 @@ mod tests {
         assert!(!shell.router.prompting(), "the latch ends with the flow");
         assert_eq!(shell.router.notice(), None, "a dismissed row says nothing");
         assert!(shell.router.ask().is_none(), "FlowDone clears the screen");
+    }
+
+    #[test]
+    fn the_import_route_parks_its_source_box_and_ends_on_cancel() {
+        let (mut host, wake_rx, _chat) = row_host();
+        let mut shell = shell_on("robbie");
+        let snap = snapshot_of(vec![persona("robbie")], "robbie");
+
+        host.command(
+            &mut shell,
+            &snap,
+            HostCommand::ImportAgent { from_wizard: false },
+        );
+        assert!(shell.router.prompting(), "the flow latches the prompt");
+        wait_wake(&wake_rx);
+        assert!(host.wake(&mut shell, &snap));
+        let ask = shell.router.ask().expect("the source box is parked");
+        assert_eq!(ask.request.title, "Import from OpenClaw");
+
+        // esc on the source box: the import stands down without asking more.
+        host.command(&mut shell, &snap, HostCommand::Ask(None));
+        wait_wake(&wake_rx);
+        assert!(host.wake(&mut shell, &snap));
+        assert!(!shell.router.prompting(), "the latch ends with the flow");
+        assert_eq!(shell.router.notice(), Some("import cancelled"));
+    }
+
+    #[test]
+    fn the_restore_route_lands_its_notice_when_there_is_nothing_to_restore() {
+        let (mut host, wake_rx, _chat) = row_host();
+        let mut shell = shell_on("robbie");
+        let dir = tempfile::tempdir().unwrap();
+        let mut snap = snapshot_of(vec![persona("robbie")], "robbie");
+        snap.personas_dir = dir.path().join("personas").display().to_string();
+
+        host.command(&mut shell, &snap, HostCommand::RestoreArchived);
+        assert!(shell.router.prompting(), "the flow latches the prompt");
+        wait_wake(&wake_rx);
+        assert!(host.wake(&mut shell, &snap));
+        assert!(!shell.router.prompting(), "the latch ends with the flow");
+        assert_eq!(
+            shell.router.notice(),
+            Some("no archived personas to restore")
+        );
     }
 
     #[test]
