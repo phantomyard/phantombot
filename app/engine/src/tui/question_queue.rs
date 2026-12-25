@@ -76,6 +76,12 @@ pub enum ScreenQuestion {
     /// on the notice bar and ends the prompting latch on (`finally {
     /// setPrompting(false); await refresh(); }`).
     FlowDone(String),
+    /// The persona was created or resumed and the app lands on it
+    /// (`setPersonaName(name); nav = []; setScreen("persona")` — the wizard's
+    /// `onFinish` and Create Persona's `onCreate`). One-way, like `Note`: the
+    /// landing is applied when the loop drains it, before the flow's
+    /// `FlowDone` notice.
+    CreatedPersona(String),
 }
 
 /// What the screen answers back to the waiting flow.
@@ -213,6 +219,12 @@ impl FlowQuestions {
     /// loop opens the Editor screen on it before the flow's `finish`.
     pub fn open_editor(&self, path: &str) {
         self.send(ScreenQuestion::OpenEditor(path.to_string()));
+    }
+
+    /// Land the app on the persona the flow just created: the loop clears the
+    /// stack and opens Configure under its name, before the flow's `finish`.
+    pub fn created_persona(&self, persona: &str) {
+        self.send(ScreenQuestion::CreatedPersona(persona.to_string()));
     }
 }
 
