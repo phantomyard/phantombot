@@ -957,17 +957,28 @@ mod tests {
         let mut session = open_with(&fx, vec![harness]);
         session.send("hello", None, 1000);
         let expected = fx.config.personas_dir.join("phantom");
-        let requests = seen.lock().unwrap();
-        let extraction = requests
-            .iter()
-            .find(|r| r.tools_mode == Some(ToolsMode::None) && r.mcp_none)
-            .expect("the extraction request");
         let expected_tmp = expected.join("tmp");
-        assert_eq!(extraction.working_dir.as_deref(), Some(expected.as_path()));
-        assert_eq!(
-            extraction.tmp_base_dir.as_deref(),
-            Some(expected_tmp.as_path())
-        );
+        // Extraction runs on its own thread after the turn (it must never hold
+        // Done back): wait for its request to land before reading it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (working_dir, tmp_base_dir) = loop {
+            {
+                let requests = seen.lock().unwrap();
+                if let Some(found) = requests
+                    .iter()
+                    .find(|r| r.tools_mode == Some(ToolsMode::None) && r.mcp_none)
+                {
+                    break (found.working_dir.clone(), found.tmp_base_dir.clone());
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the extraction request never arrived"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(working_dir.as_deref(), Some(expected.as_path()));
+        assert_eq!(tmp_base_dir.as_deref(), Some(expected_tmp.as_path()));
     }
 
     // ----------------------------------------------------------------- submit

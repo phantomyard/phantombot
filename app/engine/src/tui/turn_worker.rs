@@ -29,7 +29,16 @@
 //! `memory_db_path`: the session's `Arc<SqliteMemoryStore>` is not `Send`
 //! (rusqlite's `Connection` is not `Sync`), and a channel turn already runs
 //! over its own connection on its worker. WAL makes the two connections see
-//! each other's writes.
+//! each other's writes. `memory_db_path` comes from `config`, so an
+//! `OpenChatInput::memory` store whose file lives elsewhere is the session's
+//! history view, never the turn's write target.
+//!
+//! Durable-fact extraction is NOT part of the turn: it is a model call of its
+//! own and `run_turn_streaming` would run the hook inline, holding `Done`
+//! back and keeping the screen busy until it returned (TS starts it un-awaited
+//! for the same reason). A completed turn therefore leaves `extract_facts`
+//! unset and starts `extract_durable_facts` on its own thread after the
+//! stream, with its own signal and its own memory connection.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -345,15 +354,6 @@ impl TurnJob {
         );
         let puller: Option<Box<FactPuller<'_>>> = fact_puller
             .map(|f| Box::new(move |_s: Option<&AbortSignal>| f()) as Box<FactPuller<'_>>);
-        let extractor = crate::turn::durable_facts::make_fact_extractor(
-            &self.config,
-            &self.persona,
-            &self.conversation,
-            memory.clone() as Arc<dyn MemoryTurnStore>,
-            &self.harnesses,
-            Some(self.agent_dir.as_path()),
-            None,
-        );
 
         let mut turn = TurnInput::new(
             &self.persona,
@@ -380,7 +380,9 @@ impl TurnJob {
         turn.retrieve = retriever.as_deref();
         turn.index_turns = turn_indexer.as_deref();
         turn.pull_facts = puller.as_deref();
-        turn.extract_facts = extractor.as_deref();
+        // Unset: extraction runs after the stream on its own thread (see the
+        // module docs), never inline before `Done`.
+        turn.extract_facts = None;
         // See the trust note at chat_session.rs's top. Trusted turns skip the
         // threat screen, so no screener is built here.
         turn.trusted = true;
@@ -467,6 +469,39 @@ impl TurnJob {
                     let message = turn_error_message(&e);
                     (translator.emit)(ChatEvent::Error(message));
                 }
+            }
+        }
+
+        // Durable-fact extraction: a model call of its own, started only
+        // after a turn that finished (`Done` arrived), on its own thread with
+        // its own signal so neither `^c` nor a slow fact call can hold the
+        // reply back. The extractor opens its own memory connection.
+        if translator.completed
+            && self.config.durable_facts.is_some_and(|s| s.enabled)
+            && !self.harnesses.is_empty()
+        {
+            let config = self.config.clone();
+            let persona = self.persona.clone();
+            let conversation = self.conversation.clone();
+            let agent_dir = self.agent_dir.clone();
+            let harnesses = self.harnesses.clone();
+            let spawned = std::thread::Builder::new()
+                .name("tui-extract".to_string())
+                .spawn(crate::engine_scope::inherit_scope(move || {
+                    crate::channels::daemon_turn::extract_durable_facts(
+                        &config,
+                        &persona,
+                        &conversation,
+                        &agent_dir,
+                        &harnesses,
+                        &AbortSignal::new(),
+                    );
+                }));
+            if let Err(error) = spawned {
+                crate::log::warn(
+                    "tui: could not start durable-fact extraction",
+                    &[("error", serde_json::Value::String(error.to_string()))],
+                );
             }
         }
     }
@@ -639,6 +674,78 @@ mod tests {
         assert_eq!(turns[1].text, "Hello");
     }
 
+    /// Kai's parity ask on #1232: the seen-prefix skip must hold for a
+    /// terminal `Error` (streamed to the sink, translated only in the walk)
+    /// and for a fallback (a recoverable error from the first harness, the
+    /// second answering) — the same events `ChatSession::send` returns.
+    #[test]
+    fn run_and_session_send_agree_on_terminal_errors_and_fallback() {
+        // (a) A terminal Error chunk after streamed text.
+        fn terminal_error_chain() -> Vec<Arc<dyn Harness>> {
+            vec![mock(|_| {
+                vec![
+                    HarnessChunk::Text("partial".into()),
+                    HarnessChunk::Error(harness_error("boom")),
+                ]
+            })]
+        }
+        let sync_fx = fx();
+        let mut sync_session = open_with(&sync_fx, terminal_error_chain());
+        let sent = sync_session.send("hi", None, 1000);
+        let job_fx = fx();
+        let job_session = open_with(&job_fx, terminal_error_chain());
+        let job = job_session.turn_job("hi", AbortSignal::new());
+        let mut streamed = Vec::new();
+        job.run(&|| 1000, &mut |event| streamed.push(event));
+        assert_eq!(streamed, sent);
+        assert_eq!(
+            streamed,
+            vec![
+                ChatEvent::Text("partial".into()),
+                ChatEvent::Error("boom".into())
+            ]
+        );
+
+        // (b) The first harness streams text and fails recoverably; the
+        // second answers the turn.
+        fn fallback_chain(tag: &str) -> Vec<Arc<dyn Harness>> {
+            // The cooldown store is process-wide: each run gets its own ids so
+            // the first run's failure never cools down the second's primary.
+            let primary: Arc<dyn Harness> = Arc::new(MockHarness {
+                id: format!("test-primary-fallback-{tag}"),
+                script: Box::new(|_| {
+                    let mut err = harness_error("rate limited");
+                    err.recoverable = true;
+                    vec![
+                        HarnessChunk::Text("hello ".into()),
+                        HarnessChunk::Error(err),
+                    ]
+                }),
+            });
+            let backup: Arc<dyn Harness> = Arc::new(MockHarness {
+                id: format!("test-backup-fallback-{tag}"),
+                script: Box::new(|_| vec![done("hello world")]),
+            });
+            vec![primary, backup]
+        }
+        let sync_fx = fx();
+        let mut sync_session = open_with(&sync_fx, fallback_chain("sync"));
+        let sent = sync_session.send("hi", None, 1000);
+        let job_fx = fx();
+        let job_session = open_with(&job_fx, fallback_chain("job"));
+        let job = job_session.turn_job("hi", AbortSignal::new());
+        let mut streamed = Vec::new();
+        job.run(&|| 1000, &mut |event| streamed.push(event));
+        assert_eq!(streamed, sent);
+        assert_eq!(
+            streamed,
+            vec![
+                ChatEvent::Text("hello ".into()),
+                ChatEvent::Done("hello world".into())
+            ]
+        );
+    }
+
     #[test]
     fn spawn_streams_the_events_then_ended_and_wakes_the_loop_each_time() {
         let fx = fx();
@@ -766,6 +873,67 @@ mod tests {
         }
         let next = session.finish_turn(1003).expect("the queued prompt");
         assert_eq!(next.text, "two");
+    }
+
+    #[test]
+    fn ended_arrives_while_durable_fact_extraction_is_still_held_open() {
+        use crate::memory::api::{AppendTurn, Role, TurnOrigin, TurnStore};
+        use crate::turn::harness::ToolsMode;
+
+        let mut fx = fx();
+        fx.config.durable_facts = Some(crate::config::DEFAULT_DURABLE_FACTS);
+        // Seed past the 30-turn window so a finished turn evicts and extracts.
+        for i in 0..16 {
+            let pair = |role: Role, text: String| AppendTurn {
+                persona: "phantom".into(),
+                conversation: "cli:tui:phantom".into(),
+                role,
+                text,
+                source: None,
+                origin: Some(TurnOrigin::Channel),
+                embeddable: None,
+            };
+            fx.memory
+                .append_turn_pair(
+                    &pair(Role::User, format!("u{i}")),
+                    &pair(Role::Assistant, format!("a{i}")),
+                )
+                .unwrap();
+        }
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let was_started = Arc::clone(&started);
+        let held = Arc::clone(&release);
+        let harness = mock(move |req| {
+            if req.tools_mode == Some(ToolsMode::None) && req.mcp_none {
+                // The extraction model call: held open until the test lets go.
+                was_started.store(true, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !held.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                return vec![done("[]")];
+            }
+            vec![HarnessChunk::Text("hi".into()), done("hi")]
+        });
+        let session = open_with(&fx, vec![harness]);
+        let job = session.turn_job("hello", AbortSignal::new());
+        let worker = spawn(job, || {}).unwrap();
+
+        // The whole turn's stream ends while the extraction call is still
+        // held open: Done and Ended never wait on a model call of their own.
+        let messages = collect(&worker, Duration::from_secs(5));
+        assert!(matches!(messages.last(), Some(TurnMessage::Ended)));
+        assert_eq!(
+            events_of(&messages).last(),
+            Some(&ChatEvent::Done("hi".into()))
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(started.load(Ordering::SeqCst), "extraction never started");
+        release.store(true, Ordering::SeqCst);
     }
 
     #[test]
