@@ -248,6 +248,15 @@ impl Shell {
                 let _ = self.router.take_choose();
                 let _ = self.router.take_search();
                 let _ = self.router.take_brain_test();
+                // The screens' own state goes with their requests: a parked
+                // confirm's cursor and typed name-gate must not carry into
+                // the next flow's confirm (`sync_overlays` only builds a
+                // confirm state when none is there), and the seq-keyed
+                // screens must not linger either.
+                self.states.overlay.confirm = None;
+                self.states.overlay.ask = None;
+                self.states.overlay.choose = None;
+                self.states.overlay.search = None;
                 self.states.overlay.brain_test = None;
                 if !notice.is_empty() {
                     self.router.set_notice(&notice);
@@ -1203,12 +1212,36 @@ mod tests {
         assert!(sh.router.choose().is_some());
         assert!(sh.router.brain_test().is_some());
         // The screen's own state as the loop's sync would arm it.
+        use crate::tui::app_dispatch::ChooseScreenState;
+        use crate::tui::ask::AskState;
+        use crate::tui::confirm::ConfirmState;
+        use crate::tui::search_list::{SearchListRequest, SearchListState};
+
         sh.states.overlay.brain_test = Some(BrainTestState::testing());
+        // A flow that keyed into a screen leaves its state behind: the
+        // stale confirm cursor and typed name-gate must not carry into the
+        // next flow's confirm (`sync_overlays` builds one only when none is
+        // there).
+        sh.states.overlay.confirm = Some(ConfirmState {
+            index: 1,
+            typed: "ghost".to_string(),
+        });
+        sh.states.overlay.ask = Some((1, AskState::for_request(&AskRequest::default())));
+        sh.states.overlay.choose =
+            Some((1, ChooseScreenState::for_request(&ChooseRequest::default())));
+        sh.states.overlay.search = Some((
+            1,
+            SearchListState::for_request(&SearchListRequest::default()),
+        ));
         assert!(sh.park_question(ScreenQuestion::FlowDone(String::new())));
         assert!(sh.router.confirm().is_none());
         assert!(sh.router.ask().is_none());
         assert!(sh.router.choose().is_none());
         assert!(sh.router.brain_test().is_none());
+        assert!(sh.states.overlay.confirm.is_none());
+        assert!(sh.states.overlay.ask.is_none());
+        assert!(sh.states.overlay.choose.is_none());
+        assert!(sh.states.overlay.search.is_none());
         assert!(sh.states.overlay.brain_test.is_none());
     }
 

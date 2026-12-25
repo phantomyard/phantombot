@@ -2197,14 +2197,14 @@ mod tests {
         let _env = crate::paths::ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let cleared: Vec<(&str, Option<String>)> = [
-            "PHANTOMBOT_OPENAI_COMPATIBLE_BASE_URL",
-            "PHANTOMBOT_OPENAI_COMPATIBLE_MODEL",
-            "PHANTOMBOT_OPENAI_COMPATIBLE_DIMS",
-        ]
-        .into_iter()
-        .map(|name| (name, std::env::var(name).ok()))
-        .collect();
+        let cleared: Vec<(String, String)> = std::env::vars()
+            .filter(|(name, _)| {
+                name.starts_with("PHANTOMBOT_")
+                    && (name.contains("EMBED")
+                        || name.contains("OPENAI_COMPATIBLE")
+                        || name.contains("GEMINI"))
+            })
+            .collect();
         for (name, _) in &cleared {
             std::env::remove_var(name);
         }
@@ -2218,6 +2218,16 @@ mod tests {
         std::fs::write(&host_config, "default_persona = \"phantom\"\n").unwrap();
         let kai_dir = data_home.join("phantombot").join("personas").join("kai");
         std::fs::create_dir_all(&kai_dir).unwrap();
+        // The default phantom has no embeddings block: re-embedding it must
+        // still fail with the provider message (the negative half of the
+        // check above — the loader never reads another layer's config).
+        std::fs::create_dir_all(
+            data_home
+                .join("phantombot")
+                .join("personas")
+                .join("phantom"),
+        )
+        .unwrap();
         std::fs::write(
             kai_dir.join("config.toml"),
             "[embeddings]\nprovider = \"openai-compatible\"\n\n\
@@ -2247,13 +2257,19 @@ mod tests {
                     !stderr.contains("embeddings provider is \"none\""),
                     "stderr: {stderr}"
                 );
+                let mut out: Vec<u8> = Vec::new();
+                let mut err: Vec<u8> = Vec::new();
+                let code = LiveActionDeps.run_reembed("phantom", None, &mut out, &mut err);
+                let stderr = String::from_utf8_lossy(&err);
+                assert_eq!(code, 1, "stderr: {stderr}");
+                assert!(
+                    stderr.contains("embeddings provider is \"none\""),
+                    "stderr: {stderr}"
+                );
             })
         }));
         for (name, value) in cleared {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
+            std::env::set_var(name, value);
         }
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
