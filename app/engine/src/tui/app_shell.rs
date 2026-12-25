@@ -125,6 +125,12 @@ pub struct Shell {
     pub router: Router,
     pub states: ScreenStates,
     pub effects: AppEffects,
+    /// The MCP screen's loaded rows (`mcpServers` state in `App.tsx`):
+    /// `None` until the registry was read, the registry read on opening
+    /// Configure → MCP (`mcp_row::load_mcp_servers`), each probe's verdict
+    /// patched in by name and a deleted server's row dropped. The scene
+    /// copies it on every sync.
+    pub mcp_servers: Option<Vec<super::mcp::McpServerRow>>,
     parser: InputParser,
     /// When the pending escape sequence is flushed (Ink's next macrotask:
     /// due the moment it was scheduled).
@@ -154,6 +160,7 @@ impl Shell {
             router: Router::new(options),
             states: ScreenStates::default(),
             effects: AppEffects::new(),
+            mcp_servers: None,
             parser: InputParser::new(),
             escape_at: None,
             drop_settle_at: None,
@@ -228,6 +235,14 @@ impl Shell {
             // The editor's `useState` starts over when the screen mounts.
             ScreenQuestion::OpenEditor(path) => {
                 self.open_editor(&path);
+                true
+            }
+            // The MCP row's delete went through: the row leaves the screen's
+            // list (`setMcpServers(rows => rows?.filter(r => r.name !== name))`).
+            ScreenQuestion::McpRowRemoved(name) => {
+                if let Some(rows) = self.mcp_servers.as_mut() {
+                    rows.retain(|row| row.name != name);
+                }
                 true
             }
             // The flow returned: land its result notice, end the prompting

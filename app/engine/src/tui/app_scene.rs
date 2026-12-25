@@ -305,7 +305,8 @@ pub struct AppScene {
     pub chat: Option<ChatView>,
     /// The turn in flight; `None` while the session is idle.
     pub busy: Option<TurnActivity>,
-    /// The MCP screen's rows. Empty until the registry was read.
+    /// The MCP screen's rows (`mcpServers` state in `App.tsx`): the shell's
+    /// loaded rows, copied on every sync. Empty until the registry was read.
     pub mcp_servers: Vec<McpServerRow>,
     /// `listArchives().length`; `None` until the count was read.
     pub archive_count: Option<usize>,
@@ -498,6 +499,7 @@ impl DriverScene for AppScene {
             }
         }
         self.states = shell.states.clone();
+        self.mcp_servers = shell.mcp_servers.clone().unwrap_or_default();
         self.spinner = shell.spinner_frame();
 
         // The System screen reads the host on demand, as `App.tsx`'s

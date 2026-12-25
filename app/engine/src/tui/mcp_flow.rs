@@ -23,13 +23,17 @@
 //! order, and a malformed `mcp.json` error carries serde's wording after the
 //! TS prefix.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::mcp::{McpProbeStatus, McpServerRow};
+use crate::mcp_hub::McpHub;
 use crate::mcp_registry::{
     load_registry, referenced_vault_keys, remove_server, save_registry, McpAuth, McpRegistry,
-    McpServerEntry, McpTransport,
+    McpServerEntry, McpTransport, SecretLookup,
 };
+use crate::mcp_transport::{LiveMcpConnector, LiveMcpTransportHost, REQUEST_TIMED_OUT};
 
 /// How long one server gets to answer `tools/list` before we call it
 /// unreachable.
@@ -164,6 +168,95 @@ pub fn probe_mcp_server_with(
             detail: message,
         }),
     }
+}
+
+/// The live prober: a fresh hub over the persona's registry and its EXISTING
+/// vault, closed before returning (`finally { await hub.close(); vault.close() }`
+/// in `mcpFlow.ts`).
+///
+/// A fresh hub per probe, never one held for the screen's lifetime: a stdio
+/// child would outlive the navigation away. The vault is opened, never
+/// created (`resolve::open`): a probe must not write an `identity.json` the
+/// persona never had. A persona without a vault resolves no secrets, which is
+/// the same miss an absent key gives — a stdio server without auth still
+/// probes.
+pub struct LiveMcpProber {
+    persona_dir: PathBuf,
+}
+
+impl LiveMcpProber {
+    pub fn new(persona_dir: &Path) -> Self {
+        LiveMcpProber {
+            persona_dir: persona_dir.to_path_buf(),
+        }
+    }
+}
+
+/// The vault a probe resolves its secrets from: the persona's existing vault,
+/// or an empty one (`openPersonaVault` in TS would create an identity here;
+/// the Rust engine never writes one for a probe).
+enum ProbeVault {
+    Vault(Rc<crate::vault::store::Vault>),
+    Empty,
+}
+
+impl SecretLookup for ProbeVault {
+    fn get(&self, name: &str) -> Option<String> {
+        match self {
+            ProbeVault::Vault(vault) => vault.get(name),
+            ProbeVault::Empty => None,
+        }
+    }
+}
+
+impl McpProber for LiveMcpProber {
+    fn count_tools(
+        &mut self,
+        registry: &McpRegistry,
+        name: &str,
+        deadline_ms: u64,
+    ) -> Result<usize, String> {
+        let (mut host, vault) = match crate::vault::resolve::open(&self.persona_dir) {
+            Some(vault) => {
+                let vault = Rc::new(vault);
+                (
+                    LiveMcpTransportHost::with_vault(Rc::clone(&vault)),
+                    ProbeVault::Vault(vault),
+                )
+            }
+            None => (LiveMcpTransportHost::new(), ProbeVault::Empty),
+        };
+        // `Promise.race([hub.tools(name), timeout(deadline)])`: ONE deadline for
+        // the whole probe. The transport gets only the time left for each
+        // wait, so a server that keeps chatting or answers slowly on each
+        // request cannot stretch the call past it.
+        let deadline = Instant::now() + Duration::from_millis(deadline_ms);
+        host.request_timeout_ms = Some(deadline_ms);
+        host.deadline = Some(deadline);
+        let mut hub = McpHub::new(
+            registry.clone(),
+            Box::new(LiveMcpConnector::new(host, vault)),
+        );
+        let result = match hub.tools(name) {
+            Ok(tools) => Ok(tools.len()),
+            // A wait that ran out of the deadline reports the screen's own
+            // wording, on either transport (`no answer in ${n}s`).
+            Err(message) if message == REQUEST_TIMED_OUT => Err(no_answer_detail(deadline_ms)),
+            Err(message) => Err(message),
+        };
+        hub.close();
+        result
+    }
+}
+
+/// [`probe_mcp_server_with`] with the live hub behind it.
+pub fn probe_mcp_server_live(
+    persona_dir: &Path,
+    name: &str,
+    deadline_ms: u64,
+) -> Result<ProbeResult, String> {
+    let mut prober = LiveMcpProber::new(persona_dir);
+    probe_mcp_server_with(&mut prober, persona_dir, name, deadline_ms)
 }
 
 /// The vault surface `deleteMcpServer` needs to purge referenced keys.
@@ -454,6 +547,143 @@ mod tests {
         assert_eq!(result.tools, None);
         assert_eq!(result.detail, "not registered");
         assert!(prober.calls.is_empty());
+    }
+
+    // --- the live prober ---------------------------------------------------
+
+    #[test]
+    fn the_live_prober_reports_a_missing_command_as_unreachable() {
+        let dir = persona_dir(Some(BROKEN));
+        let result = probe_mcp_server_live(dir.path(), "broken", 2_000).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.tools, None);
+        assert!(
+            result.detail.contains("definitely-not-installed"),
+            "the client's own error, got {:?}",
+            result.detail
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_live_prober_says_no_answer_when_the_server_never_answers() {
+        // `sleep` never reads or answers the JSON-RPC handshake: the probe
+        // runs out of its deadline and reports the screen's own wording.
+        let dir = persona_dir(Some(
+            r#"{"mcpServers":{"mute":{"transport":"stdio","command":"sleep","args":["5"]}}}"#,
+        ));
+        let result = probe_mcp_server_live(dir.path(), "mute", 1_000).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.tools, None);
+        assert_eq!(result.detail, "no answer in 1s");
+    }
+
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> String {
+        let path = dir.join(name);
+        fs::write(&path, body).unwrap();
+        path.display().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_live_prober_deadline_holds_when_the_server_keeps_chatting() {
+        // A server that never answers the request but sends a notification
+        // every 300ms: the deadline is for the WHOLE probe, so the stream of
+        // messages cannot keep it on `probing`.
+        let dir = persona_dir(None);
+        let file = script(
+            dir.path(),
+            "chatty.sh",
+            r#"while :; do
+  IFS= read -r -t 0.3 line
+  st=$?
+  if [ $st -gt 128 ]; then
+    printf '{"jsonrpc":"2.0","method":"notifications/message","params":{}}\n'
+  elif [ $st -ne 0 ]; then
+    break
+  fi
+done
+"#,
+        );
+        let registry = format!(
+            r#"{{"mcpServers":{{"chatty":{{"transport":"stdio","command":"bash","args":["{file}"]}}}}}}"#
+        );
+        fs::write(dir.path().join("mcp.json"), registry).unwrap();
+        let started = std::time::Instant::now();
+        let result = probe_mcp_server_live(dir.path(), "chatty", 1_000).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.tools, None);
+        assert_eq!(result.detail, "no answer in 1s");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "kept probing past the deadline: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_live_prober_deadline_is_shared_across_the_handshake_and_tools_list() {
+        // Each answer arrives inside the window on its own (0.8s), but the two
+        // together run past the 1s deadline: the probe must say no answer.
+        let dir = persona_dir(None);
+        let file = script(
+            dir.path(),
+            "slow.sh",
+            r#"while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+      sleep 0.8
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"slow","version":"1"}}}\n' "$id" ;;
+    *'"method":"notifications/initialized"'*)
+      ;;
+    *'"method":"tools/list"'*)
+      id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+      sleep 0.8
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id" ;;
+  esac
+done
+"#,
+        );
+        let registry = format!(
+            r#"{{"mcpServers":{{"slow":{{"transport":"stdio","command":"bash","args":["{file}"]}}}}}}"#
+        );
+        fs::write(dir.path().join("mcp.json"), registry).unwrap();
+        let result = probe_mcp_server_live(dir.path(), "slow", 1_000).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.tools, None);
+        assert_eq!(result.detail, "no answer in 1s");
+    }
+
+    #[test]
+    fn the_live_prober_says_no_answer_when_an_http_server_never_replies() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accept and hold every connection open without ever writing a byte.
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keep = std::sync::Arc::clone(&held);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                keep.lock().unwrap().push(stream);
+            }
+        });
+        let dir = persona_dir(Some(&format!(
+            r#"{{"mcpServers":{{"hang":{{"transport":"http","url":"http://{addr}/mcp"}}}}}}"#
+        )));
+        let started = std::time::Instant::now();
+        let result = probe_mcp_server_live(dir.path(), "hang", 1_000).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.tools, None);
+        assert_eq!(result.detail, "no answer in 1s");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "kept probing past the deadline: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

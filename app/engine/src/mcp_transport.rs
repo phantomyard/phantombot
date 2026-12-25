@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -66,6 +66,11 @@ fn negotiated_protocol(result: &Value) -> Result<String, String> {
 
 /// The SDK's default per-request timeout (`DEFAULT_REQUEST_TIMEOUT_MSEC`).
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 60_000;
+
+/// The hub's own request-timeout wording (`McpTransport`'s JSON-RPC clock).
+/// The transport returns it whenever a wait ran out, and `probeMcpServer`
+/// reports a deadline overrun in the screen's own `no answer` wording.
+pub const REQUEST_TIMED_OUT: &str = "MCP error -32001: Request timed out";
 
 /// The `initialize` params (`Client.connect`).
 fn initialize_params() -> Value {
@@ -158,9 +163,22 @@ struct StdioMcpClient {
     rx: Receiver<Value>,
     next_id: i64,
     timeout: Duration,
+    /// One absolute deadline for every wait on the connection (the probe's
+    /// whole call): each receive gets only the time left, so a server that
+    /// keeps chatting cannot stretch the call past it.
+    deadline: Option<Instant>,
 }
 
 impl StdioMcpClient {
+    /// How long the next receive may wait: the remaining deadline when one is
+    /// set, else the per-request timeout.
+    fn wait_budget(&self) -> Duration {
+        match self.deadline {
+            Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+            None => self.timeout,
+        }
+    }
+
     fn write_message(&mut self, message: &Value) -> Result<(), String> {
         let mut line = serde_json::to_string(message).map_err(|e| e.to_string())?;
         line.push('\n');
@@ -187,16 +205,18 @@ impl StdioMcpClient {
         }
         self.write_message(&Value::Object(message))?;
         loop {
-            match self.rx.recv_timeout(self.timeout) {
+            let wait = self.wait_budget();
+            if self.deadline.is_some() && wait.is_zero() {
+                return Err(REQUEST_TIMED_OUT.to_string());
+            }
+            match self.rx.recv_timeout(wait) {
                 Ok(v) => {
                     if v.get("id").and_then(Value::as_i64) != Some(id) {
                         continue;
                     }
                     return response_result(&v);
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err("MCP error -32001: Request timed out".to_string())
-                }
+                Err(RecvTimeoutError::Timeout) => return Err(REQUEST_TIMED_OUT.to_string()),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err("MCP error -32000: Connection closed".to_string())
                 }
@@ -273,6 +293,10 @@ struct HttpMcpClient {
     next_id: i64,
     client: reqwest::Client,
     rt: tokio::runtime::Runtime,
+    /// One absolute deadline for every request on the connection (the probe's
+    /// whole call): each POST gets only the time left and a timeout is the
+    /// hub's own [`REQUEST_TIMED_OUT`] wording, on either phase.
+    deadline: Option<Instant>,
 }
 
 impl HttpMcpClient {
@@ -280,6 +304,7 @@ impl HttpMcpClient {
         url: &str,
         headers: BTreeMap<String, String>,
         timeout_ms: u64,
+        deadline: Option<Instant>,
     ) -> Result<Self, TransportError> {
         if rustls::crypto::CryptoProvider::get_default().is_none() {
             #[allow(deprecated)]
@@ -303,6 +328,7 @@ impl HttpMcpClient {
             next_id: 0,
             client,
             rt,
+            deadline,
         })
     }
 
@@ -320,50 +346,68 @@ impl HttpMcpClient {
         let headers = self.headers.clone();
         let session = self.session_id.clone();
         let protocol = self.protocol_version.clone();
+        let deadline_at = match self.deadline {
+            Some(deadline) => {
+                if deadline <= Instant::now() {
+                    return Err(TransportError::new(REQUEST_TIMED_OUT));
+                }
+                Some(tokio::time::Instant::from_std(deadline))
+            }
+            None => None,
+        };
         let outcome = self.rt.block_on(async move {
-            let mut request = client
-                .post(&url)
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .body(body);
-            for (name, value) in &headers {
-                request = request.header(name.as_str(), value.as_str());
-            }
-            if let Some(s) = &session {
-                request = request.header("mcp-session-id", s.as_str());
-            }
-            if let Some(v) = &protocol {
-                request = request.header("mcp-protocol-version", v.as_str());
-            }
-            let res = request
-                .send()
-                .await
-                .map_err(|e| format!("HTTP request failed: {e}"))?;
-            let status = res.status().as_u16();
-            let content_type = res
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let session_id = res
-                .headers()
-                .get("mcp-session-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-            let text = if content_type.contains("text/event-stream") {
-                read_sse_body(res, want_id).await?
-            } else {
-                res.text()
+            let fut = async move {
+                let mut request = client
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .body(body);
+                for (name, value) in &headers {
+                    request = request.header(name.as_str(), value.as_str());
+                }
+                if let Some(s) = &session {
+                    request = request.header("mcp-session-id", s.as_str());
+                }
+                if let Some(v) = &protocol {
+                    request = request.header("mcp-protocol-version", v.as_str());
+                }
+                let res = request
+                    .send()
                     .await
-                    .map_err(|e| format!("HTTP response read failed: {e}"))?
+                    .map_err(|e| format!("HTTP request failed: {e}"))?;
+                let status = res.status().as_u16();
+                let content_type = res
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let session_id = res
+                    .headers()
+                    .get("mcp-session-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let text = if content_type.contains("text/event-stream") {
+                    read_sse_body(res, want_id).await?
+                } else {
+                    res.text()
+                        .await
+                        .map_err(|e| format!("HTTP response read failed: {e}"))?
+                };
+                Ok::<(u16, String, String, Option<String>), String>((
+                    status,
+                    content_type,
+                    text,
+                    session_id,
+                ))
             };
-            Ok::<(u16, String, String, Option<String>), String>((
-                status,
-                content_type,
-                text,
-                session_id,
-            ))
+            match deadline_at {
+                Some(at) => match tokio::time::timeout_at(at, fut).await {
+                    Ok(outcome) => outcome,
+                    Err(_) => Err(REQUEST_TIMED_OUT.to_string()),
+                },
+                None => fut.await,
+            }
         });
         let (status, content_type, text, session_id) = outcome.map_err(TransportError::new)?;
         if let Some(s) = session_id {
@@ -488,6 +532,9 @@ pub type OAuthTokenLookup = Box<dyn Fn(&str) -> Option<String>>;
 pub struct LiveMcpTransportHost {
     /// Per-request timeout; [`DEFAULT_REQUEST_TIMEOUT_MS`] when `None`.
     pub request_timeout_ms: Option<u64>,
+    /// One absolute deadline for a whole probe (`LiveMcpProber`): every wait
+    /// on the connection gets only the time left.
+    pub deadline: Option<Instant>,
     /// Without a lookup an `oauth` server is unauthorized at connect.
     pub oauth_tokens: Option<OAuthTokenLookup>,
 }
@@ -502,6 +549,7 @@ impl LiveMcpTransportHost {
     pub fn with_vault(vault: Rc<crate::vault::store::Vault>) -> Self {
         LiveMcpTransportHost {
             request_timeout_ms: None,
+            deadline: None,
             oauth_tokens: Some(Box::new(move |token_ref: &str| {
                 SecretLookup::get(vault.as_ref(), token_ref)
             })),
@@ -590,6 +638,7 @@ impl McpTransportHost for LiveMcpTransportHost {
             rx,
             next_id: 0,
             timeout: Duration::from_millis(timeout_ms),
+            deadline: self.deadline,
         };
         let initialized = match client.request("initialize", initialize_params()) {
             Ok(result) => result,
@@ -629,7 +678,7 @@ impl McpTransportHost for LiveMcpTransportHost {
                 headers.insert("authorization".to_string(), format!("Bearer {token}"));
             }
         }
-        let mut client = HttpMcpClient::new(url, headers, self.timeout_ms())?;
+        let mut client = HttpMcpClient::new(url, headers, self.timeout_ms(), self.deadline)?;
         let result = client.rpc("initialize", initialize_params())?;
         let negotiated = negotiated_protocol(&result).map_err(TransportError::new)?;
         client.protocol_version = Some(negotiated);
