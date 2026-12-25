@@ -41,6 +41,7 @@ pub mod confirm;
 pub mod create_persona;
 pub mod dashboard;
 pub mod decision_model_flow;
+pub mod decision_model_row;
 pub mod doctor;
 pub mod doctor_report;
 pub mod driver;
