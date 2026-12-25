@@ -1740,6 +1740,9 @@ pub fn move_tasks_to_bin_in(
     };
     let mut failed = Vec::new();
     for persona in personas {
+        if !any_task_registered(persona, schtasks) {
+            continue;
+        }
         failed.extend(move_persona_tasks(
             base,
             home,
@@ -1752,6 +1755,16 @@ pub fn move_tasks_to_bin_in(
         ));
     }
     failed
+}
+
+/// Whether any of the persona's four tasks exists. The move only repoints an
+/// installed service: `ensure_tasks_current_in` also creates missing tasks, so
+/// without this check a host that never ran `phantombot install` would get one.
+fn any_task_registered(persona: &str, schtasks: &mut dyn SchtasksRunner) -> bool {
+    let names = task_names(persona);
+    [names.main, names.login, names.heartbeat, names.tick]
+        .iter()
+        .any(|n| schtasks.run(&["/Query", "/TN", n, "/XML"]).exit_code == 0)
 }
 
 /// One persona's share of [`move_tasks_to_bin_in`]; a separate function so the
@@ -3448,6 +3461,28 @@ mod tests {
             .iter()
             .any(|c| c[0] == "/Create" && c[2] == names.login);
         assert!(login_created);
+    }
+
+    #[test]
+    fn move_tasks_to_bin_registers_nothing_for_a_persona_without_tasks() {
+        let t = temp_base();
+        let mut fake = FakeSchtasks::new();
+        let failed = move_tasks_to_bin_in(
+            &t.base,
+            &t.home,
+            &["phantom".to_string()],
+            "C:\\Phantomyard Desktop\\phantomyard-ai.exe",
+            Some("S-1"),
+            Some(t.base.join("xml")),
+            None,
+            &mut fake,
+        );
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(
+            !fake.calls.iter().any(|c| c[0] == "/Create"),
+            "{:?}",
+            fake.calls
+        );
     }
 
     #[test]

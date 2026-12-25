@@ -600,6 +600,7 @@ jobs:
           cargo test -p phantomyard-engine --locked --lib --
           migrate::first_run::tests::windows_
           migrate::first_run::tests::a_windows_process
+          migrate::first_run::tests::a_dev_build_on_a_windows_path
           migrate::first_run::tests::the_kept_old_path
       - name: Compile the phantombot sidecar from this branch
         shell: bash

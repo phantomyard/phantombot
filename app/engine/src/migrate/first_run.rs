@@ -679,7 +679,9 @@ fn is_kept_old_path(exe: &Path, installed: &Path, roots: &Roots) -> bool {
 /// point at a missing file. When that path is gone and the install is there,
 /// continue as the installed binary. The same holds for the old path a
 /// migration kept alive as a hard link (see `is_kept_old_path`); a file no
-/// migration retired, or one written after the install, is left alone.
+/// migration retired, or one written after the install, is left alone. A
+/// cargo dev build (`target\debug\…`) runs as itself even when the app is
+/// installed beside it.
 fn follow_the_move(
     hook: LaunchHook,
     exe: &Path,
@@ -687,8 +689,10 @@ fn follow_the_move(
     installed: &Path,
     roots: &Roots,
 ) -> LaunchHook {
+    let shipped = crate::binary_identity::is_phantombot_binary(&exe.to_string_lossy());
     let moved = exe_now != Some(exe)
         || (cfg!(windows)
+            && shipped
             && installed.is_file()
             && (!exe.exists() || is_kept_old_path(exe, installed, roots)));
     if !moved {
