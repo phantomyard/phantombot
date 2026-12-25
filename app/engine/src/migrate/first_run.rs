@@ -648,14 +648,17 @@ fn retired_hook(argv0: &str, exe: &Path, roots: &Roots) -> LaunchHook {
 /// from a path that no longer exists — anything it starts via `current_exe()`
 /// (tick wakes, the sandbox runner, MCP config, the tasks it heals) would
 /// point at a missing file. When that path is gone and the install is there,
-/// continue as the installed binary.
+/// continue as the installed binary. The same goes for an old file at the
+/// load-time path that is not the install (a hard link an update left behind):
+/// a start from the old path never keeps an older version running.
 fn follow_the_move(
     hook: LaunchHook,
     exe: &Path,
     exe_now: Option<&Path>,
     installed: &Path,
 ) -> LaunchHook {
-    let moved = exe_now != Some(exe) || (cfg!(windows) && !exe.exists() && installed.is_file());
+    let moved = exe_now != Some(exe)
+        || (cfg!(windows) && installed.is_file() && !super::alias::same_file(exe, installed));
     if !moved {
         return hook;
     }
@@ -1231,6 +1234,32 @@ mod tests {
         write_bin(&installed, "NEW");
         // Windows keeps current_exe() at the load-time path after the rename,
         // so the move shows up as the path being gone.
+        let got = follow_the_move(LaunchHook::Continue, &old, Some(&old), &installed);
+        if cfg!(windows) {
+            assert_eq!(
+                got,
+                LaunchHook::Reexec {
+                    line: String::new(),
+                    installed: installed.clone(),
+                }
+            );
+        } else {
+            assert_eq!(got, LaunchHook::Continue);
+        }
+    }
+
+    #[test]
+    fn a_windows_process_on_a_stale_legacy_path_continues_from_the_installed_binary() {
+        // An update replaced the install after the old path was linked to it:
+        // the old path is a different (older) file now.
+        let home = temp_home("stale");
+        let old = home
+            .join("Programs")
+            .join("phantombot")
+            .join("phantombot.exe");
+        let installed = home.join("Phantomyard Desktop").join("phantomyard-ai.exe");
+        write_bin(&old, "OLD");
+        write_bin(&installed, "NEW");
         let got = follow_the_move(LaunchHook::Continue, &old, Some(&old), &installed);
         if cfg!(windows) {
             assert_eq!(
