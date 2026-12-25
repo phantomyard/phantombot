@@ -597,6 +597,10 @@ jobs:
         # whole engine test crate, so that must stay Windows-clean.
         if: runner.os == 'Windows'
         working-directory: app
+        env:
+          # The engine lib-test binary with full debuginfo overflows the MSVC
+          # program database limit (LNK1140); no PDB is needed here.
+          CARGO_PROFILE_TEST_DEBUG: 0
         run: >-
           cargo test -p phantomyard-engine --locked --lib --
           migrate::first_run::tests::windows_
