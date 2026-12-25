@@ -3749,6 +3749,7 @@ dependencies = [
  "jiff-tzdb",
  "libc",
  "nostr",
+ "phantomyard-ai-console",
  "rand 0.9.5",
  "regex",
  "reqwest",

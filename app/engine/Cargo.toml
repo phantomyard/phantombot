@@ -72,6 +72,11 @@ ignore = "0.4.35"
 # The IANA time zone database, for hosts without one (Windows). Data only.
 jiff-tzdb = "1.0.0"
 
+# The desktop launch flags (`--desktop`, `--hidden`): shared with the Windows
+# console launcher so the engine-only build refuses a Desktop launch on exactly
+# the flags the app would open on. Zero dependencies of its own.
+phantomyard-ai-console = { path = "../console" }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

@@ -79,21 +79,13 @@ pub fn route(args: &[String], interactive: bool) -> Route {
     match (first.as_str(), args.len()) {
         ("--version" | "-V", 1) => Route::Version,
         ("--help" | "-h" | "help", 1) => Route::Help,
-        ("-p" | "--print", _) => {
-            // Passed through as typed. `ask` itself reads a piped stdin when
-            // there is no prompt, or "-" in either form (src/cli/ask.ts
-            // promptSource), so `echo hi | phantomyard-ai -p --persona kai`
-            // works without this router guessing which flags take values.
-            let mut engine = vec!["ask".to_string()];
-            engine.extend(args[1..].iter().cloned());
-            Route::Engine(engine)
-        }
-        ("serve", _) => {
-            let mut engine = vec!["run".to_string()];
-            engine.extend(args[1..].iter().cloned());
-            Route::Engine(engine)
-        }
-        _ => Route::Engine(args),
+        // `-p`/`--print` → `ask`, `serve` → `run`, everything else as typed.
+        // The shorthands live in the engine crate (item 15) so the engine-only
+        // build maps them the same way; `ask` itself reads a piped stdin when
+        // there is no prompt, or "-" in either form (src/cli/ask.ts
+        // promptSource), so `echo hi | phantomyard-ai -p --persona kai` works
+        // without this router guessing which flags take values.
+        _ => Route::Engine(phantomyard_engine::front::map_launch(&args)),
     }
 }
 
