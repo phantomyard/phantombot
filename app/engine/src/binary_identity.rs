@@ -11,11 +11,16 @@
 //! name, which would otherwise answer false and silently disable the gate.
 
 /// Executable basenames that mean "this process IS the shipped phantombot".
-const PHANTOMBOT_EXEC_NAMES: [&str; 4] = [
+/// The `.com` names are the Windows console ones (item 15 point 4): the
+/// engine-only build's launcher `bin\phantomyard-ai.com` is a hard link of the
+/// installed binary, and the permanent alias is `bin\phantombot.com`.
+const PHANTOMBOT_EXEC_NAMES: [&str; 6] = [
     "phantombot",
     "phantombot.exe",
+    "phantombot.com",
     "phantomyard-ai",
     "phantomyard-ai.exe",
+    "phantomyard-ai.com",
 ];
 
 /// Last path segment, splitting on BOTH separators regardless of host platform
@@ -35,6 +40,15 @@ pub(crate) fn is_dev_build_artifact(exec_path: &str) -> bool {
         .collect();
     segs.windows(2)
         .any(|w| w[0] == "target" && matches!(w[1], "debug" | "release"))
+}
+
+/// Whether `name` — a process image or executable basename, any case — is one
+/// of the shipped phantombot executable names. Used where only the name is
+/// known (the Windows process listing: `stop`/`restart` must find a daemon
+/// started as `phantomyard-ai.exe` or through a `.com` launcher, not only
+/// `phantombot.exe`).
+pub fn is_phantombot_exec_name(name: &str) -> bool {
+    PHANTOMBOT_EXEC_NAMES.contains(&name.to_lowercase().as_str())
 }
 
 /// `isPhantombotBinary(execPath)`: exact, case-insensitive basename match, and
@@ -108,6 +122,19 @@ mod tests {
             "C:\\Program Files\\Phantomyard\\phantomyard-ai.exe"
         ));
         assert!(!is_phantombot_binary("/usr/local/bin/phantomyard-ai-old"));
+    }
+
+    #[test]
+    fn the_windows_console_names_count_too() {
+        // Running `phantombot` (or `phantomyard-ai`) in cmd after the first
+        // run on Windows is `bin\<name>.com` (a hard link of the binary).
+        assert!(is_phantombot_binary(
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantombot.com"
+        ));
+        assert!(is_phantombot_binary(
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantomyard-ai.com"
+        ));
+        assert!(!is_phantombot_binary("/usr/local/bin/phantombot.com.old"));
     }
 
     #[test]

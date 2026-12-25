@@ -863,9 +863,12 @@ pub fn descendants_of(procs: &[RunningProcess], root_pid: u32) -> Vec<u32> {
 }
 
 fn is_phantombot_image(p: &RunningProcess) -> bool {
+    // The same name list the binary-identity gate accepts: the daemon may be
+    // running as `phantomyard-ai.exe` (the migrated binary) or through a `.com`
+    // launcher, not only the legacy `phantombot.exe`.
     p.name
         .as_deref()
-        .map(|n| n.to_lowercase() == "phantombot.exe")
+        .map(crate::binary_identity::is_phantombot_exec_name)
         .unwrap_or(false)
 }
 
@@ -1685,6 +1688,114 @@ fn spec_args_for_label(label: TaskLabel) -> Vec<&'static str> {
         TaskLabel::Heartbeat => vec!["heartbeat"],
         TaskLabel::Tick => vec!["tick"],
     }
+}
+
+/// Personas whose scheduled tasks are registered on this host: the scoped
+/// logon marker (`windows-logon-<persona>.json`) or the launcher script
+/// (`phantombot-launch-<persona>.vbs`) in `base`. Sorted, deduplicated.
+pub fn personas_with_tasks_in(base: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        for (prefix, suffix) in [("windows-logon-", ".json"), ("phantombot-launch-", ".vbs")] {
+            let persona = name
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .filter(|p| !p.is_empty());
+            if let Some(persona) = persona {
+                out.push(persona.to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Point every persona's scheduled tasks at `new_bin` (item 15 point 4: the
+/// first run installs `phantomyard-ai` and retires the old program the tasks
+/// were registered with). Interactive tasks are re-imported; password-mode
+/// tasks are patched through `patch_action` (the default PowerShell patch
+/// when `None`), because their saved credentials are not available here.
+/// Returns the task names that could not be updated — the old path stays a
+/// hard link to the installed binary, so those tasks keep working.
+#[allow(clippy::too_many_arguments)]
+pub fn move_tasks_to_bin_in(
+    base: &Path,
+    home: &Path,
+    personas: &[String],
+    new_bin: &str,
+    sid: Option<&str>,
+    xml_dir: Option<PathBuf>,
+    patch_action: Option<&mut dyn PatchAction>,
+    schtasks: &mut dyn SchtasksRunner,
+) -> Vec<String> {
+    let mut default_patch = ProcessPatchAction;
+    let patch_action: &mut dyn PatchAction = match patch_action {
+        Some(p) => p,
+        None => &mut default_patch,
+    };
+    let mut failed = Vec::new();
+    for persona in personas {
+        if !any_task_registered(persona, schtasks) {
+            continue;
+        }
+        failed.extend(move_persona_tasks(
+            base,
+            home,
+            persona,
+            new_bin,
+            sid,
+            xml_dir.clone(),
+            patch_action,
+            schtasks,
+        ));
+    }
+    failed
+}
+
+/// Whether any of the persona's four tasks exists. The move only repoints an
+/// installed service: `ensure_tasks_current_in` also creates missing tasks, so
+/// without this check a host that never ran `phantombot install` would get one.
+fn any_task_registered(persona: &str, schtasks: &mut dyn SchtasksRunner) -> bool {
+    let names = task_names(persona);
+    [names.main, names.login, names.heartbeat, names.tick]
+        .iter()
+        .any(|n| schtasks.run(&["/Query", "/TN", n, "/XML"]).exit_code == 0)
+}
+
+/// One persona's share of [`move_tasks_to_bin_in`]; a separate function so the
+/// `&mut dyn PatchAction` is reborrowed for each persona's options.
+#[allow(clippy::too_many_arguments)]
+fn move_persona_tasks(
+    base: &Path,
+    home: &Path,
+    persona: &str,
+    new_bin: &str,
+    sid: Option<&str>,
+    xml_dir: Option<PathBuf>,
+    patch_action: &mut dyn PatchAction,
+    schtasks: &mut dyn SchtasksRunner,
+) -> Vec<String> {
+    let r = ensure_tasks_current_in(
+        base,
+        home,
+        EnsureTasksCurrentOptions {
+            bin_path: new_bin.to_string(),
+            persona: Some(persona.to_string()),
+            sid: sid.map(str::to_string),
+            xml_dir,
+            force: false,
+            logon: None,
+            schtasks,
+            patch_action: Some(patch_action),
+            account_name: None,
+        },
+    );
+    r.failed
 }
 
 pub fn ensure_tasks_current(opts: EnsureTasksCurrentOptions<'_>) -> EnsureTasksCurrentResult {
@@ -2676,6 +2787,31 @@ mod tests {
     }
 
     #[test]
+    fn kill_order_finds_a_daemon_started_as_phantomyard_ai_or_the_com_launcher() {
+        // After the migration the daemon runs as the installed binary or
+        // through a console launcher: `stop`/`restart` must still find it.
+        let procs = vec![
+            p(
+                5,
+                None,
+                "phantomyard-ai.exe",
+                "phantomyard-ai.exe run",
+                Some(100),
+            ),
+            p(
+                6,
+                None,
+                "phantomyard-ai.com",
+                "phantomyard-ai.com run",
+                Some(110),
+            ),
+            p(7, None, "phantombot.com", "phantombot.com run", Some(120)),
+            p(8, None, "notepad.exe", "notepad", Some(130)),
+        ];
+        assert_eq!(daemon_kill_order(&procs, 99), vec![5, 6, 7]);
+    }
+
+    #[test]
     fn kill_order_ignores_non_daemon_phantombot_tasks() {
         let procs = vec![
             p(5, None, "phantombot.exe", "phantombot.exe stop", Some(100)),
@@ -3251,6 +3387,141 @@ mod tests {
         assert_eq!(patch.patched[0].0, names.main);
         assert!(patch.patched[0].1.contains("//B"));
         assert!(!fake.calls.iter().any(|c| c[0] == "/Create"));
+    }
+
+    #[test]
+    fn personas_with_tasks_reads_the_logon_markers_and_launch_scripts() {
+        let t = temp_base();
+        write_task_logon_in(&t.base, "omar", &TaskLogon::default(), BOOT_SCHEMA_VERSION).unwrap();
+        std::fs::write(t.base.join("phantombot-launch-kai.vbs"), LAUNCHER_VBS).unwrap();
+        // The legacy shared marker names no persona.
+        std::fs::write(t.base.join("windows-logon.json"), "{}").unwrap();
+        std::fs::write(t.base.join("unrelated.txt"), "x").unwrap();
+        assert_eq!(
+            personas_with_tasks_in(&t.base),
+            vec!["kai".to_string(), "omar".to_string()]
+        );
+        assert!(personas_with_tasks_in(&t.home).is_empty());
+    }
+
+    #[test]
+    fn move_tasks_to_bin_points_all_four_tasks_of_a_password_persona_at_the_install() {
+        // Item 15 point 4: a tick fires first after the update, no `run` yet.
+        // The tasks were registered with the old program path; after the
+        // first run they must all name the installed binary.
+        let t = temp_base();
+        let old_bin = "C:\\Programs\\phantombot\\phantombot.exe";
+        let new_bin = "C:\\Phantomyard Desktop\\phantomyard-ai.exe";
+        let logon = TaskLogon {
+            mode: TaskLogonMode::Password,
+            username: Some("PC\\omar".into()),
+        };
+        write_task_logon_in(&t.base, "omar", &logon, BOOT_SCHEMA_VERSION).unwrap();
+        let names = task_names("omar");
+        let mut fake = FakeSchtasks::new();
+        for n in [&names.main, &names.heartbeat, &names.tick, &names.login] {
+            fake.query_xml.insert(
+                n.clone(),
+                format!("<Arguments>\"{old_bin}\" run --if-not-running</Arguments>"),
+            );
+        }
+        fake.push(SchtasksResult::ok("")); // the interactive login fallback re-import
+        let mut patch = FakePatchAction {
+            result_ok: true,
+            patched: Vec::new(),
+        };
+        let failed = move_tasks_to_bin_in(
+            &t.base,
+            &t.home,
+            &["omar".to_string()],
+            new_bin,
+            Some("S-1"),
+            Some(t.base.join("xml")),
+            Some(&mut patch),
+            &mut fake,
+        );
+        assert!(failed.is_empty(), "{failed:?}");
+        // The three password-mode tasks are patched to name the install (their
+        // saved credentials are not available here, so they are not re-imported).
+        assert_eq!(patch.patched.len(), 3);
+        for (name, args) in &patch.patched {
+            assert!(args.contains(new_bin), "{name}: {args}");
+            assert!(!args.contains(old_bin), "{name}: {args}");
+        }
+        for n in [&names.main, &names.heartbeat, &names.tick] {
+            assert!(
+                patch.patched.iter().any(|(name, _)| name == n),
+                "{n} not patched: {:?}",
+                patch.patched
+            );
+        }
+        // The login fallback is interactive: re-imported for the install.
+        let login_created = fake
+            .calls
+            .iter()
+            .any(|c| c[0] == "/Create" && c[2] == names.login);
+        assert!(login_created);
+    }
+
+    #[test]
+    fn move_tasks_to_bin_registers_nothing_for_a_persona_without_tasks() {
+        let t = temp_base();
+        let mut fake = FakeSchtasks::new();
+        let failed = move_tasks_to_bin_in(
+            &t.base,
+            &t.home,
+            &["phantom".to_string()],
+            "C:\\Phantomyard Desktop\\phantomyard-ai.exe",
+            Some("S-1"),
+            Some(t.base.join("xml")),
+            None,
+            &mut fake,
+        );
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(
+            !fake.calls.iter().any(|c| c[0] == "/Create"),
+            "{:?}",
+            fake.calls
+        );
+    }
+
+    #[test]
+    fn a_password_task_that_cannot_be_patched_is_reported_failed() {
+        let t = temp_base();
+        let old_bin = "C:\\Programs\\phantombot\\phantombot.exe";
+        let new_bin = "C:\\Phantomyard Desktop\\phantomyard-ai.exe";
+        let logon = TaskLogon {
+            mode: TaskLogonMode::Password,
+            username: Some("PC\\omar".into()),
+        };
+        write_task_logon_in(&t.base, "omar", &logon, BOOT_SCHEMA_VERSION).unwrap();
+        let names = task_names("omar");
+        let mut fake = FakeSchtasks::new();
+        for n in [&names.main, &names.heartbeat, &names.tick, &names.login] {
+            fake.query_xml.insert(
+                n.clone(),
+                format!("<Arguments>\"{old_bin}\" run --if-not-running</Arguments>"),
+            );
+        }
+        fake.push(SchtasksResult::ok(""));
+        let mut patch = FakePatchAction {
+            result_ok: false,
+            patched: Vec::new(),
+        };
+        let failed = move_tasks_to_bin_in(
+            &t.base,
+            &t.home,
+            &["omar".to_string()],
+            new_bin,
+            Some("S-1"),
+            Some(t.base.join("xml")),
+            Some(&mut patch),
+            &mut fake,
+        );
+        assert_eq!(failed.len(), 3, "{failed:?}");
+        assert!(failed.contains(&names.main));
+        assert!(failed.contains(&names.heartbeat));
+        assert!(failed.contains(&names.tick));
     }
 
     #[test]
