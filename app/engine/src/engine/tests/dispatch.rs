@@ -362,19 +362,13 @@ async fn local_tools_have_a_cap_and_end_with_the_host() {
     let desk = desk_with(&Arc::new(fake("native")), Some(patient()));
     let started = |i: usize| desk.start("tools.run", tool(&format!("c{i}"), json!({})));
     let running: Vec<_> = (0..MAX_RUNNING_TOOLS).map(started).collect();
-    loop {
-        let one_more = desk
-            .call("tools.run", tool("over", json!({"now": 1})))
-            .await;
-        if let Err(e) = one_more {
-            assert_eq!(e.code, "busy");
-            assert_eq!(
-                e.message,
-                "8 tool calls already running; wait or cancel one"
-            );
-            break;
-        }
-    }
+    // Lets every call take its place first: a probe that got in before them
+    // would leave the last one without a place, and nothing would be busy.
+    tokio::task::yield_now().await;
+    let over = tool("over", json!({"now": 1}));
+    let (code, message) = desk.no("tools.run", over).await;
+    assert_eq!(code, "busy");
+    assert_eq!(message, "8 tool calls already running; wait or cancel one");
     desk.host.close().await;
     for call in running {
         assert!(call.is_finished() || call.await.unwrap().unwrap()["status"] == "cancelled");
