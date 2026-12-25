@@ -33,6 +33,7 @@ use super::memory_flow::{
     MemoryQuestions, OpenAiCompatibleConfigUpdate,
 };
 use super::question_queue::QuestionPump;
+use super::reembed::ReembedState;
 
 /// `changeMemory`'s questions: the flow's own ([`MemoryQuestions`]) plus the
 /// confirm that guards the write — the row raises that one after the flow
@@ -40,11 +41,29 @@ use super::question_queue::QuestionPump;
 pub trait MemoryRowQuestions: MemoryQuestions {
     /// `askConfirmValue` — yes/no; esc is the same answer as No.
     fn confirm(&mut self, request: ConfirmRequest) -> bool;
+    /// `setReembed({ space, state })` before the write.
+    fn reembed_opened(&mut self, space: &str, state: ReembedState);
+    /// `onProgress` — `setReembed(prev => ...)`.
+    fn reembed_progress(&mut self, state: ReembedState);
+    /// `setReembed(undefined)` after the write returned.
+    fn reembed_closed(&mut self);
 }
 
 impl MemoryRowQuestions for QuestionBridge<'_> {
     fn confirm(&mut self, request: ConfirmRequest) -> bool {
         self.ask_confirm(request)
+    }
+
+    fn reembed_opened(&mut self, space: &str, state: ReembedState) {
+        QuestionBridge::reembed_opened(self, space, state)
+    }
+
+    fn reembed_progress(&mut self, state: ReembedState) {
+        QuestionBridge::reembed_progress(self, state)
+    }
+
+    fn reembed_closed(&mut self) {
+        QuestionBridge::reembed_closed(self)
     }
 }
 
@@ -86,6 +105,7 @@ impl MemoryFlowDeps for LiveMemoryFlowDeps<'_> {
 pub fn change_memory(
     persona: &str,
     config: &Config,
+    fingerprint: Option<&str>,
     indexed_total: Option<u64>,
     q: &mut dyn MemoryRowQuestions,
     flow_deps: &mut dyn MemoryFlowDeps,
@@ -108,19 +128,35 @@ pub fn change_memory(
     if !q.confirm(memory_confirm(persona, &summary, &consequence)) {
         return None;
     }
+    // The panel opens before the write (`setReembed({ space, state })`), the
+    // job's progress facts move it (`setReembed(prev => ...)`), and the write
+    // returning closes it (`setReembed(undefined)`) — the TS callback's
+    // order, whether or not the space changed.
+    let (space, start) = super::app_settings::memory_reembed_start(fingerprint, indexed_total);
+    q.reembed_opened(&space, start.clone());
+    let mut state = start;
     let mut out: Vec<u8> = Vec::new();
     let mut err: Vec<u8> = Vec::new();
-    let result = actions::apply_embedding(
-        ApplyEmbeddingInput {
-            config,
-            persona,
-            change: &change,
-            on_progress: None,
-            out: &mut out,
-            err: &mut err,
-        },
-        deps,
-    );
+    let result = {
+        let mut on_progress = |progress: &crate::memory::embed_job::EmbedProgress| {
+            state.done = progress.done.max(0) as u64;
+            state.total = progress.total.max(0) as u64;
+            state.path = progress.path.clone();
+            q.reembed_progress(state.clone());
+        };
+        actions::apply_embedding(
+            ApplyEmbeddingInput {
+                config,
+                persona,
+                change: &change,
+                on_progress: Some(&mut on_progress),
+                out: &mut out,
+                err: &mut err,
+            },
+            deps,
+        )
+    };
+    q.reembed_closed();
     Some(memory_applied_notice(&result))
 }
 
@@ -132,6 +168,7 @@ pub fn change_memory(
 /// (`setReembed` / `onProgress`) is the loop's, not the row's.
 pub fn run_change_memory(
     persona: &str,
+    fingerprint: Option<&str>,
     indexed_total: Option<u64>,
     q: &mut dyn MemoryRowQuestions,
 ) -> Option<String> {
@@ -148,6 +185,7 @@ pub fn run_change_memory(
     change_memory(
         persona,
         &config,
+        fingerprint,
         indexed_total,
         q,
         &mut flow_deps,
@@ -164,12 +202,14 @@ pub fn run_change_memory(
 pub fn start_change_memory(
     shell: &mut Shell,
     persona: String,
+    fingerprint: Option<String>,
     indexed_total: Option<u64>,
     wake: impl Fn() + Send + 'static,
 ) -> Option<QuestionPump> {
     start_flow(shell, "memory", wake, move |questions| {
         let mut bridge = QuestionBridge::new(questions);
-        run_change_memory(&persona, indexed_total, &mut bridge).unwrap_or_default()
+        run_change_memory(&persona, fingerprint.as_deref(), indexed_total, &mut bridge)
+            .unwrap_or_default()
     })
 }
 
@@ -234,6 +274,7 @@ mod tests {
         asked_choices: Vec<ChooseInput>,
         asked_values: Vec<ValueInput>,
         asked_confirms: Vec<ConfirmRequest>,
+        reembed_events: Vec<String>,
     }
 
     impl Questions {
@@ -266,6 +307,19 @@ mod tests {
             self.asked_confirms.push(request);
             self.confirms.pop_front().unwrap_or(false)
         }
+        fn reembed_opened(&mut self, space: &str, state: ReembedState) {
+            self.reembed_events
+                .push(format!("open {space} {} {}", state.done, state.total));
+        }
+        fn reembed_progress(&mut self, state: ReembedState) {
+            self.reembed_events.push(format!(
+                "progress {} {} {}",
+                state.done, state.total, state.path
+            ));
+        }
+        fn reembed_closed(&mut self) {
+            self.reembed_events.push("close".to_string());
+        }
     }
 
     /// The recording action deps: the config write and the re-embed are logged.
@@ -273,6 +327,7 @@ mod tests {
         calls: Vec<String>,
         write: Result<(), String>,
         reembed_code: i32,
+        progress: Vec<(i64, i64, String)>,
     }
 
     impl Default for FakeDeps {
@@ -281,6 +336,7 @@ mod tests {
                 calls: Vec::new(),
                 write: Ok(()),
                 reembed_code: 0,
+                progress: Vec::new(),
             }
         }
     }
@@ -304,11 +360,20 @@ mod tests {
         fn run_reembed(
             &mut self,
             persona: &str,
-            _on_progress: Option<&mut dyn FnMut(&EmbedProgress)>,
+            on_progress: Option<&mut dyn FnMut(&EmbedProgress)>,
             _out: &mut dyn Write,
             _err: &mut dyn Write,
         ) -> i32 {
             self.calls.push(format!("run_reembed:{persona}"));
+            if let Some(on_progress) = on_progress {
+                for (done, total, path) in &self.progress {
+                    on_progress(&EmbedProgress {
+                        done: *done,
+                        total: *total,
+                        path: path.clone(),
+                    });
+                }
+            }
             self.reembed_code
         }
         fn apply_voice_config(
@@ -423,7 +488,7 @@ mod tests {
         let mut q = Questions::new(vec![None], vec![], vec![]);
         let mut flow = Flow::new(embeddings_config_from(&config.embeddings));
         let mut deps = FakeDeps::default();
-        let notice = change_memory("lena", &config, None, &mut q, &mut flow, &mut deps);
+        let notice = change_memory("lena", &config, None, None, &mut q, &mut flow, &mut deps);
         assert_eq!(notice.as_deref(), Some("memory unchanged"));
         assert_eq!(q.asked_choices.len(), 1);
         assert_eq!(q.asked_choices[0].title, "Embeddings for lena");
@@ -440,7 +505,7 @@ mod tests {
             error: "API key not valid".to_string(),
         };
         let mut deps = FakeDeps::default();
-        let notice = change_memory("lena", &config, None, &mut q, &mut flow, &mut deps);
+        let notice = change_memory("lena", &config, None, None, &mut q, &mut flow, &mut deps);
         assert_eq!(
             notice.as_deref(),
             Some("memory unchanged — rejected: API key not valid")
@@ -461,7 +526,7 @@ mod tests {
         let mut q = Questions::new(vec![Some("gemini"), Some("keep")], vec![], vec![]);
         let mut flow = Flow::new(embeddings_config_from(&config.embeddings));
         let mut deps = FakeDeps::default();
-        let notice = change_memory("lena", &config, None, &mut q, &mut flow, &mut deps);
+        let notice = change_memory("lena", &config, None, None, &mut q, &mut flow, &mut deps);
         assert_eq!(notice.as_deref(), Some("memory unchanged — already set"));
         assert!(
             q.asked_confirms.is_empty(),
@@ -480,11 +545,23 @@ mod tests {
         );
         let mut flow = Flow::new(embeddings_config_from(&config.embeddings));
         let mut deps = FakeDeps::default();
-        let notice = change_memory("lena", &config, Some(12_000), &mut q, &mut flow, &mut deps);
+        let notice = change_memory(
+            "lena",
+            &config,
+            None,
+            Some(12_000),
+            &mut q,
+            &mut flow,
+            &mut deps,
+        );
         assert_eq!(notice, None, "a declined confirm leaves the bar alone");
         assert!(
             deps.calls.is_empty(),
             "no write when the confirm is declined"
+        );
+        assert!(
+            q.reembed_events.is_empty(),
+            "no panel when the confirm is declined"
         );
         let confirm = &q.asked_confirms[0];
         assert_eq!(
@@ -510,7 +587,15 @@ mod tests {
         );
         let mut flow = Flow::new(embeddings_config_from(&config.embeddings));
         let mut deps = FakeDeps::default();
-        let notice = change_memory("lena", &config, Some(12_000), &mut q, &mut flow, &mut deps);
+        let notice = change_memory(
+            "lena",
+            &config,
+            None,
+            Some(12_000),
+            &mut q,
+            &mut flow,
+            &mut deps,
+        );
         assert_eq!(
             notice.as_deref(),
             Some("embedding settings saved; no re-embed was needed")
@@ -524,7 +609,7 @@ mod tests {
         let mut q = Questions::new(vec![Some("gemini")], vec![Some("fresh-key")], vec![true]);
         let mut flow = Flow::new(embeddings_config_from(&config.embeddings));
         let mut deps = FakeDeps::default();
-        let notice = change_memory("lena", &config, None, &mut q, &mut flow, &mut deps);
+        let notice = change_memory("lena", &config, None, None, &mut q, &mut flow, &mut deps);
         assert_eq!(
             notice.as_deref(),
             Some("embeddings changed and the index is back in sync")
@@ -542,6 +627,68 @@ mod tests {
     }
 
     #[test]
+    fn the_reembed_panel_opens_with_the_old_fingerprint_follows_the_progress_and_closes() {
+        let config = empty_config();
+        let mut q = Questions::new(vec![Some("gemini")], vec![Some("fresh-key")], vec![true]);
+        let mut flow = Flow::new(embeddings_config_from(&config.embeddings));
+        let mut deps = FakeDeps {
+            progress: vec![
+                (3, 10, "notes/one.md".to_string()),
+                (10, 10, "turns".to_string()),
+            ],
+            ..Default::default()
+        };
+        let notice = change_memory(
+            "lena",
+            &config,
+            Some("v1:old"),
+            Some(20),
+            &mut q,
+            &mut flow,
+            &mut deps,
+        );
+        assert_eq!(
+            notice.as_deref(),
+            Some("embeddings changed and the index is back in sync")
+        );
+        assert_eq!(
+            q.reembed_events,
+            vec![
+                "open v1:old 0 20",
+                "progress 3 10 notes/one.md",
+                "progress 10 10 turns",
+                "close",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_same_space_write_opens_and_closes_the_panel_with_no_progress() {
+        let config = gemini_config("old-key");
+        let mut q = Questions::new(
+            vec![Some("gemini"), Some("replace")],
+            vec![Some("new-key")],
+            vec![true],
+        );
+        let mut flow = Flow::new(embeddings_config_from(&config.embeddings));
+        let mut deps = FakeDeps::default();
+        let notice = change_memory(
+            "lena",
+            &config,
+            None,
+            Some(12_000),
+            &mut q,
+            &mut flow,
+            &mut deps,
+        );
+        assert_eq!(
+            notice.as_deref(),
+            Some("embedding settings saved; no re-embed was needed")
+        );
+        assert_eq!(q.reembed_events, vec!["open new space 0 12000", "close"]);
+    }
+
+    #[test]
     fn a_reembed_failure_lands_the_exit_code() {
         let config = empty_config();
         let mut q = Questions::new(vec![Some("gemini")], vec![Some("fresh-key")], vec![true]);
@@ -550,7 +697,7 @@ mod tests {
             reembed_code: 2,
             ..Default::default()
         };
-        let notice = change_memory("lena", &config, None, &mut q, &mut flow, &mut deps);
+        let notice = change_memory("lena", &config, None, None, &mut q, &mut flow, &mut deps);
         assert_eq!(
             notice.as_deref(),
             Some("failed: re-embed exited 2; recall is still on lexical")
@@ -566,7 +713,7 @@ mod tests {
             write: Err("config.toml is read-only".to_string()),
             ..Default::default()
         };
-        let notice = change_memory("lena", &config, None, &mut q, &mut flow, &mut deps);
+        let notice = change_memory("lena", &config, None, None, &mut q, &mut flow, &mut deps);
         assert_eq!(notice.as_deref(), Some("failed: config.toml is read-only"));
         assert_eq!(deps.calls, vec!["apply_embedding_config:lena:gemini"]);
     }
@@ -621,7 +768,15 @@ mod tests {
         let mut deps = FakeDeps::default();
         // The host's current block is already embeddings-off, so picking
         // "none" is the idempotent answer: "already set", no confirm.
-        let notice = change_memory("lena", &config, None, &mut bridge, &mut flow, &mut deps);
+        let notice = change_memory(
+            "lena",
+            &config,
+            None,
+            None,
+            &mut bridge,
+            &mut flow,
+            &mut deps,
+        );
         assert_eq!(notice.as_deref(), Some("memory unchanged — already set"));
         assert_eq!(host.asked_choices.len(), 1);
         let options: Vec<String> = host.asked_choices[0]
@@ -646,7 +801,15 @@ mod tests {
         let mut deps = FakeDeps::default();
         // The bridge's value box answers None (the host's scripted ask_value),
         // so the flow cancels at the key: no confirm, no write.
-        let notice = change_memory("lena", &config, None, &mut bridge, &mut flow, &mut deps);
+        let notice = change_memory(
+            "lena",
+            &config,
+            None,
+            None,
+            &mut bridge,
+            &mut flow,
+            &mut deps,
+        );
         assert_eq!(notice.as_deref(), Some("memory unchanged"));
         assert!(host.asked_confirms.is_empty());
         assert!(deps.calls.is_empty());
@@ -718,7 +881,7 @@ mod tests {
             use crate::tui::app_dispatch::HostCommand;
             use crate::tui::question_queue::ScreenQuestion;
             let mut sh = shell();
-            let pump = start_change_memory(&mut sh, "lena".to_string(), None, || {})
+            let pump = start_change_memory(&mut sh, "lena".to_string(), None, None, || {})
                 .expect("the row starts");
             assert!(sh.router.prompting(), "the latch is up while the row runs");
             let question = pump.next_question().expect("the picker is asked");
@@ -748,7 +911,7 @@ mod tests {
                 use crate::tui::app_dispatch::HostCommand;
                 use crate::tui::question_queue::ScreenQuestion;
                 let mut sh = shell();
-                let pump = start_change_memory(&mut sh, "lena".to_string(), Some(20), || {})
+                let pump = start_change_memory(&mut sh, "lena".to_string(), None, Some(20), || {})
                     .expect("the row starts");
                 let question = pump.next_question().expect("the picker is asked");
                 let ScreenQuestion::Choice(_) = &question else {
@@ -773,6 +936,22 @@ mod tests {
                 );
                 assert!(sh.park_question(question));
                 assert!(pump.answer_command(&HostCommand::Confirm(true)));
+
+                let opened = pump.next_question().expect("the panel opens");
+                let ScreenQuestion::ReembedOpened { space, state } = &opened else {
+                    panic!("expected the re-embed panel to open, got {opened:?}");
+                };
+                assert_eq!(space, "new space");
+                assert_eq!((state.done, state.total), (0, 20));
+                assert!(sh.park_question(opened));
+                assert_eq!(
+                    sh.router.reembed().map(|r| (r.space.as_str(), r.state.total)),
+                    Some(("new space", 20))
+                );
+                let closed = pump.next_question().expect("the panel closes");
+                assert_eq!(closed, ScreenQuestion::ReembedClosed);
+                assert!(sh.park_question(closed));
+                assert!(sh.router.reembed().is_none());
 
                 let done = pump.next_question().expect("the row ends");
                 assert_eq!(
@@ -800,7 +979,7 @@ mod tests {
                 use crate::tui::question_queue::ScreenQuestion;
                 let mut sh = shell();
                 sh.router.set_notice("kept");
-                let pump = start_change_memory(&mut sh, "lena".to_string(), None, || {})
+                let pump = start_change_memory(&mut sh, "lena".to_string(), None, None, || {})
                     .expect("the row starts");
                 let question = pump.next_question().expect("the picker is asked");
                 assert!(sh.park_question(question));

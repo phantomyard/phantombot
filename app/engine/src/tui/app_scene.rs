@@ -528,6 +528,16 @@ impl DriverScene for AppScene {
         // previous answer's text (including a masked credential) until a key.
         super::app_dispatch::sync_overlays(&shell.router, &mut self.states.overlay);
         self.spinner = shell.spinner_frame();
+        // The re-embed job's elapsed clock (`startedAt: Date.now()` at
+        // `setReembed`) starts when the panel opens and stops when it closes
+        // (`setReembed(undefined)`), never reset by a progress fact.
+        if shell.router.reembed().is_some() {
+            if self.reembed_since_ms.is_none() {
+                self.reembed_since_ms = Some(now_ms);
+            }
+        } else {
+            self.reembed_since_ms = None;
+        }
 
         // `NewPersona.tsx`'s mount effect: the archive count is read when the
         // screen opens (`listArchives(personasDir)`), a zero when the archive
@@ -1437,14 +1447,38 @@ mod tests {
 
     #[test]
     fn the_reembed_row_measures_the_elapsed_from_the_jobs_start() {
+        use super::super::reembed::ReembedState;
         let mut s = scene(host(vec![persona("alice")]));
-        s.reembed_since_ms = Some(10_000);
-        let shell = shell_on("alice");
+        let mut shell = shell_on("alice");
+        s.sync(&shell, 9_000);
+        assert_eq!(s.reembed_since_ms, None);
+
+        // The clock starts when the panel opens (`startedAt: Date.now()`).
+        shell.router.start_reembed(
+            "v1:old",
+            ReembedState {
+                done: 0,
+                total: 10,
+                path: String::new(),
+                errors: 0,
+                finished: false,
+                error: None,
+            },
+        );
+        s.sync(&shell, 10_000);
+        assert_eq!(s.reembed_since_ms, Some(10_000));
+
+        // A progress fact moves the counts, never the clock.
+        s.sync(&shell, 10_700);
+        assert_eq!(s.reembed_since_ms, Some(10_000));
+
         s.sync(&shell, 12_500);
         assert_eq!(s.render_env().reembed_elapsed_ms, 2_500.0);
 
-        s.reembed_since_ms = None;
+        // Closing the panel stops the clock (`setReembed(undefined)`).
+        shell.router.clear_reembed();
         s.sync(&shell, 12_500);
+        assert_eq!(s.reembed_since_ms, None);
         assert_eq!(s.render_env().reembed_elapsed_ms, 0.0);
     }
 

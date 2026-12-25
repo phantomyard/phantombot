@@ -23,6 +23,7 @@ use super::choose::{ChooseOption, ChooseRequest};
 use super::confirm::{ConfirmRequest, Consequence as ScreenConsequence};
 use super::decision_model_flow;
 use super::memory_flow;
+use super::reembed::ReembedState;
 use super::search_list::SearchListRequest;
 use super::voice_flow;
 
@@ -65,6 +66,13 @@ pub trait QuestionHost {
     ) -> BrainTestResult;
     /// A progress fact on the notice bar (`setNotice`).
     fn note(&mut self, title: &str, body: &str);
+    /// The re-embed panel opens (`setReembed({ space, state })` before the
+    /// write). One-way like `note`: nothing is asked back.
+    fn reembed_opened(&mut self, _space: &str, _state: ReembedState) {}
+    /// `onProgress` — the panel's counts advance (`setReembed(prev => ...)`).
+    fn reembed_progress(&mut self, _state: ReembedState) {}
+    /// The write returned: the panel closes (`setReembed(undefined)`).
+    fn reembed_closed(&mut self) {}
 }
 
 /// The bridge: one host, and the flow question traits' inputs converted to
@@ -102,6 +110,22 @@ impl<'a> QuestionBridge<'a> {
     /// middle of its flow (the rejected boot password).
     pub fn note(&mut self, title: &str, body: &str) {
         self.host.note(title, body);
+    }
+
+    /// `setReembed({ space, state })` straight through the bridge: the Memory
+    /// row opens the job panel before its write.
+    pub fn reembed_opened(&mut self, space: &str, state: ReembedState) {
+        self.host.reembed_opened(space, state);
+    }
+
+    /// `setReembed(prev => ...)` on each `onProgress` fact.
+    pub fn reembed_progress(&mut self, state: ReembedState) {
+        self.host.reembed_progress(state);
+    }
+
+    /// `setReembed(undefined)` after the write returned.
+    pub fn reembed_closed(&mut self) {
+        self.host.reembed_closed();
     }
 }
 

@@ -46,6 +46,7 @@ use super::ask::AskRequest;
 use super::brain_test::{BrainTestRequest, BrainTestResult};
 use super::choose::ChooseRequest;
 use super::confirm::ConfirmRequest;
+use super::reembed::ReembedState;
 use super::search_list::SearchListRequest;
 
 /// One thing a flow asks the screen for.
@@ -68,6 +69,15 @@ pub enum ScreenQuestion {
     BrainTestProbed(ProbeAnswer),
     /// The notice bar (`setNotice`); no answer is waited for.
     Note { title: String, body: String },
+    /// The re-embed panel opens (`setReembed({ space, state })` before the
+    /// write). One-way, like `Note`: the loop parks the overlay on the router.
+    ReembedOpened { space: String, state: ReembedState },
+    /// `onProgress` — the panel's counts advance (`setReembed(prev => ...)`).
+    /// One-way; a panel already closed stays closed (`update_reembed` is a
+    /// no-op with nothing parked).
+    ReembedProgress(ReembedState),
+    /// The write returned: the panel closes (`setReembed(undefined)`).
+    ReembedClosed,
     /// Open the in-app editor on this file: the identity picker's answer
     /// (`setEditorPath(choice); go("editor")` in `App.tsx`). A one-way
     /// message like `Note` — nothing is asked back.
@@ -270,6 +280,25 @@ impl FlowQuestions {
             landing_is_chat,
         });
     }
+
+    /// The re-embed job starts: open the panel for `space` with its first
+    /// counts (`setReembed({ space, state })`).
+    pub fn reembed_opened(&self, space: &str, state: ReembedState) {
+        self.send(ScreenQuestion::ReembedOpened {
+            space: space.to_string(),
+            state,
+        });
+    }
+
+    /// A progress event for the open job (`setReembed(prev => ...)`).
+    pub fn reembed_progress(&self, state: ReembedState) {
+        self.send(ScreenQuestion::ReembedProgress(state));
+    }
+
+    /// The write returned and the panel closes (`setReembed(undefined)`).
+    pub fn reembed_closed(&self) {
+        self.send(ScreenQuestion::ReembedClosed);
+    }
 }
 
 impl QuestionHost for FlowQuestions {
@@ -337,6 +366,22 @@ impl QuestionHost for FlowQuestions {
             title: title.to_string(),
             body: body.to_string(),
         });
+    }
+
+    fn reembed_opened(&mut self, space: &str, state: ReembedState) {
+        // The panel's opening never blocks either: one-way, like `note`.
+        self.send(ScreenQuestion::ReembedOpened {
+            space: space.to_string(),
+            state,
+        });
+    }
+
+    fn reembed_progress(&mut self, state: ReembedState) {
+        self.send(ScreenQuestion::ReembedProgress(state));
+    }
+
+    fn reembed_closed(&mut self) {
+        self.send(ScreenQuestion::ReembedClosed);
     }
 }
 
@@ -475,6 +520,34 @@ mod tests {
             notice_text("Channels", "saved\nsecond line"),
             "Channels: saved"
         );
+    }
+
+    #[test]
+    fn the_reembed_panel_messages_are_one_way_and_in_order() {
+        let (pump, host) = question_channel(|| {});
+        let state = |done| ReembedState {
+            done,
+            total: 10,
+            path: "notes/one.md".to_string(),
+            errors: 0,
+            finished: false,
+            error: None,
+        };
+        host.reembed_opened("v1:old", state(0));
+        host.reembed_progress(state(4));
+        host.reembed_closed();
+        assert_eq!(
+            pump.next_question(),
+            Some(ScreenQuestion::ReembedOpened {
+                space: "v1:old".to_string(),
+                state: state(0),
+            })
+        );
+        assert_eq!(
+            pump.next_question(),
+            Some(ScreenQuestion::ReembedProgress(state(4)))
+        );
+        assert_eq!(pump.next_question(), Some(ScreenQuestion::ReembedClosed));
     }
 
     #[test]

@@ -231,6 +231,24 @@ impl Shell {
                     .set_notice(question_queue::notice_text(&title, &body));
                 true
             }
+            // The re-embed panel: `setReembed({ space, state })` before the
+            // write. Like the React setter, opening replaces any panel parked
+            // before it.
+            ScreenQuestion::ReembedOpened { space, state } => {
+                self.router.start_reembed(space, state);
+                true
+            }
+            // `setReembed(prev => ...)`: the open job's counts advance; a
+            // panel already closed stays closed (`update_reembed` is a no-op).
+            ScreenQuestion::ReembedProgress(state) => {
+                self.router.update_reembed(state);
+                true
+            }
+            // `setReembed(undefined)` after the write returned.
+            ScreenQuestion::ReembedClosed => {
+                self.router.clear_reembed();
+                true
+            }
             // The identity picker's pick: `setEditorPath(choice); go("editor")`.
             // The editor's `useState` starts over when the screen mounts.
             ScreenQuestion::OpenEditor(path) => {
@@ -265,6 +283,11 @@ impl Shell {
                 let _ = self.router.take_choose();
                 let _ = self.router.take_search();
                 let _ = self.router.take_brain_test();
+                // A job panel opened by the flow closes with it: the write
+                // either returned and closed it itself (`ReembedClosed`) or
+                // the flow died mid-write, and a panel with no job behind it
+                // must not stay up.
+                self.router.clear_reembed();
                 // The screens' own state goes with their requests: a parked
                 // confirm's cursor and typed name-gate must not carry into
                 // the next flow's confirm (`sync_overlays` only builds a
@@ -1159,6 +1182,51 @@ mod tests {
                 detail: "pong".to_string()
             })
         );
+    }
+
+    #[test]
+    fn park_question_opens_progresses_and_closes_the_reembed_panel_and_flow_done_drops_it() {
+        use super::super::reembed::ReembedState;
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        let state = |done, total| ReembedState {
+            done,
+            total,
+            path: "notes/one.md".to_string(),
+            errors: 0,
+            finished: false,
+            error: None,
+        };
+        assert!(sh.park_question(ScreenQuestion::ReembedOpened {
+            space: "v1:old".to_string(),
+            state: state(0, 10),
+        }));
+        assert_eq!(
+            sh.router
+                .reembed()
+                .map(|r| (r.space.as_str(), r.state.done, r.state.total)),
+            Some(("v1:old", 0, 10))
+        );
+        assert!(sh.park_question(ScreenQuestion::ReembedProgress(state(4, 10))));
+        assert_eq!(
+            sh.router
+                .reembed()
+                .map(|r| (r.space.as_str(), r.state.done, r.state.total)),
+            Some(("v1:old", 4, 10))
+        );
+        assert!(sh.park_question(ScreenQuestion::ReembedClosed));
+        assert!(sh.router.reembed().is_none());
+        // A progress fact for an already closed panel leaves it closed.
+        assert!(sh.park_question(ScreenQuestion::ReembedProgress(state(5, 10))));
+        assert!(sh.router.reembed().is_none());
+        // A flow that dies mid-write must not leave its panel up.
+        assert!(sh.park_question(ScreenQuestion::ReembedOpened {
+            space: "v1:old".to_string(),
+            state: state(0, 10),
+        }));
+        assert!(sh.park_question(ScreenQuestion::FlowDone("memory failed: boom".to_string())));
+        assert!(sh.router.reembed().is_none());
     }
 
     #[test]
