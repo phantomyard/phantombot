@@ -28,7 +28,7 @@ fn exec_basename(exec_path: &str) -> &str {
 /// The workspace's desktop binary is ALREADY named `phantomyard-ai`, so a dev
 /// run (`cargo run -- tick`, `tauri dev`) would otherwise match by name and
 /// invert this gate's promise ("a dev run never rewrites a host's units").
-fn is_dev_build_artifact(exec_path: &str) -> bool {
+pub(crate) fn is_dev_build_artifact(exec_path: &str) -> bool {
     let segs: Vec<&str> = exec_path
         .split(['\\', '/'])
         .filter(|s| !s.is_empty())

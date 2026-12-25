@@ -1,0 +1,562 @@
+//! First run of the Rust binary under the legacy `phantombot` name (item 15,
+//! R9 row of app/PLAN.md).
+//!
+//! A Preview host on the last TypeScript release runs its TypeScript
+//! `phantombot update`, which swaps the Rust payload in at the `phantombot`
+//! path and leaves no `phantomyard-ai` beside it. The R9 row: "its first run
+//! goes through S-last's migrate". So the first time this binary runs under
+//! the `phantombot` name with no `phantomyard-ai` beside it, it:
+//!
+//!   1. installs itself as `phantomyard-ai` in the same folder,
+//!   2. runs `migrate_program` only — the program migration (back up and
+//!      retire the old `phantombot`, create and prove the permanent
+//!      `phantombot` alias). Never the PhantomChat hand-over: that one removes
+//!      the Electron app, and a host that merely ran `phantombot tick` has not
+//!      asked for that. `phantombot migrate` remains the manual full run.
+//!
+//! The hook is best-effort and never changes the command's exit code or its
+//! stdout (scripts parse stdout, e.g. `phantombot --version`): everything it
+//! has to say goes to stderr.
+//!
+//! Guards:
+//!   - a lock file under the state dir ([`LOCK_FILE_NAME`]) keeps two
+//!     simultaneous starts (a service and a timer firing together) from
+//!     racing the same migration; the loser continues its command untouched;
+//!   - a failed attempt writes a marker ([`FAILED_MARKER_NAME`]) and removes
+//!     the copy it just placed, so the host is left exactly as it was and
+//!     later invocations do not retry the failed migration on every start.
+//!     Delete the marker (named in the failure line) to try again.
+//!
+//! Unix only for now: the Windows layout (old program in
+//! `%LOCALAPPDATA%\Programs\phantombot`, app in its own folder, console
+//! launcher hard links) is item 15 point 4 and lands on its own.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use super::cli::stamp_and_created;
+use super::detect::{Roots, NEW_BINARY_NAME};
+use super::execute::{migrate_program, MigrateOptions, Step};
+
+/// Lock file (under the state dir) held while a first run migrates.
+pub const LOCK_FILE_NAME: &str = "first-run.lock";
+
+/// Marker (under the state dir) written when a first run failed: the hook
+/// skips every later invocation while it exists.
+pub const FAILED_MARKER_NAME: &str = "first-run.failed";
+
+/// Why the hook did nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotRequired {
+    /// Not called as `phantombot`, or the running executable is not a shipped
+    /// `phantombot` (the desktop app, `phantomyard-ai`, a `bun`/dev run, ...).
+    NotTheLegacyName,
+    /// The executable already is `phantomyard-ai` (`phantombot` is its alias).
+    AlreadyMigrated,
+    /// `phantomyard-ai` is already installed beside the executable.
+    NewBinaryPresent,
+    /// A previous first run failed; its marker is still on disk.
+    PreviouslyFailed(String),
+    /// Windows: the first-run path there is item 15 point 4.
+    UnsupportedPlatform,
+}
+
+/// What the hook did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FirstRunOutcome {
+    NotRequired(NotRequired),
+    /// Another process holds the lock and is running the migration.
+    Busy,
+    /// Installed itself as `phantomyard-ai` and migrated the program.
+    Migrated {
+        steps: Vec<Step>,
+        backup_dir: Option<PathBuf>,
+    },
+    /// Install or migration failed; the marker was written and the copy this
+    /// run placed was removed.
+    Failed(String),
+}
+
+/// Everything the hook reads from the process, injected so tests never touch
+/// the real home or the real executable.
+#[derive(Debug, Clone)]
+pub struct FirstRunArgs<'a> {
+    /// `argv[0]` as the process was invoked.
+    pub argv0: &'a str,
+    /// The running executable (`current_exe()` in production).
+    pub exe: &'a Path,
+    /// Filesystem roots (`Roots::from_env()` in production).
+    pub roots: &'a Roots,
+    pub now: SystemTime,
+}
+
+/// Whether `exe` is the legacy `phantombot` program file itself: basename
+/// `phantombot` / `phantombot.exe`, and not a cargo build artefact.
+fn exe_is_legacy_phantombot(exe: &Path) -> bool {
+    let path = exe.to_string_lossy();
+    if crate::binary_identity::is_dev_build_artifact(&path) {
+        return false;
+    }
+    let base = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    stem == "phantombot"
+}
+
+/// Whether `exe` already is the new binary (the migration resolved the
+/// `phantombot` alias symlink to it).
+fn exe_is_new_binary(exe: &Path) -> bool {
+    let base = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    stem == crate::migrate::alias::TARGET_NAME
+}
+
+/// The roots with the install folder pinned to the executable's own folder:
+/// the migration retires and replaces the `phantombot` that is actually
+/// running, whatever folder the host installed it in.
+fn install_roots(roots: &Roots, exe: &Path) -> Roots {
+    let mut r = roots.clone();
+    if let Some(dir) = exe.parent().filter(|p| !p.as_os_str().is_empty()) {
+        r.old_install_dir = dir.to_path_buf();
+        r.app_install_dir = dir.to_path_buf();
+    }
+    r
+}
+
+/// The marker's failure text, when a failed run is recorded.
+fn read_failed_marker(roots: &Roots) -> Option<String> {
+    let marker = roots.app_state_dir().join(FAILED_MARKER_NAME);
+    let text = std::fs::read_to_string(marker).ok()?;
+    let why = text.trim().to_string();
+    Some(if why.is_empty() {
+        "first run failed earlier".to_string()
+    } else {
+        why
+    })
+}
+
+/// The trigger, without touching anything: `Ok` means this run is the first
+/// run and should migrate.
+fn check_trigger(argv0: &str, exe: &Path, roots: &Roots) -> Result<(), NotRequired> {
+    if exe_is_new_binary(exe) {
+        return Err(NotRequired::AlreadyMigrated);
+    }
+    if !crate::call_name::is_phantombot_alias(argv0) || !exe_is_legacy_phantombot(exe) {
+        return Err(NotRequired::NotTheLegacyName);
+    }
+    if roots.new_binary_path().exists() {
+        return Err(NotRequired::NewBinaryPresent);
+    }
+    if let Some(why) = read_failed_marker(roots) {
+        return Err(NotRequired::PreviouslyFailed(why));
+    }
+    Ok(())
+}
+
+/// Copy the running executable to `dest`, executable (0755), through a
+/// sibling temp file and a rename so a half-copied binary never sits at the
+/// `phantomyard-ai` path.
+#[cfg(unix)]
+fn install_self(exe: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(
+        ".{NEW_BINARY_NAME}.first-run-{}",
+        std::process::id()
+    ));
+    let out = std::fs::copy(exe, &tmp).and_then(|_| {
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&tmp, dest)
+    });
+    if out.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    out
+}
+
+/// Record the failure and report it.
+fn failed(roots: &Roots, error: String) -> FirstRunOutcome {
+    let marker = roots.app_state_dir().join(FAILED_MARKER_NAME);
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&marker, format!("{error}\n"));
+    FirstRunOutcome::Failed(error)
+}
+
+/// Run the hook. Never panics, never touches stdout.
+#[cfg(unix)]
+pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
+    let roots = install_roots(args.roots, args.exe);
+    if let Err(why) = check_trigger(args.argv0, args.exe, &roots) {
+        return FirstRunOutcome::NotRequired(why);
+    }
+    let lock_path = args.roots.app_state_dir().join(LOCK_FILE_NAME);
+    let _lock = match crate::run_lock::acquire_run_lock(&lock_path) {
+        Ok(l) => l,
+        Err(_) => return FirstRunOutcome::Busy,
+    };
+    // Another process may have finished the migration while we waited here.
+    if let Err(why) = check_trigger(args.argv0, args.exe, &roots) {
+        return FirstRunOutcome::NotRequired(why);
+    }
+
+    let new_binary = roots.new_binary_path();
+    if let Err(e) = install_self(args.exe, &new_binary) {
+        return failed(
+            args.roots,
+            format!(
+                "could not install {} at {}: {e}",
+                NEW_BINARY_NAME,
+                new_binary.display()
+            ),
+        );
+    }
+
+    let (stamp, created) = stamp_and_created(args.now);
+    match migrate_program(&roots, MigrateOptions::default(), &stamp, &created) {
+        Ok(report) => {
+            let backup_dir = report.steps.iter().find_map(|s| match s {
+                Step::BackedUp { backup_dir, .. } => Some(backup_dir.clone()),
+                _ => None,
+            });
+            FirstRunOutcome::Migrated {
+                steps: report.steps,
+                backup_dir,
+            }
+        }
+        Err(e) => {
+            // Leave the host exactly as it was: the copy this run placed goes
+            // again (migrate_program's own unwind restored the old program).
+            let _ = std::fs::remove_file(&new_binary);
+            failed(args.roots, e.to_string())
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn run_first_run(_args: &FirstRunArgs) -> FirstRunOutcome {
+    FirstRunOutcome::NotRequired(NotRequired::UnsupportedPlatform)
+}
+
+/// The one stderr line the hook prints, or `None` when there is nothing to
+/// say (not a first run, already done, or another process is doing it).
+pub fn outcome_line(args: &FirstRunArgs, outcome: &FirstRunOutcome) -> Option<String> {
+    match outcome {
+        FirstRunOutcome::NotRequired(_) | FirstRunOutcome::Busy => None,
+        FirstRunOutcome::Migrated { steps, backup_dir } => {
+            let installed = install_roots(args.roots, args.exe).new_binary_path();
+            let mut line = format!(
+                "phantombot: first run — installed {} and migrated the phantombot install; phantombot is now the permanent alias\n",
+                installed.display()
+            );
+            if let Some(b) = backup_dir {
+                line.push_str(&format!(
+                    "phantombot: the old program is backed up at {}\n",
+                    b.display()
+                ));
+            }
+            if steps.iter().any(|s| matches!(s, Step::NoOp(_))) {
+                line.push_str("phantombot: (migrate reported nothing to do)\n");
+            }
+            Some(line)
+        }
+        FirstRunOutcome::Failed(error) => Some(format!(
+            "phantombot: first-run migration failed: {error}\nphantombot: continuing as before; delete {} to try again\n",
+            args.roots.app_state_dir().join(FAILED_MARKER_NAME).display()
+        )),
+    }
+}
+
+/// The launch hook `run_native` calls: the process's own argv[0], executable
+/// and roots.
+pub fn run_on_launch() -> Option<String> {
+    let argv0 = std::env::args_os()
+        .next()
+        .and_then(|a| a.into_string().ok())
+        .unwrap_or_default();
+    let Ok(exe) = std::env::current_exe() else {
+        return None;
+    };
+    let roots = Roots::from_env();
+    let args = FirstRunArgs {
+        argv0: &argv0,
+        exe: &exe,
+        roots: &roots,
+        now: SystemTime::now(),
+    };
+    let outcome = run_first_run(&args);
+    outcome_line(&args, &outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "phm-first-run-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_bin(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn now() -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(1_797_876_000_000)
+    }
+
+    /// A legacy host: the Rust payload sits at `phantombot` (regular file),
+    /// no `phantomyard-ai` beside it.
+    fn legacy_host(tag: &str) -> (PathBuf, Roots, PathBuf) {
+        let home = temp_home(tag);
+        let roots = Roots::under(&home);
+        let old = roots.old_binary_path();
+        // A fake new binary that answers --version like the real one: the
+        // hook copies THIS file ("itself") to phantomyard-ai.
+        write_bin(&old, "#!/bin/sh\necho 1.1.560\n");
+        (home, roots, old)
+    }
+
+    fn args<'a>(roots: &'a Roots, exe: &'a Path) -> FirstRunArgs<'a> {
+        FirstRunArgs {
+            argv0: "/home/x/.local/bin/phantombot",
+            exe,
+            roots,
+            now: now(),
+        }
+    }
+
+    #[test]
+    fn the_trigger_requires_the_legacy_name_and_no_new_binary() {
+        let home = temp_home("trigger");
+        let roots = Roots::under(&home);
+        let exe = roots.old_binary_path();
+        write_bin(&exe, "x");
+
+        assert_eq!(check_trigger("phantombot", &exe, &roots), Ok(()));
+        assert_eq!(
+            check_trigger("/usr/local/bin/PHANTOMBOT", &exe, &roots),
+            Ok(())
+        );
+        // Not called as phantombot.
+        assert_eq!(
+            check_trigger("phantomyard-ai", &exe, &roots),
+            Err(NotRequired::NotTheLegacyName)
+        );
+        assert_eq!(
+            check_trigger("bun", &exe, &roots),
+            Err(NotRequired::NotTheLegacyName)
+        );
+        // Called phantombot but the resolved executable is something else.
+        let other = home.join("bun");
+        write_bin(&other, "x");
+        assert_eq!(
+            check_trigger("phantombot", &other, &roots),
+            Err(NotRequired::NotTheLegacyName)
+        );
+        // phantomyard-ai already beside it.
+        write_bin(&roots.new_binary_path(), "x");
+        assert_eq!(
+            check_trigger("phantombot", &exe, &roots),
+            Err(NotRequired::NewBinaryPresent)
+        );
+    }
+
+    #[test]
+    fn a_migrated_alias_is_never_a_first_run_again() {
+        let home = temp_home("migrated");
+        let roots = Roots::under(&home);
+        let new_binary = roots.new_binary_path();
+        write_bin(&new_binary, "x");
+        let alias = roots.old_binary_path();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&new_binary, &alias).unwrap();
+        // current_exe() of a run through the alias resolves to phantomyard-ai.
+        assert_eq!(
+            check_trigger("phantombot", &new_binary, &roots),
+            Err(NotRequired::AlreadyMigrated)
+        );
+        assert_eq!(
+            check_trigger("phantomyard-ai", &new_binary, &roots),
+            Err(NotRequired::AlreadyMigrated)
+        );
+    }
+
+    #[test]
+    fn a_dev_build_artefact_named_phantombot_never_migrates() {
+        let home = temp_home("dev");
+        let roots = Roots::under(&home);
+        let exe = home.join("target").join("debug").join("phantombot");
+        write_bin(&exe, "x");
+        assert_eq!(
+            check_trigger("phantombot", &exe, &roots),
+            Err(NotRequired::NotTheLegacyName)
+        );
+    }
+
+    #[test]
+    fn first_run_installs_itself_and_migrates_the_program_only() {
+        let (_home, roots, old) = legacy_host("run");
+        let original = fs::read(&old).unwrap();
+        // A PhantomChat Electron profile: the first run runs migrate_program
+        // ONLY, so this profile must stay even though its hand-over receipt is
+        // absent (the full `phantombot migrate` would keep it too, but a
+        // proven one would be removed — prove it is never reached).
+        let profile = roots.phantomchat_user_data_dir();
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("Preferences"), "{}").unwrap();
+        fs::write(profile.join("decision-model.json"), "{}").unwrap();
+
+        let a = args(&roots, &old);
+        let outcome = run_first_run(&a);
+        assert!(
+            matches!(outcome, FirstRunOutcome::Migrated { .. }),
+            "{outcome:?}"
+        );
+
+        // Installed itself as phantomyard-ai, byte for byte, executable.
+        let new_binary = roots.new_binary_path();
+        assert_eq!(fs::read(&new_binary).unwrap(), original);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&new_binary).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+
+        // `phantombot` is now the alias: a symlink to phantomyard-ai.
+        let alias = roots.old_binary_path();
+        assert!(fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::canonicalize(&alias).unwrap(),
+            fs::canonicalize(&new_binary).unwrap()
+        );
+
+        // The hand-over step did NOT run: the profile is untouched.
+        assert!(profile.is_dir(), "migrate_program only — no hand-over");
+        // No failure marker.
+        assert!(!roots.app_state_dir().join(FAILED_MARKER_NAME).exists());
+
+        // The outcome line names the install and the backup.
+        let line = outcome_line(&a, &outcome).unwrap();
+        assert!(line.contains("first run"), "{line}");
+        assert!(
+            line.contains(new_binary.to_string_lossy().as_ref()),
+            "{line}"
+        );
+        assert!(line.contains("backed up at"), "{line}");
+
+        // A second run through the alias is a no-op.
+        let again = run_first_run(&args(&roots, &new_binary));
+        assert_eq!(
+            again,
+            FirstRunOutcome::NotRequired(NotRequired::AlreadyMigrated)
+        );
+        assert_eq!(outcome_line(&a, &again), None);
+    }
+
+    #[test]
+    fn a_failed_run_writes_the_marker_leaves_no_copy_and_is_not_retried() {
+        let (_home, roots, old) = legacy_host("fail");
+        // A foreign program at the alias path: wait — the alias path IS old.
+        // Make the migration fail instead by making the new-binary folder
+        // point at a path the alias cannot be created in: put a foreign
+        // regular file at a name the hook needs. Here: make --version probe
+        // fail (the probe runs `phantombot --version` through the alias, and
+        // the fake binary exits 1).
+        write_bin(&old, "#!/bin/sh\nexit 1\n");
+
+        let a = args(&roots, &old);
+        let outcome = run_first_run(&a);
+        let FirstRunOutcome::Failed(err) = &outcome else {
+            panic!("expected Failed, got {outcome:?}");
+        };
+        assert!(err.contains("--version"), "{err}");
+
+        // The host is as it was: old program back in place, no phantomyard-ai.
+        assert!(!roots.new_binary_path().exists());
+        assert_eq!(fs::read_to_string(&old).unwrap(), "#!/bin/sh\nexit 1\n");
+        assert!(!fs::symlink_metadata(&old).unwrap().file_type().is_symlink());
+
+        // The marker records the failure and the line names it.
+        let marker = roots.app_state_dir().join(FAILED_MARKER_NAME);
+        assert!(marker.is_file());
+        let line = outcome_line(&a, &outcome).unwrap();
+        assert!(line.contains("first-run migration failed"), "{line}");
+        assert!(line.contains(marker.to_string_lossy().as_ref()), "{line}");
+
+        // A later invocation does not retry: fix the binary on disk and check
+        // it is left alone.
+        write_bin(&old, "#!/bin/sh\necho 1.1.560\n");
+        let again = run_first_run(&args(&roots, &old));
+        assert!(
+            matches!(
+                again,
+                FirstRunOutcome::NotRequired(NotRequired::PreviouslyFailed(_))
+            ),
+            "{again:?}"
+        );
+        assert!(!roots.new_binary_path().exists());
+        assert_eq!(outcome_line(&a, &again), None);
+
+        // Clearing the marker allows the retry, which now succeeds.
+        fs::remove_file(&marker).unwrap();
+        let retry = run_first_run(&args(&roots, &old));
+        assert!(
+            matches!(retry, FirstRunOutcome::Migrated { .. }),
+            "{retry:?}"
+        );
+    }
+
+    #[test]
+    fn another_process_holding_the_lock_makes_the_first_run_skip() {
+        let (_home, roots, old) = legacy_host("busy");
+        let lock_path = roots.app_state_dir().join(LOCK_FILE_NAME);
+        let _held = crate::run_lock::acquire_run_lock(&lock_path).unwrap();
+
+        let outcome = run_first_run(&args(&roots, &old));
+        assert_eq!(outcome, FirstRunOutcome::Busy);
+        // Nothing was installed or changed.
+        assert!(!roots.new_binary_path().exists());
+        assert_eq!(
+            fs::read_to_string(&old).unwrap(),
+            "#!/bin/sh\necho 1.1.560\n"
+        );
+        assert!(!roots.app_state_dir().join(FAILED_MARKER_NAME).exists());
+
+        drop(_held);
+        let outcome = run_first_run(&args(&roots, &old));
+        assert!(
+            matches!(outcome, FirstRunOutcome::Migrated { .. }),
+            "{outcome:?}"
+        );
+    }
+}

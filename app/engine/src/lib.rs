@@ -181,6 +181,12 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         return None;
     }
     vault::bootstrap::enter_cli();
+    // Item 15: the first run under the legacy `phantombot` name installs
+    // itself as `phantomyard-ai` and runs the program migration. Best-effort,
+    // stderr only, never changes the command's stdout or exit code.
+    if let Some(line) = migrate::first_run::run_on_launch() {
+        vault::err(&line);
+    }
     let code = dispatch(args);
     // A command that stopped because the host or a vault cannot be read ends
     // as TypeScript's thrown error does, not as a hand-over.

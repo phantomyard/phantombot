@@ -6,4 +6,5 @@ pub mod backup;
 pub mod cli;
 pub mod detect;
 pub mod execute;
+pub mod first_run;
 pub mod handover;
