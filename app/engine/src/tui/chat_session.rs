@@ -35,14 +35,14 @@
 //! Promise; the Rust session is a blocking, framework-free state layer (the
 //! same choice as [`super::turn_runner`]):
 //!
-//! - [`ChatSession::send`] runs one turn through [`run_turn`] and returns its
-//!   events as a `Vec<ChatEvent>` in order (the TS `for await` loop body, field
-//!   for field: open-tool closing, the useful-activity gate, the terminal
-//!   error rule, the interrupted-turn write). `run_turn` collects the harness
-//!   chunk stream before returning, so the chunks are translated after the
-//!   turn finishes rather than live and the caller's `now_ms` is the clock for
-//!   every chunk of the pass; the live-chunk sink is a runtime-shell concern
-//!   (item 14b App/index), not this module.
+//! - [`ChatSession::send`] runs one turn through
+//!   [`super::turn_worker::TurnJob`] and returns its events as a
+//!   `Vec<ChatEvent>` in order (the TS `for await` loop body, field for
+//!   field: open-tool closing, the useful-activity gate, the terminal error
+//!   rule, the interrupted-turn write). That synchronous path is the REPL's
+//!   and the tests'; the TUI runs the same job on a worker thread (item 14b,
+//!   [`super::turn_worker`]) and applies its events with
+//!   [`ChatSession::apply_turn_event`].
 //! - [`ChatSession::submit`] is the session-owned lifecycle: [`TurnRunner`]
 //!   appends the user bubble + reply slot, the events stream into it, and
 //!   `end_turn` starts any prompt queued behind a superseded turn.
@@ -60,18 +60,12 @@ use crate::channels::commands::{
 };
 use crate::config::harness_availability::{missing_warning, resolve_harness_bins_for_config};
 use crate::config::Config;
-use crate::memory::api::{
-    Drawers, Journal, MemError, Role, TurnOrigin, TurnStore as MemoryTurnStore,
-};
+use crate::memory::api::{MemError, Role};
 use crate::memory::store::{open as open_memory, SqliteMemoryStore};
 use crate::services::lifecycle::ServiceControl;
 use crate::turn::chain::build_harness_chain;
-use crate::turn::durable_facts::{make_durable_fact_puller, make_fact_extractor};
-use crate::turn::harness::{AbortSignal, Harness, HarnessChunk};
+use crate::turn::harness::{AbortSignal, Harness};
 use crate::turn::hold_relay::{private_hold_line, HoldThreadRelay};
-use crate::turn::interrupted::{persist_interrupted_turn, InterruptedTurnInput};
-use crate::turn::orchestrator::{run_turn, ReplyAudience, TurnError, TurnInput};
-use crate::turn::tool_activity::useful_tool_activity_line;
 
 use super::slash::{
     command_name, is_known_command, is_quit_command, is_unknown_command, unknown_command_reply,
@@ -79,14 +73,10 @@ use super::slash::{
 };
 use super::transcript_store::{tui_conversation_key, ChatMessage, ChatRole, TranscriptStore};
 use super::turn_runner::{ChatEvent, TurnRunner, TurnStart, TurnStore};
+use super::turn_worker::TurnJob;
 
 /// How many prior turns the screen shows on open (`historyLimit ?? 40`).
 pub const DEFAULT_HISTORY_LIMIT: usize = 40;
-
-/// `makeRetriever`: `(query, signal) -> memory block`.
-type Retriever<'a> = dyn Fn(&str, Option<&AbortSignal>) -> Option<String> + 'a;
-/// `makeDurableFactPuller`: `signal -> durable-fact block`.
-type FactPuller<'a> = dyn Fn(Option<&AbortSignal>) -> Option<String> + 'a;
 
 /// A handled slash command: what to print, and what to do after printing it.
 #[derive(Debug)]
@@ -239,61 +229,6 @@ pub fn open_chat(input: OpenChatInput) -> Result<ChatSession, MemError> {
     })
 }
 
-fn turn_error_message(e: &TurnError) -> String {
-    match e {
-        TurnError::Persona(le) => match le {
-            crate::persona::LoadError::NotFound => {
-                "persona not found: no SOUL.md, BOOT.md or IDENTITY.md".to_string()
-            }
-            crate::persona::LoadError::Io(e) => e.to_string(),
-        },
-        TurnError::Memory(m) => m.to_string(),
-        TurnError::Security(msg) => msg.clone(),
-    }
-}
-
-/// Close a tool call in flight, if any: the previous tool ended `now_ms` after
-/// it started.
-fn close_open_tool(open_tool: &mut Option<(usize, u64)>, now_ms: u64) -> Option<ChatEvent> {
-    open_tool
-        .take()
-        .map(|(index, started_at)| ChatEvent::ToolDone {
-            index,
-            ms: now_ms.saturating_sub(started_at),
-        })
-}
-
-/// Keep the user's message when the turn is stopped (`^c`, `/stop`) or
-/// superseded by a new message: `run_turn` only writes history on success, so
-/// without this the terminal forgot what it had been asked.
-fn persist_if_interrupted(
-    memory: &dyn MemoryTurnStore,
-    persona: &str,
-    conversation: &str,
-    text: &str,
-    final_text: &str,
-    signal: &AbortSignal,
-    completed: bool,
-) -> bool {
-    if !signal.is_aborted() || completed {
-        return false;
-    }
-    let reason = signal
-        .abort_reason()
-        .unwrap_or_else(|| "aborted".to_string());
-    let _ = persist_interrupted_turn(&InterruptedTurnInput {
-        memory,
-        persona,
-        conversation,
-        reason: &reason,
-        user_message: text,
-        partial_reply: Some(final_text),
-        trusted: true,
-        channel: "tui",
-    });
-    true
-}
-
 impl ChatSession {
     /// The observable turn state for the view.
     pub fn turn(&self) -> &TurnStore {
@@ -318,279 +253,76 @@ impl ChatSession {
     ///
     /// `signal` is the abort signal the turn runs under (the runner's, when
     /// called through [`ChatSession::submit`]); `None` gives the turn a fresh
-    /// one. `now_ms` is the clock for this pass: the collected chunk stream
-    /// carries no timestamps, so every chunk of the pass is handled at it.
+    /// one. `now_ms` is the clock for this pass: the turn's chunks carry no
+    /// timestamps, so every chunk of the pass is handled at it.
+    ///
+    /// The work itself is [`TurnJob`]'s ([`super::turn_worker`]); this
+    /// synchronous path is the REPL's and the tests', while the TUI runs the
+    /// same job on a worker thread (the app's loop must keep painting and
+    /// reading keys while a turn streams).
     pub fn send(
         &mut self,
         text: &str,
         signal: Option<&AbortSignal>,
         now_ms: u64,
     ) -> Vec<ChatEvent> {
-        if self.harnesses.is_empty() {
-            return vec![ChatEvent::Error(
-                "No harness available. Open settings (ctrl+s) → the phantom's Brain to pick one."
-                    .to_string(),
-            )];
-        }
         let turn_signal = signal.cloned().unwrap_or_else(AbortSignal::new);
+        self.begin_turn(&turn_signal, now_ms);
+        let mut events = Vec::new();
+        self.turn_job(text, turn_signal)
+            .run(&|| now_ms, &mut |event| events.push(event));
+        self.active_turn = None;
+        events
+    }
 
-        // Retrieval, turn indexing and durable facts behave on a terminal turn
-        // exactly as they do on Telegram (TS `makeRetriever`, `makeTurnIndexer`,
-        // `makeDurableFactPuller`, `makeFactExtractor`).
-        let turn_indexing =
-            crate::memory::turn_index::turn_indexing_from_retrieval(self.config.retrieval.as_ref());
-        let retrieval = crate::memory::retrieval::retrieval_settings_from_config(
-            self.config.retrieval.as_ref(),
-        );
-        let embeddings = crate::memory::config::Embeddings::of(&self.config);
-        let index_path = crate::memory::index_path(&self.persona);
-        let memory = Arc::clone(&self.memory);
-
-        let mut turn_indexer: Option<Box<dyn Fn()>> = None;
-        if let Some(settings) = turn_indexing {
-            let max_chars = embeddings
-                .document_chunk_chars()
-                .unwrap_or(crate::memory::turn_index::TURN_EMBED_FALLBACK_MAX_CHARS);
-            let embedder = crate::memory::embed_job::ConfigEmbedder::new(&embeddings);
-            let space = embedder.as_ref().and_then(|e| e.space.clone());
-            let p = self.persona.clone();
-            let c = self.conversation.clone();
-            let ip = index_path.clone();
-            let store = Arc::clone(&self.memory);
-            turn_indexer = Some(Box::new(move || {
-                let _ = crate::memory::turn_index::index_conversation_turns_if_due(
-                    &crate::memory::turn_index::IndexConversationTurnsInput {
-                        persona: &p,
-                        conversation: &c,
-                        memory: store.as_ref(),
-                        settings: &settings,
-                        index_path: &ip,
-                        force: false,
-                        embedder: embedder
-                            .as_ref()
-                            .map(|e| e as &dyn crate::memory::embed_job::Embedder),
-                        space: space.as_ref(),
-                        turn_embed_max_chars: max_chars,
-                        now_ms: crate::js::now_ms() as i64,
-                    },
-                );
-            }));
+    /// The work of one turn, copied out of the session so it can run on a
+    /// worker thread: the persona, the message, the loaded config and harness
+    /// chain, the directories and the memory database the turn reads and
+    /// writes. The signal is the runner's own (`TurnStart::signal`), so `^c`,
+    /// `/stop` and type-to-interrupt reach a turn running off the loop.
+    pub fn turn_job(&self, text: &str, signal: AbortSignal) -> TurnJob {
+        TurnJob {
+            persona: self.persona.clone(),
+            conversation: self.conversation.clone(),
+            text: text.to_string(),
+            config: self.config.clone(),
+            harnesses: self.harnesses.clone(),
+            agent_dir: self.agent_dir.clone(),
+            working_dir: self.working_dir.clone(),
+            memory_db_path: self.config.memory_db_path.clone(),
+            signal,
         }
+    }
 
-        let mut retriever: Option<Box<Retriever<'_>>> = None;
-        if retrieval.enabled {
-            let settings = retrieval.clone();
-            let persona_dir = self.agent_dir.clone();
-            let ip = index_path.clone();
-            let conv = self.conversation.clone();
-            retriever = Some(Box::new(
-                move |query: &str, _signal: Option<&AbortSignal>| {
-                    crate::memory::retrieval::retrieve_context(
-                        &crate::memory::retrieval::RetrieveContextOptions {
-                            query,
-                            persona_dir: &persona_dir,
-                            index_path: &ip,
-                            embeddings: &embeddings,
-                            settings: &settings,
-                            conversation: Some(conv.as_str()),
-                            now_ms: crate::js::now_ms(),
-                        },
-                    )
-                },
-            ));
-        }
-
-        let fact_puller = make_durable_fact_puller(
-            &self.config,
-            &self.persona,
-            &self.conversation,
-            self.memory.as_ref(),
-        );
-        let puller: Option<Box<FactPuller<'_>>> = fact_puller
-            .map(|f| Box::new(move |_s: Option<&AbortSignal>| f()) as Box<FactPuller<'_>>);
-        let extractor = make_fact_extractor(
-            &self.config,
-            &self.persona,
-            &self.conversation,
-            memory.clone() as Arc<dyn MemoryTurnStore>,
-            &self.harnesses,
-            Some(self.agent_dir.as_path()),
-            None,
-        );
-
-        let mut turn = TurnInput::new(
-            &self.persona,
-            &self.conversation,
-            text,
-            &self.agent_dir,
-            &self.working_dir,
-            &self.harnesses,
-            self.memory.as_ref(),
-            self.config.harness_idle_timeout_ms,
-        );
-        turn.journal = Some(self.memory.as_ref() as &dyn Journal);
-        turn.drawers = Some(self.memory.as_ref() as &dyn Drawers);
-        turn.hard_timeout_ms = Some(self.config.harness_hard_timeout_ms);
-        turn.soft_timeout_ms = self.config.harness_soft_timeout_ms;
-        turn.nudge_cap = self.config.harness_nudge_cap;
-        turn.tool_timeout_ms = self.config.harness_tool_timeout_ms;
-        turn.thinking_timeout_ms = self.config.harness_thinking_timeout_ms;
-        let pc = self.config.prompt_cache_or_default();
-        turn.prompt_cache = if pc.enabled { Some(pc) } else { None };
-        // A terminal conversation is a conversation: history, retrieval,
-        // durable facts and turn indexing all behave as they do on Telegram.
-        turn.no_history = false;
-        turn.retrieve = retriever.as_deref();
-        turn.index_turns = turn_indexer.as_deref();
-        turn.pull_facts = puller.as_deref();
-        turn.extract_facts = extractor.as_deref();
-        // See the trust note at the top of this file. Trusted turns skip the
-        // threat screen, so no screener is built here.
-        turn.trusted = true;
-        // Interactive and private: this turn is eligible to receive pending
-        // background-turn digests, which is exactly where the owner should
-        // see what a poller did on their behalf.
-        turn.origin = Some(TurnOrigin::Channel);
-        turn.reply_audience = ReplyAudience::Private;
-        // Pre-tool narration: the intent sentence flushes before the tool's
-        // silence begins, which is the whole reason tool calls are visible on
-        // this screen.
-        turn.tool_narration = true;
-        turn.signal = Some(turn_signal.clone());
-
+    /// The turn a worker is running is the session's active turn: what
+    /// `/status` reads the start time from, and what `/stop` reaches through
+    /// the command dispatcher.
+    pub fn begin_turn(&mut self, signal: &AbortSignal, now_ms: u64) {
         self.active_turn = Some(ActiveTurnHandle {
-            signal: turn_signal.clone(),
+            signal: signal.clone(),
             start_time: now_ms as f64,
             last_progress_note: None,
         });
+    }
 
-        let mut events: Vec<ChatEvent> = Vec::new();
-        // The tool call in flight on this turn. Only a call with a useful
-        // description becomes a TUI step (turn/tool_activity.rs): a bare "tool"
-        // is not worth a row. `index` counts the emitted steps only, so the
-        // runner's index always addresses the k-th tool entry it drew.
-        let mut open_tool: Option<(usize, u64)> = None;
-        let mut next_tool_index: usize = 0;
-        let mut final_text = String::new();
-        // True once runTurn reported completion, which is also when it wrote the
-        // turn to history. An abort that lands after that must not write a
-        // second, "interrupted" copy of a turn that actually finished.
-        let mut completed = false;
-
-        match run_turn(&turn) {
-            Ok(chunks) => {
-                for chunk in &chunks {
-                    match chunk {
-                        HarnessChunk::Text(text) => {
-                            // The model is writing its reply, so any tool it
-                            // called has ended: close it here rather than
-                            // stretching its duration to the next chunk.
-                            if let Some(done) = close_open_tool(&mut open_tool, now_ms) {
-                                events.push(done);
-                            }
-                            final_text.push_str(text);
-                            events.push(ChatEvent::Text(text.clone()));
-                        }
-                        HarnessChunk::Progress { note, tool } => {
-                            if let Some(active) = self.active_turn.as_mut() {
-                                active.last_progress_note = Some(note.clone());
-                            }
-                            // Tool-less progress (raw non-JSON stdout lines) is
-                            // not a tool call: no TUI step for it.
-                            if let Some(tool) = tool {
-                                if let Some(done) = close_open_tool(&mut open_tool, now_ms) {
-                                    events.push(done);
-                                }
-                                if let Some(line) = useful_tool_activity_line(tool) {
-                                    let index = next_tool_index;
-                                    next_tool_index += 1;
-                                    open_tool = Some((index, now_ms));
-                                    // A nameless call's note is the bare
-                                    // "tool": show the useful derived
-                                    // description as the row title instead of
-                                    // dropping it.
-                                    let title = if note == "tool" { line } else { note.clone() };
-                                    events.push(ChatEvent::Tool { index, title });
-                                }
-                            }
-                        }
-                        HarnessChunk::Replay(note) => {
-                            // Model-written reasoning after a quiet window: the
-                            // tool phase is over, so close the in-flight tool
-                            // first. Narration-decay liveness (issue #551). A
-                            // dedicated kind — it is NOT a tool boundary: no
-                            // tool row is appended, and the note only rides the
-                            // activity line.
-                            if let Some(done) = close_open_tool(&mut open_tool, now_ms) {
-                                events.push(done);
-                            }
-                            if let Some(active) = self.active_turn.as_mut() {
-                                active.last_progress_note = Some(note.clone());
-                            }
-                            events.push(ChatEvent::Reasoning(note.clone()));
-                        }
-                        HarnessChunk::Heartbeat => events.push(ChatEvent::Thinking),
-                        HarnessChunk::Done {
-                            final_text: done_text,
-                            ..
-                        } => {
-                            if let Some(done) = close_open_tool(&mut open_tool, now_ms) {
-                                events.push(done);
-                            }
-                            final_text = done_text.clone();
-                            completed = true;
-                            events.push(ChatEvent::Done(done_text.clone()));
-                        }
-                        HarnessChunk::Error(err) => {
-                            // A stop is not a failure: the harness's "aborted"
-                            // error chunk would otherwise paint a red error
-                            // under a turn the user ended.
-                            if turn_signal.is_aborted() {
-                                continue;
-                            }
-                            if let Some(done) = close_open_tool(&mut open_tool, now_ms) {
-                                events.push(done);
-                            }
-                            // Surface EVERY error chunk that gets this far: the
-                            // chain only yields terminal and chain-exhausted
-                            // ones, and both mean the user got no reply.
-                            events.push(ChatEvent::Error(err.error.clone()));
-                        }
-                    }
-                }
-                if persist_if_interrupted(
-                    self.memory.as_ref(),
-                    &self.persona,
-                    &self.conversation,
-                    text,
-                    &final_text,
-                    &turn_signal,
-                    completed,
-                ) {
-                    events.push(ChatEvent::Done(final_text.clone()));
-                }
-            }
-            Err(e) => {
-                // An aborted turn is the user pressing ^c (or typing /stop), or
-                // a new message superseding it, not a failure to report as one.
-                if turn_signal.is_aborted() {
-                    persist_if_interrupted(
-                        self.memory.as_ref(),
-                        &self.persona,
-                        &self.conversation,
-                        text,
-                        &final_text,
-                        &turn_signal,
-                        completed,
-                    );
-                    events.push(ChatEvent::Done(final_text.clone()));
-                } else {
-                    events.push(ChatEvent::Error(turn_error_message(&e)));
-                }
+    /// Apply one event the turn's worker streamed: the runner's event handler
+    /// plus the active-turn progress note `/status` reads.
+    pub fn apply_turn_event(&mut self, event: ChatEvent, now_ms: u64) -> bool {
+        if let Some(active) = self.active_turn.as_mut() {
+            match &event {
+                ChatEvent::Tool { title, .. } => active.last_progress_note = Some(title.clone()),
+                ChatEvent::Reasoning(note) => active.last_progress_note = Some(note.clone()),
+                _ => {}
             }
         }
+        self.runner.handle_event(event, now_ms)
+    }
+
+    /// The turn's event stream ended: clear the active turn and hand back the
+    /// prompt queued behind an interrupt, if any ([`TurnRunner::end_turn`]).
+    pub fn finish_turn(&mut self, now_ms: u64) -> Option<TurnStart> {
         self.active_turn = None;
-        events
+        self.runner.end_turn(now_ms)
     }
 
     /// Submit a prompt through the session-owned lifecycle: appends the user
@@ -793,7 +525,7 @@ impl ChatSession {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use crate::turn::harness::{ChunkStream, HarnessError, HarnessRequest};
+    use crate::turn::harness::{ChunkStream, HarnessChunk, HarnessError, HarnessRequest};
     use crate::turn::tool_note::{ToolCallDetail, ToolLocation};
     use tempfile::TempDir;
 
@@ -953,9 +685,10 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
-    use crate::memory::api::{AppendTurn, Role, TurnOrigin};
-    use crate::turn::harness::HarnessRequest;
+    use crate::memory::api::{AppendTurn, Role, TurnOrigin, TurnStore};
+    use crate::turn::harness::{HarnessChunk, HarnessRequest};
     use crate::turn::hold_relay::publish_hold_notice;
+    use crate::turn::tool_activity::useful_tool_activity_line;
     use crate::turn::tool_note::ToolCallDetail;
 
     fn append_pair(memory: &SqliteMemoryStore, user: &str, assistant: &str) {
@@ -1224,17 +957,28 @@ mod tests {
         let mut session = open_with(&fx, vec![harness]);
         session.send("hello", None, 1000);
         let expected = fx.config.personas_dir.join("phantom");
-        let requests = seen.lock().unwrap();
-        let extraction = requests
-            .iter()
-            .find(|r| r.tools_mode == Some(ToolsMode::None) && r.mcp_none)
-            .expect("the extraction request");
         let expected_tmp = expected.join("tmp");
-        assert_eq!(extraction.working_dir.as_deref(), Some(expected.as_path()));
-        assert_eq!(
-            extraction.tmp_base_dir.as_deref(),
-            Some(expected_tmp.as_path())
-        );
+        // Extraction runs on its own thread after the turn (it must never hold
+        // Done back): wait for its request to land before reading it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (working_dir, tmp_base_dir) = loop {
+            {
+                let requests = seen.lock().unwrap();
+                if let Some(found) = requests
+                    .iter()
+                    .find(|r| r.tools_mode == Some(ToolsMode::None) && r.mcp_none)
+                {
+                    break (found.working_dir.clone(), found.tmp_base_dir.clone());
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the extraction request never arrived"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(working_dir.as_deref(), Some(expected.as_path()));
+        assert_eq!(tmp_base_dir.as_deref(), Some(expected_tmp.as_path()));
     }
 
     // ----------------------------------------------------------------- submit
