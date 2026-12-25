@@ -261,6 +261,104 @@ pub fn ensure_alias(target: &Path) -> Result<AliasState, AliasError> {
     }
 }
 
+/// Re-point the Windows console hard links at `target` after a self-update
+/// swapped the binary in. A hard link does not follow the rename-aside swap:
+/// the launcher (`bin\phantomyard-ai.com`) and the alias (`bin\phantombot.com`)
+/// still link the OLD file, now `old_binary` (`phantomyard-ai.exe.old`), so
+/// [`ensure_alias`] would see them equal to each other and report
+/// [`AliasState::Present`] while `phantombot` still runs the old build.
+///
+/// Only links that are hard links of `old_binary` are replaced; a launcher
+/// from another program (a desktop install's console launcher) is left
+/// untouched and reported as [`AliasError::Conflict`].
+#[cfg(windows)]
+pub fn relink_after_swap(target: &Path, old_binary: &Path) -> Result<AliasState, AliasError> {
+    let launcher = launcher_for(target);
+    let mut relaunched = false;
+    match fs::symlink_metadata(&launcher) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = launcher.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_err(&launcher, e))?;
+            }
+            fs::hard_link(target, &launcher).map_err(|e| io_err(&launcher, e))?;
+            relaunched = true;
+        }
+        Err(e) => return Err(io_err(&launcher, e)),
+        Ok(_) if same_windows_file(&launcher, target) => {}
+        Ok(_) if same_windows_file(&launcher, old_binary) => {
+            replace_hard_link(&launcher, target)?;
+            relaunched = true;
+        }
+        Ok(_) => return Err(AliasError::Conflict(launcher)),
+    }
+    let alias = launcher.with_file_name(ALIAS_NAME);
+    match fs::symlink_metadata(&alias) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::hard_link(&launcher, &alias).map_err(|e| io_err(&alias, e))?;
+            Ok(AliasState::Created)
+        }
+        Err(e) => Err(io_err(&alias, e)),
+        Ok(_) if same_windows_file(&alias, &launcher) => Ok(if relaunched {
+            AliasState::Repaired
+        } else {
+            AliasState::Present
+        }),
+        Ok(_) if same_windows_file(&alias, old_binary) => {
+            replace_hard_link(&alias, &launcher)?;
+            Ok(AliasState::Repaired)
+        }
+        Ok(_) => Err(AliasError::Conflict(alias)),
+    }
+}
+
+/// Replace the hard link at `dest` with a fresh link to `source`. A running
+/// image cannot be deleted on Windows but can be renamed aside (the same
+/// rule the binary swap relies on): move the stale link out of the way, link
+/// the new file in, then tidy the aside name when it is free.
+#[cfg(windows)]
+fn replace_hard_link(dest: &Path, source: &Path) -> Result<(), AliasError> {
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut aside = dest.with_file_name(format!("{name}.old"));
+    let _ = fs::remove_file(&aside);
+    // Still there: a terminal session from before an earlier update runs from
+    // it. Take a unique name, like the binary swap does. Failing here would
+    // leave the link on a build that no later update recognises as its own.
+    if fs::symlink_metadata(&aside).is_ok() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        aside = dest.with_file_name(format!("{name}.{stamp}.old"));
+    }
+    fs::rename(dest, &aside).map_err(|e| io_err(dest, e))?;
+    if let Err(e) = fs::hard_link(source, dest) {
+        // Put the old link back: the alias never goes missing.
+        let _ = fs::rename(&aside, dest);
+        return Err(io_err(dest, e));
+    }
+    remove_asides(dest, &name);
+    Ok(())
+}
+
+/// Best effort: remove every `<name>.old` / `<name>.<stamp>.old` beside `dest`
+/// that no running process holds any more.
+#[cfg(windows)]
+fn remove_asides(dest: &Path, name: &str) {
+    let Some(entries) = dest.parent().and_then(|dir| fs::read_dir(dir).ok()) else {
+        return;
+    };
+    let prefix = format!("{name}.");
+    for entry in entries.flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with(&prefix) && file.ends_with(".old") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[cfg(windows)]
 fn same_windows_file(alias: &Path, target: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -436,5 +534,88 @@ mod tests {
             ensure_alias(&app),
             Err(AliasError::Conflict(path)) if path == alias
         ));
+    }
+
+    /// An installed app after one update: the new binary at `target`, the old
+    /// one renamed aside, and both console links still on the old one.
+    #[cfg(windows)]
+    fn windows_swapped_install(dir: &Path) -> (PathBuf, PathBuf) {
+        let target = dir.join("phantomyard-ai.exe");
+        fs::write(&target, b"v1").unwrap();
+        fs::create_dir_all(dir.join(BIN_DIR)).unwrap();
+        fs::hard_link(&target, launcher_for(&target)).unwrap();
+        assert_eq!(ensure_alias(&target).unwrap(), AliasState::Created);
+        (target.clone(), windows_swap(&target, b"v2 build"))
+    }
+
+    #[cfg(windows)]
+    fn windows_swap(target: &Path, new: &[u8]) -> PathBuf {
+        let old = target.with_file_name(format!("{}.old", new.len()));
+        fs::rename(target, &old).unwrap();
+        fs::write(target, new).unwrap();
+        old
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_relink_after_swap_moves_both_console_links_to_the_new_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, old) = windows_swapped_install(dir.path());
+        assert_eq!(
+            relink_after_swap(&target, &old).unwrap(),
+            AliasState::Repaired
+        );
+        assert_eq!(fs::read(launcher_for(&target)).unwrap(), b"v2 build");
+        assert_eq!(fs::read(alias_path(&target)).unwrap(), b"v2 build");
+        assert_eq!(
+            relink_after_swap(&target, &old).unwrap(),
+            AliasState::Present
+        );
+        assert_eq!(fs::read_dir(dir.path().join(BIN_DIR)).unwrap().count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_relink_after_swap_survives_an_aside_that_is_still_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (target, old) = windows_swapped_install(dir.path());
+        // A session from an earlier build still holds the aside name.
+        let aside = alias_path(&target).with_file_name("phantombot.com.old");
+        fs::write(&aside, b"v0").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&aside)
+            .unwrap();
+        assert_eq!(
+            relink_after_swap(&target, &old).unwrap(),
+            AliasState::Repaired
+        );
+        assert_eq!(fs::read(alias_path(&target)).unwrap(), b"v2 build");
+        drop(held);
+        // The next update follows on, and tidies what the session left.
+        let old = windows_swap(&target, b"v3 newer build");
+        assert_eq!(
+            relink_after_swap(&target, &old).unwrap(),
+            AliasState::Repaired
+        );
+        assert_eq!(fs::read(alias_path(&target)).unwrap(), b"v3 newer build");
+        assert_eq!(fs::read_dir(dir.path().join(BIN_DIR)).unwrap().count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_relink_after_swap_leaves_another_programs_launcher_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, old) = windows_swapped_install(dir.path());
+        let launcher = launcher_for(&target);
+        fs::remove_file(&launcher).unwrap();
+        fs::write(&launcher, b"desktop launcher").unwrap();
+        assert!(matches!(
+            relink_after_swap(&target, &old),
+            Err(AliasError::Conflict(path)) if path == launcher
+        ));
+        assert_eq!(fs::read(&launcher).unwrap(), b"desktop launcher");
     }
 }
