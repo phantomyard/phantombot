@@ -730,6 +730,11 @@ jobs:
     #     it installs itself as `phantomyard-ai` beside it, the permanent
     #     `phantombot` alias becomes a symlink to it, the old program lands in
     #     the migrate backups, and the command's own stdout is untouched.
+    # glibc floor: 2.17, the floor of the TypeScript `phantombot` file an
+    # existing host updates from (checked below; `ubuntu-24.04` would need
+    # 2.39 and strand a host on Ubuntu 22.04 or older). So the file is built
+    # with cargo-zigbuild against glibc 2.17 — the R9 release job must use
+    # the same setup (app/PLAN.md, R9 row).
     # Heavy matrix (one runner per arch): pushed `rust` tip only.
     if: github.event_name == 'push'
     timeout-minutes: 45
@@ -737,8 +742,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, name: linux-x64 }
-          - { runner: ubuntu-24.04-arm, name: linux-arm64 }
+          - { runner: ubuntu-24.04, name: linux-x64, arch: x86_64, triple: x86_64-unknown-linux-gnu, zig_sha: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a }
+          - { runner: ubuntu-24.04-arm, name: linux-arm64, arch: aarch64, triple: aarch64-unknown-linux-gnu, zig_sha: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -746,7 +751,23 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.triple }}
+      - name: Zig 0.17.1 + cargo-zigbuild (to link against glibc 2.17)
+        run: |
+          set -euo pipefail
+          zig_ver=0.17.1
+          curl -fsSL "https://ziglang.org/download/$zig_ver/zig-${{ matrix.arch }}-linux-$zig_ver.tar.xz" \
+            -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "${{ matrix.zig_sha }}  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/zig/zig" version
+          cargo install cargo-zigbuild --locked --version 0.25.1
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -757,12 +778,26 @@ jobs:
           restore-keys: legacy-linux-${{ matrix.name }}-
       - name: Build the engine-only legacy file
         # No GTK / WebKit / libsoup dev packages are installed in this job, on
-        # purpose: the build must not need them.
+        # purpose: the build must not need them. `--target ...gnu.2.17` links
+        # against the glibc 2.17 stubs via zig; a plain build on the 24.04
+        # runner records GLIBC_2.39 from two weak std symbols and cannot start
+        # on Ubuntu 22.04 or older.
         run: |
           set -euo pipefail
-          cargo build --release --locked -p phantomyard-engine --bin phantomyard-native
+          cargo zigbuild --release --locked -p phantomyard-engine --bin phantomyard-native \
+            --target "${{ matrix.triple }}.2.17"
           mkdir -p ../dist
-          cp target/release/phantomyard-native "../dist/phantombot-${{ matrix.name }}"
+          cp "target/${{ matrix.triple }}/release/phantomyard-native" "../dist/phantombot-${{ matrix.name }}"
+      - name: Its glibc floor is 2.17, like the TypeScript file it replaces
+        run: |
+          set -euo pipefail
+          bin="../dist/phantombot-${{ matrix.name }}"
+          top=$(readelf -V "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
+          echo "needs ${top:-GLIBC_none}"
+          if [ "$(printf '%s\n%s\n' GLIBC_2.17 "$top" | sort -V | tail -1)" != "GLIBC_2.17" ]; then
+            echo "::error::$bin needs $top; the legacy Linux file's floor is glibc 2.17 (the TypeScript file's), so a host on Ubuntu 20.04 / Debian 11 keeps running after updating"
+            exit 1
+          fi
       - name: It links no GTK, WebKit or libsoup
         run: |
           set -euo pipefail
