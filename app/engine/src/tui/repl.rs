@@ -164,18 +164,18 @@ where
     I: IntoIterator<Item = String>,
     W: Write + ?Sized,
 {
-    let config = crate::config::load(None).map_err(|e| e.to_string())?;
-    // `cliMain.ts`'s startup bootstrap for a launch (`--no-tui` included): the
-    // legacy plaintext import, the launch persona's vault into the environment
-    // and the startup sweeps of its `tmp/` and `scratch/` dirs. `--no-tui`
-    // carries no launch flags, so the launch persona is `PHANTOMBOT_PERSONA`
-    // over the default.
-    let launch_persona = super::gate::resolve_launch_persona(
+    // `cliMain.ts`'s launch order for `--no-tui`: the first config load only
+    // settles the launch persona (`--no-tui` carries no launch flags, so it is
+    // `PHANTOMBOT_PERSONA` over the default); the startup bootstrap — the
+    // legacy plaintext import, that phantom's vault into the environment and
+    // the startup sweeps of its `tmp/` and `scratch/` dirs — runs next; and
+    // the session opens on the config read back AFTER it, so settings the
+    // vault injected are in force.
+    let (config, _) = super::start::config_after_launch_bootstrap(
         &super::gate::LaunchFlags::default(),
         std::env::var("PHANTOMBOT_PERSONA").ok().as_deref(),
-        &config.default_persona,
-    );
-    crate::vault::bootstrap::launch(&launch_persona.name);
+        crate::vault::bootstrap::launch,
+    )?;
     let persona = config.default_persona.clone();
     let chat = open_chat(OpenChatInput {
         config,

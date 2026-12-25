@@ -104,9 +104,16 @@ fn run_for(host: &resolve::Host, legacy: Option<&Legacy>, launch: &str, host_con
     if let Some(legacy) = legacy {
         migrate(legacy, &host.personas_dir, &host.default_persona);
     }
-    let Some(Read { values, .. }) = read_all(&host.personas_dir.join(launch), host_config) else {
+    let persona_dir = host.personas_dir.join(launch);
+    let Some(Read { values, .. }) = read_all(&persona_dir, host_config) else {
         return;
     };
+    // `vault.ts` `noteVaultLoadedPersonaDir`: the provenance resolvers
+    // (`config::load`'s `ambient_config_secret`, `get_persona_secret`, …) use
+    // it to tell this persona's own injected key from one that must never
+    // stand in for another phantom's.
+    let persona_dir_str = persona_dir.to_string_lossy().into_owned();
+    super::tracking::note_vault_loaded_persona_dir(Some(&persona_dir_str));
     let mut injected = INJECTED.lock().unwrap_or_else(|e| e.into_inner());
     for (name, value) in values {
         // `set_var` panics on these; no process environment can hold them.
@@ -115,6 +122,10 @@ fn run_for(host: &resolve::Host, legacy: Option<&Legacy>, launch: &str, host_con
         }
         if shapes_resolution(&name) && std::env::var_os(&name).is_none() {
             std::env::set_var(&name, value);
+            // `vault.ts` `noteVaultInjection`: remember that this process
+            // injected `name` from a VAULT, so a resolver for another persona
+            // refuses it instead of treating it as a host-wide shell export.
+            super::tracking::track_vault_key(&name);
             injected.insert(name);
         }
     }
@@ -739,6 +750,60 @@ mod tests {
         assert!(foreign.exists(), "foreign tmp entry never touched");
         assert!(!stale_scratch.exists(), "stale scratch dir reaped");
         assert!(fresh_scratch.exists(), "fresh scratch dir kept");
+    }
+
+    /// A key a launch injected belongs to the launch persona alone: tracked
+    /// as vault-injected, and never read as an ambient key for another
+    /// phantom's config (the same two-persona reproduction as the review).
+    #[test]
+    fn a_launched_vault_key_never_serves_another_personas_config() {
+        const NAME: &str = "PHANTOMBOT_GEMINI_API_KEY";
+        let _serial = crate::vault::tracking::lock_for_testing();
+        crate::vault::tracking::reset_vault_tracking_for_testing();
+        let _probe = Probe(NAME);
+        std::env::remove_var(NAME);
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        let personas = root.join("data").join("phantombot").join("personas");
+        for p in ["kai", "lena"] {
+            std::fs::create_dir_all(personas.join(p)).unwrap();
+        }
+        let cfg_home = root.join("cfg");
+        let cfg_dir = cfg_home.join("phantombot");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let cfg_path = cfg_dir.join("config.toml");
+        std::fs::write(&cfg_path, "default_persona = \"kai\"\n").unwrap();
+        resolve::open_or_create(&personas.join("kai"))
+            .unwrap()
+            .set(NAME, "kai-key")
+            .unwrap();
+        let h = resolve::Host {
+            personas_dir: personas.clone(),
+            default_persona: "kai".to_string(),
+            env_persona: None,
+        };
+        let scope = crate::engine_scope::EngineScope {
+            config_home: cfg_home.to_string_lossy().to_string(),
+            data_home: root.join("data").to_string_lossy().to_string(),
+            state_home: root.join("state").to_string_lossy().to_string(),
+            log_sink: None,
+            persona: None,
+        };
+        let (lena, kai) = crate::engine_scope::run_in_engine_scope(scope, || {
+            launch_with(&h, None, "kai", &cfg_path);
+            (
+                crate::config::load(Some("lena")).unwrap(),
+                crate::config::load(Some("kai")).unwrap(),
+            )
+        });
+        assert_eq!(std::env::var(NAME).as_deref(), Ok("kai-key"));
+        assert!(crate::vault::tracking::is_vault_injected_env_key(NAME));
+        assert_eq!(
+            lena.embeddings["provider"], "none",
+            "lena must not see kai's vault key as ambient"
+        );
+        assert_eq!(kai.embeddings["provider"], "gemini");
+        assert_eq!(kai.embeddings["gemini"]["apiKey"], "kai-key");
     }
 
     #[test]

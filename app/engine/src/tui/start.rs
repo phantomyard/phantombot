@@ -14,12 +14,13 @@
 //!
 //! [`start_tui`] is `startTui`: the log sink goes on FIRST so startup noise is
 //! captured into the session ring instead of printed onto the frame the app
-//! draws (#478); the host snapshot and the launch contract are resolved
-//! (`super::entry`); the launch persona's start-up bootstrap runs
-//! ([`crate::vault::bootstrap::launch`]: legacy plaintext import, that
-//! phantom's vault into the environment, the `tmp/` and `scratch/` sweeps —
-//! `cliMain.ts`'s); `super::boot` decides the terminal bracket and the mount
-//! props; and the loop runs against the real engine:
+//! draws (#478); the launch persona is settled from a first config read and
+//! its start-up bootstrap runs ([`crate::vault::bootstrap::launch`]: legacy
+//! plaintext import, that phantom's vault into the environment, the `tmp/`
+//! and `scratch/` sweeps — `cliMain.ts`'s); the host snapshot and the launch
+//! contract are resolved after it (`super::entry`), so values the vault
+//! injected are in force; `super::boot` decides the terminal bracket and the
+//! mount props; and the loop runs against the real engine:
 //!
 //! - `EngineHost` over the real backend (sessions, `/status`, doctor);
 //! - `RuntimeHost`: flows on the question pump, chat turns on the worker,
@@ -46,7 +47,7 @@ use super::engine_host::EngineHost;
 use super::entry::{resolve_launch_opening, LaunchContext, OpeningHost, SystemLaunchHost};
 use super::gate::{
     bare_invocation_mode, launch_refusal, parse_launch_flags, resolve_launch_persona,
-    BareInvocationMode, LaunchFlags, TtyState,
+    BareInvocationMode, LaunchFlags, LaunchPersona, TtyState,
 };
 use super::log_buffer::push_session_line;
 use super::mount::initial_size;
@@ -54,6 +55,7 @@ use super::snapshot::{host_snapshot, HostSnapshot};
 use super::terminal::SIGNAL_RESTORE;
 use super::terminal_port::{self, TerminalPort};
 use super::transcript_store::tui_conversation_key;
+use crate::config::Config;
 use crate::log_sink::LogSink;
 
 /// What a launch invocation opens.
@@ -166,10 +168,44 @@ pub fn start_tui(launch: &LaunchFlags, tty: TtyState) -> i32 {
     start_tui_inner(launch, tty, &mut logs)
 }
 
+/// `cliMain.ts`'s launch order, shared by the full-screen TUI and the line
+/// mode (`--no-tui`): the FIRST config load only settles which phantom the
+/// launch is for (`--persona` beats `PHANTOMBOT_PERSONA` beats the configured
+/// default); the launch bootstrap then imports the legacy plaintext files and
+/// injects that phantom's vault into the environment; and the config READ
+/// BACK after it is the one the app runs on. Reading the config before the
+/// bootstrap would miss every setting the bootstrap injected (`PHANTOMBOT_*`
+/// memory DB path, harness timeouts, …).
+pub(crate) fn config_after_launch_bootstrap(
+    launch: &LaunchFlags,
+    env_persona: Option<&str>,
+    bootstrap: impl FnOnce(&str),
+) -> Result<(Config, LaunchPersona), String> {
+    let first = crate::config::load(None).map_err(|e| e.to_string())?;
+    let persona = resolve_launch_persona(launch, env_persona, &first.default_persona);
+    bootstrap(&persona.name);
+    let config = crate::config::load(None).map_err(|e| e.to_string())?;
+    Ok((config, persona))
+}
+
 fn start_tui_inner(launch: &LaunchFlags, tty: TtyState, logs: &mut LogSinkGuard) -> i32 {
     // The routing environment as it is NOW, before any config or vault read
     // can touch it (src/cliMain.ts).
     let env_persona = std::env::var("PHANTOMBOT_PERSONA").ok();
+    // `cliMain.ts`'s order: the first config read only settles which phantom
+    // this launch is for; the start-up bootstrap (the legacy plaintext
+    // import, that phantom's vault into the environment, the `tmp/` and
+    // `scratch/` sweeps) runs next, and ONLY THEN are the snapshot and the
+    // host config taken, so a setting the vault injected is in force for
+    // everything the app reads. Best-effort, never wedges the launch.
+    let (_, persona) = match config_after_launch_bootstrap(
+        launch,
+        env_persona.as_deref(),
+        crate::vault::bootstrap::launch,
+    ) {
+        Ok(resolved) => resolved,
+        Err(error) => return fail(&error),
+    };
     let snapshot = match host_snapshot() {
         Ok(snapshot) => snapshot,
         Err(error) => return fail(&error.to_string()),
@@ -178,13 +214,6 @@ fn start_tui_inner(launch: &LaunchFlags, tty: TtyState, logs: &mut LogSinkGuard)
         Ok(host) => host,
         Err(error) => return fail(&error),
     };
-    let persona = resolve_launch_persona(launch, env_persona.as_deref(), host.default_persona());
-    // `cliMain.ts`'s startup bootstrap, now that the launch persona is known:
-    // the legacy plaintext import, this phantom's vault into the environment
-    // (`loadVaultIntoEnv`) and the startup sweeps of its `tmp/` and `scratch/`
-    // dirs. Before the opening is resolved, as in TS; best-effort, never
-    // wedges the launch.
-    crate::vault::bootstrap::launch(&persona.name);
     let context = LaunchContext {
         persona: Some(persona),
         env_persona: env_persona.as_deref(),
@@ -405,6 +434,46 @@ mod tests {
 
     fn tty(stdin: bool, stdout: bool) -> TtyState {
         TtyState::new(stdin, stdout)
+    }
+
+    /// `cliMain.ts`'s order: the config the launch runs on is read AFTER the
+    /// bootstrap injected the launch persona's vault, and the persona is
+    /// resolved from the first config (`--persona` wins over the default).
+    #[test]
+    fn the_launch_bootstraps_before_the_config_the_app_reads() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        let cfg_home = root.join("cfg");
+        let cfg_dir = cfg_home.join("phantombot");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let cfg_path = cfg_dir.join("config.toml");
+        std::fs::write(&cfg_path, "default_persona = \"kai\"\n").unwrap();
+        let scope = crate::engine_scope::EngineScope {
+            config_home: cfg_home.to_string_lossy().to_string(),
+            data_home: root.join("data").to_string_lossy().to_string(),
+            state_home: root.join("state").to_string_lossy().to_string(),
+            log_sink: None,
+            persona: None,
+        };
+        let flags = LaunchFlags {
+            prompt: None,
+            persona: Some("lena".to_string()),
+        };
+        // The bootstrap stand-in rewrites the config like a vault-injected
+        // setting would: the config returned must be the one read afterwards.
+        let (config, persona) = crate::engine_scope::run_in_engine_scope(scope, || {
+            config_after_launch_bootstrap(&flags, None, |name| {
+                assert_eq!(name, "lena");
+                std::fs::write(&cfg_path, "default_persona = \"kai\"\nharness_hard_timeout_s = 1234\n")
+                    .unwrap();
+            })
+            .unwrap()
+        });
+        assert_eq!(persona.name, "lena");
+        assert_eq!(
+            config.harness_hard_timeout_ms, 1_234_000,
+            "the config must be read back after the vault bootstrap"
+        );
     }
 
     #[test]

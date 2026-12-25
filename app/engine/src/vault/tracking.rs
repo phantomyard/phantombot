@@ -92,16 +92,22 @@ pub fn reset_vault_tracking_for_testing() {
     st.vault_loaded_persona_dir = None;
 }
 
+/// The provenance registry is process-wide: every test that drives it (here,
+/// and a launch test in `bootstrap`) serializes on this one lock.
+#[cfg(test)]
+static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn lock_for_testing() -> std::sync::MutexGuard<'static, ()> {
+    TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex as StdMutex;
-
-    /// The registry is process-wide; these tests serialize on it.
-    static SERIAL: StdMutex<()> = StdMutex::new(());
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+        lock_for_testing()
     }
 
     #[test]
