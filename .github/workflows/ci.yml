@@ -595,7 +595,7 @@ jobs:
         # move, follow_the_move) only compiles and runs on a Windows host.
         if: runner.os == 'Windows'
         working-directory: app
-        run: cargo test -p phantomyard-engine --locked --lib migrate::
+        run: "cargo test -p phantomyard-engine --locked --lib migrate::"
       - name: Compile the phantombot sidecar from this branch
         shell: bash
         env:
