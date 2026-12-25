@@ -53,6 +53,7 @@ pub mod browser_daemon;
 pub mod browser_discovery;
 pub mod browser_session;
 pub mod browser_worker;
+pub mod build_kind;
 pub mod call_name;
 pub mod channel_setup;
 pub mod channels;

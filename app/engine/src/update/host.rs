@@ -181,6 +181,10 @@ fn default_confirm(prompt: &str) -> bool {
 }
 
 impl UpdateHost for SystemUpdateHost {
+    fn is_desktop_build(&self) -> bool {
+        !crate::build_kind::is_engine_only()
+    }
+
     fn proc_arch(&self) -> String {
         self.proc_arch_override
             .clone()

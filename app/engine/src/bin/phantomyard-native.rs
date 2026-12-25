@@ -3,6 +3,9 @@
 //! 3 with a note on stderr.
 
 fn main() {
+    // This is the engine-only build: `update` may replace it, unlike the
+    // desktop app, which updates as a bundle.
+    phantomyard_engine::build_kind::mark_engine_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match phantomyard_engine::run_native(&args) {
         Some(code) => std::process::exit(code),
