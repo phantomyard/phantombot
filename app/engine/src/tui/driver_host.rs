@@ -49,17 +49,23 @@
 //!   a system line in the TUI chat even while the loop is idle. It stops
 //!   when the session closes.
 //!
-//! The `Mcp`, `ImportAgent` and `RestoreArchived` commands have no flow runner
-//! yet (`app_mcp` has the probe/remove helpers but no row runner; the
-//! OpenClaw import and archive restore flows are not ported) — they land with
-//! their flows; [`RuntimeHost::command`] accepts them without acting.
+//! The `ImportAgent` and `RestoreArchived` commands have no flow runner yet
+//! (the OpenClaw import and archive restore flows are not ported) — they land
+//! with their flows; [`RuntimeHost::command`] accepts them without acting.
+//! The MCP screen's rows are wired: Configure → MCP reads the registry off
+//! disk (`mcp_row::load_mcp_servers`), `t` / `a` run each probe on its own
+//! `tui-mcp-probe` worker and land the verdict by name when the worker wakes
+//! the loop, and `d` runs the two confirms on a flow
+//! (`mcp_row::start_remove_mcp_server`).
 
-use std::path::Path;
-use std::sync::mpsc::Sender;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 
 use super::app_commands::{self, ChatSent};
 use super::app_dispatch::HostCommand;
 use super::app_host::EffectsHost;
+use super::app_mcp;
 use super::app_scene::{ChatMirror, SharedChat, TurnActivity};
 use super::app_shell::Shell;
 use super::autostart_row::{self, AutostartTarget};
@@ -73,6 +79,9 @@ use super::decision_model_row;
 use super::driver::{DriverHost, Wake};
 use super::engine_host::EngineHost;
 use super::keys_row;
+use super::mcp::McpAction;
+use super::mcp_flow::ProbeResult;
+use super::mcp_row::{self, McpProbe};
 use super::memory_row;
 use super::persona_routes;
 use super::question_queue::{QuestionPump, ScreenQuestion};
@@ -111,6 +120,14 @@ pub struct RuntimeHost {
     /// opened or the last poll); `None` while no chat session is held. The
     /// loop's own deadline ([`DriverHost::next_deadline`]).
     hold_poll_at: Option<u64>,
+    /// The probe a row's `t` / `a` runs: the live hub in the app
+    /// ([`mcp_row::LiveMcpProbe`]), a scripted answer in a test. Shared with
+    /// the `tui-mcp-probe` worker.
+    probe: Arc<dyn McpProbe>,
+    /// One probe's verdict on its way back from its worker: the row it was
+    /// asked for, and what the probe answered.
+    probe_tx: Sender<(String, Result<ProbeResult, String>)>,
+    probe_rx: Receiver<(String, Result<ProbeResult, String>)>,
 }
 
 impl RuntimeHost {
@@ -118,6 +135,7 @@ impl RuntimeHost {
     /// sender (`TerminalPort::waker`), `chat` the cell shared with the scene
     /// ([`super::app_scene::AppScene::with_chat_mirror`]).
     pub fn new(engine: EngineHost, waker: Sender<Wake>, chat: SharedChat) -> Self {
+        let (probe_tx, probe_rx) = mpsc::channel();
         RuntimeHost {
             engine,
             waker,
@@ -130,7 +148,16 @@ impl RuntimeHost {
             pending_turn: None,
             removing: None,
             hold_poll_at: None,
+            probe: Arc::new(mcp_row::LiveMcpProbe),
+            probe_tx,
+            probe_rx,
         }
+    }
+
+    /// The MCP probe the rows run (tests).
+    pub fn with_prober(mut self, prober: impl McpProbe) -> Self {
+        self.probe = Arc::new(prober);
+        self
     }
 
     /// The wall clock the chat commands and turn activity read (tests).
@@ -418,14 +445,103 @@ impl RuntimeHost {
                     decision_model_row::start_change_decision_model(shell, name, wake)
                 }
                 ConfigureTarget::Mcp => {
+                    // `setMcpServers(undefined); go("mcp"); void
+                    // loadMcpServers(persona.dir)`: the previous persona's
+                    // servers must not flash as this one's, and the registry
+                    // read is what fills the list. An unreadable registry
+                    // lands its notice instead of a silently empty list.
+                    shell.mcp_servers = None;
                     shell.router.open_mcp();
                     shell.states.enter_view(shell.router.view(true));
+                    if let Some(notice) =
+                        mcp_row::load_mcp_servers(&mut shell.mcp_servers, Path::new(&persona.dir))
+                    {
+                        shell.router.set_notice(&notice);
+                    }
                     None
                 }
             },
         };
         if let Some(pump) = pump {
             self.pump = Some(pump);
+        }
+    }
+
+    /// Route one action of the MCP screen (`onTest` / `onTestAll` /
+    /// `onDelete` in `App.tsx`).
+    ///
+    /// A probe flips its row to `probing` here so the frame can show which
+    /// server is being waited on, then runs on a `tui-mcp-probe` worker —
+    /// the probe reaches a stdio child or an HTTP endpoint under its own
+    /// deadline, so the screen stays live and `^q` quittable meanwhile. The
+    /// verdict lands by name when the worker wakes the loop ([`Self::wake`]).
+    fn mcp_command(&mut self, shell: &mut Shell, host: &HostSnapshot, action: McpAction) {
+        let Some(persona) = selected_persona(host, shell.router.persona_name()) else {
+            return;
+        };
+        let dir = PathBuf::from(&persona.dir);
+        match action {
+            McpAction::Test(name) => {
+                app_mcp::start_probe(&mut shell.mcp_servers, &name);
+                self.spawn_probe(&dir, name);
+            }
+            // `for (const server of mcpServers ?? []) void
+            // probeOneMcpServer(persona.dir, server.name)`: every row is
+            // marked probing at once and the probes run side by side.
+            McpAction::TestAll => {
+                let names: Vec<String> = shell
+                    .mcp_servers
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|row| row.name.clone())
+                    .collect();
+                for name in names {
+                    app_mcp::start_probe(&mut shell.mcp_servers, &name);
+                    self.spawn_probe(&dir, name);
+                }
+            }
+            McpAction::Delete(name) => {
+                let wake = self.wake_changed();
+                let rows = shell.mcp_servers.clone().unwrap_or_default();
+                if let Some(pump) = mcp_row::start_remove_mcp_server(
+                    shell,
+                    &persona.name,
+                    &persona.dir,
+                    rows,
+                    &name,
+                    wake,
+                ) {
+                    self.pump = Some(pump);
+                }
+            }
+            // `Back` and `Cursor` never reach the host: the key dispatch
+            // handles them on the router and the screen state.
+            McpAction::Back | McpAction::Cursor(_) => {}
+        }
+    }
+
+    /// Start one probe for the row named `name` on its own `tui-mcp-probe`
+    /// worker; the verdict comes back on the probe channel and wakes the loop.
+    fn spawn_probe(&self, persona_dir: &Path, name: String) {
+        let probe = Arc::clone(&self.probe);
+        let dir = persona_dir.to_path_buf();
+        let tx = self.probe_tx.clone();
+        let waker = self.waker.clone();
+        let asked = name.clone();
+        let spawned = std::thread::Builder::new()
+            .name("tui-mcp-probe".to_string())
+            .spawn(move || {
+                let result = probe.probe(&dir, &asked);
+                let _ = tx.send((asked, result));
+                let _ = waker.send(Wake::Changed);
+            });
+        if spawned.is_err() {
+            // The probe never ran: its row must not stay `probing` forever.
+            let _ = self
+                .probe_tx
+                .send((name, Err("could not start a worker thread".to_string())));
+            let _ = self.waker.send(Wake::Changed);
         }
     }
 }
@@ -559,16 +675,21 @@ impl DriverHost for RuntimeHost {
                     self.pump = Some(pump);
                 }
             }
-            // No flow runner yet: the MCP probe/remove rows, the OpenClaw
-            // import and the archive restore land with their own flows.
-            HostCommand::Mcp(_)
-            | HostCommand::ImportAgent { .. }
-            | HostCommand::RestoreArchived => {}
+            // No flow runner yet: the OpenClaw import and the archive
+            // restore land with their own flows.
+            HostCommand::ImportAgent { .. } | HostCommand::RestoreArchived => {}
+            HostCommand::Mcp(action) => self.mcp_command(shell, host, action),
         }
     }
 
     fn wake(&mut self, shell: &mut Shell, host: &HostSnapshot) -> bool {
         let mut changed = self.drain_turn(shell);
+        // A probe verdict lands on the row that asked for it, by name: a row
+        // deleted while the probe was out is gone and gets nothing.
+        while let Ok((name, result)) = self.probe_rx.try_recv() {
+            app_mcp::finish_probe(&mut shell.mcp_servers, &name, result);
+            changed = true;
+        }
         let mut questions: Vec<ScreenQuestion> = Vec::new();
         if let Some(pump) = &self.pump {
             while let Some(question) = pump.try_next() {
@@ -662,6 +783,7 @@ mod tests {
     use crate::tui::doctor::DoctorReport;
     use crate::tui::engine_host::EffectBackend;
     use crate::tui::keys::KeysAction;
+    use crate::tui::mcp::McpServerRow;
     use crate::tui::question_queue::{self, BrainLanding};
     use crate::tui::snapshot::{IdentitySnapshot, MemorySnapshot};
     use crate::tui::status::StatusRows;
@@ -858,6 +980,255 @@ mod tests {
             HostCommand::Configure(ConfigureAction::Open(ConfigureTarget::Mcp)),
         );
         assert_eq!(shell.router.screen(), Screen::Mcp);
+    }
+
+    // --- the MCP rows -----------------------------------------------------
+
+    /// A persona whose directory holds a registry file: the rows read off it.
+    fn persona_in(dir: &std::path::Path, name: &str) -> PersonaSnapshot {
+        let mut persona = persona(name);
+        persona.dir = dir.to_string_lossy().into_owned();
+        persona
+    }
+
+    fn registry(dir: &std::path::Path, body: &str) {
+        std::fs::write(dir.join("mcp.json"), body).unwrap();
+    }
+
+    fn mcp_row_for(name: &str, status: crate::tui::mcp::McpProbeStatus) -> McpServerRow {
+        McpServerRow {
+            name: name.to_string(),
+            transport: "stdio".to_string(),
+            auth: None,
+            target: Some(name.to_string()),
+            tools: None,
+            status,
+            detail: None,
+            secrets: Vec::new(),
+        }
+    }
+
+    /// The probe that waits until the test lets it answer: one `enter` per
+    /// probe, one token released per answer.
+    struct HoldingProbe {
+        entered: mpsc::Sender<String>,
+        release: std::sync::Mutex<Receiver<()>>,
+    }
+
+    impl McpProbe for HoldingProbe {
+        fn probe(&self, _persona_dir: &Path, name: &str) -> Result<ProbeResult, String> {
+            let _ = self.entered.send(name.to_string());
+            let rx = self.release.lock().unwrap();
+            let _ = rx.recv();
+            Ok(ProbeResult {
+                ok: true,
+                tools: Some(3),
+                detail: "3 tool(s)".to_string(),
+            })
+        }
+    }
+
+    /// The probe that answers at once, by name: `alpha` three tools, anything
+    /// else unreachable.
+    struct QuickProbe;
+
+    impl McpProbe for QuickProbe {
+        fn probe(&self, _persona_dir: &Path, name: &str) -> Result<ProbeResult, String> {
+            if name == "alpha" {
+                Ok(ProbeResult {
+                    ok: true,
+                    tools: Some(3),
+                    detail: "3 tool(s)".to_string(),
+                })
+            } else {
+                Ok(ProbeResult {
+                    ok: false,
+                    tools: None,
+                    detail: "401 Unauthorized".to_string(),
+                })
+            }
+        }
+    }
+
+    #[test]
+    fn opening_the_mcp_row_reads_the_registry_into_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        registry(
+            dir.path(),
+            r#"{"mcpServers":{"alpha":{"transport":"stdio","command":"a"},"beta":{"transport":"http","url":"https://example.invalid/mcp"}}}"#,
+        );
+        let (mut host, _wake_rx, _chat) = row_host();
+        let mut shell = shell_on("robbie");
+        let snap = snapshot_of(vec![persona_in(dir.path(), "robbie")], "robbie");
+
+        host.command(
+            &mut shell,
+            &snap,
+            HostCommand::Configure(ConfigureAction::Open(ConfigureTarget::Mcp)),
+        );
+
+        let rows = shell.mcp_servers.as_ref().expect("the registry was read");
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "beta"]);
+        assert!(rows
+            .iter()
+            .all(|r| r.status == crate::tui::mcp::McpProbeStatus::Unknown));
+    }
+
+    #[test]
+    fn an_unreadable_registry_lands_its_notice_on_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        registry(dir.path(), "{not json");
+        let (mut host, _wake_rx, _chat) = row_host();
+        let mut shell = shell_on("robbie");
+        let snap = snapshot_of(vec![persona_in(dir.path(), "robbie")], "robbie");
+
+        host.command(
+            &mut shell,
+            &snap,
+            HostCommand::Configure(ConfigureAction::Open(ConfigureTarget::Mcp)),
+        );
+
+        assert_eq!(shell.mcp_servers, Some(Vec::new()));
+        let notice = shell.router.notice().expect("the bar says so");
+        assert!(
+            notice.starts_with("mcp registry unreadable: "),
+            "got {notice:?}"
+        );
+    }
+
+    #[test]
+    fn a_probe_shows_probing_first_and_lands_its_verdict_by_name() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (host, wake_rx, _chat) = row_host();
+        let mut host = host.with_prober(HoldingProbe {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+        });
+        let mut shell = shell_on("robbie");
+        let snap = snapshot_of(vec![persona("robbie")], "robbie");
+        shell.mcp_servers = Some(vec![
+            mcp_row_for("alpha", crate::tui::mcp::McpProbeStatus::Unknown),
+            mcp_row_for("beta", crate::tui::mcp::McpProbeStatus::Unknown),
+        ]);
+
+        host.command(
+            &mut shell,
+            &snap,
+            HostCommand::Mcp(McpAction::Test("beta".to_string())),
+        );
+        // The frame the key returns paints the row as probing at once.
+        let rows = shell.mcp_servers.as_ref().unwrap();
+        assert_eq!(rows[0].status, crate::tui::mcp::McpProbeStatus::Unknown);
+        assert_eq!(rows[1].status, crate::tui::mcp::McpProbeStatus::Probing);
+        assert_eq!(
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "beta"
+        );
+
+        release_tx.send(()).unwrap();
+        wait_wake(&wake_rx);
+        assert!(host.wake(&mut shell, &snap));
+        let rows = shell.mcp_servers.as_ref().unwrap();
+        assert_eq!(rows[0].status, crate::tui::mcp::McpProbeStatus::Unknown);
+        assert_eq!(rows[1].status, crate::tui::mcp::McpProbeStatus::Ok);
+        assert_eq!(rows[1].tools, Some(3));
+        assert_eq!(rows[1].detail.as_deref(), Some("3 tool(s)"));
+    }
+
+    #[test]
+    fn test_all_probes_every_row_and_each_verdict_finds_its_own() {
+        let (host, wake_rx, _chat) = row_host();
+        let mut host = host.with_prober(QuickProbe);
+        let mut shell = shell_on("robbie");
+        let snap = snapshot_of(vec![persona("robbie")], "robbie");
+        shell.mcp_servers = Some(vec![
+            mcp_row_for("alpha", crate::tui::mcp::McpProbeStatus::Unknown),
+            mcp_row_for("beta", crate::tui::mcp::McpProbeStatus::Unknown),
+        ]);
+
+        host.command(&mut shell, &snap, HostCommand::Mcp(McpAction::TestAll));
+        let rows = shell.mcp_servers.as_ref().unwrap();
+        assert!(rows
+            .iter()
+            .all(|r| r.status == crate::tui::mcp::McpProbeStatus::Probing));
+
+        // Both workers answer; the loop drains until no row is probing.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let done = shell
+                .mcp_servers
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|r| r.status != crate::tui::mcp::McpProbeStatus::Probing);
+            if done || Instant::now() > deadline {
+                break;
+            }
+            let _ = wake_rx.recv_timeout(Duration::from_secs(5));
+            host.wake(&mut shell, &snap);
+        }
+
+        let rows = shell.mcp_servers.as_ref().unwrap();
+        assert_eq!(rows[0].status, crate::tui::mcp::McpProbeStatus::Ok);
+        assert_eq!(rows[0].tools, Some(3));
+        assert_eq!(rows[1].status, crate::tui::mcp::McpProbeStatus::Bad);
+        assert_eq!(rows[1].detail.as_deref(), Some("401 Unauthorized"));
+    }
+
+    #[test]
+    fn the_mcp_delete_runs_its_confirm_and_drops_the_row() {
+        let dir = tempfile::tempdir().unwrap();
+        registry(
+            dir.path(),
+            r#"{"mcpServers":{"alpha":{"transport":"stdio","command":"a"}}}"#,
+        );
+        let (mut host, wake_rx, _chat) = row_host();
+        let mut shell = shell_on("robbie");
+        let snap = snapshot_of(vec![persona_in(dir.path(), "robbie")], "robbie");
+        host.command(
+            &mut shell,
+            &snap,
+            HostCommand::Configure(ConfigureAction::Open(ConfigureTarget::Mcp)),
+        );
+        assert_eq!(shell.mcp_servers.as_ref().map(|rows| rows.len()), Some(1));
+
+        host.command(
+            &mut shell,
+            &snap,
+            HostCommand::Mcp(McpAction::Delete("alpha".to_string())),
+        );
+        assert!(shell.router.prompting(), "the flow latches the prompt");
+        wait_wake(&wake_rx);
+        assert!(host.wake(&mut shell, &snap));
+        let confirm = shell
+            .router
+            .confirm()
+            .expect("the delete confirm is parked");
+        assert_eq!(confirm.title, "Remove MCP server 'alpha' from robbie?");
+
+        host.command(&mut shell, &snap, HostCommand::Confirm(true));
+        // The row drops on the first drain; the flow's `FlowDone` notice
+        // lands on the next wake.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell.router.notice().is_none() && Instant::now() < deadline {
+            let _ = wake_rx.recv_timeout(Duration::from_secs(1));
+            host.wake(&mut shell, &snap);
+        }
+
+        assert_eq!(shell.mcp_servers, Some(Vec::new()), "the row is gone");
+        assert_eq!(shell.router.notice(), Some("removed alpha"));
+        assert!(!shell.router.prompting(), "the latch ends with the flow");
+        assert!(
+            shell.router.confirm().is_none(),
+            "FlowDone clears the screen"
+        );
+        let left = std::fs::read_to_string(dir.path().join("mcp.json")).unwrap();
+        assert!(
+            !left.contains("alpha"),
+            "the registry lost the entry: {left}"
+        );
     }
 
     // --- the flow's landings ......---------------------------------------

@@ -72,6 +72,12 @@ pub enum ScreenQuestion {
     /// (`setEditorPath(choice); go("editor")` in `App.tsx`). A one-way
     /// message like `Note` — nothing is asked back.
     OpenEditor(String),
+    /// The MCP row's delete went through: the server is gone from the
+    /// persona's registry, so the screen's list drops the row
+    /// (`setMcpServers(rows => rows?.filter(r => r.name !== name))` in
+    /// `App.tsx`), before the flow's `FlowDone` notice lands. One-way, like
+    /// `Note`.
+    McpRowRemoved(String),
     /// The flow returned (or died): its result notice, which the loop lands
     /// on the notice bar and ends the prompting latch on (`finally {
     /// setPrompting(false); await refresh(); }`).
@@ -242,6 +248,12 @@ impl FlowQuestions {
     /// loop opens the Editor screen on it before the flow's `finish`.
     pub fn open_editor(&self, path: &str) {
         self.send(ScreenQuestion::OpenEditor(path.to_string()));
+    }
+
+    /// The MCP row's delete went through: the loop drops the row from the
+    /// screen's list, before the flow's `finish`.
+    pub fn mcp_row_removed(&self, name: &str) {
+        self.send(ScreenQuestion::McpRowRemoved(name.to_string()));
     }
 
     /// Land the app on the persona the flow just created: the loop clears the

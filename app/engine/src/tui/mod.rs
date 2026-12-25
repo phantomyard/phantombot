@@ -66,6 +66,7 @@ pub mod log_viewport;
 pub mod markdown;
 pub mod mcp;
 pub mod mcp_flow;
+pub mod mcp_row;
 pub mod memory_flow;
 pub mod memory_row;
 pub mod mount;

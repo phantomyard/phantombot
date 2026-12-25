@@ -23,13 +23,16 @@
 //! order, and a malformed `mcp.json` error carries serde's wording after the
 //! TS prefix.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::mcp::{McpProbeStatus, McpServerRow};
+use crate::mcp_hub::McpHub;
 use crate::mcp_registry::{
     load_registry, referenced_vault_keys, remove_server, save_registry, McpAuth, McpRegistry,
-    McpServerEntry, McpTransport,
+    McpServerEntry, McpTransport, SecretLookup,
 };
+use crate::mcp_transport::{LiveMcpConnector, LiveMcpTransportHost};
 
 /// How long one server gets to answer `tools/list` before we call it
 /// unreachable.
@@ -164,6 +167,93 @@ pub fn probe_mcp_server_with(
             detail: message,
         }),
     }
+}
+
+/// The live prober: a fresh hub over the persona's registry and its EXISTING
+/// vault, closed before returning (`finally { await hub.close(); vault.close() }`
+/// in `mcpFlow.ts`).
+///
+/// A fresh hub per probe, never one held for the screen's lifetime: a stdio
+/// child would outlive the navigation away. The vault is opened, never
+/// created (`resolve::open`): a probe must not write an `identity.json` the
+/// persona never had. A persona without a vault resolves no secrets, which is
+/// the same miss an absent key gives — a stdio server without auth still
+/// probes.
+pub struct LiveMcpProber {
+    persona_dir: PathBuf,
+}
+
+impl LiveMcpProber {
+    pub fn new(persona_dir: &Path) -> Self {
+        LiveMcpProber {
+            persona_dir: persona_dir.to_path_buf(),
+        }
+    }
+}
+
+/// The vault a probe resolves its secrets from: the persona's existing vault,
+/// or an empty one (`openPersonaVault` in TS would create an identity here;
+/// the Rust engine never writes one for a probe).
+enum ProbeVault {
+    Vault(Rc<crate::vault::store::Vault>),
+    Empty,
+}
+
+impl SecretLookup for ProbeVault {
+    fn get(&self, name: &str) -> Option<String> {
+        match self {
+            ProbeVault::Vault(vault) => vault.get(name),
+            ProbeVault::Empty => None,
+        }
+    }
+}
+
+/// What the transport says when a request ran out of time (`McpTransport`'s
+/// JSON-RPC clock); the probe reports it in the screen's own wording instead.
+const REQUEST_TIMED_OUT: &str = "MCP error -32001: Request timed out";
+
+impl McpProber for LiveMcpProber {
+    fn count_tools(
+        &mut self,
+        registry: &McpRegistry,
+        name: &str,
+        deadline_ms: u64,
+    ) -> Result<usize, String> {
+        let (mut host, vault) = match crate::vault::resolve::open(&self.persona_dir) {
+            Some(vault) => {
+                let vault = Rc::new(vault);
+                (
+                    LiveMcpTransportHost::with_vault(Rc::clone(&vault)),
+                    ProbeVault::Vault(vault),
+                )
+            }
+            None => (LiveMcpTransportHost::new(), ProbeVault::Empty),
+        };
+        host.request_timeout_ms = Some(deadline_ms);
+        let mut hub = McpHub::new(
+            registry.clone(),
+            Box::new(LiveMcpConnector::new(host, vault)),
+        );
+        let result = match hub.tools(name) {
+            Ok(tools) => Ok(tools.len()),
+            // `Promise.race([hub.tools(name), timeout(deadline)])` reports a
+            // server that never answered in the hub's own deadline wording.
+            Err(message) if message == REQUEST_TIMED_OUT => Err(no_answer_detail(deadline_ms)),
+            Err(message) => Err(message),
+        };
+        hub.close();
+        result
+    }
+}
+
+/// [`probe_mcp_server_with`] with the live hub behind it.
+pub fn probe_mcp_server_live(
+    persona_dir: &Path,
+    name: &str,
+    deadline_ms: u64,
+) -> Result<ProbeResult, String> {
+    let mut prober = LiveMcpProber::new(persona_dir);
+    probe_mcp_server_with(&mut prober, persona_dir, name, deadline_ms)
 }
 
 /// The vault surface `deleteMcpServer` needs to purge referenced keys.
@@ -454,6 +544,35 @@ mod tests {
         assert_eq!(result.tools, None);
         assert_eq!(result.detail, "not registered");
         assert!(prober.calls.is_empty());
+    }
+
+    // --- the live prober ---------------------------------------------------
+
+    #[test]
+    fn the_live_prober_reports_a_missing_command_as_unreachable() {
+        let dir = persona_dir(Some(BROKEN));
+        let result = probe_mcp_server_live(dir.path(), "broken", 2_000).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.tools, None);
+        assert!(
+            result.detail.contains("definitely-not-installed"),
+            "the client's own error, got {:?}",
+            result.detail
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_live_prober_says_no_answer_when_the_server_never_answers() {
+        // `sleep` never reads or answers the JSON-RPC handshake: the probe
+        // runs out of its deadline and reports the screen's own wording.
+        let dir = persona_dir(Some(
+            r#"{"mcpServers":{"mute":{"transport":"stdio","command":"sleep","args":["5"]}}}"#,
+        ));
+        let result = probe_mcp_server_live(dir.path(), "mute", 1_000).unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.tools, None);
+        assert_eq!(result.detail, "no answer in 1s");
     }
 
     #[test]
