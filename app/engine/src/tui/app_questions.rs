@@ -77,6 +77,13 @@ impl<'a> QuestionBridge<'a> {
     pub fn new(host: &'a mut dyn QuestionHost) -> Self {
         QuestionBridge { host }
     }
+
+    /// `askConfirmValue` straight through the bridge: the rows whose confirm
+    /// is raised by the row itself — the Memory row's write confirm — rather
+    /// than by the flow they run.
+    pub fn ask_confirm(&mut self, request: ConfirmRequest) -> bool {
+        self.host.ask_confirm(request)
+    }
 }
 
 // ---------------------------------------------------------------------------
