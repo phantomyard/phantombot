@@ -33,9 +33,16 @@
 //!     later invocations do not retry the failed migration on every start.
 //!     Delete the marker (named in the failure line) to try again.
 //!
-//! Unix only for now: the Windows layout (old program in
-//! `%LOCALAPPDATA%\Programs\phantombot`, app in its own folder, console
-//! launcher hard links) is item 15 point 4 and lands on its own.
+//! Windows has its own layout (item 15 point 4): the old program lives in
+//! its own folder (`%LOCALAPPDATA%\Programs\phantombot`) and the app in
+//! `%LOCALAPPDATA%\Phantomyard Desktop`, where the permanent `phantombot`
+//! alias is `bin\phantombot.com`, a hard link to the console launcher
+//! `bin\phantomyard-ai.com` (migrate::alias). The legacy update delivers only
+//! the `.exe`, so the first run installs itself there as `phantomyard-ai.exe`,
+//! hard-links the console launcher to it when none is installed (the
+//! engine-only build is a console program itself), adds `<app dir>\bin` to
+//! the user PATH — the old folder is empty once the old program is retired —
+//! then migrates and re-execs the installed binary.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -72,8 +79,6 @@ pub enum NotRequired {
     NewBinaryPresent,
     /// A previous first run failed; its marker is still on disk.
     PreviouslyFailed(String),
-    /// Windows: the first-run path there is item 15 point 4.
-    UnsupportedPlatform,
 }
 
 /// What the hook did.
@@ -86,6 +91,9 @@ pub enum FirstRunOutcome {
     Migrated {
         steps: Vec<Step>,
         backup_dir: Option<PathBuf>,
+        /// Windows: the user PATH could not be updated, so `phantombot` may
+        /// not resolve in a new shell until `<app dir>\bin` is added by hand.
+        path_warning: Option<String>,
     },
     /// Install or migration failed; the marker was written and the copy this
     /// run placed was removed.
@@ -131,14 +139,23 @@ fn exe_is_new_binary(exe: &Path) -> bool {
     stem == crate::migrate::alias::TARGET_NAME
 }
 
-/// The roots with the install folder pinned to the executable's own folder:
-/// the migration retires and replaces the `phantombot` that is actually
-/// running, whatever folder the host installed it in.
+/// The roots with the install folders pinned to the executable: the old
+/// program is the running executable's own folder, wherever the host
+/// installed it. On unix that is also where the single binary goes
+/// (`~/.local/bin`); on Windows the app keeps its own folder
+/// (`%LOCALAPPDATA%\Phantomyard Desktop`, with `bin\` for the console
+/// launcher and the alias), so `app_install_dir` is left as resolved.
 fn install_roots(roots: &Roots, exe: &Path) -> Roots {
+    install_roots_for(roots, exe, cfg!(unix))
+}
+
+fn install_roots_for(roots: &Roots, exe: &Path, one_folder: bool) -> Roots {
     let mut r = roots.clone();
     if let Some(dir) = exe.parent().filter(|p| !p.as_os_str().is_empty()) {
         r.old_install_dir = dir.to_path_buf();
-        r.app_install_dir = dir.to_path_buf();
+        if one_folder {
+            r.app_install_dir = dir.to_path_buf();
+        }
     }
     r
 }
@@ -173,12 +190,11 @@ fn check_trigger(argv0: &str, exe: &Path, roots: &Roots) -> Result<(), NotRequir
     Ok(())
 }
 
-/// Copy the running executable to `dest`, executable (0755), through a
-/// sibling temp file and a rename so a half-copied binary never sits at the
-/// `phantomyard-ai` path.
-#[cfg(unix)]
+/// Copy the running executable to `dest`, executable (0755) on unix, through
+/// a sibling temp file and a rename so a half-copied binary never sits at the
+/// `phantomyard-ai` path. Creates the destination folder (on Windows the app
+/// folder need not exist yet).
 fn install_self(exe: &Path, dest: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -189,13 +205,112 @@ fn install_self(exe: &Path, dest: &Path) -> std::io::Result<()> {
         std::process::id()
     ));
     let out = std::fs::copy(exe, &tmp).and_then(|_| {
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        }
         std::fs::rename(&tmp, dest)
     });
     if out.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     out
+}
+
+/// Windows: the permanent `phantombot.com` alias is a hard link to the console
+/// launcher `<app dir>\bin\phantomyard-ai.com` (migrate::alias), and the
+/// legacy update delivers only the `.exe`. The engine-only build is a console
+/// program itself, so the launcher is the installed binary under the `.com`
+/// name — cmd and PowerShell try `.com` before `.exe` and wait for it. Never
+/// overwrites a launcher already there (a desktop install's console launcher
+/// is a different program). Returns whether this run created it.
+#[cfg(windows)]
+fn install_console_launcher(installed: &Path) -> Result<bool, String> {
+    let launcher = super::alias::console_launcher_path(installed);
+    if std::fs::symlink_metadata(&launcher).is_ok() {
+        return Ok(false);
+    }
+    if let Some(parent) = launcher.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::hard_link(installed, &launcher).map_err(|e| format!("{}: {e}", launcher.display()))?;
+    Ok(true)
+}
+
+/// Unix has no console launcher: the alias is a symlink beside the binary.
+#[cfg(not(windows))]
+fn install_console_launcher(_installed: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
+/// Remove the Windows console launcher a failed first run created.
+#[cfg(windows)]
+fn remove_console_launcher(installed: &Path) {
+    let launcher = super::alias::console_launcher_path(installed);
+    if std::fs::symlink_metadata(&launcher).is_ok() {
+        let _ = std::fs::remove_file(launcher);
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_console_launcher(_installed: &Path) {}
+
+/// Windows: add `<app dir>\bin` — the console launcher and the `phantombot`
+/// alias — to the user PATH, exactly as the desktop installer's NSIS hook
+/// does (app/src-tauri/windows/hooks.nsh): read the value unexpanded, drop
+/// entries naming the same folder, append it, write REG_EXPAND_SZ, and tell
+/// Explorer windows the environment changed. The old folder is empty once the
+/// old program is retired, so without this `phantombot` no longer resolves in
+/// a new shell. Best effort: None when it worked.
+#[cfg(windows)]
+fn ensure_bin_on_user_path(bin_dir: &Path) -> Option<String> {
+    const SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$d = $env:PHANTOMYARD_BIN.TrimEnd('\')
+$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+$v = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+$p = @($v -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ine $d) })
+$p += $d
+$k.SetValue('Path', ($p -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+try {
+  Add-Type -Namespace Phantomyard -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);'
+  $r = [IntPtr]::Zero
+  [void][Phantomyard.Native]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero, 'Environment', 2, 5000, [ref]$r)
+} catch {}
+"#;
+    let script_path = std::env::temp_dir().join(format!(
+        "phantomyard-first-run-path-{}.ps1",
+        std::process::id()
+    ));
+    let out = std::fs::write(&script_path, SCRIPT)
+        .map_err(|e| format!("{}: {e}", script_path.display()))
+        .and_then(|_| {
+            let out = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&script_path)
+                .env("PHANTOMYARD_BIN", bin_dir)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        });
+    let _ = std::fs::remove_file(&script_path);
+    out.err()
+}
+
+/// Unix: the alias sits beside the binary, on the PATH it was installed from.
+#[cfg(not(windows))]
+fn ensure_bin_on_user_path(_bin_dir: &Path) -> Option<String> {
+    None
 }
 
 /// Record the failure and report it.
@@ -208,8 +323,26 @@ fn failed(roots: &Roots, error: String) -> FirstRunOutcome {
     FirstRunOutcome::Failed(error)
 }
 
+/// The folder the `phantombot` alias lives in: the binary's own folder on
+/// unix; the Windows console-launcher folder (`<app dir>\bin`), which the
+/// desktop installer puts on PATH.
+#[cfg(windows)]
+fn alias_dir(installed: &Path) -> PathBuf {
+    super::alias::console_launcher_path(installed)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn alias_dir(installed: &Path) -> PathBuf {
+    installed
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
 /// Run the hook. Never panics, never touches stdout.
-#[cfg(unix)]
 pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
     let roots = install_roots(args.roots, args.exe);
     if let Err(why) = check_trigger(args.argv0, args.exe, &roots) {
@@ -236,6 +369,16 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
             ),
         );
     }
+    let launcher_created = match install_console_launcher(&new_binary) {
+        Ok(created) => created,
+        Err(e) => {
+            let _ = std::fs::remove_file(&new_binary);
+            return failed(
+                args.roots,
+                format!("could not install the phantombot console launcher: {e}"),
+            );
+        }
+    };
 
     let (stamp, created) = stamp_and_created(args.now);
     match migrate_program(&roots, MigrateOptions::default(), &stamp, &created) {
@@ -244,23 +387,23 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
                 Step::BackedUp { backup_dir, .. } => Some(backup_dir.clone()),
                 _ => None,
             });
+            let path_warning = ensure_bin_on_user_path(&alias_dir(&new_binary));
             FirstRunOutcome::Migrated {
                 steps: report.steps,
                 backup_dir,
+                path_warning,
             }
         }
         Err(e) => {
             // Leave the host exactly as it was: the copy this run placed goes
             // again (migrate_program's own unwind restored the old program).
             let _ = std::fs::remove_file(&new_binary);
+            if launcher_created {
+                remove_console_launcher(&new_binary);
+            }
             failed(args.roots, e.to_string())
         }
     }
-}
-
-#[cfg(not(unix))]
-pub fn run_first_run(_args: &FirstRunArgs) -> FirstRunOutcome {
-    FirstRunOutcome::NotRequired(NotRequired::UnsupportedPlatform)
 }
 
 /// The one stderr line the hook prints, or `None` when there is nothing to
@@ -268,7 +411,11 @@ pub fn run_first_run(_args: &FirstRunArgs) -> FirstRunOutcome {
 pub fn outcome_line(args: &FirstRunArgs, outcome: &FirstRunOutcome) -> Option<String> {
     match outcome {
         FirstRunOutcome::NotRequired(_) | FirstRunOutcome::Busy => None,
-        FirstRunOutcome::Migrated { steps, backup_dir } => {
+        FirstRunOutcome::Migrated {
+            steps,
+            backup_dir,
+            path_warning,
+        } => {
             let installed = install_roots(args.roots, args.exe).new_binary_path();
             let mut line = format!(
                 "phantombot: first run — installed {} and migrated the phantombot install; phantombot is now the permanent alias\n",
@@ -282,6 +429,12 @@ pub fn outcome_line(args: &FirstRunArgs, outcome: &FirstRunOutcome) -> Option<St
             }
             if steps.iter().any(|s| matches!(s, Step::NoOp(_))) {
                 line.push_str("phantombot: (migrate reported nothing to do)\n");
+            }
+            if let Some(w) = path_warning {
+                line.push_str(&format!(
+                    "phantombot: could not add {} to your PATH: {w}; add it by hand to keep calling phantombot\n",
+                    alias_dir(&installed).display()
+                ));
             }
             Some(line)
         }
@@ -455,11 +608,27 @@ pub fn reexec_installed(installed: &Path) -> std::io::Error {
     reexec_command(installed, argv0.as_deref(), &rest).exec()
 }
 
-/// Windows: the first-run path there is item 15 point 4, so nothing ever
-/// asks for the re-exec.
-#[cfg(not(unix))]
-pub fn reexec_installed(_installed: &Path) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::Unsupported, "re-exec is Unix only")
+/// Windows: run the installed binary in this process's place — same
+/// arguments, inherited console and stdio — and exit with its code. Windows
+/// has no `exec()`, so the parent waits so the shell (which is waiting on
+/// this process) gets the command's real exit code. `survive_ctrl_c` keeps
+/// the parent alive through Ctrl+C so it can pass that code on, as the
+/// console launcher does. Returns only when the child could not start.
+#[cfg(windows)]
+pub fn reexec_installed(installed: &Path) -> std::io::Error {
+    let mut argv = std::env::args_os();
+    let _argv0 = argv.next();
+    let rest: Vec<std::ffi::OsString> = argv.collect();
+    phantomyard_ai_console::survive_ctrl_c();
+    let status = match std::process::Command::new(installed)
+        .args(&rest)
+        .env(REEXEC_GUARD, "1")
+        .status()
+    {
+        Ok(status) => status,
+        Err(e) => return e,
+    };
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 #[cfg(test)]
@@ -514,6 +683,78 @@ mod tests {
             roots,
             now: now(),
         }
+    }
+
+    #[test]
+    fn install_roots_pins_the_old_folder_and_only_unix_shares_the_app_folder() {
+        let home = temp_home("roots");
+        let roots = Roots::under(&home);
+        let exe = home.join("custom").join("bin").join("phantombot");
+        // unix: the single binary goes beside the running phantombot.
+        let unix = install_roots_for(&roots, &exe, true);
+        assert_eq!(unix.old_install_dir, exe.parent().unwrap());
+        assert_eq!(unix.app_install_dir, exe.parent().unwrap());
+        // Windows: the old program keeps its own folder (whatever folder it
+        // runs from); the app keeps %LOCALAPPDATA%\Phantomyard Desktop.
+        let win = install_roots_for(&roots, &exe, false);
+        assert_eq!(win.old_install_dir, exe.parent().unwrap());
+        assert_eq!(win.app_install_dir, roots.app_install_dir);
+    }
+
+    /// The Windows layout: the old program in its own folder, the app in
+    /// `%LOCALAPPDATA%\Phantomyard Desktop` with the console launcher and the
+    /// `phantombot` alias in `bin\`.
+    #[cfg(windows)]
+    fn windows_host(tag: &str) -> (PathBuf, Roots, PathBuf) {
+        let home = temp_home(tag);
+        let mut roots = Roots::under(&home);
+        roots.old_install_dir = home.join("Programs").join("phantombot");
+        roots.app_install_dir = home.join("Phantomyard Desktop");
+        let old = roots.old_binary_path();
+        write_bin(&old, "OLD-PHANTOMBOT");
+        (home, roots, old)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_first_run_installs_into_the_app_folder_and_links_the_launcher() {
+        let (_home, roots, old) = windows_host("winlayout");
+        let before = fs::read(&old).unwrap();
+        let fixed = install_roots(&roots, &old);
+        let new_binary = fixed.new_binary_path();
+        assert_eq!(new_binary, roots.app_install_dir.join("phantomyard-ai.exe"));
+
+        install_self(&old, &new_binary).unwrap();
+        assert_eq!(fs::read(&new_binary).unwrap(), before);
+
+        let created = install_console_launcher(&new_binary).unwrap();
+        assert!(created);
+        let launcher = super::super::alias::console_launcher_path(&new_binary);
+        assert_eq!(
+            launcher,
+            roots.app_install_dir.join("bin").join("phantomyard-ai.com")
+        );
+        // A launcher already there is left alone.
+        assert!(!install_console_launcher(&new_binary).unwrap());
+
+        // The migration then retires the old program and hard-links the alias
+        // to the launcher.
+        let (stamp, created_at) = stamp_and_created(now());
+        migrate_program(&fixed, MigrateOptions { probe: false }, &stamp, &created_at).unwrap();
+        assert!(fs::symlink_metadata(&old).is_err());
+        assert!(super::super::alias::is_alias_of(&new_binary));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_console_launcher_never_overwrites_one_already_there() {
+        let (_home, roots, old) = windows_host("winlauncher");
+        let new_binary = install_roots(&roots, &old).new_binary_path();
+        write_bin(&new_binary, "NEW");
+        let launcher = super::super::alias::console_launcher_path(&new_binary);
+        write_bin(&launcher, "DESKTOP-LAUNCHER");
+        assert!(!install_console_launcher(&new_binary).unwrap());
+        assert_eq!(fs::read_to_string(&launcher).unwrap(), "DESKTOP-LAUNCHER");
     }
 
     #[test]

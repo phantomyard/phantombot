@@ -207,8 +207,14 @@ fn strip_exe(name: &str) -> &str {
     // Compare the last four BYTES: a byte-index slice at `len - 4` is not a
     // char boundary for a non-ASCII basename and would panic. When the bytes
     // are ASCII `.exe` (case-insensitive) `len - 4` IS a char boundary.
+    // `.com` is the Windows console name of the same binary after the first
+    // run (bin\phantombot.com is the alias, bin\phantomyard-ai.com the
+    // launcher; item 15 point 4).
     let bytes = name.as_bytes();
-    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+    if bytes.len() >= 4
+        && (bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe")
+            || bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".com"))
+    {
         &name[..name.len() - 4]
     } else {
         name
@@ -1340,6 +1346,14 @@ mod action_tests {
         assert!(!accepted_binary_name("C:\\bin\\PHANTOMBOT.EXE"));
         assert!(accepted_binary_name("/opt/bin/phantomyard-ai"));
         assert!(accepted_binary_name("/opt/bin/phantomyard-ai.exe"));
+        // Windows after the first run: `phantombot` is bin\phantombot.com,
+        // `phantomyard-ai` bin\phantomyard-ai.com.
+        assert!(accepted_binary_name(
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantombot.com"
+        ));
+        assert!(accepted_binary_name(
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantomyard-ai.com"
+        ));
         assert!(!accepted_binary_name("/usr/bin/bun"));
         assert!(!accepted_binary_name("phantomyard-ai-old"));
     }
