@@ -40,6 +40,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use super::backup::{migrate_backups_root, MANIFEST_NAME};
 use super::cli::stamp_and_created;
 use super::detect::{Roots, NEW_BINARY_NAME};
 use super::execute::{migrate_program, MigrateOptions, Step};
@@ -50,6 +51,14 @@ pub const LOCK_FILE_NAME: &str = "first-run.lock";
 /// Marker (under the state dir) written when a first run failed: the hook
 /// skips every later invocation while it exists.
 pub const FAILED_MARKER_NAME: &str = "first-run.failed";
+
+/// Set across the re-exec, so a process never re-executes itself twice (a
+/// failed run whose marker could not be written would otherwise loop).
+const REEXEC_GUARD: &str = "PHANTOMBOT_FIRST_RUN_REEXEC";
+
+/// How long a process that started during another process's migration waits
+/// for it before it carries on.
+const MIGRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Why the hook did nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +313,12 @@ pub enum LaunchHook {
 /// once the old program is retired.
 fn launch_hook(args: &FirstRunArgs, installed: PathBuf) -> LaunchHook {
     let outcome = run_first_run(args);
+    if matches!(
+        outcome,
+        FirstRunOutcome::Busy | FirstRunOutcome::NotRequired(NotRequired::NewBinaryPresent)
+    ) {
+        wait_for_migration(args.roots, MIGRATION_WAIT);
+    }
     let line = outcome_line(args, &outcome);
     match (outcome, line) {
         (FirstRunOutcome::Migrated { .. }, Some(line)) => LaunchHook::Reexec { line, installed },
@@ -312,9 +327,72 @@ fn launch_hook(args: &FirstRunArgs, installed: PathBuf) -> LaunchHook {
     }
 }
 
+/// Wait until no migration holds the lock (bounded by `limit`).
+fn wait_for_migration(roots: &Roots, limit: std::time::Duration) {
+    let lock_path = roots.app_state_dir().join(LOCK_FILE_NAME);
+    let until = std::time::Instant::now() + limit;
+    while crate::run_lock::acquire_run_lock(&lock_path).is_err()
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Where the retired program `exe` was installed, from its backup's
+/// manifest; `None` when `exe` is not in the migration's backups folder.
+fn retired_from(exe: &Path, roots: &Roots) -> Option<PathBuf> {
+    if !exe.starts_with(migrate_backups_root(roots)) {
+        return None;
+    }
+    let manifest = std::fs::read_to_string(exe.parent()?.join(MANIFEST_NAME)).ok()?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
+    Some(PathBuf::from(manifest.get("source")?.as_str()?))
+}
+
+/// The hook for a process that already runs from the backups folder. Started
+/// there on purpose (`argv0` names it): run it as it is. Otherwise it was
+/// started from the install folder and renamed before it read its own path:
+/// continue as whatever is installed there now. Never migrate the backup.
+fn retired_hook(argv0: &str, exe: &Path, roots: &Roots) -> LaunchHook {
+    let on_purpose =
+        argv0.contains('/') && std::fs::canonicalize(argv0).ok() == std::fs::canonicalize(exe).ok();
+    match retired_from(exe, roots) {
+        Some(installed) if !on_purpose => {
+            wait_for_migration(roots, MIGRATION_WAIT);
+            LaunchHook::Reexec {
+                line: String::new(),
+                installed,
+            }
+        }
+        _ => LaunchHook::Continue,
+    }
+}
+
+/// `hook`, corrected for where this process's program file is now: when a
+/// migration (ours or another process's, successful or rolled back) moved it,
+/// continue as what sits at the install path, whatever the outcome was.
+fn follow_the_move(hook: LaunchHook, exe: &Path, exe_now: Option<&Path>) -> LaunchHook {
+    if exe_now == Some(exe) {
+        return hook;
+    }
+    let line = match hook {
+        LaunchHook::Reexec { .. } => return hook,
+        LaunchHook::Line(line) => line,
+        LaunchHook::Continue => String::new(),
+    };
+    LaunchHook::Reexec {
+        line,
+        installed: exe.to_path_buf(),
+    }
+}
+
 /// The launch hook `run_native` calls: the process's own argv[0], executable
 /// and roots.
 pub fn run_on_launch() -> LaunchHook {
+    if std::env::var_os(REEXEC_GUARD).is_some() {
+        std::env::remove_var(REEXEC_GUARD);
+        return LaunchHook::Continue;
+    }
     let argv0 = std::env::args_os()
         .next()
         .and_then(|a| a.into_string().ok())
@@ -323,6 +401,9 @@ pub fn run_on_launch() -> LaunchHook {
         return LaunchHook::Continue;
     };
     let roots = Roots::from_env();
+    if exe.starts_with(migrate_backups_root(&roots)) {
+        return retired_hook(&argv0, &exe, &roots);
+    }
     let installed = install_roots(&roots, &exe).new_binary_path();
     let args = FirstRunArgs {
         argv0: &argv0,
@@ -330,7 +411,8 @@ pub fn run_on_launch() -> LaunchHook {
         roots: &roots,
         now: SystemTime::now(),
     };
-    launch_hook(&args, installed)
+    let hook = launch_hook(&args, installed);
+    follow_the_move(hook, &exe, std::env::current_exe().ok().as_deref())
 }
 
 /// The command that replaces this process with the installed binary: the
@@ -347,7 +429,7 @@ fn reexec_command(
     if let Some(a) = argv0 {
         cmd.arg0(a);
     }
-    cmd.args(args);
+    cmd.args(args).env(REEXEC_GUARD, "1");
     cmd
 }
 
@@ -698,6 +780,56 @@ mod tests {
         assert!(
             stdout.contains(&format!("PROBE argv0={}", old.display())),
             "{stdout}"
+        );
+    }
+
+    #[test]
+    fn a_retired_program_continues_as_the_install_and_never_migrates_its_backup() {
+        let (_home, roots, old) = legacy_host("retired");
+        let FirstRunOutcome::Migrated {
+            backup_dir: Some(backup),
+            ..
+        } = run_first_run(&args(&roots, &old))
+        else {
+            panic!("expected Migrated");
+        };
+        let retired = backup.join("phantombot");
+        assert_eq!(
+            retired_hook("phantombot", &retired, &roots),
+            LaunchHook::Reexec {
+                line: String::new(),
+                installed: old.clone()
+            }
+        );
+        // Run by hand from the backup folder: left alone.
+        assert_eq!(
+            retired_hook(&retired.to_string_lossy(), &retired, &roots),
+            LaunchHook::Continue
+        );
+        assert!(!backup.join(NEW_BINARY_NAME).exists());
+    }
+
+    #[test]
+    fn a_moved_program_continues_from_the_install_path_whatever_the_outcome() {
+        let exe = Path::new("/h/.local/bin/phantombot");
+        let moved = Path::new("/h/backups/migrate-x/phantombot");
+        let reexec = |line: &str| LaunchHook::Reexec {
+            line: line.to_string(),
+            installed: exe.to_path_buf(),
+        };
+        // Another process migrated it; our own failed run rolled back.
+        assert_eq!(
+            follow_the_move(LaunchHook::Continue, exe, Some(moved)),
+            reexec("")
+        );
+        assert_eq!(
+            follow_the_move(LaunchHook::Line("failed".into()), exe, Some(moved)),
+            reexec("failed")
+        );
+        // Not moved: nothing changes.
+        assert_eq!(
+            follow_the_move(LaunchHook::Continue, exe, Some(exe)),
+            LaunchHook::Continue
         );
     }
 }
