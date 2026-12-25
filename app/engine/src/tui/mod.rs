@@ -62,6 +62,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod mcp_flow;
 pub mod memory_flow;
+pub mod memory_row;
 pub mod mount;
 pub mod multi_choose;
 pub mod new_persona;
