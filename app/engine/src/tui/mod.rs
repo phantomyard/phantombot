@@ -40,6 +40,7 @@ pub mod chrome;
 pub mod configure;
 pub mod confirm;
 pub mod create_persona;
+pub mod create_persona_routes;
 pub mod dashboard;
 pub mod decision_model_flow;
 pub mod decision_model_row;

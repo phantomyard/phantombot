@@ -246,6 +246,13 @@ impl Shell {
                 self.effects.refresh();
                 true
             }
+            // The created persona lands in Configure: `setPersonaName(name);
+            // nav = []; setScreen("persona")` — the screen mounts fresh.
+            ScreenQuestion::CreatedPersona(persona) => {
+                self.router.persona_created(&persona);
+                self.states.enter_view(self.router.view(true));
+                true
+            }
         }
     }
 
