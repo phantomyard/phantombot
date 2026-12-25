@@ -9,17 +9,20 @@
 
 use std::collections::BTreeMap;
 
-use super::action::{self, RunUpdateInput, UpdateChannel};
+use super::action::{self, RunUpdateInput, UpdateChannel, DESKTOP_UPDATE_REFUSAL};
 use super::external_updates::{detect_external_update_manager, external_update_message};
 use super::host::SystemUpdateHost;
-use super::notify::{RunUpdateRequest, UpdateFlowDeps, UpdateRelease};
+use super::notify::{HeartbeatNotifyDeps, RunUpdateRequest, UpdateFlowDeps, UpdateRelease};
 use super::releases::{self, FindLatestOpts, ReqwestReleaseFetch, VaultProvenance};
 use crate::services::platform::{self, SelfRestartSeams};
+use crate::telegram_send::{HttpTelegramSender, ReqwestTelegramHttp};
 
 /// [`UpdateFlowDeps`] over the real backends: what a channel runner hands
 /// `/update` in production.
 pub struct SystemUpdateFlowDeps {
     env: BTreeMap<String, String>,
+    /// The desktop app updates as a bundle, so `/update` only says where.
+    desktop: bool,
     /// Windows only: the run loop's graceful shutdown
     /// (`process.emit("SIGTERM")` in TypeScript). The native binary has no run
     /// loop yet (R9), so the default exits the process directly; a runner that
@@ -31,6 +34,7 @@ impl SystemUpdateFlowDeps {
     pub fn new() -> Self {
         SystemUpdateFlowDeps {
             env: std::env::vars().collect(),
+            desktop: !crate::build_kind::is_engine_only(),
             shutdown: Box::new(|| std::process::exit(0)),
         }
     }
@@ -64,22 +68,70 @@ fn action_ring_from(channel: &str) -> UpdateChannel {
     UpdateChannel::parse(channel).unwrap_or(UpdateChannel::Stable)
 }
 
-impl UpdateFlowDeps for SystemUpdateFlowDeps {
-    fn external_manager_reply(
+/// `input.binPath ?? process.execPath`.
+fn bin_or_current(bin_path: Option<&str>) -> String {
+    match bin_path {
+        Some(p) => p.to_string(),
+        None => std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+    }
+}
+
+/// `findLatestRelease`, reduced to the three fields the notify flows read.
+fn latest_release(target: &str, channel: &str) -> Result<UpdateRelease, String> {
+    let opts = FindLatestOpts {
+        target,
+        channel: ring_from(channel),
+        repo: None,
+    };
+    let latest =
+        releases::find_latest_release(&opts, &ReqwestReleaseFetch, VaultProvenance::default())?;
+    // The flow reads only these three fields off the release.
+    Ok(UpdateRelease {
+        version: latest.version,
+        tag: latest.tag,
+        published_at: latest.published_at,
+    })
+}
+
+/// [`HeartbeatNotifyDeps`] over the real backends: what `phantombot heartbeat`
+/// hands the "new version available" check.
+pub struct SystemHeartbeatNotifyDeps {
+    /// The desktop app announces its own updates, and `/update` cannot install
+    /// one there.
+    desktop: bool,
+    http: ReqwestTelegramHttp,
+}
+
+impl SystemHeartbeatNotifyDeps {
+    pub fn new() -> Self {
+        SystemHeartbeatNotifyDeps {
+            desktop: !crate::build_kind::is_engine_only(),
+            http: ReqwestTelegramHttp,
+        }
+    }
+}
+
+impl Default for SystemHeartbeatNotifyDeps {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HeartbeatNotifyDeps for SystemHeartbeatNotifyDeps {
+    fn externally_managed(
         &mut self,
         bin_path: Option<&str>,
         env: Option<&BTreeMap<String, String>>,
-    ) -> Option<String> {
-        // `detectExternalUpdateManager(input.binPath ?? process.execPath,
-        // input.env ?? process.env)`.
-        let bin = match bin_path {
-            Some(p) => p.to_string(),
-            None => std::env::current_exe()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default(),
-        };
-        let env = env.cloned().unwrap_or_else(|| self.env.clone());
-        detect_external_update_manager(&bin, &env).map(|m| external_update_message(&m))
+    ) -> bool {
+        if self.desktop {
+            return true;
+        }
+        let env = env
+            .cloned()
+            .unwrap_or_else(|| std::env::vars().collect::<BTreeMap<_, _>>());
+        detect_external_update_manager(&bin_or_current(bin_path), &env).is_some()
     }
 
     fn detect_target(&mut self, platform: &str, arch: &str) -> Option<String> {
@@ -91,19 +143,46 @@ impl UpdateFlowDeps for SystemUpdateFlowDeps {
         target: &str,
         channel: &str,
     ) -> Result<UpdateRelease, String> {
-        let opts = FindLatestOpts {
-            target,
-            channel: ring_from(channel),
-            repo: None,
-        };
-        let latest =
-            releases::find_latest_release(&opts, &ReqwestReleaseFetch, VaultProvenance::default())?;
-        // The flow reads only these three fields off the release.
-        Ok(UpdateRelease {
-            version: latest.version,
-            tag: latest.tag,
-            published_at: latest.published_at,
-        })
+        latest_release(target, channel)
+    }
+
+    fn send_telegram(&mut self, token: &str, chat_id: &str, message: &str) -> Result<(), String> {
+        HttpTelegramSender {
+            token: token.to_string(),
+            http: &self.http,
+        }
+        .send_message(chat_id, message)
+    }
+}
+
+impl UpdateFlowDeps for SystemUpdateFlowDeps {
+    fn external_manager_reply(
+        &mut self,
+        bin_path: Option<&str>,
+        env: Option<&BTreeMap<String, String>>,
+    ) -> Option<String> {
+        // Before the network and the marker, like a package manager's answer:
+        // the swap would only refuse, and the chat would see "failed (exit 1)".
+        if self.desktop {
+            return Some(DESKTOP_UPDATE_REFUSAL.trim_end().to_string());
+        }
+        // `detectExternalUpdateManager(input.binPath ?? process.execPath,
+        // input.env ?? process.env)`.
+        let env = env.unwrap_or(&self.env);
+        detect_external_update_manager(&bin_or_current(bin_path), env)
+            .map(|m| external_update_message(&m))
+    }
+
+    fn detect_target(&mut self, platform: &str, arch: &str) -> Option<String> {
+        releases::detect_supported_target(platform, arch).map(str::to_string)
+    }
+
+    fn find_latest_release(
+        &mut self,
+        target: &str,
+        channel: &str,
+    ) -> Result<UpdateRelease, String> {
+        latest_release(target, channel)
     }
 
     fn run_update(&mut self, request: &RunUpdateRequest<'_>) -> i32 {
@@ -186,6 +265,7 @@ mod tests {
     #[test]
     fn external_manager_reply_names_mise_when_the_env_says_mise_owns_it() {
         let mut deps = SystemUpdateFlowDeps::new();
+        deps.desktop = false;
         let env = env_with(&[("MISE_DATA_DIR", "/opt/mise")]);
         let mise_bin = "/opt/mise/installs/phantombot/1.1.561/phantombot";
         let reply = deps.external_manager_reply(Some(mise_bin), Some(&env));
@@ -203,6 +283,7 @@ mod tests {
     #[test]
     fn external_manager_reply_ignores_a_mise_install_of_another_tool() {
         let mut deps = SystemUpdateFlowDeps::new();
+        deps.desktop = false;
         let env = env_with(&[]);
         assert_eq!(
             deps.external_manager_reply(
@@ -211,5 +292,26 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn the_desktop_app_answers_update_with_where_to_update_and_never_announces() {
+        let env = env_with(&[]);
+        let bin = Some("/usr/bin/phantomyard-ai");
+        let mut flow = SystemUpdateFlowDeps::new();
+        flow.desktop = true;
+        let reply = flow.external_manager_reply(bin, Some(&env)).unwrap();
+        assert!(reply.contains("Settings > Updates"), "{reply}");
+        assert!(!reply.ends_with('\n'));
+
+        let mut notice = SystemHeartbeatNotifyDeps::new();
+        notice.desktop = true;
+        assert!(notice.externally_managed(bin, Some(&env)));
+        notice.desktop = false;
+        assert!(!notice.externally_managed(bin, Some(&env)));
+        assert!(notice.externally_managed(
+            Some("/opt/mise/installs/phantombot/1.1.561/phantombot"),
+            Some(&env_with(&[("MISE_DATA_DIR", "/opt/mise")])),
+        ));
     }
 }
