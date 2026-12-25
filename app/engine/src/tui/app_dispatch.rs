@@ -283,7 +283,7 @@ fn dispatch_view(
 
 /// Make the overlay state match the parked request: a fresh request gets a
 /// fresh screen (`key={seq}`), and a cleared one drops its state.
-fn sync_overlays(router: &Router, overlay: &mut OverlayStates) {
+pub(crate) fn sync_overlays(router: &Router, overlay: &mut OverlayStates) {
     if overlay.confirm.is_none() {
         if let Some(request) = router.confirm() {
             overlay.confirm = Some(ConfirmState::for_request(request));
