@@ -28,6 +28,10 @@
 //! apply/retry verdict. `esc` while testing dismisses the screen at once; the
 //! flow itself resumes when the probe returns.
 //!
+//! The last message is [`ScreenQuestion::FlowDone`]: the flow is over and its
+//! result notice is what the notice bar ends on — the loop lands it, ends the
+//! prompting latch and refreshes, the TS `finally` around every flow.
+//!
 //! The loop sleeps until something wakes it, so every message also calls the
 //! `wake` given to [`question_channel`] (the mount sends `Wake::Changed`).
 //!
@@ -64,6 +68,10 @@ pub enum ScreenQuestion {
     BrainTestProbed(ProbeAnswer),
     /// The notice bar (`setNotice`); no answer is waited for.
     Note { title: String, body: String },
+    /// The flow returned (or died): its result notice, which the loop lands
+    /// on the notice bar and ends the prompting latch on (`finally {
+    /// setPrompting(false); await refresh(); }`).
+    FlowDone(String),
 }
 
 /// What the screen answers back to the waiting flow.
@@ -78,8 +86,13 @@ pub enum ScreenAnswer {
 }
 
 /// The notice bar's text for a `note` — `App.tsx`'s
-/// `setNotice(\`${title}: ${body.split("\n")[0]}\`)`.
+/// `setNotice(title ? \`${title}: ${body.split("\n")[0]}\` : body)`: with a
+/// title the body's first line is its detail, without one the body is the
+/// whole notice (a restarted service's multi-line `note(body)`).
 pub fn notice_text(title: &str, body: &str) -> String {
+    if title.is_empty() {
+        return body.to_string();
+    }
     let first_line = body.split('\n').next().unwrap_or("");
     format!("{title}: {first_line}")
 }
@@ -183,6 +196,13 @@ impl FlowQuestions {
     /// that is gone: drop it so it cannot answer the next one.
     fn drain_stale(&mut self) {
         while self.answers.try_recv().is_ok() {}
+    }
+
+    /// The flow is over: send its result notice so the loop can land it and
+    /// end the prompting latch. Called once, after [`super::app_flow`]'s
+    /// work returns (or panics).
+    pub fn finish(&self, notice: &str) {
+        self.send(ScreenQuestion::FlowDone(notice.to_string()));
     }
 }
 
@@ -388,6 +408,20 @@ mod tests {
         assert_eq!(
             notice_text("Channels", "saved\nsecond line"),
             "Channels: saved"
+        );
+    }
+
+    #[test]
+    fn a_flow_done_is_the_last_message_and_a_titleless_note_is_whole() {
+        let (pump, host) = question_channel(|| {});
+        host.finish("channels unchanged");
+        assert_eq!(
+            pump.next_question(),
+            Some(ScreenQuestion::FlowDone("channels unchanged".to_string()))
+        );
+        assert_eq!(
+            notice_text("", "restarted\nsecond line"),
+            "restarted\nsecond line"
         );
     }
 
