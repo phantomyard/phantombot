@@ -16,7 +16,10 @@
 //!    and elapsed clocks;
 //! 3. block on the terminal until the next wake: a stdin chunk (then
 //!    [`Shell::feed`]) or a background job's answer (then
-//!    [`app_host::apply_answer`], which also re-syncs the clocks);
+//!    [`app_host::apply_answer`], which also re-syncs the clocks) — never
+//!    past the earliest deadline of the shell's own timers or the host's
+//!    ([`DriverHost::next_deadline`]); a deadline ending the wait runs the
+//!    host's due work ([`DriverHost::idle`]);
 //! 4. perform the returned [`Step`]s in order: `Host` to the host, `Render` to
 //!    the screen and the diffed writer, `Quit` out of the loop;
 //! 5. after painting, hand the frame's ref writes to
@@ -111,6 +114,21 @@ pub trait DriverHost: EffectsHost {
     fn painted(&mut self, _shell: &mut Shell, _host: &HostSnapshot) -> bool {
         false
     }
+
+    /// The earliest moment the host itself has something to do while the
+    /// loop would otherwise sleep (the chat's hold-relay poll). The wait for
+    /// a wake never goes past it. The default has no such timer.
+    fn next_deadline(&self) -> Option<u64> {
+        None
+    }
+
+    /// Called when the wait ended at a deadline instead of a wake: the host
+    /// does its own due work (a worker's hand-over is [`DriverHost::wake`]'s
+    /// job, not this). Returns whether the shell's data changed, so the loop
+    /// re-syncs and paints. The default does nothing.
+    fn idle(&mut self, _shell: &mut Shell, _host: &HostSnapshot) -> bool {
+        false
+    }
 }
 
 /// The outside world: the clock, the terminal, the job answers.
@@ -176,14 +194,22 @@ impl Driver {
                 return 0;
             }
 
-            // 3. Block until the next wake, never past the earliest deadline.
-            let timeout = self
-                .shell
-                .next_deadline()
+            // 3. Block until the next wake, never past the earliest deadline:
+            //    the shell's own timers or the host's (`next_deadline`).
+            let timeout = [self.shell.next_deadline(), host.next_deadline()]
+                .into_iter()
+                .flatten()
+                .min()
                 .map(|due| due.saturating_sub(port.now_ms()));
             match port.next_wake(timeout) {
-                // Deadline passed (or nothing more is due): timers again.
-                None => {}
+                // Deadline passed (or nothing more is due): timers again, and
+                // the host's own due work when its deadline is what passed.
+                None => {
+                    if host.idle(&mut self.shell, scene.host()) && !self.refresh(scene, host, port)
+                    {
+                        return 0;
+                    }
+                }
                 Some(Wake::Input(chunk)) => {
                     let now = port.now_ms();
                     scene.sync(&self.shell, now);
@@ -429,6 +455,10 @@ mod tests {
         asked: Vec<crate::tui::question_queue::ScreenQuestion>,
         /// A command that asks the app to quit (`/quit` from the command path).
         quit_on_command: bool,
+        /// The host's own deadline (`next_deadline`), cleared once `idle` runs.
+        deadline: Option<u64>,
+        /// What `idle` reports back: whether its work changed the shell.
+        idle_changes: bool,
         /// What happened in which order, shared with the [`Port`].
         log: Log,
     }
@@ -461,6 +491,14 @@ mod tests {
         fn painted(&mut self, _shell: &mut Shell, _host: &HostSnapshot) -> bool {
             self.log.borrow_mut().push("painted");
             false
+        }
+        fn next_deadline(&self) -> Option<u64> {
+            self.deadline
+        }
+        fn idle(&mut self, _shell: &mut Shell, _host: &HostSnapshot) -> bool {
+            self.deadline = None;
+            self.log.borrow_mut().push("idle");
+            self.idle_changes
         }
     }
 
@@ -680,6 +718,40 @@ mod tests {
         assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
         assert_eq!(scene.rows, 24);
         assert_eq!(scene.dispatch_env().rows, 24);
+    }
+
+    #[test]
+    fn the_loop_waits_no_longer_than_the_host_deadline_and_paints_idle_changes() {
+        let mut scene = chat_scene();
+        let mut host = Host {
+            deadline: Some(6_000),
+            idle_changes: true,
+            ..Host::default()
+        };
+        let mut port = Port::new(1_000, vec![None, quit()]);
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        // The wait was capped by the host's own deadline (6_000 - 1_000).
+        assert_eq!(port.timeouts[0], Some(5_000));
+        // The deadline, not a wake, ended the wait: the host ran its idle
+        // work and the change it reported was painted on the next frame.
+        assert_eq!(*host.log.borrow(), vec!["idle", "painted"]);
+        // With the deadline cleared the next wait has no deadline again.
+        assert_eq!(port.timeouts[1], None);
+    }
+
+    #[test]
+    fn an_idle_that_changes_nothing_does_not_repaint() {
+        let mut scene = chat_scene();
+        let mut host = Host {
+            deadline: Some(6_000),
+            ..Host::default()
+        };
+        let mut port = Port::new(1_000, vec![None, quit()]);
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        assert_eq!(port.timeouts[0], Some(5_000));
+        assert_eq!(*host.log.borrow(), vec!["idle"]);
     }
 
     #[test]
