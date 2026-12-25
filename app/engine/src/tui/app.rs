@@ -187,6 +187,9 @@ pub struct Router {
     search_ask: Option<Parked<SearchListRequest>>,
     brain_test: Option<BrainTestRequest>,
     reembed: Option<Reembed>,
+    /// A command asked to leave the app (`/quit` on chat: `props.onQuit()`
+    /// from the command path). The loop ends on its next step.
+    quit_requested: bool,
 }
 
 impl Router {
@@ -225,6 +228,7 @@ impl Router {
             search_ask: None,
             brain_test: None,
             reembed: None,
+            quit_requested: false,
         }
     }
 
@@ -238,6 +242,18 @@ impl Router {
 
     pub fn set_persona(&mut self, name: impl Into<String>) {
         self.persona_name = name.into();
+    }
+
+    /// A command asked to leave the app (`/quit` on chat — `props.onQuit()`
+    /// from the command path). The driver ends the loop on its next step.
+    pub fn request_quit(&mut self) {
+        self.quit_requested = true;
+    }
+
+    /// Whether a quit was asked for, clearing the request: the driver asks
+    /// once, after the command ran.
+    pub fn take_quit_request(&mut self) -> bool {
+        std::mem::take(&mut self.quit_requested)
     }
 
     /// The persona the launch named, when there was one.

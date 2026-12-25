@@ -15,17 +15,24 @@
 //! - the doctor run — `RunDoctor(name)` from the Dashboard's `d` row and
 //!   `DoctorRerun` from `a` on the Doctor screen ([`doctor`]);
 //! - the file editor's write — `FileEditorSave` from `ctrl+s` / `Save & exit`
-//!   ([`file_editor_save`]).
+//!   ([`file_editor_save`]);
+//! - the chat send/abort — `ChatSend` and `ChatAbort` on the open session
+//!   ([`chat_send`], [`chat_abort`]).
 //!
-//! Deliberately free of the terminal and the clock: what a command does is a
-//! call on the effects host, the snapshot or the file, so every rule is
+//! Deliberately free of the terminal: what a command does is a call on the
+//! effects host, the snapshot, the session or the file, so every rule is
 //! pinned without a TTY.
+
+use std::rc::Rc;
 
 use super::app_dispatch::{editor_result_notice, HostCommand};
 use super::app_host::{self, EffectsHost};
 use super::app_shell::Shell;
+use super::chat_session::ChatSession;
 use super::file_editor::FileEditorAction;
+use super::slash::command_name;
 use super::snapshot::HostSnapshot;
+use super::transcript_store::{ChatMessage, ChatRole};
 
 /// `HostCommand::RunDoctor(name)` (the Dashboard's `d` row) and
 /// `HostCommand::DoctorRerun` (`a` on the Doctor screen). Returns `true` when
@@ -90,7 +97,7 @@ pub fn file_editor_save(shell: &mut Shell, command: &HostCommand) -> bool {
     let Some(editor) = shell.states.editor.as_mut() else {
         return false;
     };
-    let action = match std::fs::write(&path, text) {
+    let action = match bun_write(&path, text) {
         Ok(()) => editor.save_succeeded(text, *exit),
         Err(error) => editor.save_failed(error.to_string()),
     };
@@ -102,6 +109,114 @@ pub fn file_editor_save(shell: &mut Shell, command: &HostCommand) -> bool {
             .router
             .set_notice(editor_result_notice(&result, &file));
         shell.router.close_editor();
+        // The view changed outside `dispatch`, so the screen it lands on
+        // mounts fresh here, like after a clean `esc`. The editor only opens
+        // on a persona, so there is one to show.
+        shell.states.enter_view(shell.router.view(true));
+    }
+    true
+}
+
+/// `Bun.write(path, text)`: like `std::fs::write`, but a missing parent
+/// folder is created instead of failing the save.
+fn bun_write(path: &str, text: &str) -> std::io::Result<()> {
+    match std::fs::write(path, text) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, text)
+        }
+        result => result,
+    }
+}
+
+/// `HostCommand::ChatAbort` — `^c` on chat: `session.abortTurn("stop")`.
+///
+/// The turn stops at its next checkpoint and whatever text already streamed
+/// stays; the reason is `"stop"`, the same one `/stop` records. The
+/// controller belongs to the session, so the screen can leave without
+/// cancelling the turn.
+pub fn chat_abort(session: &mut ChatSession, command: &HostCommand) -> bool {
+    if !matches!(command, HostCommand::ChatAbort) {
+        return false;
+    }
+    session.abort_turn("stop");
+    true
+}
+
+/// `HostCommand::ChatSend { text, attached }` — `sendBox` in `Chat.tsx`.
+///
+/// `commandName(text)` decides the path. A command is answered by the session
+/// itself (`runCommand`): the user bubble and an `…` reply slot land in the
+/// transcript first, the reply is patched into the slot, and `afterSend`
+/// (the process-ending `/update` and `/restart`) runs strictly after the
+/// reply is on screen. `/quit` leaves the app through the router's quit
+/// request — the driver ends the loop. Anything else is a turn: `submit`
+/// with the box's attached-image lines, which interrupts any turn already in
+/// flight.
+///
+/// `now_ms` is the caller's clock (`Date.now()` in the TS): the timestamps
+/// of the appended pair and the turn start.
+pub fn chat_send(
+    shell: &mut Shell,
+    session: &mut ChatSession,
+    command: &HostCommand,
+    now_ms: u64,
+) -> bool {
+    let HostCommand::ChatSend { text, attached } = command else {
+        return false;
+    };
+    // `sendBox`: `commandName(text) !== undefined` — the attached form only
+    // ever goes to a turn.
+    if command_name(text).is_none() {
+        session.submit(attached, now_ms);
+        return true;
+    }
+    // `runCommand`'s first line: the viewport snaps back to the live end.
+    let _ = shell.command_started();
+    let at = now_ms as f64;
+    let user = Rc::new(ChatMessage::new(ChatRole::User, text.clone(), at));
+    let slot = Rc::new(ChatMessage::new(ChatRole::Assistant, "\u{2026}", at));
+    session
+        .runner_mut()
+        .transcript_mut()
+        .append(vec![user, Rc::clone(&slot)]);
+    match session.command(text) {
+        Ok(Some(result)) => {
+            // `/quit` (#731): the same exit `^q` takes, nothing left to show.
+            if result.quit {
+                shell.router.request_quit();
+                return true;
+            }
+            let reply = result.reply.clone();
+            let _ = session
+                .runner_mut()
+                .transcript_mut()
+                .patch(&slot, |message| ChatMessage {
+                    text: reply.clone(),
+                    ..message.clone()
+                });
+            // Strictly after the reply is on screen: `/update` and `/restart`
+            // end this process, and a heads-up that lands after the process
+            // dies is no heads-up at all.
+            if let Some(after) = result.after_send {
+                session.run_after_send(after);
+            }
+        }
+        // A command name the box matched is always answered by the session
+        // (unknown ones get the unknown-command reply); nothing to patch.
+        Ok(None) => {}
+        Err(message) => {
+            let error = message.clone();
+            let _ = session
+                .runner_mut()
+                .transcript_mut()
+                .patch(&slot, |message| ChatMessage {
+                    error: Some(error.clone()),
+                    ..message.clone()
+                });
+        }
     }
     true
 }
@@ -447,8 +562,7 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed");
         // The router left the editor and went back to the screen it came
-        // from; the screen state itself is dropped when the next dispatch
-        // enters its view (`ScreenStates::enter_view`).
+        // from, which starts over (`ScreenStates::enter_view`).
         assert_eq!(shell.router.editor_path(), None);
         assert_eq!(shell.router.screen(), super::super::app::Screen::Chat);
         assert_eq!(
@@ -459,10 +573,10 @@ mod tests {
 
     #[test]
     fn a_failed_write_keeps_the_editor_open_with_the_error() {
-        // A path under a directory that does not exist: the write must fail.
-        let path = std::env::temp_dir()
-            .join(format!("pb-app-commands-missing-{}", std::process::id()))
-            .join("nope.txt");
+        // A path under a plain FILE: the write must fail.
+        let blocker = scratch("not-a-folder");
+        std::fs::write(&blocker, "x").unwrap();
+        let path = blocker.join("nope.txt");
         let mut shell = shell_on("alice");
         shell
             .router
@@ -485,6 +599,52 @@ mod tests {
             "the screen shows the failure"
         );
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_save_creates_a_missing_folder_like_bun_write() {
+        let dir = scratch("missing-folder");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("sub").join("SOUL.md");
+        let mut shell = shell_on("alice");
+        shell
+            .router
+            .open_editor(path.to_string_lossy().into_owned());
+        shell.states.editor = Some(FileEditorState::loaded(""));
+
+        assert!(file_editor_save(
+            &mut shell,
+            &HostCommand::FileEditorSave {
+                text: "changed".to_string(),
+                exit: false,
+            },
+        ));
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed");
+        assert!(shell.states.editor.as_ref().unwrap().save_error.is_none());
+    }
+
+    #[test]
+    fn save_and_exit_mounts_the_screen_it_returns_to_fresh() {
+        let path = scratch("fresh-screen.txt");
+        let mut shell = shell_on("alice");
+        shell.router.go(super::super::app::Screen::Persona);
+        shell
+            .router
+            .open_editor(path.to_string_lossy().into_owned());
+        shell.states.editor = Some(FileEditorState::loaded(""));
+        shell.states.configure.cursor = 3;
+
+        assert!(file_editor_save(
+            &mut shell,
+            &HostCommand::FileEditorSave {
+                text: "changed".to_string(),
+                exit: true,
+            },
+        ));
+
+        assert_eq!(shell.router.screen(), super::super::app::Screen::Persona);
+        assert_eq!(shell.states.configure.cursor, 0);
     }
 
     #[test]
@@ -511,5 +671,145 @@ mod tests {
     fn another_command_is_not_the_editor_family() {
         let mut shell = shell_on("alice");
         assert!(!file_editor_save(&mut shell, &HostCommand::Quit));
+    }
+
+    // --- chat ------------------------------------------------------------
+
+    /// A session over the shared fixture (the fixture stays alive for it) and
+    /// a scripted harness that answers every turn with `reply`.
+    fn session_with_reply(
+        reply: &'static str,
+    ) -> (crate::tui::chat_session::testing::Fx, ChatSession) {
+        let fx = crate::tui::chat_session::testing::fx();
+        let session = crate::tui::chat_session::testing::open_with(
+            &fx,
+            vec![crate::tui::chat_session::testing::mock(move |_| {
+                vec![crate::tui::chat_session::testing::done(reply)]
+            })],
+        );
+        (fx, session)
+    }
+
+    fn chat_send_command(text: &str) -> HostCommand {
+        HostCommand::ChatSend {
+            text: text.to_string(),
+            attached: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn ctrl_c_aborts_an_active_turn_with_stop() {
+        let (_fx, mut session) = session_with_reply("ok");
+        let start = session.runner_mut().submit("hello", 1_000).unwrap();
+        assert!(!start.signal.is_aborted());
+
+        assert!(chat_abort(&mut session, &HostCommand::ChatAbort));
+
+        assert!(start.signal.is_aborted());
+        assert_eq!(start.signal.abort_reason().as_deref(), Some("stop"));
+        // Anything else is not the abort family.
+        assert!(!chat_abort(&mut session, &HostCommand::Quit));
+    }
+
+    #[test]
+    fn a_prompt_is_a_turn_through_submit_and_lands_in_the_transcript() {
+        let (_fx, mut session) = session_with_reply("hi there");
+        let mut shell = shell_on("phantom");
+
+        assert!(chat_send(
+            &mut shell,
+            &mut session,
+            &chat_send_command("hello"),
+            1_000
+        ));
+
+        let snap = session.transcript().snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[0].role, ChatRole::User);
+        assert_eq!(snap[0].text, "hello");
+        assert_eq!(snap[1].role, ChatRole::Assistant);
+        assert_eq!(snap[1].text, "hi there");
+        assert!(!session.turn().get_snapshot().busy);
+        // A turn never leaves a quit request behind.
+        assert!(!shell.router.take_quit_request());
+    }
+
+    #[test]
+    fn a_prompt_sends_the_attached_image_lines_not_the_bare_text() {
+        let (_fx, mut session) = session_with_reply("seen");
+        let mut shell = shell_on("phantom");
+        let attached = "look [Image #1]\n\n[attached: /inbox/a.png]";
+
+        assert!(chat_send(
+            &mut shell,
+            &mut session,
+            &HostCommand::ChatSend {
+                text: "look [Image #1]".to_string(),
+                attached: attached.to_string(),
+            },
+            1_000
+        ));
+
+        let snap = session.transcript().snapshot();
+        assert_eq!(snap[0].text, attached);
+    }
+
+    #[test]
+    fn a_command_is_answered_in_place_and_snaps_the_viewport_to_the_end() {
+        let (_fx, mut session) = session_with_reply("ok");
+        let mut shell = shell_on("phantom");
+        shell.states.chat.scroll = 12;
+
+        assert!(chat_send(
+            &mut shell,
+            &mut session,
+            &chat_send_command("/wat"),
+            1_000
+        ));
+
+        let snap = session.transcript().snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[0].role, ChatRole::User);
+        assert_eq!(snap[0].text, "/wat");
+        assert_eq!(snap[1].role, ChatRole::Assistant);
+        assert!(snap[1].text.starts_with("unknown command /wat"));
+        assert!(snap[1].error.is_none());
+        assert_eq!(shell.states.chat.scroll, 0);
+        assert!(!shell.router.take_quit_request());
+    }
+
+    #[test]
+    fn a_quit_command_asks_the_driver_to_end_the_app() {
+        let (_fx, mut session) = session_with_reply("ok");
+        let mut shell = shell_on("phantom");
+
+        assert!(chat_send(
+            &mut shell,
+            &mut session,
+            &chat_send_command("/quit"),
+            1_000
+        ));
+
+        assert!(shell.router.take_quit_request());
+        // Taken once: the driver must not quit twice over a stale flag.
+        assert!(!shell.router.take_quit_request());
+        // The user line is on screen; nothing was answered after it.
+        let snap = session.transcript().snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[0].text, "/quit");
+        assert_eq!(snap[1].text, "\u{2026}");
+    }
+
+    #[test]
+    fn another_command_is_not_the_chat_family() {
+        let (_fx, mut session) = session_with_reply("ok");
+        let mut shell = shell_on("phantom");
+        assert!(!chat_send(
+            &mut shell,
+            &mut session,
+            &HostCommand::Quit,
+            1_000
+        ));
+        assert!(session.transcript().is_empty());
     }
 }
