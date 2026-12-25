@@ -61,16 +61,18 @@ pub fn start_flow(
     shell.router.set_prompting(true);
     let (pump, questions) = question_channel(wake);
     let panicked_name = name.to_string();
+    // The flow reads and writes through the engine's paths like any other
+    // work: a thread-local scope does not follow a spawned thread by itself.
     let spawned = std::thread::Builder::new()
         .name("tui-flow".to_string())
-        .spawn(move || {
+        .spawn(crate::engine_scope::inherit_scope(move || {
             let mut questions = questions;
             let notice = match catch_unwind(AssertUnwindSafe(|| work(&mut questions))) {
                 Ok(notice) => notice,
                 Err(_) => format!("{panicked_name} failed: {WORKER_PANICKED}"),
             };
             questions.finish(&notice);
-        });
+        }));
     if spawned.is_err() {
         shell
             .router
@@ -231,5 +233,35 @@ mod tests {
         woken_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the message wakes the loop (the mount sends Wake::Changed)");
+    }
+    #[test]
+    fn the_flow_thread_inherits_the_engine_scope() {
+        use crate::engine_scope::{run_in_engine_scope, EngineScope};
+        let scope = EngineScope {
+            config_home: "/tmp/config".to_string(),
+            data_home: "/tmp/data".to_string(),
+            state_home: "/tmp/state".to_string(),
+            ..Default::default()
+        };
+        run_in_engine_scope(scope, || {
+            let mut sh = shell();
+            let pump = start_flow(
+                &mut sh,
+                "channels",
+                || {},
+                |_q| {
+                    let home = crate::engine_scope::current_engine_scope()
+                        .map(|s| s.config_home)
+                        .unwrap_or_default();
+                    format!("config_home={home}")
+                },
+            )
+            .expect("the flow starts");
+            let done = pump.next_question().expect("the flow finishes");
+            assert_eq!(
+                done,
+                ScreenQuestion::FlowDone("config_home=/tmp/config".to_string())
+            );
+        });
     }
 }

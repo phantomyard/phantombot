@@ -55,7 +55,7 @@ pub fn ensure_identity(agent_dir: &Path) -> Result<NostrIdentity, String> {
 
 /// `savePhantomchatAllowlist`: an empty allowlist arms trust-on-first-use.
 /// `greeted` is carried over, so nobody is greeted twice.
-fn save_allowlist(
+pub(crate) fn save_allowlist(
     agent_dir: &Path,
     nsec: &str,
     allowed_npubs: &[String],
