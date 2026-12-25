@@ -222,10 +222,23 @@ impl Shell {
             // latch and refresh the snapshot — the TS handler's
             // `finally { setPrompting(false); await refresh(); }`.
             //
+            // A flow that ended leaves NO question screen behind: the
+            // screens belong to the flow that asked them, and a flow that
+            // died on its probe (or was dismissed mid-question) must not
+            // leave its screen parked over the app — a brain test whose
+            // probe panicked would otherwise sit on `Testing` forever, with
+            // esc going to a screen whose flow is gone.
+            //
             // An EMPTY notice lands nothing: a row that was dismissed before
             // it changed anything (Keys → Set cancelled at the prompt) never
             // called `setNotice`, so the bar keeps what it showed.
             ScreenQuestion::FlowDone(notice) => {
+                let _ = self.router.take_confirm();
+                let _ = self.router.take_ask();
+                let _ = self.router.take_choose();
+                let _ = self.router.take_search();
+                let _ = self.router.take_brain_test();
+                self.states.overlay.brain_test = None;
                 if !notice.is_empty() {
                     self.router.set_notice(&notice);
                 }
@@ -1129,5 +1142,35 @@ mod tests {
             1,
             "the row ended, so the snapshot still refreshes"
         );
+    }
+
+    #[test]
+    fn a_flow_done_drops_any_question_screen_still_parked() {
+        use crate::tui::ask::AskRequest;
+        use crate::tui::choose::ChooseRequest;
+        use crate::tui::confirm::ConfirmRequest;
+
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        // A flow that never took its answers, or died on its probe, leaves
+        // its screens parked: they must go with the flow that asked them.
+        sh.router.park_confirm(ConfirmRequest::default());
+        assert!(sh.park_question(ScreenQuestion::Value(AskRequest::default())));
+        assert!(sh.park_question(ScreenQuestion::Choice(ChooseRequest::default())));
+        let probe = BrainTestRequest::new("robbie", "claude");
+        assert!(sh.park_question(ScreenQuestion::BrainTest(probe)));
+        assert!(sh.router.confirm().is_some());
+        assert!(sh.router.ask().is_some());
+        assert!(sh.router.choose().is_some());
+        assert!(sh.router.brain_test().is_some());
+        // The screen's own state as the loop's sync would arm it.
+        sh.states.overlay.brain_test = Some(BrainTestState::testing());
+        assert!(sh.park_question(ScreenQuestion::FlowDone(String::new())));
+        assert!(sh.router.confirm().is_none());
+        assert!(sh.router.ask().is_none());
+        assert!(sh.router.choose().is_none());
+        assert!(sh.router.brain_test().is_none());
+        assert!(sh.states.overlay.brain_test.is_none());
     }
 }

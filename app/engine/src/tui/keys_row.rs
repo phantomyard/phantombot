@@ -158,15 +158,18 @@ pub fn run_change_key_unset(persona: &str, name: &str, q: &mut dyn QuestionHost)
 /// `HostCommand::Keys(Set | Unset)` — the row on its own `tui-flow` thread,
 /// its question parked on the app's screen by the loop ([`start_flow`]).
 ///
-/// The persona is the one the app has selected (`target.name` in `App.tsx`).
+/// The persona is the phantom the app has selected (`selected_persona` over
+/// the loaded snapshot, then `target.name` in `App.tsx`): the caller resolves
+/// it and passes it in, so a router still holding a renamed phantom's name
+/// never writes to a `personas/<oldname>` vault the live phantom cannot see.
 /// `KeysAction::Back` never reaches the host: the dispatch pops the router
 /// itself.
 pub fn start_keys_row(
     shell: &mut Shell,
+    persona: String,
     action: KeysAction,
     wake: impl Fn() + Send + 'static,
 ) -> Option<QuestionPump> {
-    let persona = shell.router.persona_name().to_string();
     match action {
         KeysAction::Set(name) => start_flow(shell, "keys", wake, move |questions| {
             run_change_key_set(&persona, &name, questions).unwrap_or_default()
@@ -550,8 +553,13 @@ mod tests {
     fn start_keys_row_parks_the_masked_box_and_an_esc_leaves_the_bar_alone() {
         let mut sh = shell();
         sh.router.set_notice("kept");
-        let pump = start_keys_row(&mut sh, KeysAction::Set(TOKEN.to_string()), || {})
-            .expect("the row starts");
+        let pump = start_keys_row(
+            &mut sh,
+            "lena".to_string(),
+            KeysAction::Set(TOKEN.to_string()),
+            || {},
+        )
+        .expect("the row starts");
         assert!(sh.router.prompting(), "the latch is up while the row runs");
 
         let question = pump.next_question().expect("the box is asked");
@@ -576,8 +584,13 @@ mod tests {
     fn start_keys_row_unset_parks_a_danger_confirm_and_no_leaves_the_bar_alone() {
         let mut sh = shell();
         sh.router.set_notice("kept");
-        let pump = start_keys_row(&mut sh, KeysAction::Unset(TOKEN.to_string()), || {})
-            .expect("the row starts");
+        let pump = start_keys_row(
+            &mut sh,
+            "lena".to_string(),
+            KeysAction::Unset(TOKEN.to_string()),
+            || {},
+        )
+        .expect("the row starts");
 
         let question = pump.next_question().expect("the confirm is asked");
         let ScreenQuestion::Confirm(request) = &question else {
@@ -601,8 +614,35 @@ mod tests {
     #[test]
     fn keys_back_is_not_a_host_command() {
         let mut sh = shell();
-        assert!(start_keys_row(&mut sh, KeysAction::Back, || {}).is_none());
+        assert!(start_keys_row(&mut sh, "lena".to_string(), KeysAction::Back, || {}).is_none());
         assert!(!sh.router.prompting());
+    }
+
+    #[test]
+    fn start_keys_row_uses_the_phantom_it_is_given_not_the_router_name() {
+        // The router still names a phantom that was renamed away: the row
+        // must write to the phantom the screen is showing.
+        let mut sh = Shell::new(RouterOptions {
+            start_persona: Some("stale".to_string()),
+            default_persona: "stale".to_string(),
+            ..Default::default()
+        });
+        let pump = start_keys_row(
+            &mut sh,
+            "lena".to_string(),
+            KeysAction::Set(TOKEN.to_string()),
+            || {},
+        )
+        .expect("the row starts");
+        let question = pump.next_question().expect("the box is asked");
+        let ScreenQuestion::Value(request) = &question else {
+            panic!("expected an Ask screen, got {question:?}");
+        };
+        assert_eq!(request.title, "Set PHANTOMBOT_KEYS_ROW_TEST_TOKEN for lena");
+        assert!(sh.park_question(question));
+        assert!(pump.answer_command(&HostCommand::Ask(None)));
+        let done = pump.next_question().expect("the row ends");
+        assert!(sh.park_question(done));
     }
 
     // --- the live vault --------------------------------------------------

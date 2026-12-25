@@ -810,10 +810,12 @@ impl ActionDeps for LiveActionDeps {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> i32 {
-        // `runMemoryIndex` resolves `loadConfig()` itself, AFTER the settings
-        // write: the config the screen opened with still holds the provider,
-        // model and dims being left behind.
-        match crate::config::load(None) {
+        // `runMemoryIndex` resolves `loadConfig(persona)` itself, AFTER the
+        // settings write: the config the screen opened with still holds the
+        // provider, model and dims being left behind. The persona's OWN layer
+        // is the one to read — a non-default phantom must re-embed with its
+        // own embeddings block, never the host/default phantom's.
+        match crate::config::load_for_persona(persona) {
             Ok(config) => live_run_reembed(&config, persona, on_progress, out, err),
             Err(e) => {
                 let _ = writeln!(err, "{e}");
@@ -2182,5 +2184,79 @@ mod tests {
             "re-embedded 4/4 note chunks across 2 files and 1/1 turns"
         );
         assert_eq!(human_count(Some(12_904)), "12,904");
+    }
+
+    #[test]
+    fn live_run_reembed_reads_the_personas_own_embeddings_config() {
+        use crate::engine_scope::{run_in_engine_scope, EngineScope};
+
+        // Two phantoms on one host: the default one has no embeddings, `kai`
+        // has its own block. Re-embedding kai must read KAI's layer — a
+        // stray `load(None)` read the host/default config and failed with
+        // `embeddings provider is "none"` for a phantom that has one.
+        let _env = crate::paths::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let cleared: Vec<(&str, Option<String>)> = [
+            "PHANTOMBOT_OPENAI_COMPATIBLE_BASE_URL",
+            "PHANTOMBOT_OPENAI_COMPATIBLE_MODEL",
+            "PHANTOMBOT_OPENAI_COMPATIBLE_DIMS",
+        ]
+        .into_iter()
+        .map(|name| (name, std::env::var(name).ok()))
+        .collect();
+        for (name, _) in &cleared {
+            std::env::remove_var(name);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let at = |d: &str| dir.path().join(d);
+        let config_home = at("config");
+        let data_home = at("data");
+        let state_home = at("state");
+        let host_config = config_home.join("phantombot").join("config.toml");
+        std::fs::create_dir_all(host_config.parent().unwrap()).unwrap();
+        std::fs::write(&host_config, "default_persona = \"phantom\"\n").unwrap();
+        let kai_dir = data_home.join("phantombot").join("personas").join("kai");
+        std::fs::create_dir_all(&kai_dir).unwrap();
+        std::fs::write(
+            kai_dir.join("config.toml"),
+            "[embeddings]\nprovider = \"openai-compatible\"\n\n\
+             [embeddings.openai_compatible]\n\
+             base_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\ndims = 8\n",
+        )
+        .unwrap();
+        let scope = EngineScope {
+            config_home: config_home.display().to_string(),
+            data_home: data_home.display().to_string(),
+            state_home: state_home.display().to_string(),
+            ..Default::default()
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_in_engine_scope(scope, || {
+                let mut out: Vec<u8> = Vec::new();
+                let mut err: Vec<u8> = Vec::new();
+                let code = LiveActionDeps.run_reembed("kai", None, &mut out, &mut err);
+                let stdout = String::from_utf8_lossy(&out);
+                let stderr = String::from_utf8_lossy(&err);
+                assert_eq!(code, 0, "stderr: {stderr}");
+                assert!(
+                    stdout.contains("rebuilding derived vectors for 'kai'"),
+                    "stdout: {stdout}"
+                );
+                assert!(
+                    !stderr.contains("embeddings provider is \"none\""),
+                    "stderr: {stderr}"
+                );
+            })
+        }));
+        for (name, value) in cleared {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
