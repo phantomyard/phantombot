@@ -260,15 +260,32 @@ impl VoiceQuestions for PrompterQuestions<'_> {
 }
 
 /// The data/IO half of the flow over the persona's config, vault and the live
-/// endpoint probes.
-struct FlowDeps<'a> {
+/// endpoint probes. Shared with the TUI's Voice row, so the screen and the
+/// CLI make the same live checks before anything is written.
+pub struct LiveVoiceFlowDeps<'a> {
     config: &'a Config,
     persona: &'a str,
     existing: &'a VoiceConfig,
     http: &'a mut dyn VoiceHttp,
 }
 
-impl VoiceFlowDeps for FlowDeps<'_> {
+impl<'a> LiveVoiceFlowDeps<'a> {
+    pub fn new(
+        config: &'a Config,
+        persona: &'a str,
+        existing: &'a VoiceConfig,
+        http: &'a mut dyn VoiceHttp,
+    ) -> Self {
+        LiveVoiceFlowDeps {
+            config,
+            persona,
+            existing,
+            http,
+        }
+    }
+}
+
+impl VoiceFlowDeps for LiveVoiceFlowDeps<'_> {
     fn existing(&self) -> Option<&VoiceConfig> {
         Some(self.existing)
     }
@@ -431,12 +448,7 @@ pub fn run_voice(input: RunVoiceInput<'_>) -> i32 {
                 &mut PrompterQuestions {
                     prompter: &mut *prompter,
                 },
-                &mut FlowDeps {
-                    config,
-                    persona: &persona,
-                    existing: &existing,
-                    http,
-                },
+                &mut LiveVoiceFlowDeps::new(config, &persona, &existing, http),
             )
         });
     let message = match result {
