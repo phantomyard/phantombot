@@ -529,6 +529,23 @@ impl DriverScene for AppScene {
         super::app_dispatch::sync_overlays(&shell.router, &mut self.states.overlay);
         self.spinner = shell.spinner_frame();
 
+        // `NewPersona.tsx`'s mount effect: the archive count is read when the
+        // screen opens (`listArchives(personasDir)`), a zero when the archive
+        // dir cannot be read, and read again the next time the screen mounts.
+        if shell.router.screen() == super::app::Screen::NewPersona {
+            if self.archive_count.is_none() {
+                self.archive_count = Some(
+                    crate::persona::archive::list_archives(std::path::Path::new(
+                        &self.host.personas_dir,
+                    ))
+                    .map(|archives| archives.len())
+                    .unwrap_or(0),
+                );
+            }
+        } else {
+            self.archive_count = None;
+        }
+
         // The System screen reads the host on demand, as `App.tsx`'s
         // `currentSystemSnapshot` memo and `<SystemScreen>`'s read effect do:
         // the overview snapshot while the screen is open, and the selected
@@ -1609,6 +1626,68 @@ mod tests {
         s.sync(&shell, 6_000);
         assert!(s.system.is_none());
         assert!(s.logs.is_none());
+    }
+
+    /// `NewPersona.tsx` reads `listArchives(personasDir)` in a mount effect:
+    /// the menu row's `(N available)` count is read when the screen opens and
+    /// re-read on the next mount.
+    #[test]
+    fn the_new_persona_menu_reads_the_archive_count_when_the_screen_opens() {
+        use crate::persona::archive::archive_persona;
+
+        let base = tempfile::tempdir().unwrap();
+        let personas_dir = base.path().join("personas");
+        std::fs::create_dir_all(personas_dir.join("old")).unwrap();
+        archive_persona(&personas_dir, "old").unwrap();
+
+        let mut h = host(vec![persona("alice")]);
+        h.personas_dir = personas_dir.to_string_lossy().into_owned();
+        let mut s = scene(h);
+        let mut shell = shell_on("alice");
+
+        s.sync(&shell, 1_000);
+        assert_eq!(
+            s.render_env().archive_count,
+            None,
+            "read only on the screen"
+        );
+
+        shell.router.go(Screen::NewPersona);
+        s.sync(&shell, 2_000);
+        let env = s.render_env();
+        assert_eq!(env.archive_count, Some(1));
+        let screen = crate::tui::app_render::render_frame(&shell.router, true, &env, 100, 40)
+            .canvas
+            .screen();
+        assert!(screen.contains("(1 available)"), "{screen}");
+
+        // Leaving the screen unmounts it; a fresh archive is counted on the
+        // next mount.
+        shell.router.go(Screen::Chat);
+        s.sync(&shell, 3_000);
+        assert_eq!(s.render_env().archive_count, None);
+        std::fs::create_dir_all(personas_dir.join("older")).unwrap();
+        archive_persona(&personas_dir, "older").unwrap();
+        shell.router.go(Screen::NewPersona);
+        s.sync(&shell, 4_000);
+        assert_eq!(s.render_env().archive_count, Some(2));
+    }
+
+    #[test]
+    fn an_unreadable_archive_dir_reads_as_zero() {
+        let base = tempfile::tempdir().unwrap();
+        let personas_dir = base.path().join("personas");
+        std::fs::create_dir_all(&personas_dir).unwrap();
+        // The archive path is a regular file: the read fails and the count
+        // is a zero, as `NewPersona.tsx`'s catch does.
+        std::fs::write(base.path().join("personas-archive"), "not a dir").unwrap();
+        let mut h = host(vec![persona("alice")]);
+        h.personas_dir = personas_dir.to_string_lossy().into_owned();
+        let mut s = scene(h);
+        let mut shell = shell_on("alice");
+        shell.router.go(Screen::NewPersona);
+        s.sync(&shell, 1_000);
+        assert_eq!(s.render_env().archive_count, Some(0));
     }
 
     /// A question parked since the last keypress must paint its own fresh
