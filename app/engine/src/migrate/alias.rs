@@ -121,6 +121,15 @@ fn launcher_for(target: &Path) -> PathBuf {
     dir.join(BIN_DIR).join(LAUNCHER_NAME)
 }
 
+/// The Windows console launcher the `phantombot.com` alias is a hard link to
+/// for the binary at `target`: `<install dir>\bin\phantomyard-ai.com`. The
+/// first-run hook installs it there when the legacy update delivered only the
+/// `.exe` (item 15 point 4).
+#[cfg(windows)]
+pub fn console_launcher_path(target: &Path) -> PathBuf {
+    launcher_for(target)
+}
+
 /// Ensure the `phantombot` alias beside `target` points at `target`.
 ///
 /// The alias is never deleted: a dangling symlink is replaced atomically, and

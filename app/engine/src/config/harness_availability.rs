@@ -578,7 +578,6 @@ mod tests {
     use super::*;
     use crate::config::{ClaudeHarness, HarnessInstance, Harnesses, PiHarness};
     use std::collections::BTreeMap;
-    use std::os::unix::fs::PermissionsExt;
 
     fn base_config(chain: &[&str]) -> Config {
         Config {
@@ -630,9 +629,13 @@ mod tests {
 
     fn make_executable(path: &Path) {
         std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = std::fs::metadata(path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(path, perms).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(path, perms).unwrap();
+        }
     }
 
     #[test]
@@ -679,7 +682,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("pi");
         std::fs::create_dir(&bin_dir).unwrap();
-        std::fs::set_permissions(&bin_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert_eq!(which_binary(bin_dir.to_str().unwrap(), ""), None);
         assert_eq!(which_binary("pi", dir.path().to_str().unwrap()), None);
     }
