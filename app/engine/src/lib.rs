@@ -202,6 +202,12 @@ fn dispatch(args: &[String]) -> Option<i32> {
             return Some(code);
         }
     }
+    // A bare launch (no subcommand): the full-screen TUI or the line-mode REPL
+    // on a terminal, a refusal for launch flags that cannot open one
+    // (`src/cliMain.ts`). Not a launch (`None`) keeps dispatching below.
+    if let Some(code) = tui::start::entry(args) {
+        return Some(code);
+    }
     let (command, rest) = args.split_first()?;
     match command.as_str() {
         sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),

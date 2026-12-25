@@ -320,10 +320,27 @@ impl SystemLaunchHost {
     pub fn load() -> Result<Self, String> {
         let config = crate::config::load(None).map_err(|e| e.to_string())?;
         let snapshot = crate::tui::snapshot::host_snapshot().map_err(|e| e.to_string())?;
-        Ok(Self {
+        Ok(Self::with_config(config, &snapshot))
+    }
+
+    /// The host around an already-taken `hostSnapshot()`: the config is loaded
+    /// here and the persona list comes from the snapshot, so the launch reads
+    /// the host once instead of snapshotting it a second time.
+    pub fn from_snapshot(snapshot: &crate::tui::snapshot::HostSnapshot) -> Result<Self, String> {
+        let config = crate::config::load(None).map_err(|e| e.to_string())?;
+        Ok(Self::with_config(config, snapshot))
+    }
+
+    fn with_config(config: Config, snapshot: &crate::tui::snapshot::HostSnapshot) -> Self {
+        Self {
             config,
-            persona_names: snapshot.personas.into_iter().map(|p| p.name).collect(),
-        })
+            persona_names: snapshot.personas.iter().map(|p| p.name.clone()).collect(),
+        }
+    }
+
+    /// The configured default persona, before any launch repair moves it.
+    pub fn default_persona(&self) -> &str {
+        &self.config.default_persona
     }
 
     /// The persona names this host loaded, as `resolve_launch_opening` sees

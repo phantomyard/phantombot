@@ -16,10 +16,35 @@
 use crate::js;
 use regex::Regex;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// Default ring size, overridable with `PHANTOMBOT_TUI_LOG_LINES`.
 pub const DEFAULT_BUFFER_LIMIT: usize = 5000;
+
+/// The session ring: the process-wide `logBuffer` of `src/tui/logBuffer.ts`.
+///
+/// The TUI installs its log sink over this ring before the first snapshot
+/// (`startTui`, #478), so startup noise is captured instead of printed onto
+/// the frame, and the System Logs tab's `session` source reads it back.
+static SESSION: OnceLock<Mutex<LogBuffer>> = OnceLock::new();
+
+fn session_ring() -> &'static Mutex<LogBuffer> {
+    SESSION.get_or_init(|| Mutex::new(LogBuffer::with_configured_limit()))
+}
+
+/// Append one already-formatted log chunk to the session ring.
+pub fn push_session_line(chunk: &str) {
+    let mut ring = session_ring().lock().unwrap_or_else(|e| e.into_inner());
+    ring.push(chunk);
+}
+
+/// The session ring as it stands (a copy for whoever reads it next).
+pub fn session_snapshot() -> LogBuffer {
+    session_ring()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
 
 /// `configuredBufferLimit`: `Number.parseInt(raw, 10)`, and only a finite,
 /// positive result wins. A non-numeric or non-positive value falls back to 5000.
@@ -289,5 +314,16 @@ mod tests {
         assert_eq!(buf.tail(0).len(), 0);
         assert_eq!(buf.tail(-1).len(), 0);
         assert_eq!(buf.tail(50).len(), 4);
+    }
+
+    #[test]
+    fn the_session_ring_keeps_what_the_tui_sink_pushes() {
+        push_session_line(r#"{"msg":"session-ring-test-first"}"#);
+        push_session_line("session-ring-test-second\nsession-ring-test-third");
+        let snapshot = session_snapshot();
+        let msgs: Vec<&str> = snapshot.all().iter().map(|l| l.msg.as_str()).collect();
+        assert!(msgs.contains(&"session-ring-test-first"));
+        assert!(msgs.contains(&"session-ring-test-second"));
+        assert!(msgs.contains(&"session-ring-test-third"));
     }
 }

@@ -190,6 +190,9 @@ pub struct Router {
     /// A command asked to leave the app (`/quit` on chat: `props.onQuit()`
     /// from the command path). The loop ends on its next step.
     quit_requested: bool,
+    /// Where the wizard resumes (`props.wizardStartAt`): the wizard opens on
+    /// the identity step again for a persona that has no identity yet.
+    wizard_start_at: Option<WizardStep>,
 }
 
 impl Router {
@@ -229,6 +232,7 @@ impl Router {
             brain_test: None,
             reembed: None,
             quit_requested: false,
+            wizard_start_at: opts.wizard_start_at,
         }
     }
 
@@ -270,6 +274,12 @@ impl Router {
     /// The wizard asks this to decide between a Back key and Quit.
     pub fn can_go_back(&self) -> bool {
         !self.nav.is_empty()
+    }
+
+    /// `props.wizardStartAt === "identity"`: resume a persona missing its
+    /// identity (`WizardScreen`'s `resumed`).
+    pub fn wizard_resume_identity(&self) -> bool {
+        self.wizard_start_at == Some(WizardStep::Identity)
     }
 
     /// `go(next)`: record the route as it is walked, bounded at [`NAV_MAX`].

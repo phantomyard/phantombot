@@ -883,7 +883,52 @@ pub fn console_size() -> Option<TerminalSize> {
 
 #[cfg(unix)]
 mod tty {
+    use std::cell::UnsafeCell;
     use std::io;
+    use std::mem::MaybeUninit;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The termios raw mode replaced, kept where the FATAL-SIGNAL handler can
+    /// reach it: a signal handler cannot drop the [`RawMode`] guard, so the
+    /// handler `tcsetattr`s this copy itself (async-signal-safe) before it
+    /// writes the restore bytes. Written once by [`remember_signal_termios`]
+    /// (an Acquire/Release flag guards the cell), read only by the handler.
+    struct SignalTermios(UnsafeCell<MaybeUninit<libc::termios>>);
+    // SAFETY: the cell is written before the flag is set (Release) and read
+    // only after the flag is seen (Acquire); the signal handler runs on the
+    // same thread that armed it.
+    unsafe impl Sync for SignalTermios {}
+    static SIGNAL_TERMIOS: SignalTermios = SignalTermios(UnsafeCell::new(MaybeUninit::uninit()));
+    static HAS_SIGNAL_TERMIOS: AtomicBool = AtomicBool::new(false);
+
+    /// Keep `saved` for the signal handler: the tty to put back when the
+    /// process is killed with SIGINT/SIGTERM while the app holds the screen.
+    pub fn remember_signal_termios(saved: &libc::termios) {
+        // SAFETY: the old value is never read again after this store, and the
+        // flag published below orders any handler read after it.
+        unsafe {
+            (*SIGNAL_TERMIOS.0.get()).write(*saved);
+        }
+        HAS_SIGNAL_TERMIOS.store(true, Ordering::Release);
+    }
+
+    /// What the fatal-signal handler calls first: the termios STDIN had before
+    /// raw mode, back on STDIN. A no-op when raw mode was never entered.
+    pub fn restore_signal_termios() {
+        restore_signal_termios_on(libc::STDIN_FILENO);
+    }
+
+    /// [`restore_signal_termios`] for `fd` (the pty test's own end).
+    pub fn restore_signal_termios_on(fd: libc::c_int) {
+        if !HAS_SIGNAL_TERMIOS.load(Ordering::Acquire) {
+            return;
+        }
+        // SAFETY: the flag was set after the write, so the termios is valid.
+        unsafe {
+            let saved = (*SIGNAL_TERMIOS.0.get()).as_ptr();
+            libc::tcsetattr(fd, libc::TCSANOW, saved);
+        }
+    }
 
     /// The saved terminal settings; dropping the guard puts them back, so
     /// every exit path (the loop's own, a panic unwind) restores the tty.
@@ -915,18 +960,27 @@ mod tty {
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut saved) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut raw = saved;
+        let raw = raw_termios(&saved);
+        // SAFETY: `raw` is a valid termios for the stdin fd.
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        remember_signal_termios(&saved);
+        Ok(RawMode { saved })
+    }
+
+    /// libuv's `UV_TTY_MODE_RAW` flags applied to `saved`: what Node's
+    /// `setRawMode(true)` does to a tty. Kept pure so the signal-restore test
+    /// can apply it to a pty without touching the process's own stdin.
+    pub fn raw_termios(saved: &libc::termios) -> libc::termios {
+        let mut raw = *saved;
         raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN);
         raw.c_iflag &= !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
         raw.c_oflag |= libc::ONLCR;
         raw.c_cflag |= libc::CS8;
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
-        // SAFETY: `raw` is a valid termios for the stdin fd.
-        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(RawMode { saved })
+        raw
     }
 
     /// The console's rows and columns, straight from the terminal.
@@ -946,6 +1000,10 @@ mod tty {
 
 #[cfg(windows)]
 mod tty {
+    /// Windows delivers Ctrl+C as a console event, never as a kill signal:
+    /// there is no signal handler to put the console mode back.
+    pub fn restore_signal_termios() {}
+
     use std::ffi::c_void;
     use std::io;
 
@@ -1107,9 +1165,18 @@ mod tty {
     pub fn raw_console_size() -> Option<super::TerminalSize> {
         None
     }
+
+    /// No tty mode to put back on this platform.
+    pub fn restore_signal_termios() {}
 }
 
+#[cfg(not(unix))]
+pub use tty::restore_signal_termios;
 pub use tty::{enter_raw_mode, RawMode};
+#[cfg(unix)]
+pub use tty::{
+    raw_termios, remember_signal_termios, restore_signal_termios, restore_signal_termios_on,
+};
 
 /// The console size from the platform's own API (no TTY check: the caller
 /// only asks on a terminal).
@@ -1441,5 +1508,57 @@ mod tests {
         let mut port = TerminalPort::start(answers);
         port.waker().send(Wake::Changed).unwrap();
         assert!(matches!(port.next_wake(Some(1_000)), Some(Wake::Changed)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_signal_restore_puts_the_pty_termios_back() {
+        let mut master: libc::c_int = -1;
+        let mut slave: libc::c_int = -1;
+        // SAFETY: openpty fills both descriptors; nulls mean the default
+        // termios and no slave name.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+        // A cooked baseline, as the terminal the app is launched from has it.
+        let mut base: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(slave, &mut base) }, 0);
+        base.c_lflag |= libc::ECHO | libc::ICANON | libc::ISIG;
+        assert_eq!(unsafe { libc::tcsetattr(slave, libc::TCSANOW, &base) }, 0);
+        let mut before: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(slave, &mut before) }, 0);
+        // What taking the screen does to the tty.
+        let raw = raw_termios(&before);
+        assert_eq!(raw.c_lflag & (libc::ECHO | libc::ICANON | libc::ISIG), 0);
+        assert_eq!(unsafe { libc::tcsetattr(slave, libc::TCSANOW, &raw) }, 0);
+        let mut during: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(slave, &mut during) }, 0);
+        assert_eq!(during.c_lflag & libc::ECHO, 0);
+        // The fatal-signal handler's restore puts the saved settings back.
+        remember_signal_termios(&before);
+        restore_signal_termios_on(slave);
+        let mut after: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(slave, &mut after) }, 0);
+        assert_eq!(
+            after.c_lflag & (libc::ECHO | libc::ICANON | libc::ISIG),
+            before.c_lflag & (libc::ECHO | libc::ICANON | libc::ISIG),
+            "echo, line input and signals are back"
+        );
+        assert_eq!(
+            after.c_iflag & (libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP),
+            before.c_iflag & (libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP),
+        );
+        // SAFETY: both descriptors belong to this test.
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
     }
 }

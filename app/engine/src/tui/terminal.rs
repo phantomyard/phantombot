@@ -44,6 +44,19 @@ pub const KITTY_PUSH: &str = "\x1b[>1u";
 /// Pop the kitty flags pushed by `KITTY_PUSH`. Extra pops are safely ignored.
 pub const KITTY_POP: &str = "\x1b[<u";
 
+/// Show the cursor again (`cliCursor.show`, Ink's unmount).
+pub const SHOW_CURSOR: &str = "\x1b[?25h";
+
+/// What a fatal signal writes before the process exits: leave the alternate
+/// screen (restoring scroll mode and cursor keys), pop the kitty flags and
+/// show the cursor again. Composed once as a static string because a signal
+/// handler cannot walk the stateful restore path (`restore()` in
+/// `startTui`); a test keeps it in step with [`FULL_SCREEN_OFF`],
+/// [`KITTY_POP`] and [`SHOW_CURSOR`]. The termios the raw mode replaced is put
+/// back by `super::terminal_port::restore_signal_termios` before these bytes
+/// go out.
+pub const SIGNAL_RESTORE: &str = "\x1b[?1007r\x1b[?1l\x1b[?1049l\x1b[<u\x1b[?25h";
+
 /// `cursorNextLine` — what Ink emits to step over an unchanged line.
 pub const CURSOR_NEXT_LINE: &str = "\x1b[E";
 
@@ -375,5 +388,14 @@ mod tests {
         let mut widths: Vec<Option<usize>> = Vec::new();
         force_repaint(&mut gate, Some(0), |width| widths.push(width));
         assert_eq!(widths, vec![Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn the_signal_restore_is_the_full_screen_off_plus_the_kitty_pop_and_show_cursor() {
+        assert_eq!(
+            SIGNAL_RESTORE,
+            format!("{FULL_SCREEN_OFF}{KITTY_POP}{SHOW_CURSOR}"),
+            "a signal handler cannot call restore(), so the static bytes must match it"
+        );
     }
 }
