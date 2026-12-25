@@ -857,7 +857,10 @@ fn default_save_vault_windows_password(persona: &str, password: &str) -> Result<
 /// so a blank/wrong password never registers a boot task that fails on
 /// every reboot. The password is passed through the environment (not the
 /// command line) to keep it out of process listings.
-fn default_validate_windows_credential(username: &str, password: &str) -> Result<bool, String> {
+pub(crate) fn default_validate_windows_credential(
+    username: &str,
+    password: &str,
+) -> Result<bool, String> {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

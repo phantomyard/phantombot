@@ -238,6 +238,49 @@ pub fn autostart_boot_notice(ok: bool, error: Option<&str>) -> String {
     }
 }
 
+/// A config that cannot be read lands as `autostart failed: <error>`.
+pub fn autostart_failed(message: &str) -> String {
+    format!("autostart failed: {message}")
+}
+
+/// `boot teardown failed: <error> — nothing changed`.
+pub fn boot_teardown_failed(error: Option<&str>) -> String {
+    format!(
+        "boot teardown failed: {} — nothing changed",
+        error.unwrap_or("the teardown failed")
+    )
+}
+
+/// The macOS teardown's sudo ask: used once, never stored.
+pub fn sudo_teardown_prompt() -> AskRequest {
+    AskRequest {
+        title: "sudo password".to_string(),
+        description: Some(AskDescription::Plain(
+            "Needed once to remove the boot start — never stored.".to_string(),
+        )),
+        hint: None,
+        masked: true,
+        initial: None,
+        allow_empty: false,
+    }
+}
+
+/// The teardown was cancelled at its sudo ask — the boot start stays in place.
+pub const BOOT_CANCELLED_TEARDOWN: &str = "autostart change cancelled — boot start stays in place";
+
+/// Linux: the daemon unit was disabled and no login line was needed.
+pub const BOOT_NOTE_START_REMOVED: &str = " — boot start removed";
+
+/// Linux: the boot start moved to the marked ~/.profile line.
+pub const BOOT_NOTE_START_MOVED_TO_LOGIN: &str =
+    " — boot start moved to login (~/.profile; GUI-only sessions may not fire it)";
+
+/// Windows: the persona's task set was deleted.
+pub const BOOT_NOTE_TASKS_REMOVED: &str = " — boot tasks removed";
+
+/// Windows: the persona's task set was downgraded to interactive.
+pub const BOOT_NOTE_TASKS_TO_LOGIN: &str = " — boot tasks moved to login";
+
 /// The Off/Login landing notice; `teardown_note` is the platform teardown's
 /// suffix (empty when nothing needed tearing down).
 pub fn autostart_applied_notice(
