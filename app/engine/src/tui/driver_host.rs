@@ -62,6 +62,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
+use super::app::{Screen, View};
 use super::app_commands::{self, ChatSent};
 use super::app_dispatch::HostCommand;
 use super::app_host::EffectsHost;
@@ -550,6 +551,43 @@ impl RuntimeHost {
             let _ = self.waker.send(Wake::Changed);
         }
     }
+
+    /// The launch `--prompt` seed (`Chat.tsx`'s mount effect, issue #575):
+    /// taken exactly once, the moment the chat screen renders with its
+    /// session open on the launch persona, and dispatched through the same
+    /// split as Enter (a slash command runs as a command, anything else is a
+    /// turn). `onSeedSent` comes before the trim: an empty seed is consumed
+    /// too, and a remount never resends it.
+    fn send_seed_prompt(&mut self, shell: &mut Shell, host: &HostSnapshot) -> bool {
+        let present = selected_persona(host, shell.router.persona_name()).is_some();
+        if shell.router.view(present) != View::Screen(Screen::Chat) {
+            return false;
+        }
+        let Some(text) = shell.router.seed_prompt_for_session().map(str::to_string) else {
+            return false;
+        };
+        shell.router.seed_sent();
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return false;
+        }
+        let Some((token, _)) = Self::active_session(shell) else {
+            return false;
+        };
+        let now = self.now();
+        let command = HostCommand::ChatSend {
+            text: text.clone(),
+            attached: text,
+        };
+        if let Some(session) = self.session_mut(token) {
+            match app_commands::chat_send(shell, session, &command, now) {
+                ChatSent::NotMine | ChatSent::Done => {}
+                ChatSent::AfterReply(after) => self.after_send = Some(after),
+                ChatSent::Turn(start) => self.pending_turn = Some(start),
+            }
+        }
+        self.sync_chat(shell)
+    }
 }
 
 /// The persona a screen callback names: the router's persona resolved
@@ -738,7 +776,7 @@ impl DriverHost for RuntimeHost {
         changed
     }
 
-    fn painted(&mut self, shell: &mut Shell, _host: &HostSnapshot) -> bool {
+    fn painted(&mut self, shell: &mut Shell, host: &HostSnapshot) -> bool {
         // The tool timeline's timer (`setTimeout(showTool, toolMinMs)`): a tool
         // step running longer than the minimum gets its row while it runs,
         // not when it ends. Before the chat copy, so the frame the loop paints
@@ -753,6 +791,10 @@ impl DriverHost for RuntimeHost {
         // belongs to the session `sync_chat` records, never to a worker a
         // later token change would mistake for a previous session's.
         let mut changed = self.sync_chat(shell);
+        // The launch `--prompt` seed (`Chat.tsx`'s mount effect, issue #575):
+        // the chat screen is up with its session, so the prompt goes out the
+        // same way a typed Enter does.
+        changed |= self.send_seed_prompt(shell, host);
         if let Some(after) = self.after_send.take() {
             if let Some((token, _)) = Self::active_session(shell) {
                 if let Some(session) = self.session_mut(token) {
@@ -1549,6 +1591,90 @@ mod tests {
             }
             let _ = rx.recv_timeout(left);
         }
+    }
+
+    #[test]
+    fn a_launch_prompt_is_sent_once_the_chat_session_opens() {
+        let (mut host, rx, _chat) = chat_host("seed", || {
+            vec![crate::tui::chat_session::testing::mock(|_| {
+                vec![crate::tui::chat_session::testing::done("hi there")]
+            })]
+        });
+        let mut shell = Shell::new(RouterOptions {
+            start_persona: Some("phantom".to_string()),
+            seed_prompt: Some("  hello  ".to_string()),
+            default_persona: "phantom".to_string(),
+            ..Default::default()
+        });
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+
+        // The `starting` frame: no session yet, so the seed is untouched.
+        assert!(!host.painted(&mut shell, &snap));
+
+        open_session(&mut host, &mut shell);
+        shell.router.set_session("phantom");
+        assert!(host.painted(&mut shell, &snap));
+        let first = host
+            .engine()
+            .session(1)
+            .expect("the session is held")
+            .transcript()
+            .snapshot()
+            .to_vec();
+        assert_eq!(first[0].text, "hello", "the seed is trimmed and sent");
+        assert_eq!(
+            shell.router.seed_prompt_for_session(),
+            None,
+            "the seed is taken exactly once"
+        );
+
+        wait_until(&mut host, &mut shell, &snap, &rx, "the reply", |host| {
+            host.engine()
+                .session(1)
+                .map(|s| {
+                    let snap = s.transcript().snapshot();
+                    snap.len() >= 2 && snap[1].text == "hi there" && !s.turn().get_snapshot().busy
+                })
+                .unwrap_or(false)
+        });
+
+        // A later paint never resends it.
+        host.painted(&mut shell, &snap);
+        let after = host
+            .engine()
+            .session(1)
+            .expect("the session is held")
+            .transcript()
+            .snapshot()
+            .to_vec();
+        assert_eq!(after.len(), 2, "no second send: {after:?}");
+    }
+
+    #[test]
+    fn a_blank_launch_prompt_is_consumed_without_a_turn() {
+        let (mut host, _rx, _chat) = chat_host("seed-blank", || {
+            vec![crate::tui::chat_session::testing::mock(|_| {
+                vec![crate::tui::chat_session::testing::done("unexpected")]
+            })]
+        });
+        let mut shell = Shell::new(RouterOptions {
+            start_persona: Some("phantom".to_string()),
+            seed_prompt: Some("   ".to_string()),
+            default_persona: "phantom".to_string(),
+            ..Default::default()
+        });
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+        open_session(&mut host, &mut shell);
+        shell.router.set_session("phantom");
+        host.painted(&mut shell, &snap);
+        assert_eq!(
+            shell.router.seed_prompt_for_session(),
+            None,
+            "the blank seed is consumed too"
+        );
+        let session = host.engine().session(1).expect("the session is held");
+        assert!(session.transcript().snapshot().is_empty());
+        assert!(host.turn.is_none(), "no turn was started");
     }
 
     #[test]
