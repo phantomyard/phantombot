@@ -47,22 +47,64 @@ struct Legacy {
     central: PathBuf,
 }
 
-pub(super) fn run(host: &resolve::Host) {
-    // An engine scope's roots are the application's own, the legacy files are
-    // the host's: never fold one into the other.
-    if std::env::var_os(crate::engine_scope::ENV_ENGINE_SCOPE).is_none_or(|v| v.is_empty()) {
-        let legacy = Legacy {
-            user: std::env::var_os("PHANTOMBOT_USER_ENV_FILE")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| crate::paths::home().join(".env")),
-            central: env_file::default_env_file_path(),
-        };
-        migrate(&legacy, &host.personas_dir, &host.default_persona);
+/// The legacy plaintext files this host would import, or `None` inside an
+/// engine scope: an engine scope's roots are the application's own, the
+/// legacy files are the host's: never fold one into the other.
+fn legacy_files() -> Option<Legacy> {
+    if std::env::var_os(crate::engine_scope::ENV_ENGINE_SCOPE).is_some_and(|v| !v.is_empty()) {
+        return None;
     }
+    Some(Legacy {
+        user: std::env::var_os("PHANTOMBOT_USER_ENV_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::paths::home().join(".env")),
+        central: env_file::default_env_file_path(),
+    })
+}
+
+pub(super) fn run(host: &resolve::Host) {
+    let legacy = legacy_files();
     let launch = host.env_persona.as_deref().unwrap_or(&host.default_persona);
-    let Some(Read { values, .. }) =
-        read_all(&host.personas_dir.join(launch), &resolve::config_path())
-    else {
+    run_for(host, legacy.as_ref(), launch, &resolve::config_path());
+}
+
+/// `cliMain.ts`'s start-up bootstrap for the bare `phantombot` launch: the
+/// legacy plaintext import, `loadVaultIntoEnv(activePersonaDir)` for `persona`
+/// — the launch persona the flags resolved, which `--persona foo` makes
+/// something other than `PHANTOMBOT_PERSONA` — and the startup sweeps of that
+/// persona's `tmp/` and `scratch/` dirs (`cleanupPersonaTmpDir`,
+/// `sweepScratch`). Once per CLI process, best-effort: a failure is logged and
+/// the launch carries on.
+pub(crate) fn launch(persona: &str) {
+    if !due() {
+        return;
+    }
+    match resolve::resolve() {
+        Ok(host) => launch_with(
+            &host,
+            legacy_files().as_ref(),
+            persona,
+            &resolve::config_path(),
+        ),
+        Err(error) => crate::log::warn(
+            "startup: vault bootstrap failed",
+            &[("error", json!(error))],
+        ),
+    }
+}
+
+fn launch_with(host: &resolve::Host, legacy: Option<&Legacy>, persona: &str, host_config: &Path) {
+    run_for(host, legacy, persona, host_config);
+    let dir = host.personas_dir.join(persona);
+    crate::turn::argv_files::cleanup_persona_tmp_dir(&dir, None);
+    crate::turn::scratch::sweep_scratch(&dir, None, None);
+}
+
+fn run_for(host: &resolve::Host, legacy: Option<&Legacy>, launch: &str, host_config: &Path) {
+    if let Some(legacy) = legacy {
+        migrate(legacy, &host.personas_dir, &host.default_persona);
+    }
+    let Some(Read { values, .. }) = read_all(&host.personas_dir.join(launch), host_config) else {
         return;
     };
     let mut injected = INJECTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -599,5 +641,114 @@ mod tests {
         let f = fix(None, None);
         assert!(read_all(&f.dir("nobody"), Path::new("/nonexistent")).is_none());
         assert!(!f.dir("nobody").exists());
+    }
+
+    // ─── the bare launch's bootstrap (`cliMain.ts` + `tui::start`) ─────────
+
+    fn host(f: &Fix, default: &str, env_persona: Option<&str>) -> resolve::Host {
+        resolve::Host {
+            personas_dir: f.t.path().join("personas"),
+            default_persona: default.to_string(),
+            env_persona: env_persona.map(str::to_string),
+        }
+    }
+
+    fn host_config(f: &Fix) -> PathBuf {
+        let path = f.t.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        path
+    }
+
+    /// Removes the probe name from the process environment on drop, pass or
+    /// fail: a test must not leak an injected name into its neighbours.
+    struct Probe(&'static str);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            std::env::remove_var(self.0);
+        }
+    }
+
+    fn set_old_mtime(path: &Path) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(26 * 3600);
+        let file = std::fs::File::open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+    }
+
+    #[test]
+    fn launch_loads_the_flags_persona_vault_not_the_env_or_default_one() {
+        const NAME: &str = "PHANTOMBOT_LAUNCH_PROBE_A";
+        let _probe = Probe(NAME);
+        std::env::remove_var(NAME);
+        let f = fix(None, None);
+        resolve::open_or_create(&f.dir("kai"))
+            .unwrap()
+            .set(NAME, "kai")
+            .unwrap();
+        resolve::open_or_create(&f.dir("lena"))
+            .unwrap()
+            .set(NAME, "lena")
+            .unwrap();
+        let h = host(&f, "kai", Some("kai"));
+        // `phantombot --persona lena`: the flag's persona is loaded, not the
+        // env/default one the lazy `resolve::host()` would have picked.
+        launch_with(&h, None, "lena", &host_config(&f));
+        assert_eq!(std::env::var(NAME).as_deref(), Ok("lena"));
+        assert!(injected().contains(NAME));
+    }
+
+    #[test]
+    fn launch_migrates_the_legacy_plaintext_file_before_reading_the_vault() {
+        const NAME: &str = "PHANTOMBOT_LAUNCH_PROBE_B";
+        let _probe = Probe(NAME);
+        std::env::remove_var(NAME);
+        let f = fix(Some(&format!("{NAME}=from-env-file\n")), None);
+        let h = host(&f, "kai", None);
+        launch_with(&h, Some(&f.legacy), "kai", &host_config(&f));
+        assert_eq!(std::env::var(NAME).as_deref(), Ok("from-env-file"));
+        assert_eq!(f.get("kai", NAME).as_deref(), Some("from-env-file"));
+        assert!(stamp_path(&f.legacy.user).exists());
+    }
+
+    #[test]
+    fn launch_reaps_stale_persona_tmp_and_scratch_dirs_keeps_fresh_and_foreign() {
+        let f = fix(None, None);
+        let dir = f.dir("kai");
+        let tmp = dir.join("tmp");
+        let stale_tmp = tmp.join("phantombot-harness-old");
+        let stale_route = tmp.join("phantombot-route-old");
+        let fresh_tmp = tmp.join("phantombot-harness-new");
+        let foreign = tmp.join("someone-elses-old");
+        for p in [&stale_tmp, &stale_route, &fresh_tmp, &foreign] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        for p in [&stale_tmp, &stale_route, &foreign] {
+            set_old_mtime(p);
+        }
+        let trusted = dir.join("scratch").join("trusted");
+        let stale_scratch = trusted.join("conv-old");
+        let fresh_scratch = trusted.join("conv-new");
+        std::fs::create_dir_all(&stale_scratch).unwrap();
+        std::fs::create_dir_all(&fresh_scratch).unwrap();
+        set_old_mtime(&stale_scratch);
+        let h = host(&f, "kai", None);
+        launch_with(&h, None, "kai", &host_config(&f));
+        assert!(!stale_tmp.exists(), "stale harness tmp dir reaped");
+        assert!(!stale_route.exists(), "stale route tmp dir reaped");
+        assert!(fresh_tmp.exists(), "fresh harness tmp dir kept");
+        assert!(foreign.exists(), "foreign tmp entry never touched");
+        assert!(!stale_scratch.exists(), "stale scratch dir reaped");
+        assert!(fresh_scratch.exists(), "fresh scratch dir kept");
+    }
+
+    #[test]
+    fn launch_reaps_only_the_launch_personas_tmp_dir() {
+        let f = fix(None, None);
+        let lena_tmp = f.dir("lena").join("tmp").join("phantombot-harness-old");
+        std::fs::create_dir_all(&lena_tmp).unwrap();
+        set_old_mtime(&lena_tmp);
+        let h = host(&f, "kai", None);
+        launch_with(&h, None, "kai", &host_config(&f));
+        assert!(lena_tmp.exists(), "another persona's tmp dir is not ours");
     }
 }

@@ -15,7 +15,10 @@
 //! [`start_tui`] is `startTui`: the log sink goes on FIRST so startup noise is
 //! captured into the session ring instead of printed onto the frame the app
 //! draws (#478); the host snapshot and the launch contract are resolved
-//! (`super::entry`); `super::boot` decides the terminal bracket and the mount
+//! (`super::entry`); the launch persona's start-up bootstrap runs
+//! ([`crate::vault::bootstrap::launch`]: legacy plaintext import, that
+//! phantom's vault into the environment, the `tmp/` and `scratch/` sweeps —
+//! `cliMain.ts`'s); `super::boot` decides the terminal bracket and the mount
 //! props; and the loop runs against the real engine:
 //!
 //! - `EngineHost` over the real backend (sessions, `/status`, doctor);
@@ -176,6 +179,12 @@ fn start_tui_inner(launch: &LaunchFlags, tty: TtyState, logs: &mut LogSinkGuard)
         Err(error) => return fail(&error),
     };
     let persona = resolve_launch_persona(launch, env_persona.as_deref(), host.default_persona());
+    // `cliMain.ts`'s startup bootstrap, now that the launch persona is known:
+    // the legacy plaintext import, this phantom's vault into the environment
+    // (`loadVaultIntoEnv`) and the startup sweeps of its `tmp/` and `scratch/`
+    // dirs. Before the opening is resolved, as in TS; best-effort, never
+    // wedges the launch.
+    crate::vault::bootstrap::launch(&persona.name);
     let context = LaunchContext {
         persona: Some(persona),
         env_persona: env_persona.as_deref(),

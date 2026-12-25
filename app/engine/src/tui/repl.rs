@@ -165,6 +165,17 @@ where
     W: Write + ?Sized,
 {
     let config = crate::config::load(None).map_err(|e| e.to_string())?;
+    // `cliMain.ts`'s startup bootstrap for a launch (`--no-tui` included): the
+    // legacy plaintext import, the launch persona's vault into the environment
+    // and the startup sweeps of its `tmp/` and `scratch/` dirs. `--no-tui`
+    // carries no launch flags, so the launch persona is `PHANTOMBOT_PERSONA`
+    // over the default.
+    let launch_persona = super::gate::resolve_launch_persona(
+        &super::gate::LaunchFlags::default(),
+        std::env::var("PHANTOMBOT_PERSONA").ok().as_deref(),
+        &config.default_persona,
+    );
+    crate::vault::bootstrap::launch(&launch_persona.name);
     let persona = config.default_persona.clone();
     let chat = open_chat(OpenChatInput {
         config,
