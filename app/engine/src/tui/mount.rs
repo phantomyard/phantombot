@@ -31,7 +31,7 @@ use super::terminal_port::{self, TerminalPort};
 
 /// `cliCursor.hide` / `cliCursor.show`.
 pub const HIDE_CURSOR: &str = "\x1b[?25l";
-pub const SHOW_CURSOR: &str = "\x1b[?25h";
+pub use super::terminal::SHOW_CURSOR;
 
 /// The terminal modes Ink's `render()` turned on and its unmount turned off.
 ///

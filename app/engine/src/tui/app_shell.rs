@@ -57,10 +57,12 @@ use super::app_dispatch::{self, DispatchEnv, HostCommand, ScreenStates};
 use super::app_effects::{AppEffects, Job};
 use super::brain_test::{self, BrainTestStage, BrainTestState};
 use super::chat;
+use super::create_persona::CreatePersona;
 use super::image_drop::DROP_SETTLE_MS;
 use super::keypress::{self, InputParser};
 use super::question_queue::{self, ScreenQuestion};
 use super::slash;
+use super::wizard::{Wizard, WizardProps};
 
 /// The spinner frame cadence (`SPINNER_INTERVAL_MS` in `Spinner.tsx`).
 pub const SPINNER_INTERVAL_MS: u64 = 80;
@@ -445,6 +447,40 @@ impl Shell {
         vec![Step::Render]
     }
 
+    /// The screens the loop itself builds (`App.tsx`'s render branches): the
+    /// wizard and the Create Persona flow are mounted when the router lands on
+    /// them, the way React mounts the component with its props. `enter_view`
+    /// clears them to `None` on every entry, so each landing starts fresh;
+    /// this puts the screen back before the first frame and before any key
+    /// reaches it. Idempotent: a screen already built is left alone.
+    pub fn ensure_screens(&mut self, env: &DispatchEnv<'_>) {
+        let names = |env: &DispatchEnv<'_>| -> Vec<String> {
+            env.personas.iter().map(|p| p.name.clone()).collect()
+        };
+        match self.router.screen() {
+            Screen::Wizard if self.states.wizard.is_none() => {
+                let can_go_back = self.router.can_go_back();
+                self.states.wizard = Some(Wizard::new(WizardProps {
+                    start_at_identity: self.router.wizard_resume_identity(),
+                    initial_name: Some(self.router.persona_name().to_string()),
+                    existing_names: names(env),
+                    // `onBack={nav.length > 0 ? back : undefined}` and
+                    // `onQuit={nav.length > 0 ? undefined : exit}`: with no
+                    // screen behind the wizard, quit is the way out.
+                    on_back: can_go_back,
+                    on_quit: !can_go_back,
+                    // `onImport={() => void importOpenClawAgent(true)}`: the
+                    // wizard's Create / Import pick is always wired.
+                    on_import: true,
+                }));
+            }
+            Screen::CreatePersona if self.states.create_persona.is_none() => {
+                self.states.create_persona = Some(CreatePersona::new(names(env)));
+            }
+            _ => {}
+        }
+    }
+
     /// `effects.sync(...)`: the background jobs whose dependencies moved.
     /// The driver starts them; unchanged inputs return no jobs.
     ///
@@ -503,6 +539,7 @@ impl Shell {
         // (`useEffect([transcript])`) snaps the viewport back to the live
         // end: the reply just asked for must not arrive off screen.
         let session = self.router.session_persona().map(|s| s.to_string());
+        self.ensure_screens(env);
         let session_changed = session != self.last_session;
         self.last_session = session;
         let turn_changed = turn_since != self.last_turn_since;

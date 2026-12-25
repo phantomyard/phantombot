@@ -336,6 +336,10 @@ impl Driver {
         loop {
             let now = port.now_ms();
             scene.sync(&self.shell, now);
+            // The screens the loop builds itself (the wizard, Create Persona)
+            // are mounted before the frame that shows them, as React renders
+            // the component and its props on the same pass.
+            self.shell.ensure_screens(&scene.dispatch_env());
             let frame = {
                 let env = scene.render_env();
                 app_render::render_frame(

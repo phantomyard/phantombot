@@ -362,11 +362,14 @@ fn install_signal_exit() {
     }
 }
 
-/// The handler: one `write(2)` of the static restore bytes (async-signal
-/// safe), then `_exit` with `128 + signal`.
+/// The handler: the termios raw mode replaced goes back first (`tcsetattr(3)`
+/// is async-signal-safe, and the `RawMode` guard never drops on this path),
+/// then one `write(2)` of the static restore bytes (cursor shown, alternate
+/// screen left, kitty flags popped), then `_exit` with `128 + signal`.
 #[cfg(unix)]
 extern "C" fn on_signal(signal: libc::c_int) {
     let code = if signal == libc::SIGINT { 130 } else { 143 };
+    terminal_port::restore_signal_termios();
     unsafe {
         let _ = libc::write(
             1,

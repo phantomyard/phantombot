@@ -27,11 +27,12 @@ use super::dashboard;
 use super::doctor::{DoctorReport, Platform};
 use super::driver::DriverScene;
 use super::keys::{key_rows, KeyRow, KeysSnapshot, NativeKey as KeysNativeKey};
-use super::log_buffer::LogLine;
-use super::log_sources::LogSource;
+use super::log_buffer::{self, LogLine};
+use super::log_sources::{self, LogSource, LogSourcePersona, LogSourcesInput};
 use super::mcp::McpServerRow;
 use super::snapshot::{HostSnapshot, PersonaSnapshot};
 use super::status::StatusRows;
+use super::system::SystemTab;
 use super::system::{self, SnapshotPersona, SystemHostSnapshot, SystemSnapshot};
 use super::theme::COLOR_BAD;
 
@@ -44,6 +45,17 @@ pub fn can_set_release(env_persona: Option<&str>) -> bool {
     match env_persona {
         Some(value) => value.trim().is_empty(),
         None => true,
+    }
+}
+
+/// [`Platform`] as the log sources' `lifecycle::Platform`: the same four
+/// OSes under two names.
+fn lifecycle_platform(platform: Platform) -> crate::services::lifecycle::Platform {
+    match platform {
+        Platform::Linux => crate::services::lifecycle::Platform::Linux,
+        Platform::Darwin => crate::services::lifecycle::Platform::Darwin,
+        Platform::Windows => crate::services::lifecycle::Platform::Windows,
+        Platform::Unsupported => crate::services::lifecycle::Platform::Unsupported,
     }
 }
 
@@ -302,6 +314,10 @@ pub struct AppScene {
     pub system: Option<SystemSnapshot>,
     /// The Logs tab's read; `None` until the screen opened the tab.
     pub logs: Option<LogRead>,
+    /// What the last log read was for: `(source_idx, reloads)` from the
+    /// screen state. The source is re-read only when one of those moves,
+    /// so a frame never re-runs `journalctl`.
+    logs_for: Option<(usize, u64)>,
     /// When the re-embed job started (`Date.now()`), for the elapsed row.
     pub reembed_since_ms: Option<u64>,
 
@@ -375,6 +391,7 @@ impl AppScene {
             archive_count: None,
             system: None,
             logs: None,
+            logs_for: None,
             reembed_since_ms: None,
             rows,
             inbox: inbox.into(),
@@ -423,6 +440,38 @@ impl AppScene {
         self
     }
 
+    /// The Logs tab's read: every source this host offers, and the lines of
+    /// the source at `source_idx` (`<SystemScreen>`'s `logSources({ host })`
+    /// plus the one read the tab effect does when it opens, the source
+    /// changes or `r` bumps `reloads`).
+    fn read_logs(&self, source_idx: usize) -> LogRead {
+        let personas: Vec<LogSourcePersona> = self
+            .host
+            .personas
+            .iter()
+            .map(|p| LogSourcePersona {
+                name: p.name.clone(),
+                dir: std::path::PathBuf::from(&p.dir),
+                memory_db_path: Some(p.memory.db_path.clone()),
+            })
+            .collect();
+        let sources = log_sources::log_sources(
+            LogSourcesInput::new(personas)
+                .with_now(self.now_ms as f64)
+                .with_session(log_buffer::session_snapshot())
+                .with_platform(lifecycle_platform(self.platform)),
+        );
+        let lines = sources
+            .get(source_idx)
+            .map(|source| source.read(log_sources::DEFAULT_SOURCE_LIMIT))
+            .unwrap_or_default();
+        LogRead {
+            sources,
+            lines,
+            loading: false,
+        }
+    }
+
     /// The selected phantom's host snapshot as of the last sync (`App.tsx`'s
     /// `persona`: the router's name resolved against the host, falling back
     /// to the first phantom).
@@ -450,6 +499,29 @@ impl DriverScene for AppScene {
         }
         self.states = shell.states.clone();
         self.spinner = shell.spinner_frame();
+
+        // The System screen reads the host on demand, as `App.tsx`'s
+        // `currentSystemSnapshot` memo and `<SystemScreen>`'s read effect do:
+        // the overview snapshot while the screen is open, and the selected
+        // source's lines while its Logs tab is the one showing.
+        if shell.router.screen() == super::app::Screen::System {
+            let host = system_host_snapshot(&self.host, shell.effects.service_active());
+            self.system = Some(system::system_snapshot(&host, self.now_ms as f64));
+            if self.states.system.tab == SystemTab::Logs {
+                let key = (self.states.system.source_idx, self.states.system.reloads);
+                if self.logs_for != Some(key) || self.logs.is_none() {
+                    self.logs_for = Some(key);
+                    self.logs = Some(self.read_logs(key.0));
+                }
+            } else {
+                self.logs = None;
+                self.logs_for = None;
+            }
+        } else {
+            self.system = None;
+            self.logs = None;
+            self.logs_for = None;
+        }
 
         // The chat view's live fields: the typed text and the `^k` inspector
         // follow the shell's state, and the banner is derived from `host` and
@@ -625,7 +697,7 @@ mod tests {
     use super::super::snapshot::{NativeKey, ResolvedHarness};
     use super::*;
     use crate::persona_complete::{PersonaCompleteness, WizardStep};
-    use crate::tui::app::RouterOptions;
+    use crate::tui::app::{RouterOptions, Screen};
     use crate::tui::log_sources;
 
     fn persona(name: &str) -> PersonaSnapshot {
@@ -1211,7 +1283,10 @@ mod tests {
             lines,
             loading: false,
         });
-        let shell = shell_on("alice");
+        s.logs_for = Some((0, 0));
+        let mut shell = shell_on("alice");
+        shell.router.go(Screen::System);
+        shell.states.system.tab = SystemTab::Logs;
         s.sync(&shell, 1_000);
         assert_eq!(s.dispatch_env().rows, 40);
 
@@ -1239,7 +1314,10 @@ mod tests {
             ],
             loading: false,
         });
+        s.logs_for = Some((0, 0));
         let mut shell = shell_on("alice");
+        shell.router.go(Screen::System);
+        shell.states.system.tab = SystemTab::Logs;
         shell.states.system.r#type = "tick".to_string();
         s.sync(&shell, 20_000);
 
@@ -1261,7 +1339,7 @@ mod tests {
         assert_eq!(logs.now_ms, 20_000.0);
 
         // No read yet: no types beyond `all`, nothing filtered, no source.
-        s.logs = None;
+        shell.router.go(Screen::Chat);
         s.sync(&shell, 20_000);
         let env = s.dispatch_env();
         assert_eq!(env.system.types, vec!["all"]);
@@ -1342,5 +1420,96 @@ mod tests {
             vec![("service".to_string(), "running".to_string())],
             "the rows stay on screen after the run finishes, as doctorStatus does"
         );
+    }
+
+    #[test]
+    fn a_fresh_install_sync_builds_the_wizard_and_paints_it() {
+        // `start_persona: None` (no phantom yet): the router opens on the
+        // wizard; the loop builds the screen from the router state.
+        let mut s = scene(host(Vec::new()));
+        let mut shell = Shell::new(RouterOptions::default());
+        shell.ensure_screens(&s.dispatch_env());
+        s.sync(&shell, 1_000);
+        let env = s.render_env();
+        let wizard = env.wizard.expect("the wizard screen is mounted");
+        let frame = crate::tui::app_render::render_frame(&shell.router, false, &env, 100, 40);
+        assert_eq!(
+            frame.canvas.screen(),
+            wizard.render(env.version, 100, 40).screen()
+        );
+        assert!(!frame.canvas.screen().contains("no phantom selected"));
+    }
+
+    #[test]
+    fn a_second_landing_on_the_wizard_mounts_it_again() {
+        let s = scene(host(vec![persona("alice")]));
+        let mut shell = Shell::new(RouterOptions {
+            start_persona: Some("alice".to_string()),
+            default_persona: "alice".to_string(),
+            ..Default::default()
+        });
+        shell.ensure_screens(&s.dispatch_env());
+        assert!(shell.states.wizard.is_none(), "not on the wizard screen");
+        shell.router.go(Screen::Wizard);
+        shell.states.enter_view(shell.router.view(true));
+        shell.ensure_screens(&s.dispatch_env());
+        assert!(
+            shell.states.wizard.is_some(),
+            "the wizard mounts on landing"
+        );
+    }
+
+    #[test]
+    fn the_create_persona_screen_mounts_with_the_existing_names() {
+        let mut s = scene(host(vec![persona("alice")]));
+        let mut shell = Shell::new(RouterOptions {
+            start_persona: Some("alice".to_string()),
+            default_persona: "alice".to_string(),
+            ..Default::default()
+        });
+        shell.router.go(Screen::CreatePersona);
+        shell.states.enter_view(shell.router.view(true));
+        shell.ensure_screens(&s.dispatch_env());
+        s.sync(&shell, 1_000);
+        let env = s.render_env();
+        assert!(env.create_persona.is_some(), "Create Persona is mounted");
+        let frame = crate::tui::app_render::render_frame(&shell.router, true, &env, 100, 40);
+        assert!(!frame.canvas.screen().contains("no phantom selected"));
+    }
+
+    #[test]
+    fn the_system_screen_reads_its_snapshot_and_the_logs_tab_reads_its_source() {
+        let mut s = scene(host(vec![persona("alice")]));
+        let mut shell = shell_on("alice");
+        shell.router.go(Screen::System);
+        s.sync(&shell, 5_000);
+        let env = s.render_env();
+        let snapshot = env.system.expect("the overview snapshot is built");
+        assert!(!snapshot.services.is_empty());
+        assert!(env.system_logs.is_none(), "the overview tab reads nothing");
+
+        shell.states.system.tab = SystemTab::Logs;
+        s.sync(&shell, 6_000);
+        let env = s.render_env();
+        let logs = env.system_logs.expect("the Logs tab read its source");
+        assert_eq!(
+            logs.source.id,
+            crate::tui::log_sources::LogSourceId::Session
+        );
+    }
+
+    #[test]
+    fn leaving_the_system_screen_drops_its_snapshot_and_logs() {
+        let mut s = scene(host(vec![persona("alice")]));
+        let mut shell = shell_on("alice");
+        shell.router.go(Screen::System);
+        shell.states.system.tab = SystemTab::Logs;
+        s.sync(&shell, 5_000);
+        assert!(s.system.is_some());
+        assert!(s.logs.is_some());
+        shell.router.go(Screen::Chat);
+        s.sync(&shell, 6_000);
+        assert!(s.system.is_none());
+        assert!(s.logs.is_none());
     }
 }
