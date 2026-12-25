@@ -18,6 +18,12 @@
 //! stdout (scripts parse stdout, e.g. `phantombot --version`): everything it
 //! has to say goes to stderr.
 //!
+//! After a successful migration the hook replaces the process with the
+//! installed `phantomyard-ai` under the original argv: retirement renames the
+//! running `phantombot` into the backup folder, so on Linux `current_exe()`
+//! for the rest of this invocation — and every unit, MCP proxy or tick
+//! command rendered from it — would be the backup copy, not the install.
+//!
 //! Guards:
 //!   - a lock file under the state dir ([`LOCK_FILE_NAME`]) keeps two
 //!     simultaneous starts (a service and a timer firing together) from
@@ -277,25 +283,91 @@ pub fn outcome_line(args: &FirstRunArgs, outcome: &FirstRunOutcome) -> Option<St
     }
 }
 
+/// What the launch hook asks `run_native` to do with this process.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LaunchHook {
+    /// Carry on in this process.
+    Continue,
+    /// Print this line to stderr, then carry on.
+    Line(String),
+    /// Print this line to stderr, then replace this process with the
+    /// installed `phantomyard-ai` under the original argv: the migration
+    /// renamed the running `phantombot` into the backup folder, so
+    /// `current_exe()` for the rest of this invocation would be the backup
+    /// copy, not the install.
+    Reexec { line: String, installed: PathBuf },
+}
+
+/// The hook's decision: run the first run and turn its outcome into what
+/// `run_native` does next. `installed` is the `phantomyard-ai` path resolved
+/// before the migration, because `current_exe()` moves to the backup copy
+/// once the old program is retired.
+fn launch_hook(args: &FirstRunArgs, installed: PathBuf) -> LaunchHook {
+    let outcome = run_first_run(args);
+    let line = outcome_line(args, &outcome);
+    match (outcome, line) {
+        (FirstRunOutcome::Migrated { .. }, Some(line)) => LaunchHook::Reexec { line, installed },
+        (_, Some(line)) => LaunchHook::Line(line),
+        (_, None) => LaunchHook::Continue,
+    }
+}
+
 /// The launch hook `run_native` calls: the process's own argv[0], executable
 /// and roots.
-pub fn run_on_launch() -> Option<String> {
+pub fn run_on_launch() -> LaunchHook {
     let argv0 = std::env::args_os()
         .next()
         .and_then(|a| a.into_string().ok())
         .unwrap_or_default();
     let Ok(exe) = std::env::current_exe() else {
-        return None;
+        return LaunchHook::Continue;
     };
     let roots = Roots::from_env();
+    let installed = install_roots(&roots, &exe).new_binary_path();
     let args = FirstRunArgs {
         argv0: &argv0,
         exe: &exe,
         roots: &roots,
         now: SystemTime::now(),
     };
-    let outcome = run_first_run(&args);
-    outcome_line(&args, &outcome)
+    launch_hook(&args, installed)
+}
+
+/// The command that replaces this process with the installed binary: the
+/// installed path as the program, the original argv[0] kept (the legacy
+/// `phantombot` name the host invoked), then the original arguments.
+#[cfg(unix)]
+fn reexec_command(
+    installed: &Path,
+    argv0: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(installed);
+    if let Some(a) = argv0 {
+        cmd.arg0(a);
+    }
+    cmd.args(args);
+    cmd
+}
+
+/// Replace this process with the installed binary, keeping the original
+/// argv. Returns only when the exec failed: the caller prints the error and
+/// carries on in this process.
+#[cfg(unix)]
+pub fn reexec_installed(installed: &Path) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let mut argv = std::env::args_os();
+    let argv0 = argv.next();
+    let rest: Vec<std::ffi::OsString> = argv.collect();
+    reexec_command(installed, argv0.as_deref(), &rest).exec()
+}
+
+/// Windows: the first-run path there is item 15 point 4, so nothing ever
+/// asks for the re-exec.
+#[cfg(not(unix))]
+pub fn reexec_installed(_installed: &Path) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Unsupported, "re-exec is Unix only")
 }
 
 #[cfg(test)]
@@ -486,12 +558,9 @@ mod tests {
     #[test]
     fn a_failed_run_writes_the_marker_leaves_no_copy_and_is_not_retried() {
         let (_home, roots, old) = legacy_host("fail");
-        // A foreign program at the alias path: wait — the alias path IS old.
-        // Make the migration fail instead by making the new-binary folder
-        // point at a path the alias cannot be created in: put a foreign
-        // regular file at a name the hook needs. Here: make --version probe
-        // fail (the probe runs `phantombot --version` through the alias, and
-        // the fake binary exits 1).
+        // Make the migration fail: the --version probe runs
+        // `phantombot --version` through the alias, and the fake binary
+        // exits 1.
         write_bin(&old, "#!/bin/sh\nexit 1\n");
 
         let a = args(&roots, &old);
@@ -557,6 +626,78 @@ mod tests {
         assert!(
             matches!(outcome, FirstRunOutcome::Migrated { .. }),
             "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_successful_migration_asks_for_a_reexec_of_the_installed_binary() {
+        let (_home, roots, old) = legacy_host("hook");
+        let a = args(&roots, &old);
+        let installed = roots.new_binary_path();
+        let hook = launch_hook(&a, installed.clone());
+        let LaunchHook::Reexec { line, installed } = &hook else {
+            panic!("expected Reexec, got {hook:?}");
+        };
+        // The program to run is the copied phantomyard-ai, not the backup.
+        assert_eq!(installed, &roots.new_binary_path());
+        assert!(line.contains("first run"), "{line}");
+        assert!(
+            line.contains(roots.new_binary_path().to_string_lossy().as_ref()),
+            "{line}"
+        );
+    }
+
+    /// The child half of `the_reexec_runs_the_installed_binary_as_current_exe`:
+    /// no-op unless the parent spawned it with `PHM_FIRST_RUN_REEXEC_TARGET`.
+    #[test]
+    fn reexec_probe_child() {
+        let Some(target) = std::env::var_os("PHM_FIRST_RUN_REEXEC_TARGET") else {
+            return;
+        };
+        let exe = std::env::current_exe().unwrap();
+        if exe.as_os_str() == target.as_os_str() {
+            // The exec landed on the installed binary.
+            println!("PROBE exe={}", exe.display());
+            println!(
+                "PROBE argv0={}",
+                std::env::args().next().unwrap_or_default()
+            );
+            return;
+        }
+        let err = reexec_installed(Path::new(&target));
+        panic!("exec failed: {err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reexec_runs_the_installed_binary_as_current_exe() {
+        let (_home, roots, old) = legacy_host("reexec");
+        let installed = roots.new_binary_path();
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        // A copy of this test binary stands in for the installed
+        // phantomyard-ai so the re-exec'd process runs the probe test and
+        // prints the path it resolved to.
+        fs::copy(std::env::current_exe().unwrap(), &installed).unwrap();
+        use std::os::unix::process::CommandExt;
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg0(&old)
+            .args(["reexec_probe_child", "--nocapture", "--test-threads=1"])
+            .env("PHM_FIRST_RUN_REEXEC_TARGET", &installed)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.contains(&format!("PROBE exe={}", installed.display())),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("PROBE argv0={}", old.display())),
+            "{stdout}"
         );
     }
 }
