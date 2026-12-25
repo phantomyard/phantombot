@@ -693,9 +693,12 @@ jobs:
           if ((Get-ChildItem $bin).Count -ne 1) { throw "bin must hold only the launcher: $((Get-ChildItem $bin).Name)" }
           $after = & $userPath
           if (@($after -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw "user PATH lacks $bin exactly once: $after" }
+          # The hook prepends: a legacy phantombot folder left on PATH must not shadow it.
+          if (@($after -split ';' | Where-Object { $_ })[0].TrimEnd('\') -ine $bin) { throw "user PATH does not put $bin first: $after" }
           # Reinstalling over the top (an update) keeps one entry.
           Start-Process -Wait -FilePath $installer -ArgumentList '/S'
           if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw 'reinstall duplicated the PATH entry' }
+          if (@((& $userPath) -split ';' | Where-Object { $_ })[0].TrimEnd('\') -ine $bin) { throw "reinstall moved $bin off the front: $(& $userPath)" }
           # PE optional header Subsystem: 3 = console (shell waits), 2 = GUI.
           $pe = [IO.File]::ReadAllBytes($com); $off = [BitConverter]::ToInt32($pe, 0x3C)
           if ([BitConverter]::ToUInt16($pe, $off + 0x5C) -ne 3) { throw 'launcher is not a console program' }
