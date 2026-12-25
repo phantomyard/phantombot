@@ -211,6 +211,15 @@ impl Shell {
                     .set_notice(question_queue::notice_text(&title, &body));
                 true
             }
+            // The flow returned: land its result notice, end the prompting
+            // latch and refresh the snapshot — the TS handler's
+            // `finally { setPrompting(false); await refresh(); }`.
+            ScreenQuestion::FlowDone(notice) => {
+                self.router.set_notice(&notice);
+                self.router.set_prompting(false);
+                self.effects.refresh();
+                true
+            }
         }
     }
 
@@ -1057,5 +1066,38 @@ mod tests {
             body: "saved\nsecond line".to_string(),
         }));
         assert_eq!(sh.router.notice(), Some("Channels: saved"));
+    }
+
+    #[test]
+    fn a_flow_note_without_a_title_lands_whole() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        assert!(sh.park_question(ScreenQuestion::Note {
+            title: String::new(),
+            body: "restarted\nsecond line".to_string(),
+        }));
+        assert_eq!(sh.router.notice(), Some("restarted\nsecond line"));
+    }
+
+    #[test]
+    fn a_flow_done_lands_the_notice_and_ends_the_prompting_latch() {
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.router.set_prompting(true);
+        assert!(sh.park_question(ScreenQuestion::FlowDone(
+            "channels saved · telegram: 1 allowed user".to_string()
+        )));
+        assert_eq!(
+            sh.router.notice(),
+            Some("channels saved · telegram: 1 allowed user")
+        );
+        assert!(!sh.router.prompting());
+        assert_eq!(
+            sh.effects.detail_nonce(),
+            1,
+            "the flow's finally refresh re-gathers the settings reading"
+        );
     }
 }
