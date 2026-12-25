@@ -40,7 +40,14 @@
 //!   finish into memory with nobody to show it;
 //! - a removed persona is no longer selected once its flow ends: the
 //!   selection hands over to the host's default phantom (`onRemove`'s
-//!   `setPersonaName(current => current === name ? defaultPersona : current)`).
+//!   `setPersonaName(current => current === name ? defaultPersona : current)`);
+//! - an open chat session also arms the hold-relay poll
+//!   ([`ChatSession::poll_hold_relay`] every `HOLD_RELAY_POLL_MS`, the TS
+//!   `startHoldRelay` timer): the host publishes the next poll as its own
+//!   deadline ([`DriverHost::next_deadline`]) and runs it from
+//!   [`DriverHost::idle`], so a judge hold anywhere for this persona becomes
+//!   a system line in the TUI chat even while the loop is idle. It stops
+//!   when the session closes.
 //!
 //! The `Mcp`, `ImportAgent` and `RestoreArchived` commands have no flow runner
 //! yet (`app_mcp` has the probe/remove helpers but no row runner; the
@@ -74,6 +81,7 @@ use super::turn_runner::{ChatEvent, TurnStart};
 use super::turn_worker::{self, TurnMessage, TurnWorker};
 use super::voice_row;
 use crate::channels::commands::AfterSend;
+use crate::turn::hold_relay::HOLD_RELAY_POLL_MS;
 
 /// The production [`DriverHost`] over the real engine.
 pub struct RuntimeHost {
@@ -99,6 +107,10 @@ pub struct RuntimeHost {
     /// `RemovePersona(name)`'s flow: the selection hands over to the host's
     /// default phantom when the flow ends and the directory is gone.
     removing: Option<String>,
+    /// The next hold-relay poll (`HOLD_RELAY_POLL_MS` after the session
+    /// opened or the last poll); `None` while no chat session is held. The
+    /// loop's own deadline ([`DriverHost::next_deadline`]).
+    hold_poll_at: Option<u64>,
 }
 
 impl RuntimeHost {
@@ -117,6 +129,7 @@ impl RuntimeHost {
             after_send: None,
             pending_turn: None,
             removing: None,
+            hold_poll_at: None,
         }
     }
 
@@ -261,6 +274,15 @@ impl RuntimeHost {
             // that is going.
             self.abandon_worker();
             self.session_token = token;
+        }
+        // The hold-relay poll (`startHoldRelay`) runs while a session is held
+        // and stops with it: armed on the first sync that finds one, one
+        // deadline per interval until none is left.
+        let held = token.is_some_and(|token| self.engine.session(token).is_some());
+        match (held, self.hold_poll_at) {
+            (true, None) => self.hold_poll_at = Some(self.now() + HOLD_RELAY_POLL_MS as u64),
+            (false, Some(_)) => self.hold_poll_at = None,
+            _ => {}
         }
         let next = match &active {
             Some((token, persona)) => self.engine.session(*token).map(|session| {
@@ -589,6 +611,36 @@ impl DriverHost for RuntimeHost {
         }
         changed |= self.sync_chat(shell);
         changed
+    }
+
+    fn next_deadline(&self) -> Option<u64> {
+        self.hold_poll_at
+    }
+
+    fn idle(&mut self, shell: &mut Shell, _host: &HostSnapshot) -> bool {
+        let now = self.now();
+        let Some(due) = self.hold_poll_at else {
+            return false;
+        };
+        if now < due {
+            return false;
+        }
+        let Some((token, _)) = Self::active_session(shell) else {
+            self.hold_poll_at = None;
+            return false;
+        };
+        let Some(session) = self.session_mut(token) else {
+            self.hold_poll_at = None;
+            return false;
+        };
+        let appended = session.poll_hold_relay(Some(now as i64));
+        // One poll per interval, whether or not the record had anything new;
+        // a notice is a system line, never written to memory.
+        self.hold_poll_at = Some(now + HOLD_RELAY_POLL_MS as u64);
+        if appended == 0 {
+            return false;
+        }
+        self.sync_chat(shell)
     }
 }
 
@@ -1499,6 +1551,61 @@ mod tests {
                 .iter()
                 .any(|entry| entry.contains("restarting")),
             "the reply frame must be written before the bounce: {log:?}"
+        );
+    }
+
+    #[test]
+    fn an_idle_hold_relay_poll_appends_the_notice_and_rearms_its_deadline() {
+        let base = crate::js::now_ms() as u64 + 60_000;
+        let scratch = ChatBackend::scratch_for("hold-relay-idle");
+        let (tx, _rx) = mpsc::channel();
+        let (engine, _answers) = EngineHost::with_backend(
+            Arc::new(ChatBackend {
+                factory: Arc::new(|| {
+                    vec![crate::tui::chat_session::testing::mock(|_| {
+                        vec![crate::tui::chat_session::testing::done("ok")]
+                    })]
+                }),
+                scratch: scratch.clone(),
+            }),
+            quiet(),
+        );
+        let chat: SharedChat = Rc::new(RefCell::new(ChatMirror::default()));
+        let clock = Rc::new(std::cell::Cell::new(base));
+        let host_clock = Rc::clone(&clock);
+        let mut host =
+            RuntimeHost::new(engine, tx, chat.clone()).with_clock(move || host_clock.get());
+        let mut shell = shell_on("phantom");
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+        open_session(&mut host, &mut shell);
+        host.painted(&mut shell, &snap);
+        // The open session arms the poll one interval out.
+        assert_eq!(host.next_deadline(), Some(base + HOLD_RELAY_POLL_MS as u64));
+        // Before the deadline its idle work does nothing.
+        clock.set(base + 5_000);
+        assert!(!host.idle(&mut shell, &snap));
+        // A hold notice published elsewhere arrives on the next deadline.
+        let persona_dir = scratch.join("personas").join("phantom");
+        assert!(crate::turn::hold_relay::publish_hold_notice(
+            persona_dir.to_str(),
+            "judge",
+            1,
+            "\u{1f512} I held a request",
+            (base + 6_000) as i64,
+        ));
+        clock.set(base + HOLD_RELAY_POLL_MS as u64);
+        assert!(host.idle(&mut shell, &snap));
+        {
+            let mirror = chat.borrow();
+            let messages = &mirror.chat.as_ref().expect("a chat view").messages;
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].notice);
+            assert_eq!(messages[0].text, "\u{1f512} I held a request");
+        }
+        // One poll per interval: the deadline moves a whole interval forward.
+        assert_eq!(
+            host.next_deadline(),
+            Some(base + 2 * HOLD_RELAY_POLL_MS as u64)
         );
     }
 }
