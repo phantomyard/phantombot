@@ -210,7 +210,7 @@ pub fn host() -> Option<Host> {
     host.map_err(fail).ok()
 }
 
-fn resolve() -> Result<Host, String> {
+pub(super) fn resolve() -> Result<Host, String> {
     let data = paths::xdg_data_home().join("phantombot");
     let global = read_toml(&config_path())?;
     let state_path = env("PHANTOMBOT_STATE")
