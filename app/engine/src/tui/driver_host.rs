@@ -1631,6 +1631,121 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_c_stops_the_live_turn_worker_on_the_open_session() {
+        // `^c` on Chat is `HostCommand::ChatAbort`: routed through the host
+        // it must stop the turn worker running for the open session with the
+        // `stop` reason, and the worker must settle once the harness lets go.
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+        let (mut host, rx, _chat) = chat_host("abort", move || {
+            let gate = Arc::clone(&gate);
+            vec![crate::tui::chat_session::testing::mock(move |_| {
+                let _ = gate.lock().unwrap().recv();
+                vec![crate::tui::chat_session::testing::done("late")]
+            })]
+        });
+        let mut shell = shell_on("phantom");
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+        open_session(&mut host, &mut shell);
+        send(&mut shell, &mut host, &snap, "hello");
+        assert!(host.turn.is_some(), "the turn worker is in flight");
+
+        let signal = host
+            .engine()
+            .session(1)
+            .expect("the session is held")
+            .runner()
+            .active_signal()
+            .cloned()
+            .expect("the turn is active");
+        assert!(!signal.is_aborted());
+
+        host.command(&mut shell, &snap, HostCommand::ChatAbort);
+
+        assert!(signal.is_aborted(), "the live worker is stopped");
+        assert_eq!(signal.abort_reason().as_deref(), Some("stop"));
+
+        let _ = gate_tx.send(());
+        wait_until(
+            &mut host,
+            &mut shell,
+            &snap,
+            &rx,
+            "the aborted turn to settle",
+            |host| {
+                host.turn.is_none()
+                    && host
+                        .engine()
+                        .session(1)
+                        .map(|s| !s.turn().get_snapshot().busy)
+                        .unwrap_or(false)
+            },
+        );
+    }
+
+    #[test]
+    fn a_stop_command_typed_in_the_box_stops_the_live_turn_worker() {
+        // `/stop` in the send box reaches the same controller as `^c` (the
+        // session's active turn), not just the idle graph: the live worker's
+        // signal is aborted, the reply slot carries the elapsed time, and the
+        // worker settles when the harness lets go.
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+        let (mut host, rx, _chat) = chat_host("abortcmd", move || {
+            let gate = Arc::clone(&gate);
+            vec![crate::tui::chat_session::testing::mock(move |_| {
+                let _ = gate.lock().unwrap().recv();
+                vec![crate::tui::chat_session::testing::done("late")]
+            })]
+        });
+        let mut shell = shell_on("phantom");
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+        open_session(&mut host, &mut shell);
+        send(&mut shell, &mut host, &snap, "hello");
+        let signal = host
+            .engine()
+            .session(1)
+            .expect("the session is held")
+            .runner()
+            .active_signal()
+            .cloned()
+            .expect("the turn is active");
+        assert!(!signal.is_aborted());
+
+        send(&mut shell, &mut host, &snap, "/stop");
+
+        assert!(signal.is_aborted(), "the live worker is stopped");
+        assert_eq!(signal.abort_reason().as_deref(), Some("stop"));
+        let reply = host
+            .engine()
+            .session(1)
+            .expect("the session is held")
+            .transcript()
+            .snapshot()
+            .iter()
+            .map(|m| m.text.clone())
+            .find(|text| text.starts_with("stopped (was running "));
+        assert!(reply.is_some(), "/stop answers in the box's reply slot");
+
+        let _ = gate_tx.send(());
+        wait_until(
+            &mut host,
+            &mut shell,
+            &snap,
+            &rx,
+            "the stopped turn to settle",
+            |host| {
+                host.turn.is_none()
+                    && host
+                        .engine()
+                        .session(1)
+                        .map(|s| !s.turn().get_snapshot().busy)
+                        .unwrap_or(false)
+            },
+        );
+    }
+
+    #[test]
     fn a_chat_send_without_an_open_session_does_nothing() {
         let (mut host, _rx, _chat) = chat_host("nosession", Vec::new);
         let mut shell = shell_on("phantom");
