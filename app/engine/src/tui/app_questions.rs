@@ -97,6 +97,12 @@ impl<'a> QuestionBridge<'a> {
     pub fn ask_value(&mut self, request: AskRequest) -> Option<String> {
         self.host.ask_value(request)
     }
+
+    /// `setNotice` straight through the bridge: a row's own notice in the
+    /// middle of its flow (the rejected boot password).
+    pub fn note(&mut self, title: &str, body: &str) {
+        self.host.note(title, body);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -21,12 +21,10 @@
 //! [`FlowDone`](super::question_queue::ScreenQuestion::FlowDone) notice; a
 //! failure lands `could not create <name>: <message>` and stays on the screen.
 //!
-//! The wizard's brain steps (`wizardBrain` in `App.tsx`: primary → Pi
-//! install → fallback → verify) are not wired into this route yet: they run
-//! through `tui/brain_row.rs` over the flow's own question channel, and the
-//! create route calls them once the wiring PR lands, so the wizard lands in
-//! Configure for now. The brain chain write is skipped with them
-//! (`answers.brain` is absent until the wizard asks it).
+//! A freshly created persona continues into the wizard's brain steps
+//! (`wizardBrain` in `App.tsx`: primary → Pi install → fallback → verify) and
+//! lands in chat only on a verified brain, otherwise in Configure. A resumed
+//! wizard skips them.
 
 use std::path::PathBuf;
 
@@ -37,7 +35,7 @@ use super::app_flow::start_flow;
 use super::app_settings::{create_persona_error, persona_created_notice, wizard_created_notice};
 use super::app_shell::Shell;
 use super::create_persona::CreatePersonaAnswers;
-use super::question_queue::QuestionPump;
+use super::question_queue::{BrainLanding, QuestionPump};
 use super::wizard::WizardAnswers;
 
 /// What `createPhantomFromWizard` returns: whether this call CREATED the
@@ -174,7 +172,7 @@ pub fn create_persona_done_notice(outcome: &CreatedPersona, name: &str) -> Strin
 /// The work of the wizard's `onFinish`, with the notice it ends on and the
 /// landing it asks for: `Some(notice)` on success, `Err(notice)` on failure
 /// (which lands the error notice and does not land the persona).
-pub fn finish_wizard(answers: &WizardAnswers) -> (Option<String>, String) {
+pub fn finish_wizard(answers: &WizardAnswers) -> (Option<CreatedPersona>, String) {
     match create_phantom(
         &answers.name,
         &answers.identity,
@@ -183,10 +181,10 @@ pub fn finish_wizard(answers: &WizardAnswers) -> (Option<String>, String) {
         &answers.expertise,
         answers.make_default,
     ) {
-        Ok(outcome) => (
-            Some(answers.name.clone()),
-            wizard_finish_notice(&outcome, &answers.name),
-        ),
+        Ok(outcome) => {
+            let notice = wizard_finish_notice(&outcome, &answers.name);
+            (Some(outcome), notice)
+        }
         Err(error) => (None, create_persona_error(&answers.name, &error)),
     }
 }
@@ -217,11 +215,19 @@ pub fn start_wizard_finish(
     wake: impl Fn() + Send + 'static,
 ) -> Option<QuestionPump> {
     start_flow(shell, "wizard", wake, move |questions| {
-        let (land, notice) = finish_wizard(&answers);
-        if let Some(persona) = land {
-            questions.created_persona(&persona);
+        let (outcome, notice) = finish_wizard(&answers);
+        let Some(outcome) = outcome else {
+            return notice;
+        };
+        questions.created_persona(&answers.name);
+        if !outcome.created {
+            // A resumed wizard keeps whatever brain the persona already has.
+            return notice;
         }
-        notice
+        let landing = BrainLanding::Wizard {
+            persona: answers.name.clone(),
+        };
+        super::brain_row::wizard_brain(&answers.name, landing, &notice, questions)
     })
 }
 
@@ -246,6 +252,7 @@ mod tests {
     use super::*;
     use crate::tui::app::RouterOptions;
     use crate::tui::app::Screen;
+    use crate::tui::app_dispatch::HostCommand;
     use crate::tui::question_queue::ScreenQuestion;
 
     fn shell() -> Shell {
@@ -337,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wizard_finish_creates_the_persona_and_lands_it_in_configure() {
+    fn a_wizard_finish_creates_the_persona_and_continues_into_the_brain_steps() {
         on_a_host(None, || {
             let mut sh = shell();
             let pump = start_wizard_finish(&mut sh, wizard_answers("atlas"), || {})
@@ -346,14 +353,34 @@ mod tests {
             let landed = pump.next_question().expect("the landing is asked first");
             assert_eq!(landed, ScreenQuestion::CreatedPersona("atlas".to_string()));
             assert!(sh.park_question(landed));
-            let done = pump.next_question().expect("the notice follows");
-            let ScreenQuestion::FlowDone(notice) = &done else {
-                panic!("expected FlowDone, got {done:?}");
+            assert_eq!(sh.router.screen(), Screen::Persona);
+            assert_eq!(sh.router.persona_name(), "atlas");
+
+            let question = pump.next_question().expect("the brain steps follow");
+            let ScreenQuestion::Choice(request) = &question else {
+                panic!("expected the primary brain picker, got {question:?}");
             };
-            assert!(
-                notice.starts_with("created ")
-                    && notice.ends_with("/atlas · identity.json · config.toml"),
-                "unexpected notice: {notice}"
+            assert_eq!(request.title, "Primary brain for atlas");
+            assert!(sh.park_question(question));
+            assert!(pump.answer_command(&HostCommand::Choose(None)));
+            let landed = pump.next_question().expect("the brain steps land");
+            assert_eq!(
+                landed,
+                ScreenQuestion::BrainLanded {
+                    landing: BrainLanding::Wizard {
+                        persona: "atlas".to_string(),
+                    },
+                    landing_is_chat: false,
+                }
+            );
+            assert!(sh.park_question(landed));
+            let done = pump.next_question().expect("the notice follows");
+            assert_eq!(
+                done,
+                ScreenQuestion::FlowDone(
+                    "no brain yet — Configure's Brain row (marked required) finishes setup"
+                        .to_string()
+                )
             );
             assert!(sh.park_question(done));
             assert_eq!(sh.router.screen(), Screen::Persona);

@@ -48,8 +48,8 @@ use super::app_flow::start_flow;
 use super::app_questions::QuestionBridge;
 use super::app_settings::{
     autostart_applied_notice, autostart_boot_notice, autostart_choice_from_pick, autostart_failed,
-    autostart_is_noop, autostart_prompt, boot_password_prompt, boot_setup_failed,
-    boot_teardown_failed, sudo_teardown_prompt, AutostartRow, BOOT_CANCELLED,
+    autostart_is_noop, autostart_prompt, boot_credential_rejected, boot_password_prompt,
+    boot_setup_failed, boot_teardown_failed, sudo_teardown_prompt, AutostartRow, BOOT_CANCELLED,
     BOOT_CANCELLED_TEARDOWN, BOOT_NOTE_START_MOVED_TO_LOGIN, BOOT_NOTE_START_REMOVED,
     BOOT_NOTE_TASKS_REMOVED, BOOT_NOTE_TASKS_TO_LOGIN, BOOT_UNAVAILABLE_MACOS,
 };
@@ -69,6 +69,9 @@ pub trait AutostartRowQuestions {
     fn ask_choice(&mut self, request: ChooseRequest) -> Option<String>;
     /// `askValue` — the masked password; `None` when the user backed out.
     fn ask_value(&mut self, request: AskRequest) -> Option<String>;
+    /// `setNotice` — the rejected-credential line that stays on the bar while
+    /// the password box re-opens ([`boot_credential_rejected`]).
+    fn note(&mut self, title: &str, body: &str);
 }
 
 impl AutostartRowQuestions for QuestionBridge<'_> {
@@ -78,6 +81,10 @@ impl AutostartRowQuestions for QuestionBridge<'_> {
 
     fn ask_value(&mut self, request: AskRequest) -> Option<String> {
         QuestionBridge::ask_value(self, request)
+    }
+
+    fn note(&mut self, title: &str, body: &str) {
+        QuestionBridge::note(self, title, body)
     }
 }
 
@@ -390,9 +397,12 @@ fn boot_linux(
                 let outcome = boot.enable_boot_linux(&credential, &user);
                 match outcome {
                     BootSetupOutcome::Ok => break outcome,
-                    // The rejected notice TS sets here is overwritten by the
-                    // next prompt's answer: the row re-prompts until it lands.
-                    BootSetupOutcome::InvalidCredential(_) => continue,
+                    // `setNotice` before the `continue`: the reason stays on
+                    // the bar while the password box re-opens.
+                    BootSetupOutcome::InvalidCredential(error) => {
+                        q.note("", &boot_credential_rejected(Some(&error)));
+                        continue;
+                    }
                     BootSetupOutcome::Failed(_) => break outcome,
                 }
             }
@@ -445,7 +455,8 @@ fn boot_windows(
         };
         match outcome {
             BootSetupOutcome::Ok => break,
-            BootSetupOutcome::InvalidCredential(_) => {
+            BootSetupOutcome::InvalidCredential(error) => {
+                q.note("", &boot_credential_rejected(Some(&error)));
                 // Force the re-prompt: the rejected credential is not reused.
                 credential = None;
                 continue;
@@ -545,7 +556,10 @@ fn change_autostart_off_or_login(
                         };
                         match outcome {
                             BootSetupOutcome::Ok => break,
-                            BootSetupOutcome::InvalidCredential(_) => continue,
+                            BootSetupOutcome::InvalidCredential(error) => {
+                                q.note("", &boot_credential_rejected(Some(&error)));
+                                continue;
+                            }
                             BootSetupOutcome::Failed(error) => {
                                 return boot_teardown_failed(Some(error.as_str()));
                             }
@@ -660,6 +674,7 @@ mod tests {
         values: VecDeque<Option<String>>,
         asked_choices: Vec<ChooseRequest>,
         asked_values: Vec<AskRequest>,
+        notes: Vec<String>,
     }
 
     impl Questions {
@@ -680,6 +695,9 @@ mod tests {
         fn ask_value(&mut self, request: AskRequest) -> Option<String> {
             self.asked_values.push(request);
             self.values.pop_front().flatten()
+        }
+        fn note(&mut self, _title: &str, body: &str) {
+            self.notes.push(body.to_string());
         }
     }
 
@@ -1209,6 +1227,10 @@ mod tests {
         );
         assert_eq!(q.asked_values.len(), 2);
         assert_eq!(
+            q.notes,
+            vec!["incorrect password — try again, or esc to cancel".to_string()]
+        );
+        assert_eq!(
             boot.calls,
             vec![
                 "probe_linger:lena",
@@ -1367,6 +1389,10 @@ mod tests {
             Some("autostart: boot — starts without a login")
         );
         assert_eq!(q.asked_values.len(), 2);
+        assert_eq!(
+            q.notes,
+            vec!["the password did not validate — try again, or esc to cancel".to_string()]
+        );
         assert_eq!(boot.saved, vec!["good-pw".to_string()]);
         assert!(boot
             .calls
@@ -1612,6 +1638,10 @@ mod tests {
             Some("autostart: off — kai no longer starts with the daemon — boot start removed")
         );
         assert_eq!(q.asked_values.len(), 2);
+        assert_eq!(
+            q.notes,
+            vec!["incorrect password — try again, or esc to cancel".to_string()]
+        );
         assert_eq!(q.asked_values[0].title, "sudo password");
         assert_eq!(
             q.asked_values[0].description,
