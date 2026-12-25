@@ -590,12 +590,17 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: app
         run: cargo test -p phantomyard-ai-console --locked
-      - name: Engine migration tests (Windows first run)
-        # The Windows-only first-run code (old-path hard link, scheduled task
-        # move, follow_the_move) only compiles and runs on a Windows host.
+      - name: First-run migration tests (the Windows-only code)
+        # Only the first-run tests meant for Windows: other `migrate::` tests
+        # run shell scripts and unix symlinks. The step still compiles the
+        # whole engine test crate, so that must stay Windows-clean.
         if: runner.os == 'Windows'
         working-directory: app
-        run: "cargo test -p phantomyard-engine --locked --lib migrate::"
+        run: >-
+          cargo test -p phantomyard-engine --locked --lib --
+          migrate::first_run::tests::windows_
+          migrate::first_run::tests::a_windows_process
+          migrate::first_run::tests::the_kept_old_path
       - name: Compile the phantombot sidecar from this branch
         shell: bash
         env:

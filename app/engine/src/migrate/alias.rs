@@ -208,22 +208,6 @@ pub fn is_alias_of(target: &Path) -> bool {
     same_windows_file(&alias, &launcher_for(target))
 }
 
-/// Whether both paths name the same file on disk: a hard link to one file, or
-/// on unix the same inode (through a symlink as well).
-#[cfg(windows)]
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    same_windows_file(a, b)
-}
-
-#[cfg(unix)]
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
-    }
-}
-
 /// Whether the symlink at `alias` (read as `current`) ends at `target`.
 #[cfg(unix)]
 fn points_at(alias: &Path, current: &Path, want: &Path, target: &Path) -> bool {

@@ -53,7 +53,7 @@ use std::time::SystemTime;
 
 use super::backup::{migrate_backups_root, MANIFEST_NAME};
 use super::cli::stamp_and_created;
-use super::detect::{Roots, NEW_BINARY_NAME};
+use super::detect::{Roots, NEW_BINARY_NAME, OLD_BINARY_NAME};
 use super::execute::{migrate_program, MigrateOptions, Step};
 
 /// Lock file (under the state dir) held while a first run migrates.
@@ -467,7 +467,6 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
                 Step::BackedUp { backup_dir, .. } => Some(backup_dir.clone()),
                 _ => None,
             });
-            let path_warning = ensure_bin_on_user_path(&alias_dir(&new_binary));
             // Windows: the scheduled tasks, the `/update` relaunch and any
             // process started during the migration name the old program path,
             // which the migration just retired. Keep that path alive as a hard
@@ -478,6 +477,9 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
                     "could not keep the old phantombot path working: {e}"
                 ));
             }
+            // Only now the slow step (PowerShell): the one-shot `/update`
+            // relaunch may fire at any moment and needs the old path.
+            let path_warning = ensure_bin_on_user_path(&alias_dir(&new_binary));
             let mut schtasks = crate::services::task_scheduler::ProcessSchtasksRunner;
             let failed_tasks = move_scheduled_tasks(&roots, &new_binary, &mut schtasks);
             if !failed_tasks.is_empty() {
@@ -639,6 +641,33 @@ fn retired_hook(argv0: &str, exe: &Path, roots: &Roots) -> LaunchHook {
     }
 }
 
+/// Windows: whether `exe` is the old program path a migration retired and kept
+/// alive as a hard link to the install. A process started there must continue
+/// as the installed binary: `run` and `heartbeat` heal the scheduled tasks to
+/// their own path, which would move them back here, and `phantombot update`
+/// replaces the installed file while this link keeps the old version.
+///
+/// Not for a program no migration retired (a desktop install next to an old
+/// phantombot), nor for one written after the install (`install.ps1` run
+/// again): that one is newer than the installed binary.
+fn is_kept_old_path(exe: &Path, installed: &Path, roots: &Roots) -> bool {
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let (Some(old), Some(new)) = (written(exe), written(installed)) else {
+        return false;
+    };
+    let same = |a: &Path, b: &Path| {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    };
+    old <= new
+        && std::fs::read_dir(migrate_backups_root(roots))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| retired_from(&e.path().join(OLD_BINARY_NAME), roots))
+            .any(|source| same(&source, exe))
+}
+
 /// `hook`, corrected for where this process's program file is now: when a
 /// migration (ours or another process's, successful or rolled back) moved it,
 /// continue as what sits at the install path, whatever the outcome was.
@@ -648,23 +677,20 @@ fn retired_hook(argv0: &str, exe: &Path, roots: &Roots) -> LaunchHook {
 /// from a path that no longer exists — anything it starts via `current_exe()`
 /// (tick wakes, the sandbox runner, MCP config, the tasks it heals) would
 /// point at a missing file. When that path is gone and the install is there,
-/// continue as the installed binary. The same goes for an old file at the
-/// load-time path that is not the install (a hard link an update left behind):
-/// a start from the old path never keeps an older version running. Only a
-/// shipped name follows the install: a cargo dev build (`target\debug\…`)
-/// runs as itself even when the app is installed beside it.
+/// continue as the installed binary. The same holds for the old path a
+/// migration kept alive as a hard link (see `is_kept_old_path`); a file no
+/// migration retired, or one written after the install, is left alone.
 fn follow_the_move(
     hook: LaunchHook,
     exe: &Path,
     exe_now: Option<&Path>,
     installed: &Path,
+    roots: &Roots,
 ) -> LaunchHook {
-    let shipped = crate::binary_identity::is_phantombot_binary(&exe.to_string_lossy());
     let moved = exe_now != Some(exe)
         || (cfg!(windows)
-            && shipped
             && installed.is_file()
-            && !super::alias::same_file(exe, installed));
+            && (!exe.exists() || is_kept_old_path(exe, installed, roots)));
     if !moved {
         return hook;
     }
@@ -713,6 +739,7 @@ pub fn run_on_launch() -> LaunchHook {
         &exe,
         std::env::current_exe().ok().as_deref(),
         &installed,
+        &roots,
     )
 }
 
@@ -1209,6 +1236,7 @@ mod tests {
         let exe = Path::new("/h/.local/bin/phantombot");
         let installed = Path::new("/h/.local/bin/phantomyard-ai");
         let moved = Path::new("/h/backups/migrate-x/phantombot");
+        let roots = Roots::under(Path::new("/h"));
         let target = if cfg!(windows) { installed } else { exe };
         let reexec = |line: &str| LaunchHook::Reexec {
             line: line.to_string(),
@@ -1216,7 +1244,7 @@ mod tests {
         };
         // Another process migrated it; our own failed run rolled back.
         assert_eq!(
-            follow_the_move(LaunchHook::Continue, exe, Some(moved), installed),
+            follow_the_move(LaunchHook::Continue, exe, Some(moved), installed, &roots),
             reexec("")
         );
         assert_eq!(
@@ -1224,13 +1252,14 @@ mod tests {
                 LaunchHook::Line("failed".into()),
                 exe,
                 Some(moved),
-                installed
+                installed,
+                &roots
             ),
             reexec("failed")
         );
         // Not moved: nothing changes.
         assert_eq!(
-            follow_the_move(LaunchHook::Continue, exe, Some(exe), installed),
+            follow_the_move(LaunchHook::Continue, exe, Some(exe), installed, &roots),
             LaunchHook::Continue
         );
     }
@@ -1246,7 +1275,13 @@ mod tests {
         write_bin(&installed, "NEW");
         // Windows keeps current_exe() at the load-time path after the rename,
         // so the move shows up as the path being gone.
-        let got = follow_the_move(LaunchHook::Continue, &old, Some(&old), &installed);
+        let got = follow_the_move(
+            LaunchHook::Continue,
+            &old,
+            Some(&old),
+            &installed,
+            &Roots::under(&home),
+        );
         if cfg!(windows) {
             assert_eq!(
                 got,
@@ -1261,37 +1296,66 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_process_on_a_stale_legacy_path_continues_from_the_installed_binary() {
-        // An update replaced the install after the old path was linked to it:
-        // the old path is a different (older) file now.
-        let home = temp_home("stale");
+    fn the_kept_old_path_continues_as_the_install_but_a_newer_or_foreign_file_does_not() {
+        let home = temp_home("kept");
+        let roots = Roots::under(&home);
         let old = home
             .join("Programs")
             .join("phantombot")
-            .join("phantombot.exe");
-        let installed = home.join("Phantomyard Desktop").join("phantomyard-ai.exe");
-        write_bin(&old, "OLD");
-        write_bin(&installed, "NEW");
-        let got = follow_the_move(LaunchHook::Continue, &old, Some(&old), &installed);
+            .join(OLD_BINARY_NAME);
+        let installed = home.join("Phantomyard Desktop").join(NEW_BINARY_NAME);
+        write_bin(&old, "TS");
+        // No migration retired this path: a desktop install beside it.
+        write_bin(&installed, "V1");
+        assert!(!is_kept_old_path(&old, &installed, &roots));
+
+        super::super::backup::backup_program(&old, &migrate_backups_root(&roots), "S1", "now")
+            .unwrap();
+        fs::remove_file(&old).unwrap();
+        fs::hard_link(&installed, &old).unwrap();
+        assert!(is_kept_old_path(&old, &installed, &roots));
+        let hook = follow_the_move(LaunchHook::Continue, &old, Some(&old), &installed, &roots);
         if cfg!(windows) {
             assert_eq!(
-                got,
+                hook,
                 LaunchHook::Reexec {
                     line: String::new(),
                     installed: installed.clone(),
                 }
             );
         } else {
-            assert_eq!(got, LaunchHook::Continue);
+            assert_eq!(hook, LaunchHook::Continue);
         }
+
+        // `phantombot update` replaced the install; the link kept V1.
+        let set = |p: &Path, secs: u64| {
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap()
+        };
+        fs::remove_file(&installed).unwrap();
+        write_bin(&installed, "V2");
+        set(&old, 1_000);
+        set(&installed, 2_000);
+        assert!(is_kept_old_path(&old, &installed, &roots));
+
+        // `install.ps1` run again wrote a newer program at the old path.
+        fs::remove_file(&old).unwrap();
+        write_bin(&old, "V3");
+        set(&old, 3_000);
+        assert!(!is_kept_old_path(&old, &installed, &roots));
     }
 
     #[test]
     fn a_dev_build_on_a_windows_path_never_follows_the_install() {
         // `cargo run --bin phantomyard-native` runs target\debug\phantomyard-native.exe;
         // with the app installed beside it in %LOCALAPPDATA%\Phantomyard Desktop,
-        // the stale-path clause must not re-exec a branch build as the install.
+        // the kept-old-path clause must not re-exec a branch build as the install.
         let home = temp_home("devbuild");
+        let roots = Roots::under(&home);
         let exe = home
             .join("target")
             .join("debug")
@@ -1300,24 +1364,9 @@ mod tests {
         write_bin(&exe, "DEV");
         write_bin(&installed, "NEW");
         assert_eq!(
-            follow_the_move(LaunchHook::Continue, &exe, Some(&exe), &installed),
+            follow_the_move(LaunchHook::Continue, &exe, Some(&exe), &installed, &roots),
             LaunchHook::Continue
         );
-        if cfg!(windows) {
-            // A shipped name at the same layout is still followed.
-            let shipped = home
-                .join("Programs")
-                .join("phantombot")
-                .join("phantombot.exe");
-            write_bin(&shipped, "OLD");
-            assert_eq!(
-                follow_the_move(LaunchHook::Continue, &shipped, Some(&shipped), &installed),
-                LaunchHook::Reexec {
-                    line: String::new(),
-                    installed,
-                }
-            );
-        }
     }
 
     #[cfg(windows)]
