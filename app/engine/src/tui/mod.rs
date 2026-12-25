@@ -53,6 +53,7 @@ pub mod gate;
 pub mod image_drop;
 pub mod keypress;
 pub mod keys;
+pub mod keys_row;
 pub mod layout;
 pub mod log_buffer;
 pub mod log_sources;
