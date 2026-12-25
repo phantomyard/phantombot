@@ -187,6 +187,23 @@ impl FileEditorState {
         }
     }
 
+    /// Mount the editor on `path` the way `FileEditor.tsx`'s `useEffect`
+    /// reads the file: a file that does not exist yet is a NEW file and opens
+    /// as an empty buffer ([`FileEditorState::loaded`]); any other read
+    /// failure opens as [`FileEditorState::load_failed`], so the buffer can
+    /// never be saved back over a file it could not read. Bytes are decoded
+    /// the way `Bun.file().text()` does — invalid UTF-8 becomes U+FFFD, never
+    /// a failed open.
+    pub fn open(path: &str) -> Self {
+        match std::fs::read(path) {
+            Ok(bytes) => FileEditorState::loaded(&String::from_utf8_lossy(&bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                FileEditorState::loaded("")
+            }
+            Err(error) => FileEditorState::load_failed(error.to_string()),
+        }
+    }
+
     /// The buffer, once the file is open.
     pub fn buffer(&self) -> Option<&EditorBuffer> {
         self.buf.as_ref()
@@ -1057,6 +1074,66 @@ mod tests {
         assert_eq!(
             crate::tui::canvas::strip_ansi(&ansi).trim_end(),
             canvas.line(y)
+        );
+    }
+
+    // --- opening the file from disk ---------------------------------------
+
+    #[test]
+    fn opening_a_missing_file_is_a_new_empty_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("IDENTITY.md");
+        let state = FileEditorState::open(path.to_str().unwrap());
+        assert_eq!(
+            state.load_error, None,
+            "ENOENT is a new file, not a failure"
+        );
+        assert!(!state.is_dirty(), "a new file starts clean");
+        let canvas = render(&state, "IDENTITY.md");
+        assert_header(&canvas, "IDENTITY.md", "1:1");
+    }
+
+    #[test]
+    fn opening_an_existing_file_reads_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SOUL.md");
+        std::fs::write(&path, "be brief\n").unwrap();
+        let mut state = FileEditorState::open(path.to_str().unwrap());
+        assert_eq!(state.load_error, None);
+        assert!(!state.is_dirty());
+        // The buffer is the file's text, and it saves back unchanged.
+        assert_eq!(
+            state.apply_key(FileEditorKey::CtrlS, 35),
+            FileEditorAction::Save {
+                text: "be brief\n".to_string(),
+                exit: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_opens_as_load_failed_and_esc_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory exists and cannot be read as a file: the one failure a
+        // test can provoke without touching permissions.
+        let state = FileEditorState::open(dir.path().to_str().unwrap());
+        assert!(
+            state.load_error.is_some(),
+            "a read that is not ENOENT must refuse to open"
+        );
+        let mut state = state;
+        assert_eq!(
+            state.apply_key(FileEditorKey::CtrlS, 35),
+            FileEditorAction::None,
+            "there is no buffer to save"
+        );
+        assert_eq!(
+            state.apply_key(FileEditorKey::Escape, 35),
+            FileEditorAction::Exit(FileEditorResult {
+                saved: false,
+                changed: false,
+                error: None,
+            })
         );
     }
 }
