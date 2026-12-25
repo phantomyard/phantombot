@@ -252,13 +252,17 @@ pub fn run_change_channels_with(
 /// ([`QuestionBridge`]) and the loop parks them on their screens, exactly like
 /// every other flow-backed row ([`start_flow`]).
 ///
-/// The persona is the one the app has selected (`target.name` in `App.tsx`);
-/// the daemon control is built on the worker thread, where it is used.
+/// The persona is the phantom the app has selected (`selected_persona` over
+/// the loaded snapshot, then `target.name` in `App.tsx`): the caller resolves
+/// it and passes it in. `shell.router.persona_name()` can name a phantom that
+/// was renamed or removed since the router opened, and a row writing for that
+/// stale name would create a `personas/<oldname>` identity for nothing.
+/// The daemon control is built on the worker thread, where it is used.
 pub fn start_change_channels(
     shell: &mut Shell,
+    persona: String,
     wake: impl Fn() + Send + 'static,
 ) -> Option<QuestionPump> {
-    let persona = shell.router.persona_name().to_string();
     start_flow(shell, "channels", wake, move |questions| {
         let mut bridge = QuestionBridge::new(questions);
         let mut service = crate::services::platform::default_service_control();
@@ -713,7 +717,8 @@ mod tests {
                 default_persona: "lena".to_string(),
                 ..Default::default()
             });
-            let pump = start_change_channels(&mut sh, || {}).expect("the row starts");
+            let pump =
+                start_change_channels(&mut sh, "lena".to_string(), || {}).expect("the row starts");
             assert!(sh.router.prompting(), "the latch is up while the row runs");
             let question = pump.next_question().expect("the picker is asked");
             assert!(matches!(question, ScreenQuestion::Choice(_)));
@@ -728,6 +733,39 @@ mod tests {
             assert!(sh.park_question(done));
             assert_eq!(sh.router.notice(), Some("channels unchanged"));
             assert!(!sh.router.prompting());
+        });
+    }
+
+    #[test]
+    fn start_change_channels_uses_the_phantom_it_is_given_not_the_router_name() {
+        on_a_host(|_host| {
+            use crate::tui::app::RouterOptions;
+            use crate::tui::app_dispatch::HostCommand;
+            use crate::tui::question_queue::ScreenQuestion;
+            // The router still names a phantom that was renamed away: the
+            // row must work on the phantom the screen is showing.
+            let mut sh = Shell::new(RouterOptions {
+                start_persona: Some("stale".to_string()),
+                default_persona: "stale".to_string(),
+                ..Default::default()
+            });
+            let pump =
+                start_change_channels(&mut sh, "lena".to_string(), || {}).expect("the row starts");
+            let question = pump.next_question().expect("the picker is asked");
+            match &question {
+                ScreenQuestion::Choice(request) => {
+                    assert_eq!(request.title, "Chat channel for lena");
+                }
+                other => panic!("expected the picker, got {other:?}"),
+            }
+            assert!(sh.park_question(question));
+            assert!(pump.answer_command(&HostCommand::Choose(None)));
+            let done = pump.next_question().expect("the row ends");
+            assert_eq!(
+                done,
+                ScreenQuestion::FlowDone("channels unchanged".to_string())
+            );
+            assert!(sh.park_question(done));
         });
     }
 }
