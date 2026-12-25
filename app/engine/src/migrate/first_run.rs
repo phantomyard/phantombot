@@ -40,9 +40,11 @@
 //! `bin\phantomyard-ai.com` (migrate::alias). The legacy update delivers only
 //! the `.exe`, so the first run installs itself there as `phantomyard-ai.exe`,
 //! hard-links the console launcher to it when none is installed (the
-//! engine-only build is a console program itself), adds `<app dir>\bin` to
-//! the user PATH — the old folder is empty once the old program is retired —
-//! then migrates and re-execs the installed binary. Because the scheduled
+//! engine-only build is a console program itself), puts `<app dir>\bin` first
+//! on the user PATH and drops the old folder's entry from it (a legacy entry
+//! ahead of `<app dir>\bin` would shadow the console launcher, and the hard
+//! link kept there below would not follow an update), then migrates and
+//! re-execs the installed binary. Because the scheduled
 //! tasks, the `/update` relaunch and any process started during the migration
 //! all carry the old program's absolute path, the old path is kept alive as a
 //! hard link to the installed binary and every served persona's tasks are
@@ -336,33 +338,36 @@ fn remove_console_launcher(installed: &Path) {
 #[cfg(not(windows))]
 fn remove_console_launcher(_installed: &Path) {}
 
-/// Windows: add `<app dir>\bin` — the console launcher and the `phantombot`
-/// alias — to the user PATH, exactly as the desktop installer's NSIS hook
-/// does (app/src-tauri/windows/hooks.nsh): read the value unexpanded, drop
-/// entries naming the same folder, append it, write REG_EXPAND_SZ, and tell
-/// Explorer windows the environment changed. The old folder is empty once the
-/// old program is retired, so without this `phantombot` no longer resolves in
-/// a new shell. Best effort: None when it worked.
+/// Windows: put `<app dir>\bin` — the console launcher and the `phantombot`
+/// alias — first on the user PATH, exactly as the desktop installer's NSIS
+/// hook does (app/src-tauri/windows/hooks.nsh): read the value unexpanded,
+/// drop entries naming the same folder or the retired legacy folder, put the
+/// bin folder first, write REG_EXPAND_SZ, and tell Explorer windows the
+/// environment changed. The legacy folder's entry has to go and the bin
+/// folder has to lead: a typed `phantombot` resolving to the legacy hard link
+/// would run the old build after an update (a hard link does not follow the
+/// swap). Best effort: None when it worked.
 #[cfg(windows)]
-fn ensure_bin_on_user_path(bin_dir: &Path) -> Option<String> {
-    const SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+fn ensure_bin_on_user_path(bin_dir: &Path, old_dir: &Path) -> Option<String> {
+    const HEAD: &str = r#"$ErrorActionPreference = 'Stop'
 $d = $env:PHANTOMYARD_BIN.TrimEnd('\')
+$old = $env:PHANTOMYARD_OLD.TrimEnd('\')
 $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 $v = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-$p = @($v -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ine $d) })
-$p += $d
-$k.SetValue('Path', ($p -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+"#;
+    const TAIL: &str = r#"$k.SetValue('Path', $out, [Microsoft.Win32.RegistryValueKind]::ExpandString)
 try {
   Add-Type -Namespace Phantomyard -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);'
   $r = [IntPtr]::Zero
   [void][Phantomyard.Native]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero, 'Environment', 2, 5000, [ref]$r)
 } catch {}
 "#;
+    let script = [HEAD, PATH_REWRITE, TAIL].concat();
     let script_path = std::env::temp_dir().join(format!(
         "phantomyard-first-run-path-{}.ps1",
         std::process::id()
     ));
-    let out = std::fs::write(&script_path, SCRIPT)
+    let out = std::fs::write(&script_path, script)
         .map_err(|e| format!("{}: {e}", script_path.display()))
         .and_then(|_| {
             let out = std::process::Command::new("powershell")
@@ -375,6 +380,7 @@ try {
                 ])
                 .arg(&script_path)
                 .env("PHANTOMYARD_BIN", bin_dir)
+                .env("PHANTOMYARD_OLD", old_dir)
                 .output()
                 .map_err(|e| e.to_string())?;
             if out.status.success() {
@@ -387,9 +393,18 @@ try {
     out.err()
 }
 
+/// The PowerShell that rewrites `$v` (a user PATH value) into `$out`: drop
+/// every entry naming `$d` (the bin folder) or `$old` (the retired legacy
+/// folder), then put `$d` first. Shared by the script above and its test.
+#[cfg(windows)]
+const PATH_REWRITE: &str = r#"$p = @($v -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ine $d) -and ($_.TrimEnd('\') -ine $old) })
+$p = @($d) + $p
+$out = $p -join ';'
+"#;
+
 /// Unix: the alias sits beside the binary, on the PATH it was installed from.
 #[cfg(not(windows))]
-fn ensure_bin_on_user_path(_bin_dir: &Path) -> Option<String> {
+fn ensure_bin_on_user_path(_bin_dir: &Path, _old_dir: &Path) -> Option<String> {
     None
 }
 
@@ -479,7 +494,8 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
             }
             // Only now the slow step (PowerShell): the one-shot `/update`
             // relaunch may fire at any moment and needs the old path.
-            let path_warning = ensure_bin_on_user_path(&alias_dir(&new_binary));
+            let path_warning =
+                ensure_bin_on_user_path(&alias_dir(&new_binary), &roots.old_install_dir);
             let mut schtasks = crate::services::task_scheduler::ProcessSchtasksRunner;
             let failed_tasks = move_scheduled_tasks(&roots, &new_binary, &mut schtasks);
             if !failed_tasks.is_empty() {
@@ -1391,6 +1407,62 @@ mod tests {
         assert_eq!(fs::read(&old).unwrap(), fs::read(&new_binary).unwrap());
         // Already there: left alone.
         assert!(!link_old_program_path(&new_binary, &old).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_user_path_puts_the_bin_folder_first_and_drops_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("Phantomyard Desktop").join("bin");
+        let old = dir.path().join("Programs").join("phantombot");
+        let v = format!(
+            r"C:\Windows\System32;{}\;{};C:\Tools",
+            old.display(),
+            bin.display()
+        );
+        let script = [
+            "$ErrorActionPreference = 'Stop'\n",
+            "$d = $env:PHANTOMYARD_BIN.TrimEnd('\\')\n",
+            "$old = $env:PHANTOMYARD_OLD.TrimEnd('\\')\n",
+            "$v = $env:PHANTOMYARD_PATH\n",
+            PATH_REWRITE,
+            "[Console]::Out.Write($out)\n",
+        ]
+        .concat();
+        let script_path = dir.path().join("path.ps1");
+        fs::write(&script_path, script).unwrap();
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script_path)
+            .env("PHANTOMYARD_BIN", &bin)
+            .env("PHANTOMYARD_OLD", &old)
+            .env("PHANTOMYARD_PATH", &v)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // The bin folder leads, the legacy folder is gone, the rest stays in order.
+        let entries: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .split(';')
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                bin.display().to_string(),
+                r"C:\Windows\System32".to_string(),
+                r"C:\Tools".to_string(),
+            ]
+        );
     }
 
     #[test]
