@@ -13,6 +13,8 @@ use crate::cli::js_number_string;
 use crate::js;
 use crate::persona::decode_npub_to_hex;
 
+use super::app_settings::channels_failed;
+
 const APP_URL: &str = "https://chat.phantomyard.ai";
 
 // ---------------------------------------------------------------------------
@@ -240,6 +242,15 @@ pub fn configure_phantomchat(
     deps: &mut dyn PhantomchatDeps,
 ) -> String {
     let existing = deps.identity();
+    // The identity is read — and minted when absent — before anything is
+    // asked. A key that cannot be read or created fails the row outright
+    // (TS: `await deps.identity()` throws and the row's catch lands
+    // `channels failed: …`), never asking for an npub it could not save
+    // against. The parked error is reported the way `change_channels` reports
+    // any other parked failure (`channels failed: <message>`).
+    if let Some(error) = deps.take_error() {
+        return channels_failed(&error);
+    }
     let hint = format!(
         concat!(
             "To message '{persona}' you need the PhantomChat app on your device.\n\n",

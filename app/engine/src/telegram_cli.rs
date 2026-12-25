@@ -66,7 +66,11 @@ fn account(v: Option<&Value>) -> Option<ChannelsExisting> {
 
 /// The bot live for `persona`: its layered account, else its entry in the
 /// global routing table.
-fn existing_account(host: &Config, layered: &Config, persona: &str) -> Option<ChannelsExisting> {
+pub(crate) fn existing_account(
+    host: &Config,
+    layered: &Config,
+    persona: &str,
+) -> Option<ChannelsExisting> {
     account(layered.channels.get("telegram")).or_else(|| {
         account(
             host.channels

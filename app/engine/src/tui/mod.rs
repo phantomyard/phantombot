@@ -31,6 +31,7 @@ pub mod brain_onboarding;
 pub mod brain_test;
 pub mod canvas;
 pub mod channels_flow;
+pub mod channels_row;
 pub mod chat;
 pub mod chat_session;
 pub mod choose;
