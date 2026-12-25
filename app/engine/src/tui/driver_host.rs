@@ -475,16 +475,21 @@ impl DriverHost for RuntimeHost {
                     return;
                 };
                 let now = self.now();
-                let Some(session) = self.session_mut(token) else {
-                    return;
-                };
-                match app_commands::chat_send(shell, session, &command, now) {
-                    ChatSent::NotMine | ChatSent::Done => {}
-                    // Both wait for the frame that shows the reply (or the
-                    // prompt and its busy row) to reach the terminal.
-                    ChatSent::AfterReply(after) => self.after_send = Some(after),
-                    ChatSent::Turn(start) => self.pending_turn = Some(start),
+                if let Some(session) = self.session_mut(token) {
+                    match app_commands::chat_send(shell, session, &command, now) {
+                        ChatSent::NotMine | ChatSent::Done => {}
+                        // Both wait for the frame that shows the reply (or the
+                        // prompt and its busy row) to reach the terminal.
+                        ChatSent::AfterReply(after) => self.after_send = Some(after),
+                        ChatSent::Turn(start) => self.pending_turn = Some(start),
+                    }
                 }
+                // The frame the loop paints next must already carry the reply
+                // (or the prompt and its busy row): `painted` runs `afterSend`
+                // (`/restart`, `/update`) in the same call, before any repaint,
+                // so a reply only copied there would never reach the terminal
+                // before the process bounces.
+                self.sync_chat(shell);
             }
             HostCommand::Configure(action) => self.configure_row(shell, host, action),
             HostCommand::Keys(action) => {
@@ -556,11 +561,20 @@ impl DriverHost for RuntimeHost {
     }
 
     fn painted(&mut self, shell: &mut Shell, _host: &HostSnapshot) -> bool {
+        // The tool timeline's timer (`setTimeout(showTool, toolMinMs)`): a tool
+        // step running longer than the minimum gets its row while it runs,
+        // not when it ends. Before the chat copy, so the frame the loop paints
+        // next carries it.
+        let now = self.now();
+        if let Some((token, _)) = Self::active_session(shell) {
+            if let Some(session) = self.session_mut(token) {
+                session.runner_mut().flush_timers(now);
+            }
+        }
         // Settle the chat session's identity FIRST: a turn started below
         // belongs to the session `sync_chat` records, never to a worker a
         // later token change would mistake for a previous session's.
         let mut changed = self.sync_chat(shell);
-        let now = self.now();
         if let Some(after) = self.after_send.take() {
             if let Some((token, _)) = Self::active_session(shell) {
                 if let Some(session) = self.session_mut(token) {
@@ -1170,5 +1184,321 @@ mod tests {
         assert!(host.pending_turn.is_none());
         host.command(&mut shell, &snap, HostCommand::ChatAbort);
         assert!(host.turn.is_none());
+    }
+
+    // --- the landing, the timers and the paint order (review fixes) ------
+
+    #[test]
+    fn a_brain_landing_on_chat_arms_the_session_open() {
+        use crate::tui::app_effects::Job;
+        let mut shell = Shell::new(RouterOptions::default());
+        assert_eq!(shell.router.screen(), Screen::Wizard);
+        assert!(!shell.router.chat_armed());
+        assert!(shell.park_question(ScreenQuestion::BrainLanded {
+            landing: BrainLanding::Wizard {
+                persona: "phantom".to_string(),
+            },
+            landing_is_chat: true,
+        }));
+        assert_eq!(shell.router.screen(), Screen::Chat);
+        let jobs = shell.sync_effects();
+        assert!(
+            jobs.iter().any(|job| matches!(
+                job,
+                Job::OpenSession { persona, .. } if persona == "phantom"
+            )),
+            "landing on chat must arm the open: {jobs:?}"
+        );
+    }
+
+    /// A harness that yields one tool start and then holds the turn open
+    /// until the test releases it (`setTimeout(showTool, toolMinMs)`).
+    struct HeldTool {
+        detail: crate::turn::tool_note::ToolCallDetail,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl Harness for HeldTool {
+        fn id(&self) -> &str {
+            "mock"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn invoke(
+            &self,
+            _req: crate::turn::harness::HarnessRequest,
+        ) -> crate::turn::harness::ChunkStream {
+            let release = self
+                .release
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the harness is invoked once");
+            let mut first = Some(crate::turn::harness::HarnessChunk::Progress {
+                note: "Reading main.rs".to_string(),
+                tool: Some(self.detail.clone()),
+            });
+            let mut release = Some(release);
+            Box::new(std::iter::from_fn(move || {
+                if let Some(chunk) = first.take() {
+                    return Some(chunk);
+                }
+                let rx = release.take()?;
+                let _ = rx.recv();
+                None
+            }))
+        }
+    }
+
+    fn tool_rows(chat: &SharedChat) -> usize {
+        let cell = chat.borrow();
+        cell.chat
+            .as_ref()
+            .map(|view| {
+                view.messages
+                    .iter()
+                    .map(|m| {
+                        m.parts
+                            .iter()
+                            .filter(|p| {
+                                matches!(
+                                    p,
+                                    crate::tui::transcript_store::ChatMessagePart::Tool { .. }
+                                )
+                            })
+                            .count()
+                    })
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_tool_step_still_running_is_drawn_by_painted_once_it_outlives_the_minimum() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Mutex;
+
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let harness: Arc<dyn Harness> = Arc::new(HeldTool {
+            detail: crate::tui::chat_session::testing::read_detail(),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let (tx, rx) = mpsc::channel();
+        let scratch = ChatBackend::scratch_for("held-tool");
+        let (engine, _answers) = EngineHost::with_backend(
+            Arc::new(ChatBackend {
+                factory: Arc::new(move || vec![harness.clone()]),
+                scratch,
+            }),
+            quiet(),
+        );
+        let chat: SharedChat = Rc::new(RefCell::new(ChatMirror::default()));
+        let clock_handle = Arc::clone(&clock);
+        let mut host = RuntimeHost::new(engine, tx, chat.clone())
+            .with_clock(move || clock_handle.load(Ordering::Relaxed));
+        let mut shell = shell_on("phantom");
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+        open_session(&mut host, &mut shell);
+
+        send(&mut shell, &mut host, &snap, "run the long tool");
+
+        // The tool start reaches the host on the worker's first wake.
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the tool start wakes the loop");
+        host.wake(&mut shell, &snap);
+        assert_eq!(
+            tool_rows(&chat),
+            0,
+            "a held tool step is not drawn before its minimum"
+        );
+
+        clock.store(61_000, Ordering::Relaxed);
+        host.painted(&mut shell, &snap);
+        assert_eq!(
+            tool_rows(&chat),
+            1,
+            "the painted hook draws the held tool step while the turn is still open"
+        );
+
+        let _ = release_tx.send(());
+    }
+
+    /// A `ServiceControl` that records its restart in the log the port writes
+    /// frames to, so the order of the two is one sequence.
+    struct RecordingControl {
+        log: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl crate::services::lifecycle::ServiceControl for RecordingControl {
+        fn is_active(&mut self) -> bool {
+            true
+        }
+        fn start(&mut self) -> crate::services::lifecycle::ServiceControlResult {
+            crate::services::lifecycle::ServiceControlResult {
+                ok: true,
+                stderr: None,
+            }
+        }
+        fn stop(&mut self) -> crate::services::lifecycle::ServiceControlResult {
+            crate::services::lifecycle::ServiceControlResult {
+                ok: true,
+                stderr: None,
+            }
+        }
+        fn restart(&mut self) -> crate::services::lifecycle::ServiceControlResult {
+            self.log.lock().unwrap().push("restart".to_string());
+            crate::services::lifecycle::ServiceControlResult {
+                ok: true,
+                stderr: None,
+            }
+        }
+        fn rerender_unit_if_stale(&mut self) -> crate::services::lifecycle::RerenderResult {
+            crate::services::lifecycle::RerenderResult::default()
+        }
+    }
+
+    /// The effects backend whose `open` builds a real session with the
+    /// recording service control.
+    struct RestartBackend {
+        log: Arc<std::sync::Mutex<Vec<String>>>,
+        scratch: PathBuf,
+    }
+
+    impl EffectBackend for RestartBackend {
+        fn open(
+            &self,
+            persona: &str,
+            _working_dir: Option<PathBuf>,
+            _stderr: Box<dyn Write>,
+        ) -> Result<ChatSession, String> {
+            let persona_dir = self.scratch.join("personas").join(persona);
+            std::fs::create_dir_all(&persona_dir).unwrap();
+            std::fs::write(persona_dir.join("SOUL.md"), "soul").unwrap();
+            let config = crate::tui::chat_session::testing::test_config(
+                self.scratch.join("personas"),
+                self.scratch.join("memory.sqlite"),
+            );
+            crate::tui::chat_session::open_chat(crate::tui::chat_session::OpenChatInput {
+                config,
+                persona: persona.to_string(),
+                history_limit: None,
+                stderr: Some(Box::new(Vec::new())),
+                working_dir: Some(self.scratch.clone()),
+                memory: None,
+                harnesses: Some(Vec::new()),
+                service_control: Some(Box::new(RecordingControl {
+                    log: Arc::clone(&self.log),
+                })),
+            })
+            .map_err(|e| e.to_string())
+        }
+        fn gather_status(
+            &self,
+            _persona: &str,
+            _chain: Option<&[String]>,
+        ) -> Result<StatusRows, String> {
+            Ok(Vec::new())
+        }
+        fn probe_service(&self) -> Option<bool> {
+            None
+        }
+        fn run_doctor(&self, _persona: &str) -> Result<Box<DoctorReport>, String> {
+            Err("no doctor in this test".to_string())
+        }
+    }
+
+    /// A port that drains the host's answers before its scripted wakes and
+    /// writes every frame into the shared log, so frame order and side
+    /// effects are one sequence.
+    struct ScriptPort {
+        now: u64,
+        wakes: std::collections::VecDeque<Option<Wake>>,
+        answers: Receiver<crate::tui::app_host::HostAnswer>,
+        log: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl crate::tui::driver::DriverPort for ScriptPort {
+        fn now_ms(&mut self) -> u64 {
+            self.now
+        }
+        fn next_wake(&mut self, _timeout_ms: Option<u64>) -> Option<Wake> {
+            if let Ok(answer) = self.answers.try_recv() {
+                return Some(Wake::Answer(answer));
+            }
+            self.wakes.pop_front().unwrap_or(None)
+        }
+        fn write(&mut self, bytes: &str) {
+            self.log.lock().unwrap().push(format!("write:{bytes}"));
+        }
+    }
+
+    #[test]
+    fn a_restart_reply_is_painted_before_the_service_is_bounced() {
+        use crate::tui::app_scene::AppScene;
+        use crate::tui::driver::Driver;
+
+        let dir = std::env::temp_dir().join(format!("pb-restart-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let scope = crate::engine_scope::EngineScope {
+            config_home: dir.join("config").to_string_lossy().into_owned(),
+            data_home: dir.join("data").to_string_lossy().into_owned(),
+            state_home: dir.join("state").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap = snapshot_of(vec![persona("phantom")], "phantom");
+        let log_for_run = Arc::clone(&log);
+        let code = crate::engine_scope::run_in_engine_scope(scope, || {
+            let scratch = dir.join("scratch");
+            std::fs::create_dir_all(&scratch).unwrap();
+            let (engine, answers) = EngineHost::with_backend(
+                Arc::new(RestartBackend {
+                    log: Arc::clone(&log_for_run),
+                    scratch,
+                }),
+                quiet(),
+            );
+            let (tx, _wake_rx) = mpsc::channel();
+            let chat: SharedChat = Rc::new(RefCell::new(ChatMirror::default()));
+            let mut host = RuntimeHost::new(engine, tx, chat.clone()).with_clock(|| 1_000);
+            let mut scene = AppScene::new(snap.clone(), "/tmp/inbox/phantom", 40)
+                .with_chat_mirror(chat.clone());
+            let mut driver = Driver::new(
+                RouterOptions {
+                    start_persona: Some("phantom".to_string()),
+                    default_persona: "phantom".to_string(),
+                    ..Default::default()
+                },
+                100,
+                40,
+            );
+            let mut port = ScriptPort {
+                now: 1_000,
+                wakes: [
+                    Some(Wake::Input("/restart\r".to_string())),
+                    Some(Wake::Input("\u{11}".to_string())),
+                ]
+                .into_iter()
+                .collect(),
+                answers,
+                log: Arc::clone(&log_for_run),
+            };
+            driver.run(&mut scene, &mut host, &mut port)
+        });
+        assert_eq!(code, 0, "the ^q left the loop cleanly");
+        let log = log.lock().unwrap();
+        let restart_at = log
+            .iter()
+            .position(|entry| entry == "restart")
+            .expect("the restart ran");
+        assert!(
+            log[..restart_at]
+                .iter()
+                .any(|entry| entry.contains("restarting")),
+            "the reply frame must be written before the bounce: {log:?}"
+        );
     }
 }
