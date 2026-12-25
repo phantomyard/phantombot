@@ -96,6 +96,15 @@ pub trait DriverHost: EffectsHost {
     fn wake(&mut self, _shell: &mut Shell) -> bool {
         false
     }
+
+    /// Called once the render that follows a command has reached the
+    /// terminal: the host runs what had to wait for that frame. That is a
+    /// command's `afterSend` (`/update` and `/restart` end the process, so
+    /// their reply must be on screen first) and the start of a chat turn.
+    /// Returns whether to paint again. The default does nothing.
+    fn painted(&mut self, _shell: &mut Shell) -> bool {
+        false
+    }
 }
 
 /// The outside world: the clock, the terminal, the job answers.
@@ -267,7 +276,12 @@ impl Driver {
                         return false;
                     }
                 }
-                Step::Render => self.paint(scene, host, port),
+                Step::Render => {
+                    self.paint(scene, host, port);
+                    if host.painted(&mut self.shell) {
+                        self.paint(scene, host, port);
+                    }
+                }
             }
         }
         true
@@ -359,6 +373,8 @@ mod tests {
 
     // --- the scripted port ------------------------------------------------
 
+    type Log = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+
     /// A port that hands out pre-scripted wakes and records what was written
     /// and how long the loop was willing to wait.
     struct Port {
@@ -366,6 +382,7 @@ mod tests {
         wakes: std::collections::VecDeque<Option<Wake>>,
         written: Vec<String>,
         timeouts: Vec<Option<u64>>,
+        log: Log,
     }
 
     impl Port {
@@ -375,6 +392,7 @@ mod tests {
                 wakes: wakes.into(),
                 written: Vec::new(),
                 timeouts: Vec::new(),
+                log: Log::default(),
             }
         }
     }
@@ -389,6 +407,7 @@ mod tests {
         }
         fn write(&mut self, bytes: &str) {
             self.written.push(bytes.to_string());
+            self.log.borrow_mut().push("write");
         }
     }
 
@@ -403,6 +422,8 @@ mod tests {
         asked: Vec<crate::tui::question_queue::ScreenQuestion>,
         /// A command that asks the app to quit (`/quit` from the command path).
         quit_on_command: bool,
+        /// What happened in which order, shared with the [`Port`].
+        log: Log,
     }
 
     impl EffectsHost for Host {
@@ -418,6 +439,7 @@ mod tests {
     impl DriverHost for Host {
         fn command(&mut self, shell: &mut Shell, command: HostCommand) {
             self.commands.push(command);
+            self.log.borrow_mut().push("command");
             if self.quit_on_command {
                 shell.router.request_quit();
             }
@@ -428,6 +450,10 @@ mod tests {
                 changed |= shell.park_question(question);
             }
             changed
+        }
+        fn painted(&mut self, _shell: &mut Shell) -> bool {
+            self.log.borrow_mut().push("painted");
+            false
         }
     }
 
@@ -649,6 +675,27 @@ mod tests {
             }]
         );
         assert_eq!(driver.shell.states.chat.input.text, "");
+    }
+
+    #[test]
+    fn the_work_a_command_left_runs_after_its_frame_is_on_the_terminal() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![
+                opened(),
+                Some(Wake::Input("hi".to_string())),
+                Some(Wake::Input("\r".to_string())),
+                quit(),
+            ],
+        );
+        port.log = host.log.clone();
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        let log = host.log.borrow();
+        let sent = log.iter().position(|at| *at == "command").unwrap();
+        assert_eq!(log[sent..sent + 3], ["command", "write", "painted"]);
     }
 
     #[test]

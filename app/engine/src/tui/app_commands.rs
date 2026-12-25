@@ -33,6 +33,28 @@ use super::file_editor::FileEditorAction;
 use super::slash::command_name;
 use super::snapshot::HostSnapshot;
 use super::transcript_store::{ChatMessage, ChatRole};
+use super::turn_runner::TurnStart;
+use crate::channels::commands::AfterSend;
+
+/// What [`chat_send`] leaves for the host. Both kinds of work run from
+/// [`DriverHost::painted`](super::driver::DriverHost::painted), never inside
+/// the command: the frame that shows the reply (or the prompt and its busy
+/// row) must reach the terminal first.
+#[derive(Debug)]
+pub enum ChatSent {
+    /// Not a chat send: another command family's.
+    NotMine,
+    /// Nothing is left to do: answered in place, a quit, or a prompt queued
+    /// behind the turn it interrupted.
+    Done,
+    /// The reply is in the transcript. Run this once it has been painted:
+    /// `/update` and `/restart` end the process.
+    AfterReply(AfterSend),
+    /// A turn started. The host drives it (`ChatSession::drive_turn`), off the
+    /// loop's thread, or no key (`^c`, `/stop`, the next prompt) is read
+    /// before the turn has ended.
+    Turn(TurnStart),
+}
 
 /// `HostCommand::RunDoctor(name)` (the Dashboard's `d` row) and
 /// `HostCommand::DoctorRerun` (`a` on the Doctor screen). Returns `true` when
@@ -150,11 +172,13 @@ pub fn chat_abort(session: &mut ChatSession, command: &HostCommand) -> bool {
 /// `commandName(text)` decides the path. A command is answered by the session
 /// itself (`runCommand`): the user bubble and an `…` reply slot land in the
 /// transcript first, the reply is patched into the slot, and `afterSend`
-/// (the process-ending `/update` and `/restart`) runs strictly after the
-/// reply is on screen. `/quit` leaves the app through the router's quit
-/// request — the driver ends the loop. Anything else is a turn: `submit`
+/// (the process-ending `/update` and `/restart`) is handed back, to run
+/// strictly after the reply is on screen ([`ChatSent::AfterReply`]). `/quit`
+/// leaves the app through the router's quit request — the driver ends the
+/// loop. Anything else is a turn: `submit`
 /// with the box's attached-image lines, which interrupts any turn already in
-/// flight.
+/// flight. The turn is started here and driven by the host
+/// ([`ChatSent::Turn`]).
 ///
 /// `now_ms` is the caller's clock (`Date.now()` in the TS): the timestamps
 /// of the appended pair and the turn start.
@@ -163,15 +187,17 @@ pub fn chat_send(
     session: &mut ChatSession,
     command: &HostCommand,
     now_ms: u64,
-) -> bool {
+) -> ChatSent {
     let HostCommand::ChatSend { text, attached } = command else {
-        return false;
+        return ChatSent::NotMine;
     };
     // `sendBox`: `commandName(text) !== undefined` — the attached form only
     // ever goes to a turn.
     if command_name(text).is_none() {
-        session.submit(attached, now_ms);
-        return true;
+        return match session.runner_mut().submit(attached, now_ms) {
+            Some(start) => ChatSent::Turn(start),
+            None => ChatSent::Done,
+        };
     }
     // `runCommand`'s first line: the viewport snaps back to the live end.
     let _ = shell.command_started();
@@ -187,7 +213,7 @@ pub fn chat_send(
             // `/quit` (#731): the same exit `^q` takes, nothing left to show.
             if result.quit {
                 shell.router.request_quit();
-                return true;
+                return ChatSent::Done;
             }
             let reply = result.reply.clone();
             let _ = session
@@ -199,9 +225,10 @@ pub fn chat_send(
                 });
             // Strictly after the reply is on screen: `/update` and `/restart`
             // end this process, and a heads-up that lands after the process
-            // dies is no heads-up at all.
+            // dies is no heads-up at all. Patched is not painted, so the
+            // host runs it once the frame is out.
             if let Some(after) = result.after_send {
-                session.run_after_send(after);
+                return ChatSent::AfterReply(after);
             }
         }
         // A command name the box matched is always answered by the session
@@ -218,7 +245,7 @@ pub fn chat_send(
                 });
         }
     }
-    true
+    ChatSent::Done
 }
 
 #[cfg(test)]
@@ -716,12 +743,18 @@ mod tests {
         let (_fx, mut session) = session_with_reply("hi there");
         let mut shell = shell_on("phantom");
 
-        assert!(chat_send(
-            &mut shell,
-            &mut session,
-            &chat_send_command("hello"),
-            1_000
-        ));
+        let sent = chat_send(&mut shell, &mut session, &chat_send_command("hello"), 1_000);
+
+        // The prompt and the busy clock are up before the turn runs: the host
+        // paints, then drives it.
+        let snap = session.transcript().snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[1].text, "");
+        assert!(session.turn().get_snapshot().busy);
+        let ChatSent::Turn(start) = sent else {
+            panic!("a prompt starts a turn: {sent:?}");
+        };
+        session.drive_turn(start, 1_000);
 
         let snap = session.transcript().snapshot();
         assert_eq!(snap.len(), 2);
@@ -740,15 +773,16 @@ mod tests {
         let mut shell = shell_on("phantom");
         let attached = "look [Image #1]\n\n[attached: /inbox/a.png]";
 
-        assert!(chat_send(
+        let sent = chat_send(
             &mut shell,
             &mut session,
             &HostCommand::ChatSend {
                 text: "look [Image #1]".to_string(),
                 attached: attached.to_string(),
             },
-            1_000
-        ));
+            1_000,
+        );
+        assert!(matches!(sent, ChatSent::Turn(start) if start.text == attached));
 
         let snap = session.transcript().snapshot();
         assert_eq!(snap[0].text, attached);
@@ -760,12 +794,8 @@ mod tests {
         let mut shell = shell_on("phantom");
         shell.states.chat.scroll = 12;
 
-        assert!(chat_send(
-            &mut shell,
-            &mut session,
-            &chat_send_command("/wat"),
-            1_000
-        ));
+        let sent = chat_send(&mut shell, &mut session, &chat_send_command("/wat"), 1_000);
+        assert!(matches!(sent, ChatSent::Done));
 
         let snap = session.transcript().snapshot();
         assert_eq!(snap.len(), 2);
@@ -783,12 +813,8 @@ mod tests {
         let (_fx, mut session) = session_with_reply("ok");
         let mut shell = shell_on("phantom");
 
-        assert!(chat_send(
-            &mut shell,
-            &mut session,
-            &chat_send_command("/quit"),
-            1_000
-        ));
+        let sent = chat_send(&mut shell, &mut session, &chat_send_command("/quit"), 1_000);
+        assert!(matches!(sent, ChatSent::Done));
 
         assert!(shell.router.take_quit_request());
         // Taken once: the driver must not quit twice over a stale flag.
@@ -804,12 +830,25 @@ mod tests {
     fn another_command_is_not_the_chat_family() {
         let (_fx, mut session) = session_with_reply("ok");
         let mut shell = shell_on("phantom");
-        assert!(!chat_send(
-            &mut shell,
-            &mut session,
-            &HostCommand::Quit,
-            1_000
+        assert!(matches!(
+            chat_send(&mut shell, &mut session, &HostCommand::Quit, 1_000),
+            ChatSent::NotMine
         ));
         assert!(session.transcript().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_sent_while_a_turn_runs_interrupts_it_and_waits() {
+        let (_fx, mut session) = session_with_reply("ok");
+        let mut shell = shell_on("phantom");
+        let first = chat_send(&mut shell, &mut session, &chat_send_command("one"), 1_000);
+        let ChatSent::Turn(start) = first else {
+            panic!("a prompt starts a turn: {first:?}");
+        };
+
+        let second = chat_send(&mut shell, &mut session, &chat_send_command("two"), 2_000);
+
+        assert!(matches!(second, ChatSent::Done));
+        assert_eq!(start.signal.abort_reason().as_deref(), Some("interrupt"));
     }
 }
