@@ -272,7 +272,15 @@ impl UpdateHost for SystemUpdateHost {
     }
 
     fn swap(&mut self, opts: &ApplyUpdateOpts) -> Result<(), String> {
-        binary::apply_update(opts).map(|_| ())
+        let outcome = binary::apply_update(opts)?;
+        // Not fatal (the new binary is in place), but never silent: the typed
+        // `phantombot` may still start the old build.
+        if let Some(Err(e)) = outcome.alias {
+            self.err(&format!(
+                "warning: could not refresh the phantombot alias: {e}\n"
+            ));
+        }
+        Ok(())
     }
 
     /// `defaultHealUnits`: linux, user-systemd bus reachable; the roster comes
