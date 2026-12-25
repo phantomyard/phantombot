@@ -150,11 +150,12 @@ mod tests {
     use crate::tui::app_render::RenderEnv;
     use crate::tui::app_shell::Shell;
     use crate::tui::chat::ChatRuntime;
-    use crate::tui::dashboard::{HostSnapshot, PersonaSnapshot};
+    use crate::tui::dashboard;
     use crate::tui::doctor::Platform;
     use crate::tui::driver::Wake;
     use crate::tui::keys::KeysState;
     use crate::tui::paint::{move_to, CLEAR_LINE};
+    use crate::tui::snapshot::{self, HostSnapshot};
     use crate::tui::system::SystemLogState;
 
     const COLS: usize = 100;
@@ -299,36 +300,81 @@ mod tests {
     }
 
     impl DriverHost for Host {
-        fn command(&mut self, _shell: &mut Shell, _command: HostCommand) {}
+        fn command(&mut self, _shell: &mut Shell, _host: &HostSnapshot, _command: HostCommand) {}
     }
 
     struct Scene {
         rows: usize,
         host: HostSnapshot,
+        view: dashboard::HostSnapshot,
         keys_state: KeysState,
         system_state: SystemLogState,
     }
 
+    /// The one persona the mount's test scene shows: `robbie`, complete.
+    fn robbie() -> snapshot::PersonaSnapshot {
+        use crate::persona_complete::{PersonaCompleteness, WizardStep};
+        snapshot::PersonaSnapshot {
+            name: "robbie".to_string(),
+            dir: "/tmp/personas/robbie".to_string(),
+            is_default: true,
+            autostart: true,
+            autostart_mode: "login".to_string(),
+            autostart_via_default: false,
+            chain: Vec::new(),
+            native_keys: Vec::new(),
+            resolved_harness: None,
+            brain_configured: false,
+            channels: vec!["cli only".to_string()],
+            voice_provider: None,
+            voice_key_env: None,
+            voice_name: None,
+            voice_hears: false,
+            identity: snapshot::IdentitySnapshot {
+                files: Vec::new(),
+                description: None,
+            },
+            channel_details: Vec::new(),
+            nightly: None,
+            secret_names: None,
+            mcp_servers: None,
+            memory: snapshot::MemorySnapshot {
+                db_path: "/tmp/personas/robbie/memory.sqlite".to_string(),
+                db_bytes: Some(1024),
+                journal_rows: None,
+                oldest_journal_day: None,
+                drawer_counts: None,
+                kb_notes: None,
+                kb_links: None,
+                embedding: None,
+                indexed_in_space: None,
+                indexed_total: None,
+            },
+            completeness: PersonaCompleteness {
+                persona: "robbie".to_string(),
+                complete: true,
+                requirements: Vec::new(),
+                resume_at: WizardStep::Done,
+            },
+            config_sources: None,
+        }
+    }
+
     impl Scene {
         fn new() -> Self {
+            let host = HostSnapshot {
+                version: crate::version::VERSION.to_string(),
+                service_active: None,
+                update_channel: "stable".to_string(),
+                default_persona: "robbie".to_string(),
+                personas_dir: "/tmp/personas".to_string(),
+                personas: vec![robbie()],
+            };
+            let view = crate::tui::app_scene::dashboard_host(&host, None);
             Scene {
                 rows: 0,
-                host: HostSnapshot {
-                    version: crate::version::VERSION.to_string(),
-                    service_active: None,
-                    update_channel: "stable".to_string(),
-                    default_persona: "robbie".to_string(),
-                    personas_dir: "/tmp/personas".to_string(),
-                    personas: vec![PersonaSnapshot {
-                        name: "robbie".to_string(),
-                        is_default: true,
-                        autostart: true,
-                        complete: true,
-                        brain: Some("claude".to_string()),
-                        channels: vec!["cli only".to_string()],
-                        memory_db_bytes: Some(1024),
-                    }],
-                },
+                host,
+                view,
                 keys_state: KeysState::default(),
                 system_state: SystemLogState::default(),
             }
@@ -343,9 +389,12 @@ mod tests {
         fn persona_present(&self) -> bool {
             true
         }
+        fn host(&self) -> &HostSnapshot {
+            &self.host
+        }
         fn dispatch_env(&self) -> DispatchEnv<'_> {
             DispatchEnv {
-                personas: &self.host.personas,
+                personas: &self.view.personas,
                 keys_rows: &[],
                 mcp_servers: &[],
                 system: crate::tui::app_dispatch::SystemScope {
@@ -363,8 +412,8 @@ mod tests {
         fn render_env(&self) -> RenderEnv<'_> {
             RenderEnv {
                 version: crate::version::VERSION,
-                host: &self.host,
-                persona: self.host.personas.first(),
+                host: &self.view,
+                persona: self.view.personas.first(),
                 chat: None,
                 chat_runtime: ChatRuntime::default(),
                 configure: None,

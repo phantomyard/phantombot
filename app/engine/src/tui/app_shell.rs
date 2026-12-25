@@ -447,7 +447,12 @@ impl Shell {
 
     /// `effects.sync(...)`: the background jobs whose dependencies moved.
     /// The driver starts them; unchanged inputs return no jobs.
+    ///
+    /// `useEffect([screen])` comes first: landing on chat (from the wizard, a
+    /// brain landing, anywhere) arms the session-open latch before the effects
+    /// are read, so the open job is issued on the same pass.
     pub fn sync_effects(&mut self) -> Vec<Job> {
+        self.router.arm_chat_on_screen();
         let screen = self.router.screen();
         let persona = self.router.persona_name().to_string();
         let chat_armed = self.router.should_open_session();

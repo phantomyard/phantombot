@@ -14,6 +14,9 @@
 //! [`snapshot::HostSnapshot`] and an explicit env value, never from the disk or
 //! `std::env` directly, except through the two `*_now` helpers the mount calls.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::app_dispatch::{self, DispatchEnv, ScreenStates, SystemScope};
 use super::app_render::{RenderEnv, SystemLogs};
 use super::app_shell::Shell;
@@ -258,6 +261,19 @@ struct SystemScopeCache {
     source_count: usize,
 }
 
+/// The chat's live data the production host owns: the session's transcript
+/// view and the running turn's activity. The scene paints it and the host
+/// ([`super::driver_host::RuntimeHost`]) writes it — one shared cell, because
+/// only the host can see the session and only the scene can paint.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ChatMirror {
+    pub chat: Option<ChatView>,
+    pub busy: Option<TurnActivity>,
+}
+
+/// The shared chat cell between the scene and the production host.
+pub type SharedChat = Rc<RefCell<ChatMirror>>;
+
 /// The production scene: the app's host-side data (what the mount loaded)
 /// plus the shell's own screen state, assembled into the two scopes the key
 /// dispatch and the render switch read ([`DriverScene`]).
@@ -339,6 +355,9 @@ pub struct AppScene {
     /// `refresh()`'s second half (`setDetailNonce`), the first being the
     /// reload.
     host_nonce: u64,
+    /// The shared chat cell, when the mount shares one with the production
+    /// host: `sync` copies the host's chat view and turn activity from it.
+    chat_mirror: Option<SharedChat>,
 }
 
 impl AppScene {
@@ -377,7 +396,17 @@ impl AppScene {
             platform: Platform::current(),
             host_loader: None,
             host_nonce: 0,
+            chat_mirror: None,
         }
+    }
+
+    /// Share the chat's live view with the production host: every
+    /// [`DriverScene::sync`] copies the cell's chat view and turn activity in
+    /// before the shell's own chat state is applied, so the transcript and
+    /// the running turn are painted from what the session last reported.
+    pub fn with_chat_mirror(mut self, chat: SharedChat) -> Self {
+        self.chat_mirror = Some(chat);
+        self
     }
 
     /// Give the scene the host read its `refresh()` uses (`hostSnapshot()`):
@@ -405,6 +434,11 @@ impl AppScene {
 impl DriverScene for AppScene {
     fn sync(&mut self, shell: &Shell, now_ms: u64) {
         self.now_ms = now_ms;
+        if let Some(mirror) = &self.chat_mirror {
+            let mirror = mirror.borrow();
+            self.chat = mirror.chat.clone();
+            self.busy = mirror.busy.clone();
+        }
         let nonce = shell.effects.detail_nonce();
         if nonce != self.host_nonce {
             self.host_nonce = nonce;
@@ -489,6 +523,10 @@ impl DriverScene for AppScene {
 
     fn persona_present(&self) -> bool {
         self.persona.is_some()
+    }
+
+    fn host(&self) -> &HostSnapshot {
+        &self.host
     }
 
     fn dispatch_env(&self) -> DispatchEnv<'_> {

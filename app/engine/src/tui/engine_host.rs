@@ -221,6 +221,18 @@ impl EngineHost {
         self
     }
 
+    /// The session held under `token`: the chat session an answered
+    /// `open_session` opened and no `close_session` has closed yet.
+    pub fn session(&self, token: u64) -> Option<&ChatSession> {
+        self.sessions.get(&token)
+    }
+
+    /// The session held under `token`, to drive its turn and its commands
+    /// (the loop's [`super::driver_host::RuntimeHost`] is the one caller).
+    pub fn session_mut(&mut self, token: u64) -> Option<&mut ChatSession> {
+        self.sessions.get_mut(&token)
+    }
+
     /// The tokens of the sessions currently held, ascending (tests and
     /// diagnostics; nothing in the loop reads this).
     pub fn held_tokens(&self) -> Vec<u64> {
