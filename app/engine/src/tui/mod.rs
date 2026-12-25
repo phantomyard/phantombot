@@ -91,6 +91,7 @@ pub mod theme;
 pub mod transcript;
 pub mod transcript_store;
 pub mod turn_runner;
+pub mod turn_worker;
 pub mod voice_flow;
 pub mod voice_row;
 pub mod wizard;
