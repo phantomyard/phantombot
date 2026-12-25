@@ -40,9 +40,16 @@ PRs, not dates.
 
 Decided with the principal 2026-12-19.
 
-- **One binary everywhere**, desktop and server. On Linux it links GTK/WebKit,
-  so servers install those libraries with the package (about 150 MB, unused).
-  A screen is needed only for `--desktop`.
+- **One binary everywhere**, desktop and server. The Linux desktop bundles
+  link GTK/WebKit, because a screen is needed only for `--desktop`. The
+  legacy Linux files, `phantombot-<tag>-linux-x64` and `-linux-arm64`, are
+  the engine-only build (release `phantomyard-native`): they link neither
+  GTK, WebKit nor libsoup, so a server installs no extra libraries (decided
+  with the principal 2026-12-25), and their glibc floor is 2.17 — the same
+  as the TypeScript file they replace — so a host on Ubuntu 20.04 or Debian
+  11 still starts after updating. Built with cargo-zigbuild against the
+  glibc 2.17 stubs; the `legacy-linux` CI job fails a file that needs a
+  newer `GLIBC_*` symbol.
 - **Commands.** No arguments = the TUI in the terminal (no window);
   `--desktop` = Phantomyard Desktop (installers create shortcuts that run
   this); `-p` = one headless answer; `serve` = the phantom as a service;
@@ -116,7 +123,7 @@ Decided with the principal 2026-12-19.
 | R7 | Remaining CLI, install, update, services, Windows scheduler; help, usage errors and parser corner cases for EVERY command, including the S1-R6 ones that hand those to TypeScript today; the contract runner rewritten in Rust (cases and expectations as data files) so the suites outlive Bun | R2-R6 |
 | R8 | TUI in Rust: same screens, keys and flows as the Ink TUI, checked against frames recorded from it first (it calls channel commands and status, the MCP hub and the CLI flows) | R1-R7 |
 | S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), the hand-over in the last phantombot + Electron updates; Electron API keys handed over and recovery verified before Electron is removed. Built and contract-tested unrouted (like R1-R8) and merged BEFORE R9, so the first Rust-only Preview release already carries it; the hand-over reaches the fleet only with the Stable promote after R10 | R1-R8 |
-| R9 | Switch: Rust is the only engine; delete all TypeScript, Bun and `phantombot-host`; Preview 100% Rust. Keeps the legacy update contract: the release still publishes `phantombot-<tag>-<target>` (now the Rust binary, which answers as `phantombot` by its call name), so a Preview host's TypeScript `phantombot update` fetches it, its services keep calling `phantombot`, and its first run goes through S-last's migrate. The desktop bundle drops the `phantombot-host` sidecar in the same release, and the app updater replaces the whole bundle | S-last |
+| R9 | Switch: Rust is the only engine; delete all TypeScript, Bun and `phantombot-host`; Preview 100% Rust. Keeps the legacy update contract: the release still publishes `phantombot-<tag>-<target>` (now the Rust binary, which answers as `phantombot` by its call name), so a Preview host's TypeScript `phantombot update` fetches it, its services keep calling `phantombot`, and its first run goes through S-last's migrate. On Linux those two files are the engine-only build (no GTK/WebKit/libsoup), built with cargo-zigbuild against glibc 2.17 (the TypeScript file's floor) and proven by the `legacy-linux` CI job, which also fails a file that needs a newer `GLIBC_*` symbol — the R9 release job must build them the same way (zig 0.17.1 + cargo-zigbuild 0.25.1, target `<arch>-unknown-linux-gnu.2.17`). The desktop bundle drops the `phantombot-host` sidecar in the same release, and the app updater replaces the whole bundle | S-last |
 | R10 | Headless upgrade on the rig and the VPS, fixed until clean: Stable -> Preview AND a Preview host that was on the last pre-R9 release -> R9+, both through S-last's migrate path; then the principal promotes Stable, which ships the hand-over | R9 |
 | S-end | Remove other old names; the `phantombot` alias is never removed | nothing calls them |
 
