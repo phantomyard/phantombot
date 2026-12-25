@@ -182,6 +182,24 @@ pub fn run_native(args: &[String]) -> Option<i32> {
         return None;
     }
     vault::bootstrap::enter_cli();
+    // Item 15: the first run under the legacy `phantombot` name installs
+    // itself as `phantomyard-ai` and runs the program migration. Best-effort,
+    // stderr only, never changes the command's stdout or exit code. After a
+    // successful migration the process re-execs the installed binary, so
+    // `current_exe()` for the rest of this invocation is the install and not
+    // the backup copy the old `phantombot` was renamed into.
+    match migrate::first_run::run_on_launch() {
+        migrate::first_run::LaunchHook::Continue => {}
+        migrate::first_run::LaunchHook::Line(line) => vault::err(&line),
+        migrate::first_run::LaunchHook::Reexec { line, installed } => {
+            vault::err(&line);
+            let err = migrate::first_run::reexec_installed(&installed);
+            vault::err(&format!(
+                "phantombot: could not re-exec {}: {err}; continuing in this process\n",
+                installed.display()
+            ));
+        }
+    }
     let code = dispatch(args);
     // A command that stopped because the host or a vault cannot be read ends
     // as TypeScript's thrown error does, not as a hand-over.

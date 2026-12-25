@@ -258,7 +258,7 @@ fn run_migration(roots: &Roots, opts: CliOptions, now: SystemTime) -> Outcome {
 
 /// The backup folder stamp (`20261221T220000Z`) and manifest timestamp
 /// (`2026-12-21T22:00:00.000Z`) for `now`.
-fn stamp_and_created(now: SystemTime) -> (String, String) {
+pub(crate) fn stamp_and_created(now: SystemTime) -> (String, String) {
     let created = crate::memory::journal_render::now_iso(now);
     let mut stamp = String::new();
     for c in created.chars() {
