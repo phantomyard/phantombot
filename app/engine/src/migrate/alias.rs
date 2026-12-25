@@ -252,6 +252,79 @@ pub fn ensure_alias(target: &Path) -> Result<AliasState, AliasError> {
     }
 }
 
+/// Re-point the Windows console hard links at `target` after a self-update
+/// swapped the binary in. A hard link does not follow the rename-aside swap:
+/// the launcher (`bin\phantomyard-ai.com`) and the alias (`bin\phantombot.com`)
+/// still link the OLD file, now `old_binary` (`phantomyard-ai.exe.old`), so
+/// [`ensure_alias`] would see them equal to each other and report
+/// [`AliasState::Present`] while `phantombot` still runs the old build.
+///
+/// Only links that are hard links of `old_binary` are replaced; a launcher
+/// from another program (a desktop install's console launcher) is left
+/// untouched and reported as [`AliasError::Conflict`].
+#[cfg(windows)]
+pub fn relink_after_swap(target: &Path, old_binary: &Path) -> Result<AliasState, AliasError> {
+    let launcher = launcher_for(target);
+    let mut relaunched = false;
+    match fs::symlink_metadata(&launcher) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = launcher.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_err(&launcher, e))?;
+            }
+            fs::hard_link(target, &launcher).map_err(|e| io_err(&launcher, e))?;
+            relaunched = true;
+        }
+        Err(e) => return Err(io_err(&launcher, e)),
+        Ok(_) if same_windows_file(&launcher, target) => {}
+        Ok(_) if same_windows_file(&launcher, old_binary) => {
+            replace_hard_link(&launcher, target)?;
+            relaunched = true;
+        }
+        Ok(_) => return Err(AliasError::Conflict(launcher)),
+    }
+    let alias = launcher.with_file_name(ALIAS_NAME);
+    match fs::symlink_metadata(&alias) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::hard_link(&launcher, &alias).map_err(|e| io_err(&alias, e))?;
+            Ok(AliasState::Created)
+        }
+        Err(e) => Err(io_err(&alias, e)),
+        Ok(_) if same_windows_file(&alias, &launcher) => Ok(if relaunched {
+            AliasState::Repaired
+        } else {
+            AliasState::Present
+        }),
+        Ok(_) if same_windows_file(&alias, old_binary) => {
+            replace_hard_link(&alias, &launcher)?;
+            Ok(AliasState::Repaired)
+        }
+        Ok(_) => Err(AliasError::Conflict(alias)),
+    }
+}
+
+/// Replace the hard link at `dest` with a fresh link to `source`. A running
+/// image cannot be deleted on Windows but can be renamed aside (the same
+/// rule the binary swap relies on): move the stale link out of the way, link
+/// the new file in, then tidy the aside name when it is free.
+#[cfg(windows)]
+fn replace_hard_link(dest: &Path, source: &Path) -> Result<(), AliasError> {
+    let aside = dest.with_file_name(format!(
+        "{}.old",
+        dest.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ));
+    let _ = fs::remove_file(&aside);
+    fs::rename(dest, &aside).map_err(|e| io_err(dest, e))?;
+    if let Err(e) = fs::hard_link(source, dest) {
+        // Put the old link back: the alias never goes missing.
+        let _ = fs::rename(&aside, dest);
+        return Err(io_err(dest, e));
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(())
+}
+
 #[cfg(windows)]
 fn same_windows_file(alias: &Path, target: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;

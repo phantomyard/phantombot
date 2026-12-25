@@ -218,7 +218,16 @@ windows-x64, and windows-arm64; this machine reports platform={proc_platform} ar
 
     // Resolve symlinks so target swaps land on the real file.
     let raw_bin_path = host.exec_path();
-    let bin_path = host.realpath(&raw_bin_path);
+    let mut bin_path = host.realpath(&raw_bin_path);
+
+    // Windows: after the first-run migration `phantombot` is the console
+    // launcher `<app dir>\bin\phantombot.com` (a hard link chain through
+    // `bin\phantomyard-ai.com` to the installed `phantomyard-ai.exe`). Hard
+    // links do not resolve like symlinks, so the `.com` name maps back to the
+    // `.exe` the swap must replace.
+    if let Some(exe) = windows_console_exe(&bin_path) {
+        bin_path = exe;
+    }
 
     // Accept the POSIX `phantombot` and the migrated binary `phantomyard-ai`
     // (first run installs that name, and the `phantombot` alias resolves to
@@ -532,6 +541,41 @@ fn js_basename(path: &str) -> &str {
     trimmed.rsplit(['/', '\\']).next().unwrap_or("")
 }
 
+/// The folder containing `path`, splitting on BOTH separators (the same
+/// convention as [`js_basename`]). `None` at a root, a drive root (`C:\`) or
+/// a bare file name.
+fn parent_path(path: &str) -> Option<&str> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let idx = trimmed.rfind(['/', '\\'])?;
+    let parent = &trimmed[..idx];
+    if parent.is_empty() || parent.ends_with(':') {
+        return None;
+    }
+    Some(parent)
+}
+
+/// Windows: map the console hard links `<app dir>\bin\phantombot.com` (the
+/// permanent alias) and `<app dir>\bin\phantomyard-ai.com` (the console
+/// launcher) back to the installed binary they hard-link,
+/// `<app dir>\phantomyard-ai.exe` — the file `update` replaces. `None` for any
+/// other path (a `.com` elsewhere is not named like the installed layout).
+fn windows_console_exe(path: &str) -> Option<String> {
+    let base = js_basename(path).to_ascii_lowercase();
+    let stem = base.strip_suffix(".com")?;
+    if stem != "phantombot" && stem != crate::migrate::alias::TARGET_NAME {
+        return None;
+    }
+    let bin_dir = parent_path(path)?;
+    if !js_basename(bin_dir).eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let app_dir = parent_path(bin_dir)?;
+    if app_dir.is_empty() {
+        return None;
+    }
+    Some(format!("{app_dir}\\phantomyard-ai.exe"))
+}
+
 /// `realpath` result normalised to what Node's `fs.promises.realpath`
 /// returns: Windows `std::fs::canonicalize` always prefixes a verbatim marker
 /// (`\\?\C:\...`, `\\?\UNC\server\share`), Node strips it. Keeping the
@@ -569,6 +613,7 @@ mod tests {
         restart: Result<(), Option<String>>,
         restart_cmd: String,
         realpath: Option<String>,
+        swap_target: Option<String>,
         out: Vec<String>,
         err: Vec<String>,
         calls: Vec<String>,
@@ -604,6 +649,7 @@ mod tests {
                 restart: Ok(()),
                 restart_cmd: "systemctl --user restart phantombot.service".to_string(),
                 realpath: None,
+                swap_target: None,
                 out: Vec::new(),
                 err: Vec::new(),
                 calls: Vec::new(),
@@ -678,8 +724,9 @@ mod tests {
                 .push(format!("download:{}", opts.dest_path.display()));
             self.download.clone()
         }
-        fn swap(&mut self, _opts: &ApplyUpdateOpts) -> Result<(), String> {
+        fn swap(&mut self, opts: &ApplyUpdateOpts) -> Result<(), String> {
             self.calls.push("swap".to_string());
+            self.swap_target = Some(opts.target_path.to_string_lossy().into_owned());
             self.swap.clone().map(|_| ())
         }
         fn heal_units(&mut self, _bin_path: &str) -> HealOutcome {
@@ -796,6 +843,64 @@ Build a release binary with 'bun run build' first.\n"
         w.exec = "C:\\Users\\x\\bin\\phantomyard-ai.exe".to_string();
         assert_eq!(run_update(&install(), &mut w), 0);
         assert!(w.calls.contains(&"swap".to_string()));
+    }
+
+    #[test]
+    fn windows_console_launchers_resolve_to_the_installed_exe() {
+        // After the first-run migration on Windows, `phantombot` is the
+        // console alias `...\bin\phantombot.com`: a hard link of the
+        // installed `phantomyard-ai.exe`. Hard links do not resolve like
+        // symlinks, so the `.com` name maps back to the `.exe` the swap
+        // replaces — never the link itself.
+        let exe = "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\phantomyard-ai.exe";
+        for exec in [
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantombot.com",
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantomyard-ai.com",
+        ] {
+            let mut f = Fake::new();
+            f.exec = exec.to_string();
+            assert_eq!(run_update(&install(), &mut f), 0, "{exec}");
+            assert_eq!(f.swap_target.as_deref(), Some(exe), "{exec}");
+            assert!(
+                f.out.contains(&format!("installed v1.2.0 at {exe}.\n")),
+                "{exec}: {:?}",
+                f.out
+            );
+        }
+        // `--check` from the console launcher reports the release too.
+        let mut c = Fake::new();
+        c.exec =
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantombot.com".to_string();
+        assert_eq!(
+            run_update(
+                &RunUpdateInput {
+                    check: true,
+                    ..Default::default()
+                },
+                &mut c
+            ),
+            2
+        );
+        assert_eq!(c.swap_target, None);
+    }
+
+    #[test]
+    fn a_com_name_outside_the_installed_layout_is_not_a_phantombot_binary() {
+        for exec in [
+            "C:\\tools\\phantombot.com",
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\phantombot.com",
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\other.com",
+        ] {
+            let mut f = Fake::new();
+            f.exec = exec.to_string();
+            assert_eq!(run_update(&install(), &mut f), 1, "{exec}");
+            assert!(
+                f.err[0].starts_with(&format!("not a phantombot binary at {exec} ")),
+                "{exec}: {:?}",
+                f.err
+            );
+            assert_eq!(f.swap_target, None);
+        }
     }
 
     #[test]

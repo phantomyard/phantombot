@@ -256,19 +256,49 @@ pub fn apply_update(opts: &ApplyUpdateOpts) -> Result<ApplyOutcome, String> {
         return Err(format!("temp file missing: {}", opts.temp_path.display()));
     }
     let proc_platform = opts.proc_platform.as_deref().unwrap_or(current_platform());
-    if proc_platform == "win32" {
-        apply_update_windows(&opts.temp_path, &opts.target_path)?;
+    let old_path = if proc_platform == "win32" {
+        Some(apply_update_windows(&opts.temp_path, &opts.target_path)?)
     } else {
         apply_update_posix(&opts.temp_path, &opts.target_path)?;
-    }
+        None
+    };
     // S-last: every update recreates the permanent `phantombot` alias
     // when missing / dangling. Never fatal: the new binary is in place.
+    // Windows: the hard links still point at the file the swap renamed aside.
     let alias = if is_alias_target(&opts.target_path) {
-        Some(ensure_alias(&opts.target_path))
+        Some(alias_after_swap(
+            &opts.target_path,
+            old_path.as_deref(),
+            proc_platform,
+        ))
     } else {
         None
     };
     Ok(ApplyOutcome { alias })
+}
+
+/// S-last alias refresh after the swap: on Windows re-point the console hard
+/// links (`old_path` is the file the swap renamed aside) at the new binary;
+/// everywhere else create/repair the `phantombot` symlink as before.
+#[cfg(windows)]
+fn alias_after_swap(
+    target: &Path,
+    old_path: Option<&Path>,
+    proc_platform: &str,
+) -> Result<AliasState, AliasError> {
+    match (proc_platform == "win32", old_path) {
+        (true, Some(old)) => crate::migrate::alias::relink_after_swap(target, old),
+        _ => ensure_alias(target),
+    }
+}
+
+#[cfg(not(windows))]
+fn alias_after_swap(
+    target: &Path,
+    _old_path: Option<&Path>,
+    _proc_platform: &str,
+) -> Result<AliasState, AliasError> {
+    ensure_alias(target)
 }
 
 fn apply_update_posix(temp_path: &Path, target_path: &Path) -> Result<(), String> {
@@ -299,8 +329,10 @@ fn apply_update_posix(temp_path: &Path, target_path: &Path) -> Result<(), String
 }
 
 /// Windows binary swap: rename the running exe aside, drop the new one in.
-/// Never deletes the `.old` — the relaunched process tidies it up.
-fn apply_update_windows(temp_path: &Path, target_path: &Path) -> Result<(), String> {
+/// Never deletes the `.old` — the relaunched process tidies it up. Returns
+/// the path the old binary was renamed to (the console hard links still
+/// point at that file until [`alias_after_swap`] re-points them).
+fn apply_update_windows(temp_path: &Path, target_path: &Path) -> Result<PathBuf, String> {
     let mut old_path = sibling(target_path, &format!("{}.old", file_name(target_path)));
     if old_path.exists() {
         let _ = fs::remove_file(&old_path);
@@ -333,7 +365,7 @@ fn apply_update_windows(temp_path: &Path, target_path: &Path) -> Result<(), Stri
             target_path.display()
         ));
     }
-    Ok(())
+    Ok(old_path)
 }
 
 /// Remove stale `<binary>.old` artifacts left behind by a Windows
