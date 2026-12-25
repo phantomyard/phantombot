@@ -48,6 +48,7 @@ pub mod decision_model_row;
 pub mod doctor;
 pub mod doctor_report;
 pub mod driver;
+pub mod driver_host;
 pub mod editor_buffer;
 pub mod engine_host;
 pub mod entry;

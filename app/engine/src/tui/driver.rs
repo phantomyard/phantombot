@@ -34,6 +34,7 @@ use super::app_host::{self, EffectsHost, HostAnswer};
 use super::app_render::{self, RenderEnv};
 use super::app_shell::{Shell, Step};
 use super::paint::FrameWriter;
+use super::snapshot::HostSnapshot;
 
 /// One external wake the loop waited for.
 #[derive(Debug)]
@@ -69,6 +70,10 @@ pub trait DriverScene {
     /// Whether the router's persona resolves against the host's list — the
     /// `persona` the view precedence reads.
     fn persona_present(&self) -> bool;
+    /// The loaded host snapshot (`host` in `App.tsx`): what a screen callback
+    /// resolves its row against — the selected phantom, the host's default
+    /// and release ring, the persona count.
+    fn host(&self) -> &HostSnapshot;
     /// The snapshots a keypress resolves its rows against.
     fn dispatch_env(&self) -> DispatchEnv<'_>;
     /// The snapshots and screen data one frame paints from.
@@ -83,17 +88,18 @@ pub trait DriverScene {
 /// ([`HostCommand`]).
 pub trait DriverHost: EffectsHost {
     /// Perform one `HostCommand` the key dispatch returned (a chat send, a
-    /// settings row's flow, the doctor run, …). The render that follows is
-    /// the loop's, never the command's: the visible state is painted from
-    /// the shell's state, as React re-renders after a handler.
-    fn command(&mut self, shell: &mut Shell, command: HostCommand);
+    /// settings row's flow, the doctor run, …). `host` is the loaded host
+    /// snapshot the callback resolves its row against. The render that
+    /// follows is the loop's, never the command's: the visible state is
+    /// painted from the shell's state, as React re-renders after a handler.
+    fn command(&mut self, shell: &mut Shell, host: &HostSnapshot, command: HostCommand);
 
     /// Called on [`Wake::Changed`], before the repaint: the host drains what
     /// its worker threads handed over — a flow's question screen
     /// (`question_queue`) — and parks it on the shell. Returns whether the
     /// shell changed. The default does nothing: a host with no threads behind
     /// it has nothing to drain.
-    fn wake(&mut self, _shell: &mut Shell) -> bool {
+    fn wake(&mut self, _shell: &mut Shell, _host: &HostSnapshot) -> bool {
         false
     }
 
@@ -102,7 +108,7 @@ pub trait DriverHost: EffectsHost {
     /// command's `afterSend` (`/update` and `/restart` end the process, so
     /// their reply must be on screen first) and the start of a chat turn.
     /// Returns whether to paint again. The default does nothing.
-    fn painted(&mut self, _shell: &mut Shell) -> bool {
+    fn painted(&mut self, _shell: &mut Shell, _host: &HostSnapshot) -> bool {
         false
     }
 }
@@ -211,7 +217,7 @@ impl Driver {
                     // A flow sends this right after its question. Parked only
                     // here, a key queued ahead of it still goes to the screen
                     // the user was looking at.
-                    host.wake(&mut self.shell);
+                    host.wake(&mut self.shell, scene.host());
                     if !self.refresh(scene, host, port) {
                         return 0;
                     }
@@ -269,7 +275,7 @@ impl Driver {
             match step {
                 Step::Quit => return false,
                 Step::Host(command) => {
-                    host.command(&mut self.shell, command);
+                    host.command(&mut self.shell, scene.host(), command);
                     // `/quit` from the command path: a command ends the app
                     // the same way `^q` does (`props.onQuit()` in Chat.tsx).
                     if self.shell.router.take_quit_request() {
@@ -278,7 +284,7 @@ impl Driver {
                 }
                 Step::Render => {
                     self.paint(scene, host, port);
-                    if host.painted(&mut self.shell) {
+                    if host.painted(&mut self.shell, scene.host()) {
                         self.paint(scene, host, port);
                     }
                 }
@@ -363,9 +369,10 @@ mod tests {
     use crate::tui::app_dispatch::SystemScope;
     use crate::tui::app_host::HostAnswer;
     use crate::tui::chat::{ChatRuntime, ChatView};
-    use crate::tui::dashboard::{HostSnapshot, PersonaSnapshot};
+    use crate::tui::dashboard;
     use crate::tui::doctor::Platform;
     use crate::tui::keys::KeysState;
+    use crate::tui::snapshot::{self, HostSnapshot};
     use crate::tui::system::SystemLogState;
 
     const COLS: usize = 100;
@@ -437,21 +444,21 @@ mod tests {
     }
 
     impl DriverHost for Host {
-        fn command(&mut self, shell: &mut Shell, command: HostCommand) {
+        fn command(&mut self, shell: &mut Shell, _host: &HostSnapshot, command: HostCommand) {
             self.commands.push(command);
             self.log.borrow_mut().push("command");
             if self.quit_on_command {
                 shell.router.request_quit();
             }
         }
-        fn wake(&mut self, shell: &mut Shell) -> bool {
+        fn wake(&mut self, shell: &mut Shell, _host: &HostSnapshot) -> bool {
             let mut changed = false;
             for question in self.asked.drain(..) {
                 changed |= shell.park_question(question);
             }
             changed
         }
-        fn painted(&mut self, _shell: &mut Shell) -> bool {
+        fn painted(&mut self, _shell: &mut Shell, _host: &HostSnapshot) -> bool {
             self.log.borrow_mut().push("painted");
             false
         }
@@ -461,6 +468,7 @@ mod tests {
 
     struct Scene {
         host: HostSnapshot,
+        view: dashboard::HostSnapshot,
         chat: Option<ChatView>,
         keys_state: KeysState,
         system_state: SystemLogState,
@@ -472,25 +480,69 @@ mod tests {
         rows: usize,
     }
 
+    /// The one persona both test scenes mount: `robbie`, complete.
+    fn robbie() -> snapshot::PersonaSnapshot {
+        use crate::persona_complete::{PersonaCompleteness, WizardStep};
+        snapshot::PersonaSnapshot {
+            name: "robbie".to_string(),
+            dir: "/tmp/personas/robbie".to_string(),
+            is_default: true,
+            autostart: true,
+            autostart_mode: "login".to_string(),
+            autostart_via_default: false,
+            chain: Vec::new(),
+            native_keys: Vec::new(),
+            resolved_harness: None,
+            brain_configured: false,
+            channels: vec!["cli only".to_string()],
+            voice_provider: None,
+            voice_key_env: None,
+            voice_name: None,
+            voice_hears: false,
+            identity: snapshot::IdentitySnapshot {
+                files: Vec::new(),
+                description: None,
+            },
+            channel_details: Vec::new(),
+            nightly: None,
+            secret_names: None,
+            mcp_servers: None,
+            memory: snapshot::MemorySnapshot {
+                db_path: "/tmp/personas/robbie/memory.sqlite".to_string(),
+                db_bytes: Some(1024),
+                journal_rows: None,
+                oldest_journal_day: None,
+                drawer_counts: None,
+                kb_notes: None,
+                kb_links: None,
+                embedding: None,
+                indexed_in_space: None,
+                indexed_total: None,
+            },
+            completeness: PersonaCompleteness {
+                persona: "robbie".to_string(),
+                complete: true,
+                requirements: Vec::new(),
+                resume_at: WizardStep::Done,
+            },
+            config_sources: None,
+        }
+    }
+
     impl Scene {
         fn new(chat: Option<ChatView>) -> Self {
+            let host = HostSnapshot {
+                version: crate::version::VERSION.to_string(),
+                service_active: None,
+                update_channel: "stable".to_string(),
+                default_persona: "robbie".to_string(),
+                personas_dir: "/tmp/personas".to_string(),
+                personas: vec![robbie()],
+            };
+            let view = crate::tui::app_scene::dashboard_host(&host, None);
             Scene {
-                host: HostSnapshot {
-                    version: crate::version::VERSION.to_string(),
-                    service_active: None,
-                    update_channel: "stable".to_string(),
-                    default_persona: "robbie".to_string(),
-                    personas_dir: "/tmp/personas".to_string(),
-                    personas: vec![PersonaSnapshot {
-                        name: "robbie".to_string(),
-                        is_default: true,
-                        autostart: true,
-                        complete: true,
-                        brain: Some("claude".to_string()),
-                        channels: vec!["cli only".to_string()],
-                        memory_db_bytes: Some(1024),
-                    }],
-                },
+                host,
+                view,
                 chat,
                 keys_state: KeysState::default(),
                 system_state: SystemLogState::default(),
@@ -515,9 +567,12 @@ mod tests {
         fn persona_present(&self) -> bool {
             true
         }
+        fn host(&self) -> &HostSnapshot {
+            &self.host
+        }
         fn dispatch_env(&self) -> DispatchEnv<'_> {
             DispatchEnv {
-                personas: &self.host.personas,
+                personas: &self.view.personas,
                 keys_rows: &[],
                 mcp_servers: &[],
                 system: SystemScope {
@@ -535,8 +590,8 @@ mod tests {
         fn render_env(&self) -> RenderEnv<'_> {
             RenderEnv {
                 version: crate::version::VERSION,
-                host: &self.host,
-                persona: self.host.personas.first(),
+                host: &self.view,
+                persona: self.view.personas.first(),
                 chat: self.chat.as_ref(),
                 chat_runtime: ChatRuntime {
                     scroll: self.scroll,

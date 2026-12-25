@@ -296,6 +296,13 @@ impl AppEffects {
         self.session.as_ref().map(|(_, p)| p.as_str())
     }
 
+    /// The session the app holds: the token of the open that made it and the
+    /// persona it belongs to (`session` in `App.tsx`, kept as the pair so a
+    /// host can find the exact object it opened).
+    pub fn session(&self) -> Option<(u64, &str)> {
+        self.session.as_ref().map(|(token, p)| (*token, p.as_str()))
+    }
+
     pub fn detail_status(&self) -> Option<&StatusRows> {
         self.detail_status.as_ref()
     }
