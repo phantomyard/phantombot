@@ -650,15 +650,21 @@ fn retired_hook(argv0: &str, exe: &Path, roots: &Roots) -> LaunchHook {
 /// point at a missing file. When that path is gone and the install is there,
 /// continue as the installed binary. The same goes for an old file at the
 /// load-time path that is not the install (a hard link an update left behind):
-/// a start from the old path never keeps an older version running.
+/// a start from the old path never keeps an older version running. Only a
+/// shipped name follows the install: a cargo dev build (`target\debug\…`)
+/// runs as itself even when the app is installed beside it.
 fn follow_the_move(
     hook: LaunchHook,
     exe: &Path,
     exe_now: Option<&Path>,
     installed: &Path,
 ) -> LaunchHook {
+    let shipped = crate::binary_identity::is_phantombot_binary(&exe.to_string_lossy());
     let moved = exe_now != Some(exe)
-        || (cfg!(windows) && installed.is_file() && !super::alias::same_file(exe, installed));
+        || (cfg!(windows)
+            && shipped
+            && installed.is_file()
+            && !super::alias::same_file(exe, installed));
     if !moved {
         return hook;
     }
@@ -808,6 +814,7 @@ mod tests {
         (home, roots, old)
     }
 
+    #[cfg(unix)]
     fn args<'a>(roots: &'a Roots, exe: &'a Path) -> FirstRunArgs<'a> {
         FirstRunArgs {
             argv0: "/home/x/.local/bin/phantombot",
@@ -957,6 +964,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn first_run_installs_itself_and_migrates_the_program_only() {
         let (_home, roots, old) = legacy_host("run");
@@ -1020,6 +1028,7 @@ mod tests {
         assert_eq!(outcome_line(&a, &again), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_run_writes_the_marker_leaves_no_copy_and_is_not_retried() {
         let (_home, roots, old) = legacy_host("fail");
@@ -1070,6 +1079,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn another_process_holding_the_lock_makes_the_first_run_skip() {
         let (_home, roots, old) = legacy_host("busy");
@@ -1094,6 +1104,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_successful_migration_asks_for_a_reexec_of_the_installed_binary() {
         let (_home, roots, old) = legacy_host("hook");
@@ -1166,6 +1177,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_retired_program_continues_as_the_install_and_never_migrates_its_backup() {
         let (_home, roots, old) = legacy_host("retired");
@@ -1271,6 +1283,40 @@ mod tests {
             );
         } else {
             assert_eq!(got, LaunchHook::Continue);
+        }
+    }
+
+    #[test]
+    fn a_dev_build_on_a_windows_path_never_follows_the_install() {
+        // `cargo run --bin phantomyard-native` runs target\debug\phantomyard-native.exe;
+        // with the app installed beside it in %LOCALAPPDATA%\Phantomyard Desktop,
+        // the stale-path clause must not re-exec a branch build as the install.
+        let home = temp_home("devbuild");
+        let exe = home
+            .join("target")
+            .join("debug")
+            .join("phantomyard-native.exe");
+        let installed = home.join("Phantomyard Desktop").join("phantomyard-ai.exe");
+        write_bin(&exe, "DEV");
+        write_bin(&installed, "NEW");
+        assert_eq!(
+            follow_the_move(LaunchHook::Continue, &exe, Some(&exe), &installed),
+            LaunchHook::Continue
+        );
+        if cfg!(windows) {
+            // A shipped name at the same layout is still followed.
+            let shipped = home
+                .join("Programs")
+                .join("phantombot")
+                .join("phantombot.exe");
+            write_bin(&shipped, "OLD");
+            assert_eq!(
+                follow_the_move(LaunchHook::Continue, &shipped, Some(&shipped), &installed),
+                LaunchHook::Reexec {
+                    line: String::new(),
+                    installed,
+                }
+            );
         }
     }
 

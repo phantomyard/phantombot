@@ -866,7 +866,6 @@ mod tests {
     }
 
     fn fake_codex(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!(
             "pb-codex-test-{name}-{}-{}",
             std::process::id(),
@@ -878,7 +877,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("codex");
         std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         (dir, bin)
     }
 
