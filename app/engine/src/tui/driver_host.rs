@@ -532,7 +532,12 @@ impl RuntimeHost {
         let spawned = std::thread::Builder::new()
             .name("tui-mcp-probe".to_string())
             .spawn(move || {
-                let result = probe.probe(&dir, &asked);
+                // A probe that panics must not leave its row on `probing`:
+                // TS catches the throw and marks the row bad.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    probe.probe(&dir, &asked)
+                }))
+                .unwrap_or_else(|_| Err("the probe stopped unexpectedly".to_string()));
                 let _ = tx.send((asked, result));
                 let _ = waker.send(Wake::Changed);
             });
@@ -1135,6 +1140,40 @@ mod tests {
         assert_eq!(rows[1].status, crate::tui::mcp::McpProbeStatus::Ok);
         assert_eq!(rows[1].tools, Some(3));
         assert_eq!(rows[1].detail.as_deref(), Some("3 tool(s)"));
+    }
+
+    struct PanickingProbe;
+
+    impl McpProbe for PanickingProbe {
+        fn probe(&self, _persona_dir: &Path, _name: &str) -> Result<ProbeResult, String> {
+            panic!("probe exploded");
+        }
+    }
+
+    #[test]
+    fn a_panicking_probe_lands_its_row_bad_instead_of_leaving_it_probing() {
+        let (host, wake_rx, _chat) = row_host();
+        let mut host = host.with_prober(PanickingProbe);
+        let mut shell = shell_on("robbie");
+        let snap = snapshot_of(vec![persona("robbie")], "robbie");
+        shell.mcp_servers = Some(vec![mcp_row_for(
+            "alpha",
+            crate::tui::mcp::McpProbeStatus::Unknown,
+        )]);
+
+        host.command(
+            &mut shell,
+            &snap,
+            HostCommand::Mcp(McpAction::Test("alpha".to_string())),
+        );
+        wait_wake(&wake_rx);
+        assert!(host.wake(&mut shell, &snap));
+        let rows = shell.mcp_servers.as_ref().unwrap();
+        assert_eq!(rows[0].status, crate::tui::mcp::McpProbeStatus::Bad);
+        assert_eq!(
+            rows[0].detail.as_deref(),
+            Some("the probe stopped unexpectedly")
+        );
     }
 
     #[test]
