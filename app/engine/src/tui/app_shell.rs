@@ -211,6 +211,13 @@ impl Shell {
                     .set_notice(question_queue::notice_text(&title, &body));
                 true
             }
+            // The identity picker's pick: `setEditorPath(choice); go("editor")`.
+            // The editor's `useState` starts over when the screen mounts.
+            ScreenQuestion::OpenEditor(path) => {
+                self.router.open_editor(path);
+                self.states.enter_view(self.router.view(true));
+                true
+            }
             // The flow returned: land its result notice, end the prompting
             // latch and refresh the snapshot — the TS handler's
             // `finally { setPrompting(false); await refresh(); }`.

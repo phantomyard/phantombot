@@ -68,6 +68,10 @@ pub enum ScreenQuestion {
     BrainTestProbed(ProbeAnswer),
     /// The notice bar (`setNotice`); no answer is waited for.
     Note { title: String, body: String },
+    /// Open the in-app editor on this file: the identity picker's answer
+    /// (`setEditorPath(choice); go("editor")` in `App.tsx`). A one-way
+    /// message like `Note` — nothing is asked back.
+    OpenEditor(String),
     /// The flow returned (or died): its result notice, which the loop lands
     /// on the notice bar and ends the prompting latch on (`finally {
     /// setPrompting(false); await refresh(); }`).
@@ -203,6 +207,12 @@ impl FlowQuestions {
     /// work returns (or panics).
     pub fn finish(&self, notice: &str) {
         self.send(ScreenQuestion::FlowDone(notice.to_string()));
+    }
+
+    /// Open the in-app editor on `path` (the identity picker's pick): the
+    /// loop opens the Editor screen on it before the flow's `finish`.
+    pub fn open_editor(&self, path: &str) {
+        self.send(ScreenQuestion::OpenEditor(path.to_string()));
     }
 }
 

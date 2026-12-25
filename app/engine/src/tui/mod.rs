@@ -69,6 +69,7 @@ pub mod mount;
 pub mod multi_choose;
 pub mod new_persona;
 pub mod paint;
+pub mod persona_routes;
 pub mod prompt_box;
 pub mod prompts;
 pub mod question_queue;
