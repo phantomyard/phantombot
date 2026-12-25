@@ -787,20 +787,21 @@ impl ChatSession {
     }
 }
 
+/// Fixtures shared with the TUI modules that drive a chat session
+/// (`app_commands`'s chat family): a persona dir with a SOUL.md, an open
+/// memory store in a temp dir, and the scripted mock harness.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
-    use crate::memory::api::{AppendTurn, Role, TurnOrigin};
     use crate::turn::harness::{ChunkStream, HarnessError, HarnessRequest};
-    use crate::turn::hold_relay::publish_hold_notice;
     use crate::turn::tool_note::{ToolCallDetail, ToolLocation};
     use tempfile::TempDir;
 
-    type Script = Box<dyn Fn(HarnessRequest) -> Vec<HarnessChunk> + Send + Sync>;
+    pub(crate) type Script = Box<dyn Fn(HarnessRequest) -> Vec<HarnessChunk> + Send + Sync>;
 
-    struct MockHarness {
-        id: String,
-        script: Script,
+    pub(crate) struct MockHarness {
+        pub(crate) id: String,
+        pub(crate) script: Script,
     }
 
     impl Harness for MockHarness {
@@ -815,7 +816,7 @@ mod tests {
         }
     }
 
-    fn mock(
+    pub(crate) fn mock(
         script: impl Fn(HarnessRequest) -> Vec<HarnessChunk> + Send + Sync + 'static,
     ) -> Arc<dyn Harness> {
         Arc::new(MockHarness {
@@ -824,7 +825,7 @@ mod tests {
         })
     }
 
-    fn harness_error(message: &str) -> HarnessError {
+    pub(crate) fn harness_error(message: &str) -> HarnessError {
         HarnessError {
             error: message.to_string(),
             recoverable: false,
@@ -840,7 +841,7 @@ mod tests {
         }
     }
 
-    fn done(text: &str) -> HarnessChunk {
+    pub(crate) fn done(text: &str) -> HarnessChunk {
         HarnessChunk::Done {
             final_text: text.to_string(),
             final_segment: None,
@@ -848,7 +849,7 @@ mod tests {
         }
     }
 
-    fn read_detail() -> ToolCallDetail {
+    pub(crate) fn read_detail() -> ToolCallDetail {
         ToolCallDetail {
             title: "read".to_string(),
             name: Some("Read".to_string()),
@@ -861,7 +862,7 @@ mod tests {
         }
     }
 
-    fn test_config(personas_dir: PathBuf, memory_db: PathBuf) -> Config {
+    pub(crate) fn test_config(personas_dir: PathBuf, memory_db: PathBuf) -> Config {
         Config {
             default_persona: "phantom".into(),
             autostart_personas: None,
@@ -909,15 +910,15 @@ mod tests {
         }
     }
 
-    struct Fx {
-        dir: TempDir,
-        config: Config,
-        memory: Arc<SqliteMemoryStore>,
+    pub(crate) struct Fx {
+        pub(crate) dir: TempDir,
+        pub(crate) config: Config,
+        pub(crate) memory: Arc<SqliteMemoryStore>,
     }
 
     /// A persona dir (with a SOUL.md so `run_turn` loads the persona) plus an
     /// open memory store in a temp dir.
-    fn fx() -> Fx {
+    pub(crate) fn fx() -> Fx {
         let dir = tempfile::tempdir().unwrap();
         let personas_dir = dir.path().join("personas");
         std::fs::create_dir_all(personas_dir.join("phantom")).unwrap();
@@ -933,7 +934,7 @@ mod tests {
         }
     }
 
-    fn open_with(fx: &Fx, harnesses: Vec<Arc<dyn Harness>>) -> ChatSession {
+    pub(crate) fn open_with(fx: &Fx, harnesses: Vec<Arc<dyn Harness>>) -> ChatSession {
         open_chat(OpenChatInput {
             config: fx.config.clone(),
             persona: "phantom".to_string(),
@@ -946,6 +947,16 @@ mod tests {
         })
         .unwrap()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+    use crate::memory::api::{AppendTurn, Role, TurnOrigin};
+    use crate::turn::harness::HarnessRequest;
+    use crate::turn::hold_relay::publish_hold_notice;
+    use crate::turn::tool_note::ToolCallDetail;
 
     fn append_pair(memory: &SqliteMemoryStore, user: &str, assistant: &str) {
         memory

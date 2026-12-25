@@ -96,6 +96,15 @@ pub trait DriverHost: EffectsHost {
     fn wake(&mut self, _shell: &mut Shell) -> bool {
         false
     }
+
+    /// Called once the render that follows a command has reached the
+    /// terminal: the host runs what had to wait for that frame. That is a
+    /// command's `afterSend` (`/update` and `/restart` end the process, so
+    /// their reply must be on screen first) and the start of a chat turn.
+    /// Returns whether to paint again. The default does nothing.
+    fn painted(&mut self, _shell: &mut Shell) -> bool {
+        false
+    }
 }
 
 /// The outside world: the clock, the terminal, the job answers.
@@ -194,31 +203,39 @@ impl Driver {
                     // the doctor finished) and snap the viewport: re-sync
                     // before the repaint. A repaint of an unchanged frame
                     // writes nothing (the writer diffs it away).
-                    self.refresh(scene, host, port);
+                    if !self.refresh(scene, host, port) {
+                        return 0;
+                    }
                 }
                 Some(Wake::Changed) => {
                     // A flow sends this right after its question. Parked only
                     // here, a key queued ahead of it still goes to the screen
                     // the user was looking at.
                     host.wake(&mut self.shell);
-                    self.refresh(scene, host, port);
+                    if !self.refresh(scene, host, port) {
+                        return 0;
+                    }
                 }
                 Some(Wake::Resize { cols, rows }) => {
                     self.resize(cols, rows);
                     scene.resize(rows);
-                    self.refresh(scene, host, port);
+                    if !self.refresh(scene, host, port) {
+                        return 0;
+                    }
                 }
             }
         }
     }
 
     /// Re-sync the clocks and the viewport from the host's data, then paint.
+    /// Returns `false` when a step the sync produced ended the app (a command
+    /// that asked to quit).
     fn refresh(
         &mut self,
         scene: &mut dyn DriverScene,
         host: &mut dyn DriverHost,
         port: &mut dyn DriverPort,
-    ) {
+    ) -> bool {
         let now = port.now_ms();
         scene.sync(&self.shell, now);
         let busy = scene.busy_since();
@@ -229,7 +246,7 @@ impl Driver {
         if steps.is_empty() {
             steps.push(Step::Render);
         }
-        self.perform(scene, host, port, steps);
+        self.perform(scene, host, port, steps)
     }
 
     fn tick(&mut self, scene: &mut dyn DriverScene, port: &mut dyn DriverPort) -> Vec<Step> {
@@ -251,8 +268,20 @@ impl Driver {
         for step in steps {
             match step {
                 Step::Quit => return false,
-                Step::Host(command) => host.command(&mut self.shell, command),
-                Step::Render => self.paint(scene, host, port),
+                Step::Host(command) => {
+                    host.command(&mut self.shell, command);
+                    // `/quit` from the command path: a command ends the app
+                    // the same way `^q` does (`props.onQuit()` in Chat.tsx).
+                    if self.shell.router.take_quit_request() {
+                        return false;
+                    }
+                }
+                Step::Render => {
+                    self.paint(scene, host, port);
+                    if host.painted(&mut self.shell) {
+                        self.paint(scene, host, port);
+                    }
+                }
             }
         }
         true
@@ -344,6 +373,8 @@ mod tests {
 
     // --- the scripted port ------------------------------------------------
 
+    type Log = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+
     /// A port that hands out pre-scripted wakes and records what was written
     /// and how long the loop was willing to wait.
     struct Port {
@@ -351,6 +382,7 @@ mod tests {
         wakes: std::collections::VecDeque<Option<Wake>>,
         written: Vec<String>,
         timeouts: Vec<Option<u64>>,
+        log: Log,
     }
 
     impl Port {
@@ -360,6 +392,7 @@ mod tests {
                 wakes: wakes.into(),
                 written: Vec::new(),
                 timeouts: Vec::new(),
+                log: Log::default(),
             }
         }
     }
@@ -374,6 +407,7 @@ mod tests {
         }
         fn write(&mut self, bytes: &str) {
             self.written.push(bytes.to_string());
+            self.log.borrow_mut().push("write");
         }
     }
 
@@ -386,6 +420,10 @@ mod tests {
         /// The flow questions the fake worker threads parked: drained in
         /// [`DriverHost::wake`], as the production host drains its pump.
         asked: Vec<crate::tui::question_queue::ScreenQuestion>,
+        /// A command that asks the app to quit (`/quit` from the command path).
+        quit_on_command: bool,
+        /// What happened in which order, shared with the [`Port`].
+        log: Log,
     }
 
     impl EffectsHost for Host {
@@ -399,8 +437,12 @@ mod tests {
     }
 
     impl DriverHost for Host {
-        fn command(&mut self, _shell: &mut Shell, command: HostCommand) {
+        fn command(&mut self, shell: &mut Shell, command: HostCommand) {
             self.commands.push(command);
+            self.log.borrow_mut().push("command");
+            if self.quit_on_command {
+                shell.router.request_quit();
+            }
         }
         fn wake(&mut self, shell: &mut Shell) -> bool {
             let mut changed = false;
@@ -408,6 +450,10 @@ mod tests {
                 changed |= shell.park_question(question);
             }
             changed
+        }
+        fn painted(&mut self, _shell: &mut Shell) -> bool {
+            self.log.borrow_mut().push("painted");
+            false
         }
     }
 
@@ -629,6 +675,47 @@ mod tests {
             }]
         );
         assert_eq!(driver.shell.states.chat.input.text, "");
+    }
+
+    #[test]
+    fn the_work_a_command_left_runs_after_its_frame_is_on_the_terminal() {
+        let mut scene = chat_scene();
+        let mut host = Host::default();
+        let mut port = Port::new(
+            1_000,
+            vec![
+                opened(),
+                Some(Wake::Input("hi".to_string())),
+                Some(Wake::Input("\r".to_string())),
+                quit(),
+            ],
+        );
+        port.log = host.log.clone();
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        let log = host.log.borrow();
+        let sent = log.iter().position(|at| *at == "command").unwrap();
+        assert_eq!(log[sent..sent + 3], ["command", "write", "painted"]);
+    }
+
+    #[test]
+    fn a_command_that_asks_to_quit_ends_the_loop_without_another_wake() {
+        let mut scene = chat_scene();
+        let mut host = Host {
+            quit_on_command: true,
+            ..Host::default()
+        };
+        // The quit wake after the send is never reached: /quit ends the loop
+        // the moment the command runs.
+        let mut port = Port::new(
+            1_000,
+            vec![opened(), Some(Wake::Input("hi\r".to_string())), quit()],
+        );
+        let mut driver = mounted();
+        assert_eq!(driver.run(&mut scene, &mut host, &mut port), 0);
+        assert_eq!(host.commands.len(), 1);
+        assert_eq!(port.wakes.len(), 1, "the quit wake must never be read");
+        assert!(!driver.shell.router.take_quit_request());
     }
 
     #[test]
