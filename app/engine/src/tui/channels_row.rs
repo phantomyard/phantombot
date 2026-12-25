@@ -23,11 +23,15 @@
 use std::path::{Path, PathBuf};
 
 use super::app_channels::change_channels;
+use super::app_flow::start_flow;
+use super::app_questions::QuestionBridge;
 use super::app_settings::{channels_failed, PhantomchatChannelInfo, TelegramChannelInfo};
+use super::app_shell::Shell;
 use super::channels_flow::{
     ChannelsDeps, ChannelsExisting, ChannelsQuestions, PhantomchatDeps, PhantomchatExisting,
     TokenCheck,
 };
+use super::question_queue::QuestionPump;
 use crate::channels::phantomchat::persona_store::load as load_phantomchat;
 use crate::channels::relays_source::fetch_canonical_relays;
 use crate::config::persona_config::{resolve_persona_write_target, PersonaWriteScope};
@@ -241,6 +245,25 @@ pub fn run_change_channels_with(
     fetch_relays: &mut dyn FnMut() -> Option<Vec<String>>,
 ) -> String {
     row(persona, q, service, validate_token, fetch_relays)
+}
+
+/// `HostCommand::Configure(ConfigureAction::ChangeChannels)` — the row on its
+/// own `tui-flow` thread: the questions go through the app's question bridge
+/// ([`QuestionBridge`]) and the loop parks them on their screens, exactly like
+/// every other flow-backed row ([`start_flow`]).
+///
+/// The persona is the one the app has selected (`target.name` in `App.tsx`);
+/// the daemon control is built on the worker thread, where it is used.
+pub fn start_change_channels(
+    shell: &mut Shell,
+    wake: impl Fn() + Send + 'static,
+) -> Option<QuestionPump> {
+    let persona = shell.router.persona_name().to_string();
+    start_flow(shell, "channels", wake, move |questions| {
+        let mut bridge = QuestionBridge::new(questions);
+        let mut service = crate::services::platform::default_service_control();
+        run_change_channels(&persona, &mut bridge, &mut service)
+    })
 }
 
 #[cfg(test)]
@@ -677,6 +700,34 @@ mod tests {
             let written = std::fs::read_to_string(host.persona_dir.join("config.toml")).unwrap();
             assert!(written.contains("allowed_user_ids = [7, 8, 9]"));
             assert!(written.contains("token = \"12345678:AAeeFFggHHiiJJkkLLmmNNooPPqqRRssTT1\""));
+        });
+    }
+    #[test]
+    fn start_change_channels_parks_the_picker_on_the_loop_and_lands_its_notice() {
+        on_a_host(|_host| {
+            use crate::tui::app::RouterOptions;
+            use crate::tui::app_dispatch::HostCommand;
+            use crate::tui::question_queue::ScreenQuestion;
+            let mut sh = Shell::new(RouterOptions {
+                start_persona: Some("lena".to_string()),
+                default_persona: "lena".to_string(),
+                ..Default::default()
+            });
+            let pump = start_change_channels(&mut sh, || {}).expect("the row starts");
+            assert!(sh.router.prompting(), "the latch is up while the row runs");
+            let question = pump.next_question().expect("the picker is asked");
+            assert!(matches!(question, ScreenQuestion::Choice(_)));
+            assert!(sh.park_question(question));
+            // esc on the picker: nothing to change.
+            assert!(pump.answer_command(&HostCommand::Choose(None)));
+            let done = pump.next_question().expect("the row ends");
+            assert_eq!(
+                done,
+                ScreenQuestion::FlowDone("channels unchanged".to_string())
+            );
+            assert!(sh.park_question(done));
+            assert_eq!(sh.router.notice(), Some("channels unchanged"));
+            assert!(!sh.router.prompting());
         });
     }
 }
