@@ -799,8 +799,14 @@ impl DriverHost for RuntimeHost {
         // The launch `--prompt` seed (`Chat.tsx`'s mount effect, issue #575):
         // the chat screen is up with its session, so the prompt goes out the
         // same way a typed Enter does.
+        // Its own `after_send` waits for the next frame, the one that shows the
+        // reply: only what an earlier frame already showed runs below.
+        let after_send = self.after_send.take();
         changed |= self.send_seed_prompt(shell, host);
-        if let Some(after) = self.after_send.take() {
+        if self.after_send.is_some() {
+            let _ = self.waker.send(Wake::Changed);
+        }
+        if let Some(after) = after_send {
             if let Some((token, _)) = Self::active_session(shell) {
                 if let Some(session) = self.session_mut(token) {
                     session.run_after_send(after);
@@ -2198,6 +2204,11 @@ mod tests {
         now: u64,
         wakes: std::collections::VecDeque<Option<Wake>>,
         answers: Receiver<crate::tui::app_host::HostAnswer>,
+        /// The wakes the host sends itself, as the real terminal port gets.
+        host_wakes: Receiver<Wake>,
+        /// Hold the script until the chat session has opened: a launch prompt
+        /// goes out then, with no key typed.
+        await_session: bool,
         log: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
@@ -2206,8 +2217,22 @@ mod tests {
             self.now
         }
         fn next_wake(&mut self, _timeout_ms: Option<u64>) -> Option<Wake> {
+            if self.await_session {
+                let answer = self
+                    .answers
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the chat session opens");
+                self.await_session = !matches!(
+                    answer,
+                    crate::tui::app_host::HostAnswer::SessionOpened { .. }
+                );
+                return Some(Wake::Answer(answer));
+            }
             if let Ok(answer) = self.answers.try_recv() {
                 return Some(Wake::Answer(answer));
+            }
+            if let Ok(wake) = self.host_wakes.try_recv() {
+                return Some(wake);
             }
             self.wakes.pop_front().unwrap_or(None)
         }
@@ -2216,12 +2241,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_restart_reply_is_painted_before_the_service_is_bounced() {
+    /// Run the whole loop over `script`, with `seed` as the launch `--prompt`.
+    /// Returns the exit code, the script entries the loop never read, and the
+    /// frames and service calls in order.
+    fn run_script(tag: &str, seed: Option<&str>, script: &[&str]) -> (i32, usize, Vec<String>) {
         use crate::tui::app_scene::AppScene;
         use crate::tui::driver::Driver;
 
-        let dir = std::env::temp_dir().join(format!("pb-restart-order-{}", std::process::id()));
+        // `/restart` takes the process-global lifecycle lock.
+        let _serial = crate::lifecycle_lock::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::lifecycle_lock::reset_lifecycle_lock();
+        let dir = std::env::temp_dir().join(format!("pb-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let scope = crate::engine_scope::EngineScope {
@@ -2233,7 +2265,7 @@ mod tests {
         let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
         let snap = snapshot_of(vec![persona("phantom")], "phantom");
         let log_for_run = Arc::clone(&log);
-        let code = crate::engine_scope::run_in_engine_scope(scope, || {
+        let (code, unread) = crate::engine_scope::run_in_engine_scope(scope, || {
             let scratch = dir.join("scratch");
             std::fs::create_dir_all(&scratch).unwrap();
             let (engine, answers) = EngineHost::with_backend(
@@ -2243,7 +2275,7 @@ mod tests {
                 }),
                 quiet(),
             );
-            let (tx, _wake_rx) = mpsc::channel();
+            let (tx, host_wakes) = mpsc::channel();
             let chat: SharedChat = Rc::new(RefCell::new(ChatMirror::default()));
             let mut host = RuntimeHost::new(engine, tx, chat.clone()).with_clock(|| 1_000);
             let mut scene = AppScene::new(snap.clone(), "/tmp/inbox/phantom", 40)
@@ -2251,6 +2283,7 @@ mod tests {
             let mut driver = Driver::new(
                 RouterOptions {
                     start_persona: Some("phantom".to_string()),
+                    seed_prompt: seed.map(str::to_string),
                     default_persona: "phantom".to_string(),
                     ..Default::default()
                 },
@@ -2259,19 +2292,25 @@ mod tests {
             );
             let mut port = ScriptPort {
                 now: 1_000,
-                wakes: [
-                    Some(Wake::Input("/restart\r".to_string())),
-                    Some(Wake::Input("\u{11}".to_string())),
-                ]
-                .into_iter()
-                .collect(),
+                wakes: script
+                    .iter()
+                    .map(|keys| Some(Wake::Input(keys.to_string())))
+                    .collect(),
                 answers,
+                host_wakes,
+                await_session: seed.is_some(),
                 log: Arc::clone(&log_for_run),
             };
-            driver.run(&mut scene, &mut host, &mut port)
+            let code = driver.run(&mut scene, &mut host, &mut port);
+            (code, port.wakes.len())
         });
-        assert_eq!(code, 0, "the ^q left the loop cleanly");
-        let log = log.lock().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = log.lock().unwrap().clone();
+        (code, unread, log)
+    }
+
+    /// The reply frame is in the log ahead of the service call.
+    fn assert_reply_before_bounce(log: &[String]) {
         let restart_at = log
             .iter()
             .position(|entry| entry == "restart")
@@ -2282,6 +2321,30 @@ mod tests {
                 .any(|entry| entry.contains("restarting")),
             "the reply frame must be written before the bounce: {log:?}"
         );
+    }
+
+    #[test]
+    fn a_restart_reply_is_painted_before_the_service_is_bounced() {
+        let (code, _, log) = run_script("restart-order", None, &["/restart\r", "\u{11}"]);
+        assert_eq!(code, 0, "the ^q left the loop cleanly");
+        assert_reply_before_bounce(&log);
+    }
+
+    /// `--prompt "/restart"`: dispatched from `painted`, so its reply needs a
+    /// frame of its own before the service goes down.
+    #[test]
+    fn a_launch_restart_reply_is_painted_before_the_service_is_bounced() {
+        let (code, _, log) = run_script("seed-restart", Some("/restart"), &["\u{11}"]);
+        assert_eq!(code, 0, "the ^q left the loop cleanly");
+        assert_reply_before_bounce(&log);
+    }
+
+    /// `--prompt "/quit"` ends the app by itself, as a typed one does.
+    #[test]
+    fn a_launch_quit_leaves_the_loop_without_a_key() {
+        let (code, unread, _) = run_script("seed-quit", Some("/quit"), &["\u{11}"]);
+        assert_eq!(code, 0);
+        assert_eq!(unread, 1, "the app quit before the ^q was read");
     }
 
     #[test]
