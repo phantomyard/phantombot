@@ -15,7 +15,8 @@ name: PR checks
 #                                typecheck, test, test-windows, browser-live x3,
 #                                security-sandbox x4, release-guards, app-host,
 #                                app-core (cargo fmt/clippy/test + contract
-#                                suites), app-bundle x5 (two macOS, two Windows).
+#                                suites), app-bundle x5 (two macOS, two Windows),
+#                                legacy-linux x2 (engine-only, x64 + arm64).
 # Rationale: every PR used to fire ~16 jobs including 4 macOS legs on a 2-slot
 # macOS pool, so 80 approved PRs queued ~320 macOS jobs for code that was
 # already reviewed. main is deliberately NOT a heavy trigger here: release.yml
@@ -714,5 +715,94 @@ jobs:
             app/target/release/bundle/appimage/*.AppImage
             app/target/release/bundle/dmg/*.dmg
             app/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  legacy-linux:
+    # Item 15 point 5: the R9 legacy Linux files — `phantombot-<tag>-linux-x64`
+    # and `phantombot-<tag>-linux-arm64` — are the ENGINE-ONLY build (release
+    # `phantomyard-native`, the principal's 2026-12-25 decision), so they start
+    # on a server with no display. This job builds both on native runners and
+    # proves per arch:
+    #   - no GTK, WebKit or libsoup is linked (and none is installed to build
+    #     it: the engine crate has no GUI dependency, ever);
+    #   - a built file dropped in as `phantombot` really runs its first run:
+    #     it installs itself as `phantomyard-ai` beside it, the permanent
+    #     `phantombot` alias becomes a symlink to it, the old program lands in
+    #     the migrate backups, and the command's own stdout is untouched.
+    # Heavy matrix (one runner per arch): pushed `rust` tip only.
+    if: github.event_name == 'push'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, name: linux-x64 }
+          - { runner: ubuntu-24.04-arm, name: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: legacy-linux-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: legacy-linux-${{ matrix.name }}-
+      - name: Build the engine-only legacy file
+        # No GTK / WebKit / libsoup dev packages are installed in this job, on
+        # purpose: the build must not need them.
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p phantomyard-engine --bin phantomyard-native
+          mkdir -p ../dist
+          cp target/release/phantomyard-native "../dist/phantombot-${{ matrix.name }}"
+      - name: It links no GTK, WebKit or libsoup
+        run: |
+          set -euo pipefail
+          bin="../dist/phantombot-${{ matrix.name }}"
+          needed=$(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+          echo "$needed"
+          if printf '%s\n' "$needed" | grep -Ei 'gtk|webkit|libsoup|javascriptcore'; then
+            echo "::error::$bin links a GUI library; the legacy Linux file is the engine-only build"
+            exit 1
+          fi
+      - name: A real first run as `phantombot`
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/firstrun"
+          rm -rf "$work"
+          mkdir -p "$work/bin" "$work/home"
+          cp "../dist/phantombot-${{ matrix.name }}" "$work/bin/phantombot"
+          chmod +x "$work/bin/phantombot"
+          # The command parse is behind the R9 gate until R9 opens it, and the
+          # probe migrate runs through the alias needs it today.
+          env HOME="$work/home" \
+            XDG_CONFIG_HOME="$work/home/.config" \
+            XDG_DATA_HOME="$work/home/.local/share" \
+            XDG_STATE_HOME="$work/home/.local/state" \
+            PHANTOMYARD_CONTRACT_ROUTE=root-help \
+            "$work/bin/phantombot" --version > "$work/out.txt" 2> "$work/err.txt"
+          echo '--- stdout'; cat "$work/out.txt"
+          echo '--- stderr'; cat "$work/err.txt"
+          # The hook says nothing on stdout: the command's own answer is there.
+          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' "$work/out.txt"
+          # It installed itself as phantomyard-ai in the same folder ...
+          test -x "$work/bin/phantomyard-ai"
+          # ... the permanent phantombot alias is a symlink to it ...
+          test -L "$work/bin/phantombot"
+          test "$(readlink "$work/bin/phantombot")" = "phantomyard-ai"
+          # ... and the old program was backed up with its manifest.
+          ls "$work/home/.local/share/phantombot/backups"/migrate-*/manifest.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: legacy-${{ matrix.name }}
+          path: dist/phantombot-${{ matrix.name }}
           if-no-files-found: error
           retention-days: 7
