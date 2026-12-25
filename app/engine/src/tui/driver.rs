@@ -335,11 +335,16 @@ impl Driver {
     ) {
         loop {
             let now = port.now_ms();
-            scene.sync(&self.shell, now);
             // The screens the loop builds itself (the wizard, Create Persona)
-            // are mounted before the frame that shows them, as React renders
-            // the component and its props on the same pass.
-            self.shell.ensure_screens(&scene.dispatch_env());
+            // are mounted BEFORE the scene copies the shell's state: React
+            // renders the component and its props on the same pass, so the
+            // first frame already shows the wizard rather than the empty
+            // placeholder.
+            {
+                let env = scene.dispatch_env();
+                self.shell.ensure_screens(&env);
+            }
+            scene.sync(&self.shell, now);
             let frame = {
                 let env = scene.render_env();
                 app_render::render_frame(
@@ -702,6 +707,52 @@ mod tests {
 
     fn quit() -> Option<Wake> {
         Some(Wake::Input("\u{11}".to_string()))
+    }
+
+    #[test]
+    fn a_fresh_install_paints_the_wizard_on_the_very_first_frame() {
+        // No phantom yet: the router opens on the wizard, and the loop must
+        // mount the screen BEFORE the scene copies the shell's state — the
+        // first frame is the wizard, never the `no phantom selected`
+        // placeholder (the order `paint` runs is what this pins).
+        let empty = HostSnapshot {
+            version: crate::version::VERSION.to_string(),
+            service_active: None,
+            update_channel: "stable".to_string(),
+            default_persona: "phantom".to_string(),
+            personas_dir: "/tmp/personas".to_string(),
+            personas: Vec::new(),
+        };
+        let mut scene = crate::tui::app_scene::AppScene::new(empty, "/tmp/inbox", ROWS);
+        let mut host = Host::default();
+        let mut port = Port::new(1_000, Vec::new());
+        let mut driver = Driver::new(
+            RouterOptions {
+                default_persona: "phantom".to_string(),
+                ..Default::default()
+            },
+            COLS,
+            ROWS,
+        );
+
+        driver.paint(&mut scene, &mut host, &mut port);
+
+        let first = port.written.concat();
+        assert!(
+            !first.contains("no phantom selected"),
+            "the first frame must be the wizard, got {first:?}"
+        );
+        let wizard = driver
+            .shell
+            .states
+            .wizard
+            .as_ref()
+            .expect("the wizard is mounted before the frame");
+        assert_eq!(
+            wizard.name_request().initial.as_deref(),
+            Some(""),
+            "a fresh install starts with an empty name box, never the default phantom"
+        );
     }
 
     #[test]

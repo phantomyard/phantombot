@@ -462,7 +462,11 @@ impl Shell {
                 let can_go_back = self.router.can_go_back();
                 self.states.wizard = Some(Wizard::new(WizardProps {
                     start_at_identity: self.router.wizard_resume_identity(),
-                    initial_name: Some(self.router.persona_name().to_string()),
+                    // `initial={{ name: props.startPersona ?? "" }}`: a fresh
+                    // install starts empty (the router's persona name falls
+                    // back to the default phantom); a resumed persona gets its
+                    // own name.
+                    initial_name: self.router.start_persona().map(str::to_string),
                     existing_names: names(env),
                     // `onBack={nav.length > 0 ? back : undefined}` and
                     // `onQuit={nav.length > 0 ? undefined : exit}`: with no

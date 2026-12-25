@@ -1441,6 +1441,34 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_persona_hands_the_wizard_its_name_and_a_fresh_one_starts_empty() {
+        // Resumed: the wizard's name box carries the persona being finished
+        // (`props.startPersona`).
+        let s = scene(host(vec![persona("alice")]));
+        let mut shell = Shell::new(RouterOptions {
+            start_persona: Some("alice".to_string()),
+            default_persona: "alice".to_string(),
+            wizard_start_at: Some(WizardStep::Identity),
+            ..Default::default()
+        });
+        shell.ensure_screens(&s.dispatch_env());
+        let wizard = shell.states.wizard.as_ref().expect("the wizard is mounted");
+        assert_eq!(wizard.name_request().initial.as_deref(), Some("alice"));
+
+        // Fresh install: nothing is pre-filled (`props.startPersona ?? ""`),
+        // so typing `zed` gives `zed` and not `phantomzed` — the host's
+        // default phantom is set, as it is in the running app.
+        let s = scene(host(Vec::new()));
+        let mut shell = Shell::new(RouterOptions {
+            default_persona: "phantom".to_string(),
+            ..Default::default()
+        });
+        shell.ensure_screens(&s.dispatch_env());
+        let wizard = shell.states.wizard.as_ref().expect("the wizard is mounted");
+        assert_eq!(wizard.name_request().initial.as_deref(), Some(""));
+    }
+
+    #[test]
     fn a_second_landing_on_the_wizard_mounts_it_again() {
         let s = scene(host(vec![persona("alice")]));
         let mut shell = Shell::new(RouterOptions {
