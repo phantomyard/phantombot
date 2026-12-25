@@ -29,6 +29,7 @@ pub mod autostart_row;
 pub mod boot;
 pub mod brain_flow;
 pub mod brain_onboarding;
+pub mod brain_row;
 pub mod brain_test;
 pub mod canvas;
 pub mod channels_flow;

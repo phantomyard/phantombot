@@ -82,6 +82,29 @@ pub enum ScreenQuestion {
     /// landing is applied when the loop drains it, before the flow's
     /// `FlowDone` notice.
     CreatedPersona(String),
+    /// The Brain setup returned: the loop applies the landing the result
+    /// decides (`setScreen` in `App.tsx`). One-way, like `Note`: chat is
+    /// earned by a verified brain, every other exit lands in Configure.
+    BrainLanded {
+        landing: BrainLanding,
+        landing_is_chat: bool,
+    },
+}
+
+/// Which screen a finished Brain setup lands on (`wizardBrain`'s and
+/// `changeBrain`'s `setScreen` in `src/tui/App.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrainLanding {
+    /// The wizard's brain steps: the new persona lands in chat on a verified
+    /// brain, otherwise in Configure, and a finished wizard is not a place to
+    /// go back to (`Router::wizard_finished`).
+    Wizard { persona: String },
+    /// The OpenClaw import started in the wizard: the same landing as the
+    /// wizard's (`Router::persona_imported`).
+    Imported { persona: String },
+    /// Configure's Brain row: chat only on a verified brain; anything else
+    /// leaves the screen where it is (`Router::change_brain_landing`).
+    Configure,
 }
 
 /// What the screen answers back to the waiting flow.
@@ -225,6 +248,15 @@ impl FlowQuestions {
     /// stack and opens Configure under its name, before the flow's `finish`.
     pub fn created_persona(&self, persona: &str) {
         self.send(ScreenQuestion::CreatedPersona(persona.to_string()));
+    }
+
+    /// The Brain setup returned: the loop applies the landing the result
+    /// decides, before the flow's `finish`.
+    pub fn brain_landed(&self, landing: BrainLanding, landing_is_chat: bool) {
+        self.send(ScreenQuestion::BrainLanded {
+            landing,
+            landing_is_chat,
+        });
     }
 }
 
@@ -607,5 +639,40 @@ mod tests {
         }
         assert!(pump.answer(ScreenAnswer::YesNo(true)));
         assert!(worker.join().unwrap());
+    }
+
+    #[test]
+    fn a_brain_landing_goes_out_before_the_flow_s_notice() {
+        let (pump, host) = question_channel(|| {});
+        host.brain_landed(
+            BrainLanding::Wizard {
+                persona: "atlas".to_string(),
+            },
+            true,
+        );
+        host.brain_landed(BrainLanding::Configure, false);
+        host.finish("brain saved (untested): Native");
+        assert_eq!(
+            pump.next_question(),
+            Some(ScreenQuestion::BrainLanded {
+                landing: BrainLanding::Wizard {
+                    persona: "atlas".to_string(),
+                },
+                landing_is_chat: true,
+            })
+        );
+        assert_eq!(
+            pump.next_question(),
+            Some(ScreenQuestion::BrainLanded {
+                landing: BrainLanding::Configure,
+                landing_is_chat: false,
+            })
+        );
+        assert_eq!(
+            pump.next_question(),
+            Some(ScreenQuestion::FlowDone(
+                "brain saved (untested): Native".to_string()
+            ))
+        );
     }
 }

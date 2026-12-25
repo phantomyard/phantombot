@@ -263,6 +263,27 @@ impl Shell {
                 self.states.enter_view(self.router.view(true));
                 true
             }
+            // The Brain setup returned: chat is earned by a verified brain —
+            // the wizard (and the import from it) lands there or in Configure,
+            // Configure's own Brain row only moves on a verified brain.
+            ScreenQuestion::BrainLanded {
+                landing,
+                landing_is_chat,
+            } => {
+                match landing {
+                    question_queue::BrainLanding::Wizard { persona } => {
+                        self.router.wizard_finished(&persona, landing_is_chat)
+                    }
+                    question_queue::BrainLanding::Imported { persona } => {
+                        self.router.persona_imported(&persona, landing_is_chat)
+                    }
+                    question_queue::BrainLanding::Configure => {
+                        self.router.change_brain_landing(landing_is_chat)
+                    }
+                }
+                self.states.enter_view(self.router.view(true));
+                true
+            }
         }
     }
 
@@ -1229,5 +1250,69 @@ mod tests {
         let editor = sh.states.editor.as_ref().expect("the editor is mounted");
         assert_eq!(editor.load_error, None, "a missing file is a new file");
         assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn a_configure_brain_landing_moves_to_chat_only_when_verified() {
+        use super::super::question_queue::BrainLanding;
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        sh.router.go(Screen::Persona);
+        assert!(sh.park_question(ScreenQuestion::BrainLanded {
+            landing: BrainLanding::Configure,
+            landing_is_chat: false,
+        }));
+        assert_eq!(
+            sh.router.screen(),
+            Screen::Persona,
+            "an unverified brain leaves Configure as it is"
+        );
+        assert!(sh.park_question(ScreenQuestion::BrainLanded {
+            landing: BrainLanding::Configure,
+            landing_is_chat: true,
+        }));
+        assert_eq!(sh.router.screen(), Screen::Chat);
+    }
+
+    #[test]
+    fn a_wizard_brain_landing_opens_chat_or_configure_under_the_new_persona() {
+        use super::super::question_queue::BrainLanding;
+        let bag = Env::new();
+        let env = bag.env();
+        let mut sh = shell(&env);
+        assert!(sh.park_question(ScreenQuestion::BrainLanded {
+            landing: BrainLanding::Wizard {
+                persona: "atlas".to_string(),
+            },
+            landing_is_chat: false,
+        }));
+        assert_eq!(sh.router.screen(), Screen::Persona);
+        assert_eq!(sh.router.persona_name(), "atlas");
+        assert_eq!(sh.router.nav_depth(), 0);
+        assert!(sh.park_question(ScreenQuestion::BrainLanded {
+            landing: BrainLanding::Wizard {
+                persona: "atlas".to_string(),
+            },
+            landing_is_chat: true,
+        }));
+        assert_eq!(sh.router.screen(), Screen::Chat);
+        // The import started in the wizard follows the same rule.
+        assert!(sh.park_question(ScreenQuestion::BrainLanded {
+            landing: BrainLanding::Imported {
+                persona: "bob".to_string(),
+            },
+            landing_is_chat: false,
+        }));
+        assert_eq!(sh.router.screen(), Screen::Persona);
+        assert_eq!(sh.router.persona_name(), "bob");
+        assert_eq!(sh.router.nav_depth(), 0);
+        assert!(sh.park_question(ScreenQuestion::BrainLanded {
+            landing: BrainLanding::Imported {
+                persona: "bob".to_string(),
+            },
+            landing_is_chat: true,
+        }));
+        assert_eq!(sh.router.screen(), Screen::Chat);
     }
 }
