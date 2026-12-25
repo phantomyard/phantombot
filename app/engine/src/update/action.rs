@@ -112,11 +112,27 @@ pub struct RunUpdateInput {
     pub restart: bool,
 }
 
+/// What `phantombot update` answers on the desktop build (item 15, point 2):
+/// Phantomyard Desktop replaces its whole bundle through its own updater, and
+/// the release asset this flow installs is the engine-only build, with no
+/// desktop in it.
+pub const DESKTOP_UPDATE_REFUSAL: &str =
+    "Phantomyard Desktop updates itself: open Settings > Updates in the app, \
+or download the installer from the release page. \
+phantombot update installs the engine-only build, not the Desktop app.\n";
+
 /// Every side effect `run_update` makes. Production wires the real
 /// implementations (githubReleases / externalUpdates / binaryUpdate /
 /// completionInstall / macSigning / systemd / platform); tests substitute a
 /// recording fake.
 pub trait UpdateHost {
+    /// True when this process is the desktop app (Phantomyard Desktop), which
+    /// updates as a whole bundle and never swaps one engine file; false in the
+    /// engine-only build, whose `main` marks itself at launch
+    /// ([`crate::build_kind`]). A host that does not say is the desktop one.
+    fn is_desktop_build(&self) -> bool {
+        true
+    }
     fn proc_arch(&self) -> String;
     fn proc_platform(&self) -> String;
     /// `process.execPath` — the path the update replaces.
@@ -179,6 +195,13 @@ pub trait UpdateHost {
 /// `runUpdate`: returns the process exit code (0 ok / already current, 1
 /// error, 2 update available and not installed — `--check` only).
 pub fn run_update<H: UpdateHost>(input: &RunUpdateInput, host: &mut H) -> i32 {
+    // The desktop app updates as a whole bundle through its own updater; the
+    // engine-only payload would replace it with a file that has no desktop.
+    if host.is_desktop_build() {
+        host.err(DESKTOP_UPDATE_REFUSAL);
+        return 1;
+    }
+
     let current_version = host.version();
     let proc_arch = host.proc_arch();
     let proc_platform = host.proc_platform();
@@ -197,10 +220,12 @@ windows-x64, and windows-arm64; this machine reports platform={proc_platform} ar
     let raw_bin_path = host.exec_path();
     let bin_path = host.realpath(&raw_bin_path);
 
-    // Accept both the POSIX `phantombot` and the Windows `phantombot.exe`.
+    // Accept the POSIX `phantombot` and the migrated binary `phantomyard-ai`
+    // (first run installs that name, and the `phantombot` alias resolves to
+    // it), each as `name` and `name.exe`.
     let bin_base = js_basename(&bin_path).to_lowercase();
     let bin_stem = bin_base.strip_suffix(".exe").unwrap_or(&bin_base);
-    if bin_stem != "phantombot" {
+    if bin_stem != "phantombot" && bin_stem != crate::migrate::alias::TARGET_NAME {
         host.err(&format!(
             "not a phantombot binary at {bin_path} (basename={}). \
 Are you running from source via 'bun src/index.ts'? \
@@ -522,6 +547,7 @@ mod tests {
     use crate::update::binary::{ApplyOutcome, DownloadAndVerifyOpts};
 
     struct Fake {
+        desktop: bool,
         platform: String,
         arch: String,
         exec: String,
@@ -551,6 +577,9 @@ mod tests {
     impl Fake {
         fn new() -> Self {
             Fake {
+                // The engine-only build: the pre-migration `phantombot`
+                // path the rest of these tests run as.
+                desktop: false,
                 platform: "linux".to_string(),
                 arch: "x64".to_string(),
                 exec: "/usr/local/bin/phantombot".to_string(),
@@ -596,6 +625,9 @@ mod tests {
     }
 
     impl UpdateHost for Fake {
+        fn is_desktop_build(&self) -> bool {
+            self.desktop
+        }
         fn proc_arch(&self) -> String {
             self.arch.clone()
         }
@@ -743,6 +775,54 @@ Build a release binary with 'bun run build' first.\n"
         let mut g = Fake::new();
         g.exec = "C:\\Users\\x\\bin\\phantombot.exe".to_string();
         assert_eq!(run_update(&install(), &mut g), 0);
+    }
+
+    #[test]
+    fn the_engine_only_build_replaces_itself_after_the_migration_to_phantomyard_ai() {
+        // `phantombot update` after the first-run migration: the alias
+        // resolves to `phantomyard-ai`, which the swap replaces and
+        // `apply_update` re-links the alias beside.
+        let mut f = Fake::new();
+        f.exec = "/home/x/.local/bin/phantombot".to_string();
+        f.realpath = Some("/home/x/.local/bin/phantomyard-ai".to_string());
+        assert_eq!(run_update(&install(), &mut f), 0);
+        assert!(f
+            .out
+            .contains(&"installed v1.2.0 at /home/x/.local/bin/phantomyard-ai.\n".to_string()));
+        assert!(f.calls.contains(&"swap".to_string()));
+
+        // Windows: the migrated engine-only binary is `phantomyard-ai.exe`.
+        let mut w = Fake::new();
+        w.exec = "C:\\Users\\x\\bin\\phantomyard-ai.exe".to_string();
+        assert_eq!(run_update(&install(), &mut w), 0);
+        assert!(w.calls.contains(&"swap".to_string()));
+    }
+
+    #[test]
+    fn the_desktop_build_refuses_update_and_points_to_the_app_updater() {
+        for exec in [
+            "/usr/bin/phantomyard-ai",
+            "/Applications/Phantomyard Desktop.app/Contents/MacOS/phantomyard-ai",
+            "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\phantomyard-ai.exe",
+        ] {
+            for input in [
+                install(),
+                RunUpdateInput {
+                    check: true,
+                    ..Default::default()
+                },
+            ] {
+                let mut f = Fake::new();
+                f.desktop = true;
+                f.exec = exec.to_string();
+                assert_eq!(run_update(&input, &mut f), 1, "{exec}");
+                assert_eq!(f.err, vec![DESKTOP_UPDATE_REFUSAL], "{exec}");
+                assert!(f.calls.is_empty(), "{exec}");
+            }
+        }
+        assert!(DESKTOP_UPDATE_REFUSAL.contains("Phantomyard Desktop"));
+        assert!(DESKTOP_UPDATE_REFUSAL.contains("Settings > Updates"));
+        assert!(DESKTOP_UPDATE_REFUSAL.contains("engine-only build"));
     }
 
     #[test]

@@ -8,6 +8,9 @@
 //! engine crate) and refuses a Desktop launch (there is no app in this build).
 
 fn main() {
+    // This is the engine-only build: `update` may replace it, unlike the
+    // desktop app, which updates as a bundle.
+    phantomyard_engine::build_kind::mark_engine_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(line) = phantomyard_engine::front::desktop_refusal(&args) {
         eprintln!("{line}");
