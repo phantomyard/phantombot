@@ -300,7 +300,7 @@ const absorbedAgain = await absorbDay(jstore, personaDir, PERSONA, "2026-12-20")
 const absorbMissing = await absorbDay(jstore, personaDir, PERSONA, "1999-01-01");
 
 // indexOpenDay → virtual note for the open day
-indexOpenDay(jstore, PERSONA, "2026-12-21", indexPath);
+await indexOpenDay(jstore, PERSONA, "2026-12-21", indexPath);
 const ix2 = await MemoryIndex.open(indexPath);
 ix2.close();
 const idxDb2 = new Database(indexPath, { readonly: true });
