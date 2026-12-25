@@ -44,6 +44,13 @@ pub const KITTY_PUSH: &str = "\x1b[>1u";
 /// Pop the kitty flags pushed by `KITTY_PUSH`. Extra pops are safely ignored.
 pub const KITTY_POP: &str = "\x1b[<u";
 
+/// What a fatal signal writes before the process exits: leave the alternate
+/// screen (restoring scroll mode and cursor keys) and pop the kitty flags.
+/// Composed once as a static string because a signal handler cannot walk the
+/// stateful restore path (`restore()` in `startTui`); a test keeps it in step
+/// with [`FULL_SCREEN_OFF`] and [`KITTY_POP`].
+pub const SIGNAL_RESTORE: &str = "\x1b[?1007r\x1b[?1l\x1b[?1049l\x1b[<u";
+
 /// `cursorNextLine` — what Ink emits to step over an unchanged line.
 pub const CURSOR_NEXT_LINE: &str = "\x1b[E";
 
@@ -375,5 +382,14 @@ mod tests {
         let mut widths: Vec<Option<usize>> = Vec::new();
         force_repaint(&mut gate, Some(0), |width| widths.push(width));
         assert_eq!(widths, vec![Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn the_signal_restore_is_the_full_screen_off_plus_the_kitty_pop() {
+        assert_eq!(
+            SIGNAL_RESTORE,
+            format!("{FULL_SCREEN_OFF}{KITTY_POP}"),
+            "a signal handler cannot call restore(), so the static bytes must match it"
+        );
     }
 }

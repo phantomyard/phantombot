@@ -84,6 +84,7 @@ pub mod slash;
 pub mod snapshot;
 pub mod stable_input;
 pub mod standalone;
+pub mod start;
 pub mod status;
 pub mod stdin;
 pub mod system;
