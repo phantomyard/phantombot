@@ -84,6 +84,7 @@ pub mod env;
 pub mod env_file;
 pub mod file_permissions;
 pub mod format;
+pub mod front;
 pub mod group;
 pub mod harness_cli;
 pub mod heartbeat_cli;
