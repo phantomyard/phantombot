@@ -521,6 +521,12 @@ impl DriverScene for AppScene {
         }
         self.states = shell.states.clone();
         self.mcp_servers = shell.mcp_servers.clone().unwrap_or_default();
+        // A question screen parked since the last keypress must show ITS OWN
+        // fresh state (`key={seq}` in App.tsx remounts the screen), not the
+        // box the previous question left: `sync_overlays` only runs on a
+        // dispatch, so without this the first frame of a new ask shows the
+        // previous answer's text (including a masked credential) until a key.
+        super::app_dispatch::sync_overlays(&shell.router, &mut self.states.overlay);
         self.spinner = shell.spinner_frame();
 
         // The System screen reads the host on demand, as `App.tsx`'s
@@ -1603,5 +1609,65 @@ mod tests {
         s.sync(&shell, 6_000);
         assert!(s.system.is_none());
         assert!(s.logs.is_none());
+    }
+
+    /// A question parked since the last keypress must paint its own fresh
+    /// state on the very next frame (`key={seq}` in App.tsx): the box of the
+    /// question just answered must never bleed into the new one — a masked
+    /// credential would otherwise show up in the following plain box.
+    #[test]
+    fn a_new_question_never_paints_the_previous_answers_text() {
+        use crate::tui::app_dispatch::{dispatch, HostCommand};
+        use crate::tui::app_render::render_frame;
+        use crate::tui::ask::AskRequest;
+        use crate::tui::keypress::decode_input;
+
+        let typed = |raw: &str| decode_input(raw, false).expect("a keypress");
+        let mut s = scene(host(vec![persona("alice")]));
+        let mut shell = shell_on("alice");
+
+        // A masked credential question is typed into and submitted.
+        shell.router.park_ask(AskRequest {
+            title: "OpenAI API key".to_string(),
+            masked: true,
+            ..Default::default()
+        });
+        for ch in "SECRETKEY123".chars() {
+            dispatch(
+                &mut shell.router,
+                &mut shell.states,
+                &s.dispatch_env(),
+                &typed(&ch.to_string()),
+            );
+        }
+        let answer = dispatch(
+            &mut shell.router,
+            &mut shell.states,
+            &s.dispatch_env(),
+            &typed("\r"),
+        );
+        assert_eq!(
+            answer,
+            HostCommand::Ask(Some("SECRETKEY123".to_string())),
+            "the masked answer was submitted"
+        );
+
+        // The next question arrives (an unmasked one) and the loop syncs and
+        // paints with no keystroke in between.
+        shell.router.park_ask(AskRequest {
+            title: "User ID".to_string(),
+            masked: false,
+            ..Default::default()
+        });
+        s.sync(&shell, 1_000);
+        let env = s.render_env();
+        let screen = render_frame(&shell.router, true, &env, 100, 40)
+            .canvas
+            .screen();
+        assert!(screen.contains("User ID"), "the new question is on screen");
+        assert!(
+            !screen.contains("SECRETKEY123"),
+            "the previous answer's text must not show in the new question's box\n{screen}"
+        );
     }
 }
