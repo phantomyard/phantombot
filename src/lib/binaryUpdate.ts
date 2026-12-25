@@ -35,6 +35,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import { ensureAlias, isAliasTarget, type AliasResult } from "./binaryAlias.ts";
 
 export interface DownloadAndVerifyOpts {
   /** URL of the binary asset (browser_download_url from the release). */
@@ -169,7 +170,16 @@ export interface ApplyUpdateOpts {
 }
 
 export type ApplyResult =
-  | { ok: true }
+  | {
+      ok: true;
+      /**
+       * The S-last `phantombot` alias result: an error there is NOT a failed
+       * update — the binary is already swapped — so callers warn and
+       * continue. Undefined when the binary is not `phantomyard-ai` (a pre-R9
+       * install, where the binary IS the alias path).
+       */
+      alias?: AliasResult;
+    }
   | { ok: false; error: string };
 
 /**
@@ -184,6 +194,7 @@ export type ApplyResult =
  *      to make the rename recoverable; once the rename committed,
  *      it's garbage. Cleaning it keeps ~/.local/bin/ tidy (no .bak
  *      polluting tab-completion next to the live binary).
+ *   5. Ensure the `phantombot` alias beside the binary (S-last).
  *
  * Why we explicitly unlink the .bak before copying in step 1:
  * copyFile opens the destination with O_TRUNC. Linux requires write
@@ -197,8 +208,8 @@ export type ApplyResult =
  * verified via checkWritable, so an old foreign-owned .bak can be
  * cleared without elevated privileges.
  *
- * Returns just `{ ok: true }` on success — no backupPath, because
- * the .bak no longer exists. Callers that previously surfaced the
+ * Returns `{ ok: true }` plus the alias outcome on success — no backupPath,
+ * because the .bak no longer exists. Callers that previously surfaced the
  * .bak path to the user should drop that line.
  */
 export async function applyUpdate(opts: ApplyUpdateOpts): Promise<ApplyResult> {
@@ -206,12 +217,26 @@ export async function applyUpdate(opts: ApplyUpdateOpts): Promise<ApplyResult> {
     return { ok: false, error: `temp file missing: ${opts.tempPath}` };
   }
   const procPlatform = opts.procPlatform ?? process.platform;
-  if (procPlatform === "win32") {
-    return applyUpdateWindows(opts.tempPath, opts.targetPath);
-  }
-  const backupPath = `${opts.targetPath}.bak`;
+  const swap =
+    procPlatform === "win32"
+      ? await applyUpdateWindows(opts.tempPath, opts.targetPath)
+      : await applyUpdatePosix(opts.tempPath, opts.targetPath);
+  if (!swap.ok) return swap;
+  // S-last: every update recreates the permanent `phantombot` alias when
+  // missing / dangling. Never fatal: the new binary is in place.
+  const alias = isAliasTarget(opts.targetPath)
+    ? await ensureAlias(opts.targetPath, procPlatform)
+    : undefined;
+  return alias ? { ok: true, alias } : { ok: true };
+}
+
+async function applyUpdatePosix(
+  tempPath: string,
+  targetPath: string,
+): Promise<ApplyResult> {
+  const backupPath = `${targetPath}.bak`;
   try {
-    if (existsSync(opts.targetPath)) {
+    if (existsSync(targetPath)) {
       // Defensive unlink of any stale backup from a prior install (see
       // doc above). Best-effort: rm errors are swallowed because the
       // copyFile that follows surfaces the real one if the dir itself
@@ -219,28 +244,28 @@ export async function applyUpdate(opts: ApplyUpdateOpts): Promise<ApplyResult> {
       await rm(backupPath, { force: true });
       // copyFile (not rename) so we keep targetPath intact in case the
       // rename in step 2 fails — we always have a working binary on disk.
-      await copyFile(opts.targetPath, backupPath);
+      await copyFile(targetPath, backupPath);
     }
   } catch (e) {
     return {
       ok: false,
-      error: `failed to back up ${opts.targetPath}: ${(e as Error).message}`,
+      error: `failed to back up ${targetPath}: ${(e as Error).message}`,
     };
   }
   try {
-    await rename(opts.tempPath, opts.targetPath);
+    await rename(tempPath, targetPath);
   } catch (e) {
     // Best-effort rollback: if backup exists, restore it.
     if (existsSync(backupPath)) {
       try {
-        await copyFile(backupPath, opts.targetPath);
+        await copyFile(backupPath, targetPath);
       } catch {
         /* if restore fails too, the user has the .bak to copy by hand */
       }
     }
     return {
       ok: false,
-      error: `failed to swap ${opts.tempPath} → ${opts.targetPath}: ${(e as Error).message}`,
+      error: `failed to swap ${tempPath} → ${targetPath}: ${(e as Error).message}`,
     };
   }
   // Step 4: rename committed; the .bak is no longer needed. Remove

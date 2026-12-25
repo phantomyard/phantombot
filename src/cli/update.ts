@@ -255,7 +255,10 @@ export async function runUpdate(input: RunUpdateInput = {}): Promise<number> {
   }
   out.write(`verified ${formatBytes(dl.bytes)} (sha256 ok).\n`);
 
-  // 7. Atomic swap (rename-over on POSIX; rename-aside on Windows).
+  // 7. Atomic swap (rename-over on POSIX; rename-aside on Windows). The
+  // S-last `phantombot` alias hook runs inside applyUpdate; like the Rust
+  // update flow (update/action.rs) its state is not reported here — an alias
+  // error never fails an update whose binary is already swapped.
   const swap = await applyUpdate({ tempPath, targetPath: binPath, procPlatform });
   if (!swap.ok) {
     err.write(`install failed: ${swap.error}\n`);

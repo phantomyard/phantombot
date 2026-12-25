@@ -20,6 +20,7 @@ import {
   downloadAndVerify,
   parseSha256SumsLine,
 } from "../src/lib/binaryUpdate.ts";
+import { isAliasOf } from "../src/lib/binaryAlias.ts";
 
 let workdir: string;
 
@@ -169,6 +170,54 @@ describe("applyUpdate", () => {
     // .bak existed transiently during the swap but is cleaned afterward
     // (avoids polluting tab-completion in the install dir).
     expect(existsSync(`${target}.bak`)).toBe(false);
+  });
+
+  test("creates the phantombot alias beside phantomyard-ai and is idempotent", async () => {
+    const target = join(workdir, "phantomyard-ai");
+    const tmp = join(workdir, "t.tmp");
+    await writeFile(target, "OLD", { mode: 0o755 });
+    await writeFile(tmp, "NEW", { mode: 0o755 });
+    const r = await applyUpdate({
+      tempPath: tmp,
+      targetPath: target,
+      procPlatform: "linux",
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.alias).toEqual({
+      ok: true,
+      state: "created",
+      aliasPath: join(workdir, "phantombot"),
+    });
+    expect(await isAliasOf(target, "linux")).toBe(true);
+    // A second update finds the alias present and leaves it alone.
+    const tmp2 = join(workdir, "t2.tmp");
+    await writeFile(tmp2, "NEWER", { mode: 0o755 });
+    const r2 = await applyUpdate({
+      tempPath: tmp2,
+      targetPath: target,
+      procPlatform: "linux",
+    });
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+    expect(r2.alias?.ok && r2.alias.state).toBe("present");
+  });
+
+  test("the alias hook is a no-op when the binary is still named phantombot", async () => {
+    const target = join(workdir, "phantombot");
+    const tmp = join(workdir, "phantombot.update.tmp");
+    await writeFile(target, "OLD", { mode: 0o755 });
+    await writeFile(tmp, "NEW", { mode: 0o755 });
+    const r = await applyUpdate({
+      tempPath: tmp,
+      targetPath: target,
+      procPlatform: "linux",
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // Pre-R9: the binary IS the `phantombot` path, so the hook is skipped.
+    expect(r.alias).toBeUndefined();
+    expect(existsSync(join(workdir, "phantombot.com"))).toBe(false);
   });
 
   test("missing tmp file → clear error", async () => {
