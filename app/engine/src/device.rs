@@ -451,7 +451,7 @@ const CALL: CommandDef = CommandDef {
 
 const SUBCOMMANDS: &[CommandDef] = &[LIST, CALL];
 
-const DEVICE: CommandDef = CommandDef {
+pub(crate) const DEVICE: CommandDef = CommandDef {
     name: "device",
     description:
         "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there).",

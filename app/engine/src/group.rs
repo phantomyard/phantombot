@@ -457,7 +457,7 @@ const POST: CommandDef = CommandDef {
 
 const GROUP_SUBCOMMANDS: &[CommandDef] = &[ADD, REMOVE, RENAME, POST];
 
-const GROUP: CommandDef = CommandDef {
+pub(crate) const GROUP: CommandDef = CommandDef {
     name: "group",
     description:
         "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session.",

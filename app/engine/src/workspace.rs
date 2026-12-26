@@ -105,7 +105,7 @@ const STATUS: CommandDef = CommandDef {
     run: Some(status_run),
 };
 
-const WORKSPACE: CommandDef = CommandDef {
+pub(crate) const WORKSPACE: CommandDef = CommandDef {
     name: "workspace",
     description:
         "Advisory locks on shared checkouts so two concurrent turns never trample each other.",

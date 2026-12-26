@@ -98,7 +98,7 @@ const STATUS: CommandDef = CommandDef {
 
 const STATUS_SUBCOMMANDS: &[CommandDef] = &[STATUS];
 
-const P2P: CommandDef = CommandDef {
+pub(crate) const P2P: CommandDef = CommandDef {
     name: "p2p",
     description: "Run the relay-free P2P transport node used by PhantomChat.",
     args: &[],

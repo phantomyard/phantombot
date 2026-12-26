@@ -716,7 +716,7 @@ const DOCTOR_ARGS: &[ArgDef] = &[
     },
 ];
 
-const DOCTOR: CommandDef = CommandDef {
+pub(crate) const DOCTOR: CommandDef = CommandDef {
     name: "doctor",
     description:
         "Report memory, channel, timer and harness health. Repairs nothing; the nightly sweep does.",

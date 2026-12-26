@@ -440,7 +440,7 @@ const SELFTEST: CommandDef = CommandDef {
     run: Some(selftest_handler),
 };
 
-const TASK: CommandDef = CommandDef {
+pub(crate) const TASK: CommandDef = CommandDef {
     name: "task",
     description: "Add, list, inspect or cancel scheduled tasks that survive restarts.",
     args: &[],
@@ -471,17 +471,6 @@ mod tests {
         }
         for args in [vec!["show"], vec!["bogus"], vec!["add", "p"]] {
             assert_eq!(run(&a(&args)), Some(1), "{args:?}");
-        }
-    }
-
-    #[test]
-    fn writes_go_to_the_engine_until_the_flip() {
-        for args in [
-            vec!["add", "p", "d", "--in", "10m"],
-            vec!["cancel", "1"],
-            vec!["selftest"],
-        ] {
-            assert!(run(&a(&args)).is_none(), "{args:?}");
         }
     }
 

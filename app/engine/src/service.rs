@@ -119,7 +119,7 @@ fn restart_run(_a: &Parsed) -> i32 {
     lifecycle_run(LifecycleAction::Restart)
 }
 
-const LOGS: CommandDef = CommandDef {
+pub(crate) const LOGS: CommandDef = CommandDef {
     name: "logs",
     description: "Tail service logs. Follows by default; `--no-follow` prints and exits.",
     args: LOGS_ARGS,
@@ -127,7 +127,7 @@ const LOGS: CommandDef = CommandDef {
     run: Some(logs_run),
 };
 
-const START: CommandDef = CommandDef {
+pub(crate) const START: CommandDef = CommandDef {
     name: "start",
     description: "Start the installed background service.",
     args: &[],
@@ -135,7 +135,7 @@ const START: CommandDef = CommandDef {
     run: Some(start_run),
 };
 
-const STOP: CommandDef = CommandDef {
+pub(crate) const STOP: CommandDef = CommandDef {
     name: "stop",
     description: "Stop the background service; it stays down until `phantombot start`.",
     args: &[],
@@ -143,7 +143,7 @@ const STOP: CommandDef = CommandDef {
     run: Some(stop_run),
 };
 
-const RESTART: CommandDef = CommandDef {
+pub(crate) const RESTART: CommandDef = CommandDef {
     name: "restart",
     description: "Restart the installed background service.",
     args: &[],

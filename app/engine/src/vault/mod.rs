@@ -472,7 +472,7 @@ const UNSET: CommandDef = CommandDef {
     run: Some(unset_run),
 };
 
-const VAULT: CommandDef = CommandDef {
+pub(crate) const VAULT: CommandDef = CommandDef {
     name: "vault",
     description: "Manage the encrypted secrets vault. Pipe values in to keep them out of argv.",
     args: &[],

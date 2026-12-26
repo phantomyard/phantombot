@@ -118,7 +118,7 @@ const UNSET: CommandDef = CommandDef {
     run: Some(unset_run),
 };
 
-const ENV: CommandDef = CommandDef {
+pub(crate) const ENV: CommandDef = CommandDef {
     name: "env",
     description:
         "Deprecated alias for `phantombot vault`; secrets no longer live in plaintext ~/.env.",

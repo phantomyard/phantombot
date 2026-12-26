@@ -2,16 +2,15 @@
 //! command entry): the CLI front door that assembles the R4 scheduler from
 //! the host's real environment.
 //!
-//! Routed only behind `PHANTOMYARD_CONTRACT_ROUTE=tick` until R9 (app/PLAN.md).
-//! `loadConfig()` is R1's loader and still returns an error: while it does,
-//! the entry answers `None` and the front door hands `tick` to the TypeScript
-//! engine exactly as it did before R4.
+//! A config that cannot be read hands `tick` to the TypeScript engine, until
+//! that engine is deleted (item 16).
 
 use super::dispatch::{ProcessWakeSpawner, StderrWakeSink, WakeErrSink, WakeSpawner};
 use super::format;
 use super::run_tick::{run_tick, CapabilityFactory, RunTickInput, TaskCapability};
 use super::store::{self, Ms, Task};
 use super::wake::{run_task_wake, task_cancellation, GroupDelivery, WakeInput, WakeMemory};
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::config::{self, Config};
 use crate::log;
 use crate::memory::api::{Result as MemResult, TurnStore};
@@ -26,34 +25,52 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// `phantombot tick`: the command entry. Plain forms only (`tick`,
-/// `tick --run-task <id>` / `--run-task=<id>`); help and every other form go
-/// to the TypeScript engine until R7 owns the parsers.
+pub(crate) const TICK: CommandDef = CommandDef {
+    name: "tick",
+    description:
+        "Fire the scheduled tasks that are due. Runs every minute; safe to run by hand.",
+    args: &[ArgDef {
+        name: "run-task",
+        kind: ArgKind::String,
+        required: false,
+        description: "INTERNAL (issue #631): run one already-claimed task in this process. Tick dispatches agent wakes as detached children with this flag; it is not for interactive use.",
+        default: None,
+        alias: None,
+    }],
+    subcommands: &[],
+    run: Some(tick_run),
+};
+
+/// Outside every exit code the command uses: hand over to TypeScript.
+const HAND_OVER: i32 = i32::MIN;
+
+/// `phantombot tick`: the command entry.
 pub fn run(args: &[String]) -> Option<i32> {
-    if args.is_empty() {
-        let config = config::load(None).ok()?;
-        return Some(run_host_tick(&config));
-    }
-    let raw = run_task_value(args)?;
-    match parse_run_task_id(raw) {
-        Some(id) => {
-            let config = config::load(None).ok()?;
-            Some(run_host_wake(&config, id))
-        }
-        None => {
-            let _ = std::io::stderr()
-                .write_all(b"phantombot tick: --run-task needs a numeric task id\n");
-            Some(2)
-        }
-    }
+    let parent = Parent {
+        name: "phantombot",
+        version: Some(crate::version::VERSION),
+    };
+    let code = cli::run_command(&TICK, args, Some(parent));
+    (code != HAND_OVER).then_some(code)
 }
 
-/// `--run-task`'s value when these arguments take that form.
-fn run_task_value(args: &[String]) -> Option<&str> {
-    match args {
-        [flag, value] if flag == "--run-task" => Some(value.as_str()),
-        [one] => one.strip_prefix("--run-task="),
-        _ => None,
+fn tick_run(p: &Parsed) -> i32 {
+    let id = match p.str_value("run-task") {
+        RawStr::Absent => None,
+        RawStr::Str(raw) => Some(parse_run_task_id(raw)),
+        RawStr::Other => Some(None),
+    };
+    if id == Some(None) {
+        let _ =
+            std::io::stderr().write_all(b"phantombot tick: --run-task needs a numeric task id\n");
+        return 2;
+    }
+    let Ok(config) = config::load(None) else {
+        return HAND_OVER;
+    };
+    match id.flatten() {
+        Some(id) => run_host_wake(&config, id),
+        None => run_host_tick(&config),
     }
 }
 
@@ -824,16 +841,11 @@ mod tests {
     }
 
     #[test]
-    fn run_task_argument_forms() {
-        fn v(a: &[&str]) -> Option<String> {
-            let owned: Vec<String> = a.iter().map(|s| s.to_string()).collect();
-            run_task_value(&owned).map(str::to_string)
-        }
-        assert_eq!(v(&["--run-task", "7"]), Some("7".into()));
-        assert_eq!(v(&["--run-task=7"]), Some("7".into()));
-        assert_eq!(v(&["--run-task"]), None);
-        assert_eq!(v(&["--help"]), None);
-        assert_eq!(v(&["--run-task", "7", "extra"]), None);
+    fn help_and_a_bad_task_id_are_answered_here() {
+        let run = |args: &[&str]| run(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(run(&["--help"]), Some(0));
+        assert_eq!(run(&["--run-task", "abc"]), Some(2));
+        assert_eq!(run(&["--run-task=0"]), Some(2));
     }
 
     #[test]

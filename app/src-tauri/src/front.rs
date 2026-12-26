@@ -1,8 +1,8 @@
 //! The `phantomyard-ai` front door (S1 in app/PLAN.md): decides from argv,
 //! before any GUI code runs, whether this run is the desktop app or a command
-//! line one. Command line runs go to the built-in phantombot CLI (the
-//! `phantombot-host` sidecar), on the normal phantombot data, until each area
-//! is ported to Rust.
+//! line one. Command line runs go to the Rust engine (app/engine), on the
+//! normal phantombot data; the `phantombot-host` sidecar only answers what the
+//! engine hands over, until item 16 deletes it.
 //!
 //!   phantomyard-ai               TUI in a terminal; Desktop with no terminal
 //!   phantomyard-ai --desktop     Desktop (shortcuts and autostart use this or --hidden)
@@ -11,9 +11,7 @@
 //!   phantomyard-ai <anything>    that phantombot command
 //!   phantombot <anything>        the same CLI under the permanent alias (S-last)
 //!
-//! A command already ported to Rust (S2+, the `phantomyard-engine` crate in
-//! app/engine) runs in this process; every other one goes to the built-in
-//! engine. `PHANTOMYARD_NATIVE=0` sends everything to the built-in engine.
+//! `PHANTOMYARD_NATIVE=0` sends everything to the built-in engine.
 //!
 //! No Tauri types and no GTK: a Linux server without a display runs every
 //! route except Desktop.
@@ -98,7 +96,7 @@ phantomyard-ai: Phantomyard Desktop and the phantombot engine, one binary.
   phantomyard-ai serve           run the phantom as a service (same as: run)
   phantomyard-ai <command>       any phantombot command below
 
-update, install and uninstall stay on the standalone phantombot for now.
+The app updates itself: Settings > Updates.
 
 ";
 
@@ -117,6 +115,10 @@ pub fn interactive() -> bool {
 pub fn launch(route: Route, engine: &Path) -> i32 {
     match route {
         Route::Desktop => unreachable!("Desktop is the GUI's job"),
+        Route::Version if phantomyard_engine::native_enabled() => {
+            println!("{}", phantomyard_engine::version::VERSION);
+            0
+        }
         Route::Version => match engine_version(engine) {
             Some(v) => {
                 println!("{v}");
@@ -131,13 +133,15 @@ pub fn launch(route: Route, engine: &Path) -> i32 {
             use std::io::Write;
             print!("{HELP}");
             let _ = std::io::stdout().flush();
-            run_engine(engine, &["--help".to_string()])
+            run_command(engine, &["--help".to_string()])
         }
-        Route::Engine(args) => match phantomyard_engine::run_native(&args) {
-            Some(code) => code,
-            None => run_engine(engine, &args),
-        },
+        Route::Engine(args) => run_command(engine, &args),
     }
+}
+
+/// The Rust engine, or the built-in TypeScript one for a command it hands over.
+fn run_command(engine: &Path, args: &[String]) -> i32 {
+    phantomyard_engine::run_native(args).unwrap_or_else(|| run_engine(engine, args))
 }
 
 /// The engine's `{phantombot, pi, bun}` probe, reduced to the bare version

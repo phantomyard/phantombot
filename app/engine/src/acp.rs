@@ -195,7 +195,7 @@ const ACP_ARGS: &[ArgDef] = &[ArgDef {
 
 const ACP_SUBCOMMANDS: &[CommandDef] = &[INSTALL];
 
-const ACP: CommandDef = CommandDef {
+pub(crate) const ACP: CommandDef = CommandDef {
     name: "acp",
     description:
         "Run as an ACP agent over stdio, or register with VS Code, Zed, JetBrains or OpenCode.",

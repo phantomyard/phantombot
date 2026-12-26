@@ -1115,7 +1115,7 @@ fn uninstall_handler(_parsed: &Parsed) -> i32 {
     code
 }
 
-const INSTALL: CommandDef = CommandDef {
+pub(crate) const INSTALL: CommandDef = CommandDef {
     name: "install",
     description: "Install and start the host service unit — systemd, launchd or Task Scheduler.",
     args: INSTALL_ARGS,
@@ -1123,7 +1123,7 @@ const INSTALL: CommandDef = CommandDef {
     run: Some(install_handler),
 };
 
-const UNINSTALL: CommandDef = CommandDef {
+pub(crate) const UNINSTALL: CommandDef = CommandDef {
     name: "uninstall",
     description: "Stop, disable and remove the phantombot service units on this host.",
     args: &[],

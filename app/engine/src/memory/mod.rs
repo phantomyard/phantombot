@@ -917,7 +917,7 @@ fn drawers_run(p: &Parsed) -> i32 {
     drawers_cli::run(p)
 }
 
-const MEMORY: CommandDef = CommandDef {
+pub(crate) const MEMORY: CommandDef = CommandDef {
     name: "memory",
     description: "Search, read, capture, list, index or back up this persona's memory.",
     args: &[],
@@ -1145,24 +1145,6 @@ mod tests {
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn other_forms_go_to_the_engine() {
-        for args in [
-            vec!["search"],
-            vec!["search", "q", "--scope", "notes"],
-            vec!["search", "q", "--limit", "1.5"],
-            vec!["search", "q", "--limit", "-1"],
-            vec!["search", "q", "x"],
-            vec!["search", "007"],
-            vec!["search", "q", "--json"],
-            vec!["journal"],
-            vec!["drawers", "--json"],
-            vec!["index"],
-        ] {
-            assert!(run(&a(&args)).is_none(), "{args:?}");
-        }
     }
 
     #[test]

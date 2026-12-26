@@ -65,7 +65,7 @@ const RULE: CommandDef = CommandDef {
     run: Some(rule_run),
 };
 
-const JUDGE: CommandDef = CommandDef {
+pub(crate) const JUDGE: CommandDef = CommandDef {
     name: "judge",
     description: "The principal's rulings on requests the threat judge held.",
     args: &[],

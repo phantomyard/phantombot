@@ -337,9 +337,9 @@ jobs:
             ./src/index.ts \
             --outfile "dist/phantombot-${TAG}-windows-arm64.exe"
 
-      # The desktop jobs compile the embedded engine from these two stamped
-      # files, so the app's phantombot reports exactly this release's version
-      # and embeds this release's VS Code extension.
+      # The desktop jobs compile both engines (the Rust one and the sidecar)
+      # from these stamped files, so the app's phantombot reports exactly this
+      # release's version and embeds this release's VS Code extension.
       - name: Upload the stamped source for the desktop builds
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -347,6 +347,9 @@ jobs:
           path: |
             src/version.ts
             src/lib/vscodeExtensionAsset.generated.ts
+            app/engine/src/version.rs
+            app/engine/src/acp_vscode_asset.rs
+            app/engine/src/acp_vscode_asset.b64
           if-no-files-found: error
 
       # Unsigned here: the Windows .exe files are signed in publish, together
@@ -375,7 +378,11 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: src
+          path: .
+      - name: The Rust engine carries this release's version
+        shell: bash
+        run: |
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs
       - name: Tauri Linux build deps
         run: |
           sudo apt-get update -qq
@@ -451,7 +458,11 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: src
+          path: .
+      - name: The Rust engine carries this release's version
+        shell: bash
+        run: |
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs
       - name: Require Apple credentials
         shell: bash
         env:
@@ -563,7 +574,11 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: src
+          path: .
+      - name: The Rust engine carries this release's version
+        shell: bash
+        run: |
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs
       - shell: bash
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

@@ -345,6 +345,20 @@ where
     })
 }
 
+/// `phantombot __security_mcp`: the server on this process's stdio.
+pub fn security_mcp_main() -> i32 {
+    let env: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let served = run_security_mcp_server(
+        std::io::stdin().lock(),
+        &Mutex::new(std::io::stdout()),
+        &env,
+        &|session, body| invoke_session(session, body, None),
+    );
+    i32::from(served.is_err())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

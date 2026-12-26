@@ -49,7 +49,7 @@ const ARGS: &[ArgDef] = &[
     },
 ];
 
-const REPLY_MODE: CommandDef = CommandDef {
+pub(crate) const REPLY_MODE: CommandDef = CommandDef {
     name: "reply-mode",
     description: "Set or clear this turn's text/voice reply override.",
     args: ARGS,

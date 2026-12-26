@@ -257,7 +257,7 @@ fn harness_run(a: &Parsed) -> i32 {
     })
 }
 
-const TELEGRAM: CommandDef = CommandDef {
+pub(crate) const TELEGRAM: CommandDef = CommandDef {
     name: "telegram",
     description:
         "Configure the Telegram channel: bot token and owner allowlist. Validates before saving.",
@@ -266,7 +266,7 @@ const TELEGRAM: CommandDef = CommandDef {
     run: Some(telegram_run),
 };
 
-const PHANTOMCHAT: CommandDef = CommandDef {
+pub(crate) const PHANTOMCHAT: CommandDef = CommandDef {
     name: "phantomchat",
     description:
         "Configure PhantomChat: Nostr keypair, relays and allowed npubs in the persona directory.",
@@ -275,7 +275,7 @@ const PHANTOMCHAT: CommandDef = CommandDef {
     run: Some(phantomchat_run),
 };
 
-const HARNESS: CommandDef = CommandDef {
+pub(crate) const HARNESS: CommandDef = CommandDef {
     name: "harness",
     description: "Set the harness chain — primary then fallbacks — from binaries detected on PATH.",
     args: HARNESS_ARGS,
@@ -320,7 +320,7 @@ fn nightly_run(a: &Parsed) -> i32 {
     })
 }
 
-const NIGHTLY: CommandDef = CommandDef {
+pub(crate) const NIGHTLY: CommandDef = CommandDef {
     name: "nightly",
     description: "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base.",
     args: NIGHTLY_ARGS,
@@ -360,7 +360,7 @@ fn init_run(_a: &Parsed) -> i32 {
     crate::init_cli::run_init(&mut host, &mut prompter, &mut err)
 }
 
-const INIT: CommandDef = CommandDef {
+pub(crate) const INIT: CommandDef = CommandDef {
     name: "init",
     description: "Launch the unified setup wizard for a fresh install.",
     args: &[],
