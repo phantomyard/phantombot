@@ -8,18 +8,20 @@
 //! persona that exists), open the store for a write, insert, then print the
 //! four lines a caller needs to watch it fire.
 
+use crate::cli::Parsed;
 use crate::localtime::format_local;
 use crate::memory::config;
+use crate::tasks::add;
 use crate::tasks::store;
-use crate::vault::{err, out, parse, resolve};
+use crate::vault::{err, out, resolve};
 
-pub fn run(rest: &[String]) -> Option<i32> {
-    let a = parse(rest, 0, &["persona"], &[], &[])?;
+pub fn run(p: &Parsed) -> Option<i32> {
+    let requested = add::one_value(p, "persona")?.filter(|p| !p.is_empty());
 
     // --- resolveTaskPersona(config, input.persona, err, { requireDir: true })
     let host = resolve::host()?;
     let cfg = config::resolve()?;
-    let persona = match a.value("persona") {
+    let persona = match requested.as_deref() {
         Some(p) => {
             let dir = host.personas_dir.join(p);
             resolve::check_name(p)?;

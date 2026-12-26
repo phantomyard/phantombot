@@ -1,7 +1,6 @@
 /**
- * Contract cases for `phantombot task list|show|log`, ported read-only to
- * Rust (tasks, T1; app/engine/src/tasks/). Expectations: tasks.expected.json,
- * recorded from the TypeScript engine.
+ * Contract cases for `phantombot task` (app/engine/src/tasks/). Expectations:
+ * tasks.expected.json, recorded from the TypeScript engine.
  *
  * Every case starts from a memory.sqlite the TypeScript engine created and
  * stamped (`runTs` in setup, as on a real host), with task and task_run rows
@@ -11,7 +10,8 @@
  *
  * What is observable: the text, the exit code, the stderr, and what
  * memory.sqlite holds afterwards (its version stamp, journal mode and every
- * task row), which proves Rust never writes it.
+ * task row). A task written during a case carries the clock's times, which are
+ * masked.
  *
  * Cases that print a local time are `unixOnly`: Bun on Windows does not take
  * its zone from `TZ`. On macOS Bun joins date and time with " at " (Apple's
@@ -184,6 +184,18 @@ function seedAddable(c: Ctx): void {
   seedPersonaDir(c, "phantom");
 }
 
+/** No tasks yet, and a default persona `add` and `selftest` can file against. */
+function seedEmpty(c: Ctx): void {
+  prime(c);
+  seedPersonaDir(c, "phantom");
+}
+
+/** A row written during the case: its times are the clock's, not a seed's. */
+function maskNewTimes(r: Record<string, unknown>): Record<string, unknown> {
+  if (Math.abs(Date.now() - Date.parse(String(r.created_at))) > 3600_000) return r;
+  return { ...r, created_at: "<TIME>", next_run_at: "<TIME>", next_review_at: "<TIME>" };
+}
+
 /** Claims: one live on this host, one whose runner died, one from another host. */
 function seedClaims(c: Ctx): void {
   prime(c);
@@ -205,7 +217,8 @@ function dbSnapshot(c: Ctx): string[] {
     const v = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
     const mode = (db.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode;
     const out = [`user_version=${v} journal_mode=${mode}`];
-    for (const r of db.query("SELECT * FROM tasks ORDER BY id").all() as Array<Record<string, unknown>>) {
+    for (const row of db.query("SELECT * FROM tasks ORDER BY id").all() as Array<Record<string, unknown>>) {
+      const r = maskNewTimes(row);
       out.push(JSON.stringify({ ...r, claim: r.claim ? String(r.claim).replace(/"pid":\d+/, '"pid":"<PID>"').replace(`"host":${JSON.stringify(hostname())}`, '"host":"<HOST>"') : r.claim }));
     }
     const runs = (db.query("SELECT count(*) AS n FROM task_runs").get() as { n: number }).n;
@@ -233,7 +246,7 @@ export const tasksSuite: Suite = {
   files: (c) => ({ memory: dbSnapshot(c) }),
   // The recording machine's hostname must not leak into the expected file:
   // CI runners have other names. "some-other-host" stays literal on purpose.
-  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").replace(/\bGMT\+0\b/g, "GMT").replace(/(\d{4}) at (\d{1,2}:\d{2})/g, "$1, $2").split(`(host ${hostname()},`).join("(host <HOST>,"),
+  normText: (t) => t.replace(/pid \d+\)/g, "pid <PID>)").replace(/\bGMT\+0\b/g, "GMT").replace(/(\d{4}) at (\d{1,2}:\d{2})/g, "$1, $2").replace(/(fires at: +)\S.* \(<TIME>\)/g, "$1<LOCAL> (<TIME>)").split(`(host ${hostname()},`).join("(host <HOST>,"),
   cases: [
     {
       name: "an empty queue, and ids that are not there",
@@ -455,6 +468,36 @@ export const tasksSuite: Suite = {
         step(["add", "p", "d", "--in", "10m", "--trusted"], { TZ: "Europe/Amsterdam", PHANTOMBOT_TURN_ID: "turn-1" }),
       ],
     },
+    // ---- add and selftest: what a successful one prints and stores --------
+    {
+      name: "add: a one-off, a recurring and a command task",
+      setup: seedEmpty,
+      steps: [
+        step(["add", "p", "d", "--in", "10m"]),
+        step(["add", "p", "d", "--every", "1h", "--count", "3"]),
+        step(["add", "p", "d", "--every", "1h", "--command", "true", "--secret", "A", "--secret=B"]),
+      ],
+    },
+    {
+      name: "add: extra and numeric positionals, unknown, empty, negated and repeated flags",
+      setup: seedEmpty,
+      steps: [
+        step(["add", "p", "d", "extra", "--in", "10m"]),
+        step(["add", "123", "007", "--in", "10m", "--bogus"]),
+        step(["add", "p", "d", "--in", "10m", "--persona", ""]),
+        step(["add", "p", "d", "--in", "10m", "--no-persona", "--no-trusted", "--no-secret"]),
+        step(["add", "p", "d", "--in", "10m", "--silent", "--silent"]),
+        step(["add", "p", "d", "--every", "1h", "--count", "0"]),
+        step(["add", "p", "d", "--in", "10m", "--command", ""]),
+        step(["add", "p", "d", "--in", "10m", "--group", ""]),
+        step(["add", "p", "d", "--in"]),
+      ],
+    },
+    {
+      name: "selftest: plain, with an extra positional and with an empty --persona",
+      setup: seedEmpty,
+      steps: [step(["selftest"]), step(["selftest", "x", "--bogus"]), step(["selftest", "--persona", ""])],
+    },
     {
       name: "help and subcommand help",
       steps: [
@@ -493,7 +536,7 @@ export const tasksSuite: Suite = {
       ],
     },
     {
-      name: "number-coerced ids hand over to TypeScript",
+      name: "ids read as JavaScript reads a number",
       setup: prime,
       steps: [step(["show", "0x10"]), step(["show", "1.5"]), step(["show", "1e3"])],
     },

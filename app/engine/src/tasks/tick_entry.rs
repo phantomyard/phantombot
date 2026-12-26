@@ -2,8 +2,7 @@
 //! command entry): the CLI front door that assembles the R4 scheduler from
 //! the host's real environment.
 //!
-//! A config that cannot be read hands `tick` to the TypeScript engine, until
-//! that engine is deleted (item 16).
+//! A config that cannot be read ends `tick` with its error and exit 1.
 
 use super::dispatch::{ProcessWakeSpawner, StderrWakeSink, WakeErrSink, WakeSpawner};
 use super::format;

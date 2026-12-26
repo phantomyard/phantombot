@@ -6,7 +6,7 @@
  *   bun tests/contract/run.ts --impl ts                   check the TypeScript engine
  *   bun tests/contract/run.ts --impl app/target/debug/phantomyard-native
  *   bun tests/contract/run.ts --impl <phantomyard-ai> --alt ts   mixed engines
- *   ... --env PHANTOMYARD_NATIVE=0                         extra env for --impl
+ *   ... --env NAME=value                                   extra env for --impl
  *   ... --suite vault                                      one area only
  *
  * `ts` is this tree's engine (`bun src/index.ts`). Exits 1 on any mismatch.

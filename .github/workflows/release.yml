@@ -13,10 +13,8 @@ name: Release
 #                   macOS .dmg (+ the .app.tar.gz the in-app updater
 #                   installs), Authenticode-signed Windows installers, and
 #                   phantomyard-update.json, the in-app update manifest.
-#                   The embedded phantombot inside the app is compiled from
-#                   THIS commit (PHANTOMBOT_HOST_ENGINE=tree), with the same
-#                   baked version, so the app always ships the engine built
-#                   beside it.
+#                   The app's engine is Rust (app/engine), compiled into the
+#                   app from THIS commit with the same baked version.
 #   - SHA256SUMS covering every file above.
 #
 # The app's update rings ARE phantombot's rings (app/src-tauri/src/update.rs):
