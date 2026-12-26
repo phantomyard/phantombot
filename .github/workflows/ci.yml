@@ -8,8 +8,10 @@ name: PR checks
 #
 #   pull_request -> main, rust   LIGHT SMOKE, ubuntu-latest only: changes,
 #                                typecheck, test (the two required checks on
-#                                main), workflow-pins. Nothing that compiles
-#                                Rust, nothing on macOS or Windows, no bundling,
+#                                main, which also builds the dependency-light
+#                                guard + manifest crates), workflow-pins.
+#                                Nothing that builds the engine or the app,
+#                                nothing on macOS or Windows, no bundling,
 #                                no sandbox legs, no contract suites.
 #   push         -> rust         HEAVY MATRIX once per merged tip: changes,
 #                                typecheck, test, test-windows, browser-live x3,
@@ -264,15 +266,14 @@ jobs:
         with:
           bun-version: 1.x
       - run: bun install --frozen-lockfile
-      # Keep the existing required `test` check meaningful for docs-only PRs:
-      # the documentation contract is a Rust guard now (app/guards), and it
-      # needs no engine build — the guard crate has no runtime dependencies.
+      # The repo guards (docs contract, install scripts, release workflow,
+      # api.js) and the updater manifest run on EVERY PR, docs-only included:
+      # both crates are dependency-light and need no engine build, and until
+      # now these checks lived in `bun test`, which only ran on runtime PRs.
       - name: Rust toolchain
-        if: needs.changes.outputs.runtime != 'true'
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Test documentation contract
-        if: needs.changes.outputs.runtime != 'true'
-        run: cargo test --locked --manifest-path app/Cargo.toml -p phantomyard-guards --test readme_contract
+      - name: Repo guards and updater manifest
+        run: cargo test --locked --manifest-path app/Cargo.toml -p phantomyard-guards -p phantomyard-updater-manifest
       - name: Run full test suite
         if: needs.changes.outputs.runtime == 'true'
         run: bun test

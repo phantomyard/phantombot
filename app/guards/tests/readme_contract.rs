@@ -310,6 +310,11 @@ fn collect_files(dir: &Path, rel: &str, suffix: &str, out: &mut Vec<String>) {
         .collect();
     names.sort();
     for name in names {
+        // Build output and installed deps are not source: walking them made
+        // the scan slow on a working tree (nothing cited there is a comment).
+        if name == "target" || name == "node_modules" {
+            continue;
+        }
         let child = if rel.is_empty() {
             name.clone()
         } else {

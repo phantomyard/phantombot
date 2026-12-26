@@ -879,7 +879,13 @@ jobs:
         working-directory: app
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Sign the Phantomyard update files + write phantomyard-update.json
+      # Built BEFORE the signing step and outside it: that step holds the
+      # updater signing key in its env, and cargo would run third-party
+      # build scripts and proc macros with the key readable. The old script
+      # had no dependencies at all.
+      - name: Build the updater manifest tool
+        run: cargo build --locked --manifest-path app/Cargo.toml -p phantomyard-updater-manifest
+      - name: Sign the Phantomyard update files
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -894,11 +900,15 @@ jobs:
             bun app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
             mv "$f.sig" "$sigs/"
           done
+      - name: Write phantomyard-update.json
+        run: |
+          set -euo pipefail
           # Fails closed on any missing platform (the manifest crate's tests).
+          sigs="$RUNNER_TEMP/updater-sigs"
           out="$RUNNER_TEMP/phantomyard-update.json"
-          manifest="cargo run --quiet --locked --manifest-path app/Cargo.toml -p phantomyard-updater-manifest --"
-          $manifest "$VERSION" dist "$sigs" > "$out"
-          $manifest --check "$VERSION" "$out"
+          manifest="app/target/debug/phantomyard-updater-manifest"
+          "$manifest" "$VERSION" dist "$sigs" > "$out"
+          "$manifest" --check "$VERSION" "$out"
           cp "$out" dist/phantomyard-update.json
           cat dist/phantomyard-update.json
 
