@@ -137,9 +137,23 @@ fn exe_is_legacy_phantombot(exe: &Path) -> bool {
     stem == "phantombot"
 }
 
-/// Whether `exe` already is the new binary (the migration resolved the
-/// `phantombot` alias symlink to it).
+/// Whether `exe` already is the new binary, called by its own name or through
+/// the `phantombot` alias.
+///
+/// The alias has to be resolved here: Linux's `current_exe()` returns the
+/// symlink's target, but macOS returns the path the process was started with,
+/// `.../phantombot`. Unresolved, the migration's own `phantombot --version`
+/// proof looked like one more legacy program and waited for the lock its
+/// parent held, so every first run on a Mac stalled for [`MIGRATION_WAIT`] and
+/// the updater's 60 s signature check timed out and rolled the signing back.
 fn exe_is_new_binary(exe: &Path) -> bool {
+    if named_new_binary(exe) {
+        return true;
+    }
+    cfg!(unix) && std::fs::canonicalize(exe).is_ok_and(|real| named_new_binary(&real))
+}
+
+fn named_new_binary(exe: &Path) -> bool {
     let base = exe
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
@@ -190,13 +204,111 @@ fn check_trigger(argv0: &str, exe: &Path, roots: &Roots) -> Result<(), NotRequir
     if !crate::call_name::is_phantombot_alias(argv0) || !exe_is_legacy_phantombot(exe) {
         return Err(NotRequired::NotTheLegacyName);
     }
-    if roots.new_binary_path().exists() {
+    if roots.new_binary_path().exists() && !(cfg!(target_os = "macos") && was_put_back(exe, roots))
+    {
         return Err(NotRequired::NewBinaryPresent);
     }
     if let Some(why) = read_failed_marker(roots) {
         return Err(NotRequired::PreviouslyFailed(why));
     }
     Ok(())
+}
+
+/// Whether the regular file at `exe` came back after a finished migration had
+/// retired the program there and left the alias: a backup manifest names this
+/// very path as its source.
+///
+/// On macOS the 1.1.563 first run did that to every host updated from an older
+/// release: the migration finished, but the updater's signature check had timed
+/// out and it restored its unsigned copy over the alias (see
+/// [`exe_is_new_binary`]). Such a host runs the unsigned copy and keeps the
+/// signed `phantomyard-ai` unused beside it, so later updates would leave that
+/// one behind. The first run therefore goes again and puts the alias back.
+///
+/// Asked on macOS only: on Linux a live service's `current_exe()` follows its
+/// renamed file into the backups folder, and `/update` would then replace the
+/// backup.
+fn was_put_back(exe: &Path, roots: &Roots) -> bool {
+    std::fs::symlink_metadata(exe).is_ok_and(|m| m.is_file())
+        && std::fs::read_dir(migrate_backups_root(roots))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| retired_from(&e.path().join(OLD_BINARY_NAME), roots))
+            .any(|source| source == exe)
+}
+
+/// The `phantomyard-ai` that was already installed, set aside while a repeated
+/// first run replaces it.
+struct SetAside {
+    at: PathBuf,
+    dest: PathBuf,
+}
+
+impl SetAside {
+    fn restore(self) {
+        let _ = std::fs::rename(&self.at, &self.dest);
+    }
+    fn discard(self) {
+        let _ = std::fs::remove_file(&self.at);
+    }
+}
+
+/// What [`place_binary`] did at the `phantomyard-ai` path.
+enum Placed {
+    /// Nothing was there: this run's copy goes again when the migration fails.
+    New,
+    /// An installed one was replaced by this newer program.
+    Replaced(SetAside),
+    /// The installed one is at least as new as this program (a rolled-back
+    /// signing restores the older, unsigned copy), so it stays.
+    Kept,
+}
+
+impl Placed {
+    fn undo(self, dest: &Path) {
+        match self {
+            Placed::New => {
+                let _ = std::fs::remove_file(dest);
+            }
+            Placed::Replaced(old) => old.restore(),
+            Placed::Kept => {}
+        }
+    }
+    fn commit(self) {
+        if let Placed::Replaced(old) = self {
+            old.discard();
+        }
+    }
+}
+
+/// Put the running program at `dest`, never losing one already there.
+fn place_binary(exe: &Path, dest: &Path) -> std::io::Result<Placed> {
+    if !dest.exists() {
+        return install_self(exe, dest).map(|()| Placed::New);
+    }
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified());
+    if written(exe)? <= written(dest)? {
+        return Ok(Placed::Kept);
+    }
+    // A hard link, not a rename: `dest` is never missing while the copy runs.
+    let at = dest.with_file_name(format!(
+        ".{NEW_BINARY_NAME}.before-first-run-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&at);
+    std::fs::hard_link(dest, &at)?;
+    let aside = SetAside {
+        at,
+        dest: dest.to_path_buf(),
+    };
+    match install_self(exe, dest) {
+        Ok(()) => Ok(Placed::Replaced(aside)),
+        Err(e) => {
+            aside.discard();
+            Err(e)
+        }
+    }
 }
 
 /// Copy the running executable to `dest`, executable (0755) on unix, through
@@ -451,20 +563,23 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
     }
 
     let new_binary = roots.new_binary_path();
-    if let Err(e) = install_self(args.exe, &new_binary) {
-        return failed(
-            args.roots,
-            format!(
-                "could not install {} at {}: {e}",
-                NEW_BINARY_NAME,
-                new_binary.display()
-            ),
-        );
-    }
+    let placed = match place_binary(args.exe, &new_binary) {
+        Ok(placed) => placed,
+        Err(e) => {
+            return failed(
+                args.roots,
+                format!(
+                    "could not install {} at {}: {e}",
+                    NEW_BINARY_NAME,
+                    new_binary.display()
+                ),
+            )
+        }
+    };
     let launcher_created = match install_console_launcher(&new_binary) {
         Ok(created) => created,
         Err(e) => {
-            let _ = std::fs::remove_file(&new_binary);
+            placed.undo(&new_binary);
             return failed(
                 args.roots,
                 format!("could not install the phantombot console launcher: {e}"),
@@ -475,6 +590,7 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
     let (stamp, created) = stamp_and_created(args.now);
     match migrate_program(&roots, MigrateOptions::default(), &stamp, &created) {
         Ok(report) => {
+            placed.commit();
             let backup_dir = report.steps.iter().find_map(|s| match s {
                 Step::BackedUp { backup_dir, .. } => Some(backup_dir.clone()),
                 _ => None,
@@ -515,7 +631,7 @@ pub fn run_first_run(args: &FirstRunArgs) -> FirstRunOutcome {
         Err(e) => {
             // Leave the host exactly as it was: the copy this run placed goes
             // again (migrate_program's own unwind restored the old program).
-            let _ = std::fs::remove_file(&new_binary);
+            placed.undo(&new_binary);
             if launcher_created {
                 remove_console_launcher(&new_binary);
             }
@@ -858,9 +974,12 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const ALIAS_ARGV0: &str = "/home/x/.local/bin/phantombot";
+
+    #[cfg(unix)]
     fn args<'a>(roots: &'a Roots, exe: &'a Path) -> FirstRunArgs<'a> {
         FirstRunArgs {
-            argv0: "/home/x/.local/bin/phantombot",
+            argv0: ALIAS_ARGV0,
             exe,
             roots,
             now: now(),
@@ -1145,6 +1264,109 @@ mod tests {
             matches!(outcome, FirstRunOutcome::Migrated { .. }),
             "{outcome:?}"
         );
+    }
+
+    /// macOS: `current_exe()` is the alias path itself, not its target. The
+    /// migration's own `phantombot --version` proof runs that way while the
+    /// parent holds the lock, so it must not wait for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_call_through_the_alias_never_waits_for_the_migration_that_proves_it() {
+        let (_home, roots, old) = legacy_host("alias-path");
+        let outcome = run_first_run(&args(&roots, &old));
+        assert!(
+            matches!(outcome, FirstRunOutcome::Migrated { .. }),
+            "{outcome:?}"
+        );
+        assert!(fs::symlink_metadata(&old).unwrap().is_symlink());
+
+        let lock_path = roots.app_state_dir().join(LOCK_FILE_NAME);
+        let _held = crate::run_lock::acquire_run_lock(&lock_path).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            check_trigger(ALIAS_ARGV0, &old, &roots),
+            Err(NotRequired::AlreadyMigrated)
+        );
+        assert_eq!(
+            launch_hook(&args(&roots, &old), roots.new_binary_path()),
+            LaunchHook::Continue
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    fn set_mtime(path: &Path, secs: u64) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    /// A Mac whose updater restored its unsigned copy over the alias.
+    #[cfg(unix)]
+    fn put_back_host(tag: &str, body: &str) -> (PathBuf, Roots, PathBuf) {
+        let (home, roots, old) = legacy_host(tag);
+        assert!(!was_put_back(&old, &roots), "never migrated");
+        run_first_run(&args(&roots, &old));
+        assert!(!was_put_back(&old, &roots), "the alias is in place");
+        fs::remove_file(&old).unwrap();
+        write_bin(&old, body);
+        assert!(was_put_back(&old, &roots));
+        (home, roots, old)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_put_back_over_the_alias_keeps_the_newer_install() {
+        let (_home, roots, old) = put_back_host("put-back", "#!/bin/sh\necho unsigned\n");
+        let new = roots.new_binary_path();
+        set_mtime(&old, 1_000);
+        set_mtime(&new, 1_001);
+        assert!(matches!(place_binary(&old, &new).unwrap(), Placed::Kept));
+        let signed = fs::read_to_string(&new).unwrap();
+        if cfg!(target_os = "macos") {
+            let outcome = run_first_run(&args(&roots, &old));
+            assert!(
+                matches!(outcome, FirstRunOutcome::Migrated { .. }),
+                "{outcome:?}"
+            );
+            assert!(fs::symlink_metadata(&old).unwrap().is_symlink());
+        } else {
+            assert_eq!(
+                run_first_run(&args(&roots, &old)),
+                FirstRunOutcome::NotRequired(NotRequired::NewBinaryPresent)
+            );
+        }
+        assert_eq!(fs::read_to_string(&new).unwrap(), signed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_newer_program_replaces_the_install_and_a_failure_puts_it_back() {
+        let (_home, roots, old) = put_back_host("newer", "#!/bin/sh\necho 1.1.600\n");
+        let new = roots.new_binary_path();
+        let before = fs::read_to_string(&new).unwrap();
+        set_mtime(&new, 1_000);
+        set_mtime(&old, 1_001);
+        let leftovers = || {
+            fs::read_dir(new.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+                .count()
+        };
+
+        let placed = place_binary(&old, &new).unwrap();
+        assert!(fs::read_to_string(&new).unwrap().contains("1.1.600"));
+        placed.undo(&new);
+        assert_eq!(fs::read_to_string(&new).unwrap(), before);
+        assert_eq!(leftovers(), 0);
+
+        place_binary(&old, &new).unwrap().commit();
+        assert!(fs::read_to_string(&new).unwrap().contains("1.1.600"));
+        assert_eq!(leftovers(), 0);
     }
 
     #[cfg(unix)]

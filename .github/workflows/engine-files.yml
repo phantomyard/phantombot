@@ -262,19 +262,41 @@ jobs:
           mkdir -p "$work/bin" "$work/home"
           cp "../dist/phantombot-${{ matrix.name }}" "$work/bin/phantombot"
           chmod +x "$work/bin/phantombot"
+          started=$SECONDS
           env HOME="$work/home" \
             XDG_CONFIG_HOME="$work/home/.config" \
             XDG_DATA_HOME="$work/home/.local/share" \
             XDG_STATE_HOME="$work/home/.local/state" \
             "$work/bin/phantombot" --version > "$work/out.txt" 2> "$work/err.txt"
+          took=$((SECONDS - started))
           echo '--- stdout'; cat "$work/out.txt"
           echo '--- stderr'; cat "$work/err.txt"
           grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' "$work/out.txt"
           if [ -n "$VERSION" ]; then test "$(cat "$work/out.txt")" = "$VERSION"; fi
           test -x "$work/bin/phantomyard-ai"
           test -L "$work/bin/phantombot"
+          # The updater's signature check runs this same command and gives up
+          # after 60 s, then restores its unsigned copy over the alias.
+          echo "first run took ${took}s"
+          test "$took" -lt 30
           test "$(readlink "$work/bin/phantombot")" = "phantomyard-ai"
           ls "$work/home/.local/share/phantombot/backups"/migrate-*/manifest.json
+      - name: A copy put back over the alias is repaired on the next run
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/firstrun"
+          rm "$work/bin/phantombot"
+          cp "../dist/phantombot-${{ matrix.name }}" "$work/bin/phantombot"
+          chmod +x "$work/bin/phantombot"
+          started=$SECONDS
+          env HOME="$work/home" \
+            XDG_CONFIG_HOME="$work/home/.config" \
+            XDG_DATA_HOME="$work/home/.local/share" \
+            XDG_STATE_HOME="$work/home/.local/state" \
+            "$work/bin/phantombot" --version
+          test $((SECONDS - started)) -lt 30
+          test "$(readlink "$work/bin/phantombot")" = "phantomyard-ai"
+          ls -la "$work/bin"
       - name: "phantombot update treats it as engine-only, not the Desktop app"
         run: |
           set -euo pipefail
