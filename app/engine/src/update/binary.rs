@@ -819,16 +819,20 @@ mod tests {
         fs::hard_link(&target, &launcher).unwrap();
         fs::hard_link(&launcher, &alias).unwrap();
         let temp = dir.path().join("phantomyard-ai.exe.update.tmp");
-        fs::write(&temp, b"new").unwrap();
+        // A different size from `old`: `same_windows_file` compares size as
+        // well as timestamps, and two same-size writes a moment apart can share
+        // one, making the stale launcher look like it already links the new
+        // file.
+        fs::write(&temp, b"new build").unwrap();
         let out = apply_update(&ApplyUpdateOpts {
             temp_path: temp,
             target_path: target.clone(),
             proc_platform: Some("win32".into()),
         })
         .unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"new");
-        assert_eq!(fs::read(&launcher).unwrap(), b"new");
-        assert_eq!(fs::read(&alias).unwrap(), b"new");
+        assert_eq!(fs::read(&target).unwrap(), b"new build");
+        assert_eq!(fs::read(&launcher).unwrap(), b"new build");
+        assert_eq!(fs::read(&alias).unwrap(), b"new build");
         assert_eq!(out.alias.unwrap().unwrap(), AliasState::Repaired);
         assert!(dir.path().join("phantomyard-ai.exe.old").exists());
     }
