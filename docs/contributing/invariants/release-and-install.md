@@ -17,10 +17,13 @@ release job. The workflow at `.github/workflows/release.yml`:
 2. Checks out `github.sha` (the merge commit), so the tag pins to exactly the
    code that merged.
 3. Runs `bun tsc --noEmit` and `bun test` as gates.
-4. `sed -i "s/0.1.0-dev/1.1.${RUN_NUMBER}/" src/version.ts` (replaces only the
-   literal placeholder, preserves the doc comment block).
+4. `sed -i "s/0.1.0-dev/1.1.${RUN_NUMBER}/" app/engine/src/version.rs` (replaces
+   only the literal placeholder, preserves the doc comment block).
 5. Regenerates + version-stamps the embedded VS Code extension.
-6. Cross-compiles linux x64-baseline/arm64, darwin x64/arm64, windows x64/arm64.
+6. Builds the six engine-only `phantombot-<tag>-<target>` files (linux, darwin,
+   windows; x64 and arm64) through `.github/workflows/engine-files.yml`, each on
+   its own OS and arch, and runs each one before it ships. CI calls the same
+   workflow on every `rust` push, so a release ships what CI proves.
 7. Computes `SHA256SUMS`.
 8. `gh release create v1.1.<RUN_NUMBER> --prerelease --target <sha> …`.
 
@@ -120,7 +123,7 @@ phantombot**: one pipeline, one version, one release.
   switch can't clear or replace a newer staged download
   (`stale_check_cannot_wipe_a_newer_staged_download`).
 - **One version everywhere.** The run's `1.1.<run>` is baked into
-  `src/version.ts` and `app/engine/src/version.rs` (the engine inside the app) and passed to
+  `app/engine/src/version.rs` (the engine, also inside the app) and passed to
   Tauri (`--config version`), and the app reports Tauri's package version, so
   phantombot, the app and its installer all say the same version
   (`Cargo.toml` stays `0.1.0`). Each desktop job runs the built app and asserts it reports it.
@@ -142,14 +145,14 @@ phantombot**: one pipeline, one version, one release.
 ## Invariants
 
 <a id="inv-1"></a>
-### 1. `bun-linux-x64` instead of baseline
+### 1. A Linux x64 build that needs AVX2
 
-— SIGILLs on pre-AVX2 hardware. Use `bun-linux-x64-baseline`. Documented at the top of `.github/workflows/release.yml`.
+— SIGILLs on pre-AVX2 hardware. Build for plain `x86_64`, with no `target-cpu`. Documented at the top of `.github/workflows/release.yml`.
 
 <a id="inv-2"></a>
-### 2. `echo … > src/version.ts` in CI
+### 2. `echo … > app/engine/src/version.rs` in CI
 
-— would clobber the comment block. Use `sed -i "s/0.1.0-dev/$VERSION/" src/version.ts` instead. The placeholder literal must round-trip exactly; if you change `version.ts`, also update the sed pattern in the workflow.
+— would clobber the comment block. Use `sed -i "s/0.1.0-dev/$VERSION/" app/engine/src/version.rs` instead. The placeholder literal must round-trip exactly; if you change `version.rs`, also update the sed pattern in the workflow.
 
 <a id="inv-3"></a>
 ### 3. `sudo cp` to install someone's binary

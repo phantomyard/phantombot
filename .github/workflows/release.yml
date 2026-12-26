@@ -4,7 +4,7 @@ name: Release
 #
 # Every runtime merge to main builds, signs and publishes, together, as a
 # single GitHub release tagged v1.1.<RUN_NUMBER>:
-#   - phantombot  - the CLI/engine binaries (linux x64-baseline + arm64,
+#   - phantombot  - the CLI/engine binaries (linux x64 + arm64,
 #                   darwin x64 + arm64, windows x64 + arm64). `phantombot
 #                   update`, install.sh and install.ps1 pick their file by
 #                   EXACT name (phantombot-<tag>-<target>), so the desktop
@@ -22,9 +22,10 @@ name: Release
 # newest release that carries it. So promote.yml promotes both products at
 # once and there are no separate app releases or feed pointers.
 #
-# Job graph: changes -> phantombot (test, version, build engine binaries,
-# stamp source) -> desktop-linux / desktop-macos / desktop-windows (build the
-# app from the stamped source) -> publish (Windows signing for both products,
+# Job graph: changes -> phantombot (test, version, stamp source) ->
+# engine-files (the six phantombot files, engine-files.yml) + desktop-linux /
+# desktop-macos / desktop-windows (the app), all built from the stamped
+# source -> publish (Windows signing for both products,
 # minisign, manifest, checksums, release). The release is created ONLY in
 # publish, after every artifact exists: a failure anywhere means no release,
 # never a half one. Re-run failed jobs to retry; the version (run_number)
@@ -96,11 +97,12 @@ name: Release
 # were also the bar for stable, the two rings would be the same ring and the
 # soak would be decoration. Stable means a human watched a real host run it.
 #
-# Why bun-linux-x64-baseline (and not plain bun-linux-x64): one of the
-# deploy targets (the `kw-openclaw` supervisor box that runs kai) is older
-# silicon without AVX2. The non-baseline target SIGILLs on launch there.
-# Don't 'optimise' to plain x64 without verifying every deploy target has
-# AVX2 — see the SIGILL post-mortem from the May 2026 first deploy.
+# Why the plain x86_64 target (no `target-cpu`): one of the deploy targets is
+# older silicon without AVX2, and a build that assumes AVX2 SIGILLs on launch
+# there. Don't raise the CPU level without verifying every deploy target.
+#
+# The `phantombot-<tag>-<target>` files are the engine without the desktop
+# part; engine-files.yml builds them, for CI and for the release alike.
 
 # Why classify paths (docs/website-only merges do NOT cut a release): a README
 # or website copy change is not functional to either product, and cutting a
@@ -115,7 +117,7 @@ name: Release
 #   - www/**   - the website (deployed by deploy-pages.yml, "Docs site")
 #   - app/guards/* - the repo guards (documentation contract, install scripts,
 #     release workflow), tests only and not shipped
-#   - ci.yml / release.yml / deploy-pages.yml -
+#   - ci.yml / release.yml / engine-files.yml / deploy-pages.yml -
 #     pipeline policy, not runtime code; changing one must not publish a
 #     byte-identical build
 # The classifier checks new AND previous filenames so moving runtime code
@@ -157,7 +159,7 @@ jobs:
             runtime=false
             while IFS= read -r file; do
               case "$file" in
-                README.md|AGENTS.md|LICENSE|docs/*|www/*|app/README.md|app/AGENTS.md|app/PLAN.md|app/guards/*|.github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/deploy-pages.yml)
+                README.md|AGENTS.md|LICENSE|docs/*|www/*|app/README.md|app/AGENTS.md|app/PLAN.md|app/guards/*|.github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/engine-files.yml|.github/workflows/deploy-pages.yml)
                   ;;
                 *)
                   runtime=true
@@ -170,7 +172,7 @@ jobs:
           echo "Runtime-affecting changes: $runtime"
 
   phantombot:
-    name: phantombot (test + build)
+    name: phantombot (test + stamp)
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
@@ -238,7 +240,7 @@ jobs:
       - name: Test
         run: bun test
 
-      - name: Compute version + bake into src/version.ts
+      - name: Compute version + bake into the engine
         id: version
         env:
           # RUN_NUMBER is the per-workflow monotonic counter (never
@@ -248,15 +250,12 @@ jobs:
           VERSION="1.1.${RUN_NUMBER}"
           TAG="v${VERSION}"
           # Replace only the literal placeholder so the doc comment in
-          # src/version.ts survives. The Rust engine carries its own copy
-          # (app/engine/src/version.rs) with the same placeholder contract.
-          sed -i "s/0.1.0-dev/${VERSION}/" src/version.ts app/engine/src/version.rs
+          # app/engine/src/version.rs survives.
+          sed -i "s/0.1.0-dev/${VERSION}/" app/engine/src/version.rs
           # The binary must not lie about its own version, or phantombot
           # update would loop.
-          grep -q "VERSION = \"${VERSION}\"" src/version.ts \
-            || { echo "version injection failed"; cat src/version.ts; exit 1; }
           grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs \
-            || { echo "rust version injection failed"; cat app/engine/src/version.rs; exit 1; }
+            || { echo "version injection failed"; cat app/engine/src/version.rs; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -268,73 +267,9 @@ jobs:
           # The compiled binary is what users get; if it embedded the wrong
           # version the install would be skipped client-side and we'd never
           # know. Fail loudly here instead.
-          grep -q "VSCODE_EXTENSION_VERSION = \"${PHANTOMBOT_EXT_VERSION}\"" \
-            src/lib/vscodeExtensionAsset.generated.ts \
-            || { echo "vsix version stamp failed"; exit 1; }
           grep -q "VSCODE_EXTENSION_VERSION: &str = \"${PHANTOMBOT_EXT_VERSION}\"" \
             app/engine/src/acp_vscode_asset.rs \
             || { echo "rust vsix version stamp failed"; exit 1; }
-
-      - name: Build x64 (baseline — no AVX2 required)
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          mkdir -p dist
-          bun build --compile --target=bun-linux-x64-baseline \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-linux-x64"
-
-      - name: Build arm64
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          bun build --compile --target=bun-linux-arm64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-linux-arm64"
-
-      - name: Build darwin-x64 (Intel Mac)
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # Cross-compiled from the Linux runner; Bun emits an unsigned
-          # Mach-O. install.sh handles the xattr / ad-hoc codesign dance.
-          bun build --compile --target=bun-darwin-x64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-darwin-x64"
-
-      - name: Build darwin-arm64 (Apple Silicon)
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # Cross-compiled from the Linux runner; Bun emits an unsigned
-          # Mach-O. First-run on macOS will be quarantined by Gatekeeper —
-          # see release notes for the `xattr -d com.apple.quarantine` step.
-          bun build --compile --target=bun-darwin-arm64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-darwin-arm64"
-
-      - name: Build windows-x64
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # Cross-compiled from the Linux runner; Bun emits an UNSIGNED PE
-          # (.exe). It is Authenticode signed in the publish job, before checksums
-          # are taken. --windows-hide-console is
-          # NOT set: phantombot is a console agent and needs its stdio.
-          bun build --compile --target=bun-windows-x64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-windows-x64.exe"
-
-      - name: Build windows-arm64
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # ARM64 Windows (e.g. Surface Pro X, Dev Kit). Bun's compile
-          # target id is bun-windows-arm64; the emitted PE is Aarch64.
-          # Signed alongside windows-x64 in publish, before checksums.
-          bun build --compile --target=bun-windows-arm64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-windows-arm64.exe"
 
       # The desktop jobs compile the engine from these stamped files, so the
       # app's phantombot reports exactly this release's version and embeds this
@@ -344,22 +279,21 @@ jobs:
         with:
           name: stamped-source
           path: |
-            src/version.ts
-            src/lib/vscodeExtensionAsset.generated.ts
             app/engine/src/version.rs
             app/engine/src/acp_vscode_asset.rs
             app/engine/src/acp_vscode_asset.b64
           if-no-files-found: error
 
-      # Unsigned here: the Windows .exe files are signed in publish, together
-      # with the desktop installers, before any checksum is taken.
-      - name: Upload the phantombot binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: phantombot-binaries
-          path: dist/phantombot-*
-          if-no-files-found: error
-
+  # The six `phantombot-<tag>-<target>` files: the engine without the desktop
+  # part, built and run on every OS and arch by the same workflow CI uses.
+  # Unsigned here: the Windows .exe files are signed in publish, together with
+  # the desktop installers, before any checksum is taken.
+  engine-files:
+    name: phantombot
+    needs: phantombot
+    uses: ./.github/workflows/engine-files.yml
+    with:
+      version: ${{ needs.phantombot.outputs.version }}
 
   desktop-linux:
     name: phantomyard (Linux x64)
@@ -377,7 +311,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: .
+          path: app/engine/src
       - name: The Rust engine carries this release's version
         shell: bash
         run: |
@@ -444,7 +378,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: .
+          path: app/engine/src
       - name: The Rust engine carries this release's version
         shell: bash
         run: |
@@ -547,7 +481,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: .
+          path: app/engine/src
       - name: The Rust engine carries this release's version
         shell: bash
         run: |
@@ -584,7 +518,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [phantombot, desktop-linux, desktop-macos, desktop-windows]
+    needs: [phantombot, engine-files, desktop-linux, desktop-macos, desktop-windows]
     environment: release-signing
     runs-on: ubuntu-latest
     permissions:
@@ -602,8 +536,16 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: phantombot-binaries
+          pattern: legacy-*
+          merge-multiple: true
           path: dist
+      # The updater and the install scripts look these files up by tag.
+      - name: Put the tag in the phantombot file names
+        run: |
+          set -euo pipefail
+          for f in dist/phantombot-*; do
+            mv "$f" "dist/phantombot-${TAG}-${f#dist/phantombot-}"
+          done
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: desktop-*
@@ -789,8 +731,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantombot-${{ env.TAG }}-windows-x64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       - name: Sign phantombot windows-arm64 .exe
@@ -807,8 +749,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantombot-${{ env.TAG }}-windows-arm64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       - name: Sign Phantomyard windows-x64 installer
@@ -825,8 +767,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantomyard-${{ env.TAG }}-windows-x64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       - name: Sign Phantomyard windows-arm64 installer
@@ -843,8 +785,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantomyard-${{ env.TAG }}-windows-arm64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       # CodeSignTool writes the signed copy into output_path. Swap each one
