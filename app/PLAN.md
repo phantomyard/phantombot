@@ -8,11 +8,12 @@ PRs, not dates.
 
 - **Step 1 is a swap, not a rewrite.** PhantomChat's UI stays exactly as it is
   (the PWA from chat.phantomyard.ai); Electron is replaced by a Tauri 2 shell;
-  the phantombot engine ships as a sidecar. Binary `phantomyard-ai`.
+  the phantombot engine shipped as a sidecar until R9 and is now inside the
+  app. Binary `phantomyard-ai`.
 - **Licences.** This directory is MIT. The PWA (a Telegram Web K fork, GPL-3)
   stays in the phantomchat repo and is only loaded by the app.
-- **Shell = OS glue, sidecar = logic.** Electron main's Node-only services moved
-  into the sidecar with their tests; Rust holds window, tray, presence,
+- **Shell = OS glue, engine = logic.** Electron main's Node-only services live
+  in the engine crate with their tests; Rust holds window, tray, presence,
   permission prompts, keystore and the bridge.
 - **The engine in a release is built from the same commit** as the app and
   ships in the same `v1.1.N` release as phantombot (one pipeline since 3b);
@@ -32,7 +33,7 @@ PRs, not dates.
 | 3 | In-app updates: tauri-plugin-updater, signing key, per-ring feed (#848, merged; first release app-v0.1.1) | — |
 | 3b | One pipeline: phantombot + Phantomyard in the same `v1.1.N` release, app rings = phantombot rings, app-* workflows and releases retired (this PR) | reinstall 0.1.1 installs once from the first unified release |
 | 4 | ~~Move an Electron install across~~: folded into the single-binary migration (S-last) so it is written once, in Rust | — |
-| 5 | Windows: sign the inner `phantomyard-ai.exe`, `phantombot-host.exe` and `bin\phantomyard-ai.com`, not just the installer; Linux AppImage `--install` menu entry | — |
+| 5 | Windows: sign the inner `phantomyard-ai.exe` and `bin\phantomyard-ai.com`, not just the installer; Linux AppImage `--install` menu entry | — |
 | 6 | Baseline vs Electron: cold start, RAM, install size, time to open a chat, per-turn overhead | first signed release |
 | 7 | ~~Retire the Electron app~~: folded into the single-binary hand-over (S-last) | — |
 
@@ -80,13 +81,11 @@ Decided with the principal 2026-12-19.
   one process on the same files, and on Linux and macOS a `close()` in one copy
   drops the other's POSIX locks (a documented corruption path). Separate
   processes sharing the files, as the fleet does today, are safe.
-- **Until R9, ported areas are not routed.** S1-T1 commands stay routed as
-  they are; R1-R8 code is reached only through `phantomyard-native` and the
-  contract suites, so Preview keeps running one engine per area at a time.
-  The packaged app's front door has a contract-only gate,
-  `PHANTOMYARD_CONTRACT_ROUTE=<area>`, set only by the contract runner: it
-  routes that one R area to Rust so the suite proves it on all 5 builds in the
-  PR that ports it, not first at R9. Without the gate R1-R8 go to TypeScript.
+- **On `rust`, every command runs in Rust.** Since R9 steps 1 and 2 the
+  packaged app and `phantomyard-native` answer every command line in their own
+  process. There is no second engine in the app to hand a command to, and no
+  switch that picks an engine, so the contract suites test the same path users
+  run. `main` stays on TypeScript until `rust` merges.
 - **Same files, no conversion.** The Rust engine reads today's
   `identity.json`, vault, `memory.sqlite`, tasks and chat keys as they are.
   `identity.json` and the phantoms' chat keys are never rewritten: a changed
@@ -128,7 +127,7 @@ Decided with the principal 2026-12-19.
 | S3 | Vault: `vault list/get/set/unset/exec` plain forms (`app/engine/src/vault/`); help, errors and `vaultMigrate` stay TypeScript; never creates an identity or a vault | S2 |
 | S3 memory D | `memory search` read-only in Rust (`app/engine/src/memory/`): one pipeline for BM25, link-graph and hybrid search, the query embedded over HTTPS; TypeScript stays the only index writer and searches whenever its refresh would change anything (invariant 103) | S3 |
 | S3 tasks T1 | `task list`, `show` and `log` read-only in Rust (`app/engine/src/tasks/`); local times via `app/engine/src/localtime.rs`, handed to TypeScript in any zone Rust cannot name with certainty (the Americas) and on macOS and Windows; TypeScript stays the only writer of the task tables (invariant 104) | S3 |
-| R1 | Memory writes: journal, drawers, search index (notes + turns), embeddings, capture log, backup, heartbeat's mechanical steps; nightly's LLM steps wait for R3; adds the `PHANTOMYARD_CONTRACT_ROUTE` gate | T1 |
+| R1 | Memory writes: journal, drawers, search index (notes + turns), embeddings, capture log, backup, heartbeat's mechanical steps; nightly's LLM steps wait for R3 | T1 |
 | R2 | Tasks: `task add`/`cancel` and the schedule parser (`nextFire`); `tick` moves with R4 | R1 |
 | R3 | Harness chain, orchestrator, turn engine (claude / pi / native); nightly, heartbeat and durable-fact LLM steps. Until R4, an untrusted turn is held, as `runTurn` does today with no threat screen | R1 |
 | R4 | Threat judge + sandbox; `tick` scheduler (`runTaskWake` builds the screen on every non-system wake, dispatches turns, writes the turn index, and `recordRun` recomputes `next_run_at` with R2's `nextFire`) | R2, R3 |
@@ -166,11 +165,8 @@ Rust binary. A port is judged from the outside instead, by
   files on a real machine until R9.
 - Rust takes an area over only when its suite passes against
   `phantomyard-native` (the engine crate alone, `app-core`, Ubuntu only) and
-  against every packaged app on all 5 builds (`app-bundle`): Rust, the
-  built-in TypeScript engine (`PHANTOMYARD_NATIVE=0`), and both taking turns.
-  For R1-R8, which are not routed before R9, the contract runner sets
-  `PHANTOMYARD_CONTRACT_ROUTE=<area>` so the packaged app's Rust and `--alt`
-  runs really reach the Rust code on macOS and Windows too.
+  against every packaged app on all 5 builds (`app-bundle`): Rust alone and
+  taking turns with the TypeScript engine of the same tree.
 - **After R9 the suites stay, frozen.** R7 rewrites the runner in Rust and
   moves the cases to data files; at R9 the TypeScript recording step, the
   `--impl ts`/`--alt` modes and `tests/contract-<area>.test.ts` go with
@@ -181,8 +177,7 @@ Rust binary. A port is judged from the outside instead, by
 - Until R7, the Rust side takes only the plain forms of a command and leaves
   anything else (help, usage errors, parser corner cases) to TypeScript. R7
   ports those for every command, each recorded by a contract case first, so
-  R9 deletes no user-visible help or error text without a Rust owner. `PHANTOMYARD_NATIVE=0` sends everything
-  to TypeScript, to compare or to back out.
+  R9 deletes no user-visible help or error text without a Rust owner.
 - A rule that only a race can show (two processes inside one guard) is a Rust
   unit test next to the code, since one command at a time cannot reach it.
 

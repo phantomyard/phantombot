@@ -2,9 +2,6 @@
 //! show the ranked drawer rows every turn is shown; file one, close a
 //! commitment (--discharge / --expire), export / import the markdown
 //! drawers, retire filed files, or project them with --sync.
-//!
-//! Behind `PHANTOMYARD_CONTRACT_ROUTE=memory` until R9, like the other R1
-//! writes: the TypeScript engine stays the live writer of the memory db.
 
 use std::io::Read;
 use std::path::Path;
@@ -265,9 +262,6 @@ fn publish_drawer_index(st: &SqliteMemoryStore, persona: &str) {
 
 /// `runMemoryDrawers`: the whole subcommand.
 pub fn run(p: &Parsed) -> i32 {
-    if !crate::contract_route("memory") {
-        return HAND_OVER;
-    }
     let Some((persona, dir, cfg)) = super::context(p) else {
         return HAND_OVER;
     };

@@ -9,7 +9,7 @@
 //! a whole bundle through its own updater and must refuse an engine-only
 //! payload (it has no desktop in it).
 //!
-//! The desktop app is the default: its front door calls [`crate::run_native`]
+//! The desktop app is the default: its front door calls [`crate::run_cli`]
 //! without marking anything. The engine-only program's `main` marks itself
 //! with [`mark_engine_only`] before anything else runs, so a build that
 //! forgets to mark itself refuses to update instead of overwriting the app.

@@ -89,7 +89,6 @@ impl Home {
             }
         }
         let output = command
-            .env("PHANTOMYARD_CONTRACT_ROUTE", "misc")
             .env("XDG_CONFIG_HOME", at("config"))
             .env("XDG_DATA_HOME", at("data"))
             .env("XDG_STATE_HOME", at("state"))

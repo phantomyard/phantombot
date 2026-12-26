@@ -13,7 +13,7 @@ name: PR checks
 #                                no sandbox legs, no contract suites.
 #   push         -> rust         HEAVY MATRIX once per merged tip: changes,
 #                                typecheck, test, test-windows, browser-live x3,
-#                                security-sandbox x4, release-guards, app-host,
+#                                security-sandbox x4, release-guards, app-scripts,
 #                                app-core (cargo fmt/clippy/test + contract
 #                                suites), app-bundle x5 (two macOS, two Windows),
 #                                legacy-linux x2, legacy-darwin x2 and
@@ -455,37 +455,21 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
       - run: app/scripts/verify-authenticode.test.sh
 
-  app-host:
+  app-scripts:
     needs: changes
     # Heavy matrix: pushed `rust` tip only, never per PR.
     if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
-    # The phantombot sidecar (app/host): strict typecheck against this
-    # tree's engine, its tests, and a real compile that must answer
-    # --version and a hello + info round trip over stdin.
+    # The app's own JavaScript (api.js, the page bridge) and the release's
+    # update-manifest builder.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
-      - run: bun tsc --noEmit -p app/host/tsconfig.json
-      - run: bun test app/host
       - name: macOS Notification shim lifecycle (api.js)
         run: bun test app/src-tauri/src
       - name: Update manifest (phantomyard-update.json) builder
         run: bun test app/scripts
-      - name: Compile the sidecar and talk to it
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts
-          bin=app/src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
-          "$bin" --version | jq -e '.phantombot and .pi'
-          tmp=$(mktemp -d)
-          out=$( (printf '%s\n' '{"hello":{"appKey":null}}' '{"id":1,"method":"info","params":{}}' \
-            '{"id":2,"method":"desktop.decisionModel.get","params":{"args":[]}}'; sleep 5) \
-            | timeout 60 "$bin" --root "$tmp/phantombot" --data "$tmp" 2>/dev/null)
-          echo "$out"
-          echo "$out" | jq -se 'map(select(.id == 1))[0].result.phantombot'
-          echo "$out" | jq -se 'map(select(.id == 2))[0].result.canStoreKey == false'
 
   app-core:
     needs: changes
@@ -512,8 +496,6 @@ jobs:
           key: app-core-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: app-core-${{ runner.os }}-
       - run: cargo fmt --all -- --check
-      # tauri-build checks the sidecar file exists; the host job compiles the real one.
-      - run: mkdir -p src-tauri/binaries && touch src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -549,10 +531,10 @@ jobs:
 
   app-bundle:
     # Proves the app packages on every target we ship, with THIS branch's
-    # phantombot inside, and that the packaged sidecar runs. Unsigned on
+    # phantombot inside, and that the packaged command line runs. Unsigned on
     # purpose; the installers are on the run's artifacts for testing.
     # Heavy matrix (2 macOS + 2 Windows legs): only on the pushed `rust` tip.
-    needs: [app-core, app-host]
+    needs: [app-core, app-scripts]
     if: github.event_name == 'push'
     strategy:
       fail-fast: false
@@ -610,18 +592,12 @@ jobs:
           migrate::first_run::tests::a_dev_build_on_a_windows_path
           migrate::first_run::tests::the_kept_old_path
           migrate::alias::tests::windows_
-      - name: Compile the phantombot sidecar from this branch
-        shell: bash
-        env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: ${{ matrix.arch }}
-        run: bun app/host/build.ts
       - name: Build unsigned bundles
         # Run from app/: the tauri CLI finds src-tauri/ by searching below cwd.
         working-directory: app
         shell: bash
         run: bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
-      - name: Packaged sidecar runs
+      - name: Packaged command line runs
         working-directory: app
         shell: bash
         run: |
@@ -632,7 +608,7 @@ jobs:
             *) exe=target/release/phantomyard-ai ;;
           esac
           "$exe" --phantombot-probe
-          # S1 front door: command line runs reach the built-in phantombot and
+          # S1 front door: command line runs reach the engine and
           # never start the GUI. No display on purpose: these must not need one.
           front() { env -u DISPLAY -u WAYLAND_DISPLAY "$exe" "$@" 2>>"$RUNNER_TEMP/front.err"; }
           front --version | tee "$RUNNER_TEMP/front.version"
@@ -663,12 +639,11 @@ jobs:
             case "$out" in *no-such-ci-persona*) ;; *) echo "-p $prompt did not reach ask"; exit 1 ;; esac
             case "$out" in *"Missing required"*|*"missing PROMPT"*) echo "-p $prompt lost its prompt"; exit 1 ;; esac
           done
-          # S2+: the ported areas, answered by this app's Rust engine, then by
-          # its built-in TypeScript engine, then by both taking turns, must all
-          # give the recorded contract answers (tests/contract/). No display.
+          # This app's engine, alone and taking turns with the TypeScript one
+          # from this tree, must give the recorded contract answers
+          # (tests/contract/). No display.
           contract() { (cd .. && env -u DISPLAY -u WAYLAND_DISPLAY bun tests/contract/run.ts --impl "app/$exe" "$@"); }
           contract
-          contract --env PHANTOMYARD_NATIVE=0
           contract --alt ts
           if grep -Ei 'gtk|cannot open display|webkit' "$RUNNER_TEMP/front.err"; then
             echo 'a command line run touched the GUI stack'; exit 1
@@ -965,7 +940,6 @@ jobs:
             XDG_CONFIG_HOME="$work/home/.config" \
             XDG_DATA_HOME="$work/home/.local/share" \
             XDG_STATE_HOME="$work/home/.local/state" \
-            PHANTOMYARD_CONTRACT_ROUTE=root-help \
             "$work/bin/phantombot" --version > "$work/out.txt" 2> "$work/err.txt"
           echo '--- stdout'; cat "$work/out.txt"
           echo '--- stderr'; cat "$work/err.txt"
@@ -983,7 +957,6 @@ jobs:
             XDG_CONFIG_HOME="$work/home/.config" \
             XDG_DATA_HOME="$work/home/.local/share" \
             XDG_STATE_HOME="$work/home/.local/state" \
-            PHANTOMYARD_CONTRACT_ROUTE=maintain \
             PHANTOMBOT_UPDATE_REPO=phantomyard/phantombot-r9-ci-nonexistent \
             "$work/bin/phantombot" update --check > "$work/update.txt" 2>&1 || code=$?
           cat "$work/update.txt"
@@ -1133,7 +1106,6 @@ jobs:
           $env:XDG_DATA_HOME = Join-Path $home2 '.local\share'
           $env:XDG_STATE_HOME = Join-Path $home2 '.local\state'
           $env:PHANTOMYARD_INSTALL_DIR = $app
-          $env:PHANTOMYARD_CONTRACT_ROUTE = 'root-help'
           $errFile = Join-Path $work 'err.txt'
           $out = & (Join-Path $bin 'phantombot.exe') --version 2> $errFile
           $code = $LASTEXITCODE
@@ -1166,7 +1138,6 @@ jobs:
           $env:XDG_DATA_HOME = Join-Path $home2 '.local\share'
           $env:XDG_STATE_HOME = Join-Path $home2 '.local\state'
           $env:PHANTOMYARD_INSTALL_DIR = $app
-          $env:PHANTOMYARD_CONTRACT_ROUTE = 'maintain'
           $env:PHANTOMBOT_UPDATE_REPO = 'phantomyard/phantombot-r9-ci-nonexistent'
           $alias = Join-Path $app 'bin\phantombot.com'
           $out = & $env:ComSpec /c "`"$alias`" update --check" 2>&1

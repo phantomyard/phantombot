@@ -8,7 +8,6 @@
 //! batches and the rendered block are checked byte-for-byte against goldens
 //! recorded from the TypeScript (tests/contract/record-drawer-goldens.ts).
 //!
-//! Not routed yet: the TypeScript engine stays the live writer until R9.
 //! Drawer export/import/ingest/retire and publishing rows into the search
 //! index land with the turn index and nightly in R1e.
 

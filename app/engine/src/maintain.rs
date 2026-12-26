@@ -1,11 +1,8 @@
 //! `phantombot update | fix-signing | backfill-identity` (src/cli/{update,
 //! fix-signing,backfill-identity}.ts, R7): the MAINTAIN command trees.
 //!
-//! Only the help, usage errors and parser are ported here; the action itself
-//! (fetching and swapping a release, the macOS code-signing identity and the
-//! identity file backfill) stays on the TypeScript engine until its backend is
-//! ported, so each run handler hands over. Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=maintain` until R9.
+//! The parser lives here; the release, signing and identity work is in
+//! [`crate::update`], [`crate::mac_signing`] and [`crate::persona_backfill`].
 
 use std::path::Path;
 
@@ -14,8 +11,7 @@ use crate::mac_signing::{fix_signing, FixSigningOptions, ProcessCommandRunner};
 use crate::persona_backfill::PersonaBackfillResult;
 use crate::version;
 
-/// A run the native side declines (the update, signing and identity writers
-/// are not ported yet): the TypeScript engine answers that one.
+/// A run that stopped before it had an exit code.
 const HAND_OVER: i32 = i32::MIN;
 
 const UPDATE_ARGS: &[ArgDef] = &[

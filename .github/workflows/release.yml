@@ -13,10 +13,8 @@ name: Release
 #                   macOS .dmg (+ the .app.tar.gz the in-app updater
 #                   installs), Authenticode-signed Windows installers, and
 #                   phantomyard-update.json, the in-app update manifest.
-#                   The embedded phantombot inside the app is compiled from
-#                   THIS commit (PHANTOMBOT_HOST_ENGINE=tree), with the same
-#                   baked version, so the app always ships the engine built
-#                   beside it.
+#                   The app's engine is Rust (app/engine), compiled into the
+#                   app from THIS commit with the same baked version.
 #   - SHA256SUMS covering every file above.
 #
 # The app's update rings ARE phantombot's rings (app/src-tauri/src/update.rs):
@@ -337,9 +335,9 @@ jobs:
             ./src/index.ts \
             --outfile "dist/phantombot-${TAG}-windows-arm64.exe"
 
-      # The desktop jobs compile both engines (the Rust one and the sidecar)
-      # from these stamped files, so the app's phantombot reports exactly this
-      # release's version and embeds this release's VS Code extension.
+      # The desktop jobs compile the engine from these stamped files, so the
+      # app's phantombot reports exactly this release's version and embeds this
+      # release's VS Code extension.
       - name: Upload the stamped source for the desktop builds
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -395,30 +393,17 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          bun install --frozen-lockfile
-          (cd app && bun install --frozen-lockfile)
-      # tree = THIS commit's src/ (stamped above), never a downloaded release.
-      - name: Compile the embedded phantombot from this commit
-        shell: bash
-        env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: x64
-          VERSION: ${{ needs.phantombot.outputs.version }}
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts | tee "$RUNNER_TEMP/host-build.log"
-          bin=$(tail -1 "$RUNNER_TEMP/host-build.log")
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -u "$bin"); fi
-          # The runner is native for its arch, so the sidecar runs here: it
-          # must report exactly this release's version.
-          # (bun, not jq: the windows-11-arm image does not ship jq.)
-          "$bin" --version | bun -e 'const j = JSON.parse(await Bun.stdin.text()); console.log(j); if (j.phantombot !== process.env.VERSION) { console.error(`sidecar reports ${j.phantombot}, expected ${process.env.VERSION}`); process.exit(1); }'
+          cd app && bun install --frozen-lockfile
       - name: Build deb + AppImage
         working-directory: app
         run: |
           set -euo pipefail
           bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
+          # The runner is native for its arch, so the built program runs here:
+          # it must report exactly this release's version.
+          got=$(target/release/phantomyard-ai --version)
+          [ "$got" = "$VERSION" ] || { echo "::error::the app reports '$got', expected $VERSION"; exit 1; }
       # Stage FLAT under the final asset names: with several upload paths
       # upload-artifact keeps the subdirectories, and publish needs plain
       # files. phantomyard-update.json links these names (updater-manifest.ts).
@@ -485,24 +470,7 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          bun install --frozen-lockfile
-          (cd app && bun install --frozen-lockfile)
-      # tree = THIS commit's src/ (stamped above), never a downloaded release.
-      - name: Compile the embedded phantombot from this commit
-        shell: bash
-        env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: ${{ matrix.arch }}
-          VERSION: ${{ needs.phantombot.outputs.version }}
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts | tee "$RUNNER_TEMP/host-build.log"
-          bin=$(tail -1 "$RUNNER_TEMP/host-build.log")
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -u "$bin"); fi
-          # The runner is native for its arch, so the sidecar runs here: it
-          # must report exactly this release's version.
-          # (bun, not jq: the windows-11-arm image does not ship jq.)
-          "$bin" --version | bun -e 'const j = JSON.parse(await Bun.stdin.text()); console.log(j); if (j.phantombot !== process.env.VERSION) { console.error(`sidecar reports ${j.phantombot}, expected ${process.env.VERSION}`); process.exit(1); }'
+          cd app && bun install --frozen-lockfile
       - name: Build + Developer ID sign (hardened runtime)
         working-directory: app
         env:
@@ -516,6 +484,10 @@ jobs:
             --config "{\"version\":\"${VERSION}\"}" -- --locked
           app=$(ls -d target/release/bundle/macos/*.app)
           codesign --verify --deep --strict --verbose=2 "$app"
+          # The runner is native for its arch, so the built program runs here:
+          # it must report exactly this release's version.
+          got=$("$app/Contents/MacOS/phantomyard-ai" --version)
+          [ "$got" = "$VERSION" ] || { echo "::error::the app reports '$got', expected $VERSION"; exit 1; }
           codesign -dvv "$app" 2>&1 | grep -q 'Authority=Developer ID Application' \
             || { echo "::error::app is not Developer ID signed"; exit 1; }
       - name: Notarize + staple the DMG
@@ -588,24 +560,7 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          bun install --frozen-lockfile
-          (cd app && bun install --frozen-lockfile)
-      # tree = THIS commit's src/ (stamped above), never a downloaded release.
-      - name: Compile the embedded phantombot from this commit
-        shell: bash
-        env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: ${{ matrix.arch }}
-          VERSION: ${{ needs.phantombot.outputs.version }}
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts | tee "$RUNNER_TEMP/host-build.log"
-          bin=$(tail -1 "$RUNNER_TEMP/host-build.log")
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -u "$bin"); fi
-          # The runner is native for its arch, so the sidecar runs here: it
-          # must report exactly this release's version.
-          # (bun, not jq: the windows-11-arm image does not ship jq.)
-          "$bin" --version | bun -e 'const j = JSON.parse(await Bun.stdin.text()); console.log(j); if (j.phantombot !== process.env.VERSION) { console.error(`sidecar reports ${j.phantombot}, expected ${process.env.VERSION}`); process.exit(1); }'
+          cd app && bun install --frozen-lockfile
       - name: Build NSIS installer (signed in publish)
         working-directory: app
         shell: bash
@@ -613,6 +568,10 @@ jobs:
           set -euo pipefail
           bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
+          # The runner is native for its arch, so the built program runs here:
+          # it must report exactly this release's version.
+          got=$(target/release/phantomyard-ai.exe --version)
+          [ "$got" = "$VERSION" ] || { echo "::error::the app reports '$got', expected $VERSION"; exit 1; }
           src=$(ls target/release/bundle/nsis/*.exe)
           mkdir -p out
           mv "$src" "out/phantomyard-${TAG}-windows-${{ matrix.arch }}.exe"

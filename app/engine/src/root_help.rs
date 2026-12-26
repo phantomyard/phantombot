@@ -9,10 +9,9 @@
 //! disagree, and `every_listed_command_has_a_description` keeps a command
 //! wired into the table without a group from disappearing silently.
 //!
-//! `phantombot --help` and `-h` are served from here behind the R7 contract
-//! route (`PHANTOMYARD_CONTRACT_ROUTE=root-help`), together with the root
+//! `phantombot --help` and `-h` are served from here, together with the root
 //! invocation that names no command: `--version` and the citty error forms
-//! (root help on stdout, the error on stderr, exit 1). Openly routed at R9.
+//! (root help on stdout, the error on stderr, exit 1).
 
 /// One section of the root help, in display order.
 pub struct HelpGroup {
@@ -188,12 +187,9 @@ pub fn is_known_command(name: &str) -> bool {
         .any(|group| group.commands.contains(&name))
 }
 
-/// Commands the entrypoint dispatches before citty runs (src/cliMain.ts):
-/// the `_complete` tab-completion backend and the `__*` entrypoints (`__native`,
-/// `__body_guard`, `__browser`, `__browser_probe`, `__sandbox_run`,
-/// `__sandbox_exec`, `__security_mcp`). None are in HELP_GROUPS and the
-/// TypeScript engine owns them until their areas are ported, so the root
-/// hands them over instead of calling them unknown commands.
+/// The hidden commands phantombot starts itself with: `_complete` (tab
+/// completion) and every `__*` name. None are in HELP_GROUPS, so the root
+/// leaves them to their own branch in `lib.rs` instead of calling them unknown.
 pub fn is_entrypoint_command(name: &str) -> bool {
     name == "_complete" || name.starts_with("__")
 }
@@ -247,9 +243,8 @@ pub fn classify(args: &[String], interactive: bool) -> Option<RootInvocation> {
     }
     let positional = args.iter().find(|a| !a.starts_with('-'));
     match positional {
-        // A known command gets its own branch (or TypeScript, until R9), and
-        // a pre-citty entrypoint command belongs to the TypeScript engine
-        // (src/cliMain.ts) — never an unknown root command.
+        // A known command and a hidden entrypoint command get their own
+        // branch: never an unknown root command.
         Some(name) if is_known_command(name) || is_entrypoint_command(name) => None,
         Some(name) => Some(RootInvocation::Unknown(name.clone())),
         None if args.is_empty() && interactive => None,
@@ -262,7 +257,7 @@ fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
-/// The root invocation without a command, behind the R7 contract route:
+/// The root invocation without a command:
 /// `phantombot`, `phantombot --version`, `phantombot <unknown>`.
 ///
 /// The version goes to stdout bare (the TypeScript entrypoint writes it
@@ -286,7 +281,8 @@ fn show_version() -> i32 {
     0
 }
 
-fn show_with_error(unknown: Option<&str>) -> i32 {
+/// The root help on stdout, then the error on stderr; exit 1.
+pub(crate) fn show_with_error(unknown: Option<&str>) -> i32 {
     use std::io::Write;
     let text = render(stdout_columns(), crate::version::VERSION);
     {

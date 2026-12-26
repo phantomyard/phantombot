@@ -1,10 +1,7 @@
 //! `phantombot task` (src/cli/task.ts), with the command tree, help, usage
 //! errors and parser in `crate::cli`.
 //!
-//! The tasks and task_runs tables live in memory.sqlite ([`store`]). `list`,
-//! `show` and `log` always run here; the writes (`add`, `cancel`, `selftest`)
-//! run here only behind `PHANTOMYARD_CONTRACT_ROUTE=tasks` until R9 (#861),
-//! and hand over otherwise. A command that cannot go on leaves its reason in
+//! The tasks and task_runs tables live in memory.sqlite ([`store`]). A command that cannot go on leaves its reason in
 //! [`resolve::take_failure`], which the front door prints.
 
 pub(crate) mod add;
@@ -17,8 +14,6 @@ pub(crate) mod tick;
 pub(crate) mod tick_entry;
 pub(crate) mod wake;
 
-use std::cell::RefCell;
-
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::memory::config;
 use crate::vault::{err, out, resolve};
@@ -26,18 +21,7 @@ use crate::version;
 
 const HAND_OVER: i32 = i32::MIN;
 
-thread_local! {
-    /// The raw argv of the `task` invocation being dispatched, kept for the
-    /// R2 write handlers (`add`, `cancel`), which parse with the
-    /// mri-compatible parser.
-    static RAW_ARGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
 pub fn run(args: &[String]) -> Option<i32> {
-    // R2's writes still parse their flags with the mri-compatible parser, so
-    // the handlers read the args back from here; help, usage errors and the
-    // rest of the tree go through the citty-compatible cli module.
-    RAW_ARGS.with(|r| *r.borrow_mut() = args.to_vec());
     let code = cli::run_command(
         &TASK,
         args,
@@ -53,9 +37,8 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
-/// `task cancel` without the `PHANTOMYARD_CONTRACT_ROUTE=tasks` gate: what the
-/// `pbot_task` tool runner calls through [`crate::pbot_runner`] (`task add`
-/// is [`add::create`]). The CLI front door keeps its gate until R9.
+/// `task cancel` as the `pbot_task` tool runner calls it, through
+/// [`crate::pbot_runner`] (`task add` is [`add::create`]).
 pub(crate) fn native_cancel(rest: &[String]) -> Option<i32> {
     let [id] = rest else { return None };
     cancel(parse_id(id))
@@ -197,23 +180,14 @@ fn log_handler(p: &Parsed) -> i32 {
     one(p, true).unwrap_or(HAND_OVER)
 }
 
-/// A write behind the route gate, given its own args.
-fn write(run: impl FnOnce(&[String]) -> Option<i32>) -> i32 {
-    if !crate::contract_route("tasks") {
-        return HAND_OVER;
-    }
-    let args = RAW_ARGS.with(|r| r.borrow().clone());
-    run(args.get(1..).unwrap_or_default()).unwrap_or(HAND_OVER)
-}
-
 fn cancel_handler(p: &Parsed) -> i32 {
-    write(|_| cancel(id_arg(p)))
+    cancel(id_arg(p)).unwrap_or(HAND_OVER)
 }
-fn add_handler(_p: &Parsed) -> i32 {
-    write(add::run)
+fn add_handler(p: &Parsed) -> i32 {
+    add::run(p).unwrap_or(HAND_OVER)
 }
-fn selftest_handler(_p: &Parsed) -> i32 {
-    write(selftest::run)
+fn selftest_handler(p: &Parsed) -> i32 {
+    selftest::run(p).unwrap_or(HAND_OVER)
 }
 
 const ADD_ARGS: &[ArgDef] = &[

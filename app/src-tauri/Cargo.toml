@@ -1,6 +1,6 @@
 [package]
 name = "phantomyard-ai"
-description = "Phantomyard desktop app: a Tauri 2 shell over the PhantomChat PWA with the phantombot engine as a sidecar."
+description = "Phantomyard desktop app: a Tauri 2 shell over the PhantomChat PWA with the phantombot engine inside."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

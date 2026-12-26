@@ -1,8 +1,7 @@
 //! The `phantomyard-ai` front door (S1 in app/PLAN.md): decides from argv,
 //! before any GUI code runs, whether this run is the desktop app or a command
-//! line one. Command line runs go to the Rust engine (app/engine), on the
-//! normal phantombot data; the `phantombot-host` sidecar only answers what the
-//! engine hands over, until item 16 deletes it.
+//! line one. Command line runs go to the Rust engine (app/engine) in this
+//! process, on the normal phantombot data.
 //!
 //!   phantomyard-ai               TUI in a terminal; Desktop with no terminal
 //!   phantomyard-ai --desktop     Desktop (shortcuts and autostart use this or --hidden)
@@ -11,12 +10,10 @@
 //!   phantomyard-ai <anything>    that phantombot command
 //!   phantombot <anything>        the same CLI under the permanent alias (S-last)
 //!
-//! `PHANTOMYARD_NATIVE=0` sends everything to the built-in engine.
-//!
 //! No Tauri types and no GTK: a Linux server without a display runs every
 //! route except Desktop.
 
-use std::{io::IsTerminal, path::Path, process::Command};
+use std::io::IsTerminal;
 
 /// Flags only the desktop app understands: seeing one means Desktop. Shared
 /// with the Windows console launcher, which must not wait on a Desktop run.
@@ -109,81 +106,21 @@ pub fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
-/// Runs a non-Desktop route and returns the exit code (Unix replaces this
-/// process with the engine instead, so the terminal, signals and exit code
-/// are the engine's own).
-pub fn launch(route: Route, engine: &Path) -> i32 {
+/// Runs a non-Desktop route in this process and returns the exit code.
+pub fn launch(route: Route) -> i32 {
     match route {
         Route::Desktop => unreachable!("Desktop is the GUI's job"),
-        Route::Version if phantomyard_engine::native_enabled() => {
+        Route::Version => {
             println!("{}", phantomyard_engine::version::VERSION);
             0
         }
-        Route::Version => match engine_version(engine) {
-            Some(v) => {
-                println!("{v}");
-                0
-            }
-            None => {
-                eprintln!("phantomyard-ai: the built-in phantombot did not answer --version");
-                1
-            }
-        },
         Route::Help => {
             use std::io::Write;
             print!("{HELP}");
             let _ = std::io::stdout().flush();
-            run_command(engine, &["--help".to_string()])
+            phantomyard_engine::run_cli(&["--help".to_string()])
         }
-        Route::Engine(args) => run_command(engine, &args),
-    }
-}
-
-/// The Rust engine, or the built-in TypeScript one for a command it hands over.
-fn run_command(engine: &Path, args: &[String]) -> i32 {
-    phantomyard_engine::run_native(args).unwrap_or_else(|| run_engine(engine, args))
-}
-
-/// The engine's `{phantombot, pi, bun}` probe, reduced to the bare version
-/// scripts expect from `phantombot --version`.
-fn engine_version(engine: &Path) -> Option<String> {
-    let out = Command::new(engine).arg("--version").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_engine_version(&out.stdout)
-}
-
-pub fn parse_engine_version(stdout: &[u8]) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(stdout).ok()?;
-    value["phantombot"].as_str().map(str::to_string)
-}
-
-#[cfg(unix)]
-fn run_engine(engine: &Path, args: &[String]) -> i32 {
-    use std::os::unix::process::CommandExt;
-    let err = Command::new(engine).args(args).exec();
-    eprintln!(
-        "phantomyard-ai: the built-in phantombot ({}) could not start: {err}",
-        engine.display()
-    );
-    127
-}
-
-#[cfg(windows)]
-fn run_engine(engine: &Path, args: &[String]) -> i32 {
-    // A per-process handler, not the inherited ignore flag: the engine must
-    // still get Ctrl+C (phantomyard_ai_console::survive_ctrl_c).
-    phantomyard_ai_console::survive_ctrl_c();
-    match Command::new(engine).args(args).status() {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(err) => {
-            eprintln!(
-                "phantomyard-ai: the built-in phantombot ({}) could not start: {err}",
-                engine.display()
-            );
-            127
-        }
+        Route::Engine(args) => phantomyard_engine::run_cli(&args),
     }
 }
 
@@ -193,8 +130,7 @@ mod console {
     //! double-click), so a run from cmd or PowerShell has no stdio until it
     //! joins the parent's console. Typed in a shell, `phantomyard-ai` is the
     //! console launcher (app/console, `phantomyard-ai.com`), which the shell
-    //! waits on; this is the console the app joins. The engine child inherits whatever the
-    //! std handles are at spawn time.
+    //! waits on; this is the console the app joins.
     use std::{fs::OpenOptions, os::windows::io::IntoRawHandle};
 
     type Handle = *mut core::ffi::c_void;
@@ -347,8 +283,7 @@ mod tests {
             route(&a(&["ask", "--help"]), true),
             engine(&["ask", "--help"])
         );
-        // Blocked commands are refused by the engine itself (app/host/role.ts),
-        // so a direct phantombot-host run is covered too.
+        // What the app cannot do (`update`) is refused by the engine itself.
         assert_eq!(route(&a(&["update"]), true), engine(&["update"]));
     }
 
@@ -429,10 +364,5 @@ mod tests {
             route(&a(&["help", "task"]), false),
             engine(&["help", "task"])
         );
-        assert_eq!(
-            parse_engine_version(br#"{"phantombot":"1.1.547","pi":"1.10.0","bun":"1.3"}"#),
-            Some("1.1.547".into())
-        );
-        assert_eq!(parse_engine_version(b"not json"), None);
     }
 }

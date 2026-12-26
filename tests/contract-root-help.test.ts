@@ -36,10 +36,12 @@ test("engine-only cases skip the packaged app front door, not the engines", () =
   const through = [
     "an unknown positional with --help still shows the root surface",
     "an unknown command prints the root help and names it",
+    "a flag before the command, and a launch flag beside an unknown one",
   ];
   // The app front door answers a bare --help and --version itself and opens
-  // Desktop for a bare call with no terminal, but passes an unknown
-  // positional through to the engine (front.rs route).
+  // Desktop for a bare call with no terminal, but passes any line with a
+  // positional through to the engine, also when flags come first (front.rs
+  // route).
   expect(ran(implOf("ph/phantomyard-ai"))).toEqual(through);
   expect(ran({ argv: ["C:\\Program Files\\Phantomyard\\phantomyard-ai.exe"] })).toEqual(through);
   expect(ran(implOf("ts"))).toEqual([...engineOnly.slice(0, 2), ...through.slice(0, 1), ...engineOnly.slice(2), ...through.slice(1)]);

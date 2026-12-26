@@ -8,15 +8,16 @@ Read the repo-root AGENTS.md first; these rules add to it for `app/`.
    match the Electron preload (phantomchat repo, `electron/preload.ts`) method
    for method, with the same argument and result shapes, because the same PWA
    bundle runs in both apps.
-3. **Three lists move together.** A new engine method goes in
-   `host/methods.ts` AND `src-tauri/src/methods.rs`; a new desktop service in
-   `host/services.ts` AND `methods.rs`. A test fails when they drift.
+3. **Two lists move together.** A new engine method goes in
+   `engine/src/engine/dispatch.rs` AND `src-tauri/src/methods.rs`; a new
+   desktop service in `engine/src/desktop/services.rs` AND `methods.rs`. A
+   test fails when they drift.
 4. **New commands are permissioned.** Add the command to `build.rs` and to
    `permissions/desktop-api.toml`; the PWA origin gets only that set. Never
    wildcard, never add another remote origin.
-5. **Shell = OS glue, sidecar = logic.** Anything that does not need a native
-   API (settings, keys, engine calls) belongs in `host/`, where it runs next to
-   the engine and is tested with `bun test`.
+5. **Shell = OS glue, engine = logic.** Anything that does not need a native
+   API (settings, keys, engine calls) belongs in `engine/`, where it is
+   tested without a GUI.
 6. **The app ships in phantombot's release.** `release.yml` builds, signs
    and publishes both products as one `v1.1.<run>` release; there are no
    `app-v*` tags or feed releases, and none may be added. The in-app rings

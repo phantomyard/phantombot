@@ -7,7 +7,6 @@
 //! `services::platform::default_service_control` with
 //! `services::lifecycle::run_lifecycle_action` — the same platform router the
 //! TypeScript engine uses (src/lib/serviceLifecycle.ts + src/lib/platform.ts).
-//! Behind `PHANTOMYARD_CONTRACT_ROUTE=service` until R9.
 
 use std::io::Write;
 

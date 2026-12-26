@@ -4,8 +4,7 @@
 //! `remove` run natively on the ported registry, discovery, OAuth-client parser,
 //! vault, the live MCP transport host ([`crate::mcp_transport`]) and the SDK's
 //! OAuth `auth()` engine ([`crate::mcp_oauth_engine`]). `proxy` serves the
-//! shared tool catalog ([`crate::pbot_catalog`]) on stdio. Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=mcp` until R9.
+//! shared tool catalog ([`crate::pbot_catalog`]) on stdio.
 
 use std::path::PathBuf;
 

@@ -1,9 +1,8 @@
 //! The phantombot engine in Rust, one area per PR (app/PLAN.md, S2+).
 //!
-//! `phantomyard-ai` asks [`run_native`] first; a command it does not take
-//! (not ported yet, or a form only the TypeScript parser handles) goes to the
-//! built-in phantombot engine as before. A ported area only takes over once
-//! the contract tests in tests/contract/ pass against it on every build.
+//! `phantomyard-ai` and `phantomyard-native` answer every command line run
+//! through [`run_cli`]. The contract tests in tests/contract/ hold each area to
+//! the TypeScript engine's recorded answers on every build.
 //!
 //! Ported so far: `workspace lock|unlock|status` (S2, with help/usage/parser
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
@@ -16,13 +15,8 @@
 //! TypeScript), plus `nightly` (action native on `turn::nightly_driver`,
 //! `nightly_cli`) (R7).
 //!
-//! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
-//! TypeScript engine, for comparing the two or backing out of a port.
-//!
-//! R9 (item 16): every ported area runs natively by default. The contract
-//! runner still sets `PHANTOMYARD_CONTRACT_ROUTE=<area>` to open one area only
-//! ([`contract_route`]), so a suite can keep taking turns with the TypeScript
-//! engine until that engine is deleted.
+//! Every area runs here, always: there is no second engine to hand a command
+//! to and no switch that turns an area off.
 
 pub mod acp;
 pub mod acp_auto_install;
@@ -174,12 +168,20 @@ pub mod windows_path;
 pub mod workspace;
 pub mod workspace_lock;
 
-/// Runs `args` (phantombot's argv without the program name) natively and
-/// returns the exit code, or `None` when the engine should run it.
-pub fn run_native(args: &[String]) -> Option<i32> {
-    if !native_enabled() {
-        return None;
-    }
+/// Runs `args` (phantombot's argv without the program name) and returns the
+/// exit code. Nothing stands behind this engine: a command that cannot go on
+/// says why and exits 1. The line below is for one that did not say why. It
+/// names the command only, since the arguments can hold a secret
+/// (`vault set NAME value`).
+pub fn run_cli(args: &[String]) -> i32 {
+    run_native(args).unwrap_or_else(|| {
+        let command = args.first().map_or("", String::as_str);
+        eprintln!("phantombot: `{command}` stopped without giving a reason");
+        1
+    })
+}
+
+fn run_native(args: &[String]) -> Option<i32> {
     // Before the vault, the migration or anything else touches the disk: a
     // tab press and claude's per-Bash hook must stay cheap and offline.
     if let Some(code) = entrypoint(args) {
@@ -241,17 +243,15 @@ fn entrypoint(args: &[String]) -> Option<i32> {
 fn dispatch(args: &[String]) -> Option<i32> {
     // Not in the root help, so the root checks below would call it unknown.
     if let Some((command, rest)) = args.split_first() {
-        if command == "migrate" && contract_route("migrate") {
+        if command == "migrate" {
             return migrate::cli::run(rest);
         }
     }
     if root_help::requested(args) {
-        return contract_route("root-help").then(root_help::show);
+        return Some(root_help::show());
     }
-    if contract_route("root-help") {
-        if let Some(code) = root_help::invocation(args) {
-            return Some(code);
-        }
+    if let Some(code) = root_help::invocation(args) {
+        return Some(code);
     }
     // A bare launch (no subcommand): the full-screen TUI or the line-mode REPL
     // on a terminal, a refusal for launch flags that cannot open one
@@ -259,13 +259,17 @@ fn dispatch(args: &[String]) -> Option<i32> {
     if let Some(code) = tui::start::entry(args) {
         return Some(code);
     }
-    let (command, rest) = args.split_first()?;
+    // citty runs the first argument that is not a flag, and drops what is
+    // before it: `phantombot --foo task list` is `task list`.
+    let Some(at) = args.iter().position(|a| !a.starts_with('-')) else {
+        return Some(root_help::show_with_error(None));
+    };
+    let (command, rest) = args[at..].split_first()?;
     match command.as_str() {
         sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
         native::cli::NATIVE_SUBCOMMAND => Some(native::cli::native_main(rest)),
         "__sandbox_run" => Some(sandbox::runner::sandbox_run_main(rest)),
-        // Spawned by the native browser itself, with an environment stripped of
-        // the route gate: always answered here.
+        // Spawned by the native browser itself.
         browser_daemon::BROWSER_SUBCOMMAND => Some(browser_worker::browser_main(rest)),
         browser_discovery::BROWSER_PROBE_SUBCOMMAND => {
             Some(browser_worker::browser_probe_main(rest))
@@ -274,69 +278,30 @@ fn dispatch(args: &[String]) -> Option<i32> {
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
-        "tick" if contract_route("tick") => tasks::tick_entry::run(rest),
-        "reply-mode" if contract_route("reply-mode") => reply_mode::run(rest),
-        "env" if contract_route("env") => env::run(rest),
-        "judge" if contract_route("judge") => judge::run(rest),
-        "logs" | "start" | "stop" | "restart" if contract_route("service") => {
-            service::run(command, rest)
-        }
-        "update" | "fix-signing" | "backfill-identity" if contract_route("maintain") => {
-            maintain::run(command, rest)
-        }
-        "install" | "uninstall" if contract_route("install") => install::run(command, rest),
-        "mcp" if contract_route("mcp") => mcp::run(rest),
-        "p2p" if contract_route("p2p") => p2p::run(rest),
-        "decision-model" | "jev" if contract_route("decision-model") => {
-            decision_model::run(command, rest)
-        }
-        "group" if contract_route("group") => group::run(rest),
-        "acp" if contract_route("acp") => acp::run(rest),
-        "device" if contract_route("device") => device::run(rest),
-        "notify" if contract_route("notify") => notify::run(rest),
-        "ask" | "browser" | "embedding" | "heartbeat" | "voice" if contract_route("misc") => {
-            misc::run(command, rest)
-        }
-        "telegram" | "phantomchat" | "harness" | "nightly" | "init" if contract_route("setup") => {
-            setup::run(command, rest)
-        }
-        "persona" if contract_route("setup") => Some(persona_cli::run(rest)),
-        "doctor" if contract_route("setup") => Some(doctor_cli::run(rest)),
-        "run" if contract_route("setup") => Some(run_cli::run(rest)),
-        _ => None,
+        "tick" => tasks::tick_entry::run(rest),
+        "reply-mode" => reply_mode::run(rest),
+        "env" => env::run(rest),
+        "judge" => judge::run(rest),
+        "logs" | "start" | "stop" | "restart" => service::run(command, rest),
+        "update" | "fix-signing" | "backfill-identity" => maintain::run(command, rest),
+        "install" | "uninstall" => install::run(command, rest),
+        "mcp" => mcp::run(rest),
+        "p2p" => p2p::run(rest),
+        "decision-model" | "jev" => decision_model::run(command, rest),
+        "group" => group::run(rest),
+        "acp" => acp::run(rest),
+        "device" => device::run(rest),
+        "notify" => notify::run(rest),
+        "ask" | "browser" | "embedding" | "heartbeat" | "voice" => misc::run(command, rest),
+        "telegram" | "phantomchat" | "harness" | "nightly" | "init" => setup::run(command, rest),
+        "persona" => Some(persona_cli::run(rest)),
+        "doctor" => Some(doctor_cli::run(rest)),
+        "run" => Some(run_cli::run(rest)),
+        // With a launch flag beside it, an unknown name gets this far.
+        name => Some(root_help::show_with_error(Some(name))),
     }
 }
 
-pub fn native_enabled() -> bool {
-    js::toggle("PHANTOMYARD_NATIVE", true)
-}
-
-/// Whether `area` runs natively: always, unless the contract runner narrowed
-/// this run to one area with `PHANTOMYARD_CONTRACT_ROUTE=<area>`.
-pub fn contract_route(area: &str) -> bool {
-    route_matches(
-        std::env::var("PHANTOMYARD_CONTRACT_ROUTE").ok().as_deref(),
-        area,
-    )
-}
-
-fn route_matches(value: Option<&str>, area: &str) -> bool {
-    value.is_none_or(|v| v == area)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::route_matches;
-
-    #[test]
-    fn every_area_is_open_unless_the_runner_names_one() {
-        assert!(route_matches(None, "memory"));
-        assert!(route_matches(None, "setup"));
-        assert!(route_matches(Some("memory"), "memory"));
-        assert!(!route_matches(Some("tasks"), "memory"));
-        assert!(!route_matches(Some(""), "memory"));
-    }
-}
 pub mod mcp_catalog;
 pub mod mcp_proxy;
 pub mod mcp_proxy_stdio;

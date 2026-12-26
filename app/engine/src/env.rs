@@ -6,7 +6,7 @@
 //! `set` requires both positionals. Every subcommand writes a one-line
 //! deprecation notice to STDERR (never stdout, which may carry a secret) and
 //! then forwards straight to the vault runner, so the output and exit code are
-//! the vault's own. Behind `PHANTOMYARD_CONTRACT_ROUTE=env` until R9.
+//! the vault's own.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::vault;

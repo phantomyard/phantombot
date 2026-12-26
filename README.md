@@ -95,7 +95,7 @@ phantomyard-ai serve          # the service, as phantombot run
 phantomyard-ai task list      # any other command, same as phantombot
 ```
 
-`update`, `install` and `uninstall` stay with `phantombot`. Commands (`workspace`, `vault`, `memory search`, `task list|show|log`) use Rust, gated by `tests/contract/`; `PHANTOMYARD_NATIVE=0` uses TypeScript.
+The app answers every command itself, in Rust, checked by `tests/contract/`.
 [Channels](docs/contributing/invariants/channels.md) reconnect independently; orchestration remains unwired. Rust requires stamps
 ([rules 102](docs/contributing/invariants/memory.md#inv-102),
 [103](docs/contributing/invariants/memory.md#inv-103)).

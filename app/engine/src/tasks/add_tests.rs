@@ -163,12 +163,13 @@ fn every_refusal_prints_its_line_and_writes_nothing() {
 
 // The host process is not a turn; an untrusted turn's tool call must still be
 // refused on the env the TURN carries.
+fn parsed(line: &str) -> Option<AddInput> {
+    let argv: Vec<String> = line.split(' ').map(String::from).collect();
+    cli_input(&crate::cli::parse_args(&argv, crate::tasks::ADD_ARGS).unwrap())
+}
+
 #[test]
 fn the_cli_takes_one_secret_flag_per_env_var() {
-    let parsed = |line: &str| {
-        let argv: Vec<String> = line.split(' ').map(String::from).collect();
-        cli_input(&argv)
-    };
     let secrets = |line: &str| parsed(line).map(|i| i.command_secrets);
     let names = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     let base = "check poll --every 1h --command /bin/poll";
@@ -178,10 +179,50 @@ fn the_cli_takes_one_secret_flag_per_env_var() {
         secrets(&format!("{base} --secret A --secret=B --secret C_KEY")),
         names(&["A", "B", "C_KEY"])
     );
-    // Only --secret repeats, and it still needs a value.
-    assert!(parsed(&format!("{base} --every 2h")).is_none());
-    assert!(parsed(&format!("{base} --secret A --secret")).is_none());
-    assert!(parsed(&format!("{base} --secret --secret A")).is_none());
+}
+
+/// Every argv shape the command takes ends in an input or in a reason: a bare
+/// `None` would reach the user as "stopped without giving a reason".
+#[test]
+fn the_cli_reads_what_the_command_tree_parsed() {
+    let base = AddInput {
+        prompt: "p".into(),
+        description: "d".into(),
+        rel_in: some("10m"),
+        ..AddInput::default()
+    };
+    let same = [
+        "p d extra --in 10m",
+        "p d --in 10m --bogus",
+        "p d --in=10m --no-trusted --no-persona --no-group --no-secret --no-command",
+    ];
+    for line in same {
+        assert_eq!(parsed(line), Some(base.clone()), "{line}");
+    }
+    let numeric = parsed("123 007 --in 10m").unwrap();
+    assert_eq!((&*numeric.prompt, &*numeric.description), ("123", "007"));
+    // Empty is not absent: `--command ""` and `--group ""` are refused later.
+    let empty = parsed("p d --in 10m --persona= --command= --group=").unwrap();
+    assert_eq!(empty.persona, some(""));
+    assert_eq!((empty.command, empty.group), (some(""), some("")));
+    let count = |v: &str| {
+        parsed(&format!("p d --every 1h --count {v}"))
+            .unwrap()
+            .count
+    };
+    assert_eq!(count("3"), Some(3.0));
+    assert_eq!(count("0x10"), Some(16.0));
+    assert!(count("abc").unwrap().is_nan());
+
+    for name in [
+        "schedule", "in", "at", "every", "until", "count", "for", "command", "group", "persona",
+    ] {
+        assert_eq!(parsed(&format!("p d --{name} 1 --{name} 2")), None);
+        assert_eq!(
+            resolve::take_failure(),
+            Some(format!("--{name} takes one value"))
+        );
+    }
 }
 
 #[test]

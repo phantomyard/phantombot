@@ -3,8 +3,7 @@
 //!
 //! Same file, same rows: every statement is the TypeScript one, the
 //! timestamps are `toISOString()` text, and multi-statement writes run in
-//! the same IMMEDIATE transactions. Not routed yet: the TypeScript engine
-//! stays the live writer until R9 switches the turn path over.
+//! the same IMMEDIATE transactions.
 //!
 //! [`open`] builds a fresh file from `schema_v1.sql` (recorded from
 //! dbSchema.ts, drift-guarded by tests/memory-schema-rust-asset.test.ts) and

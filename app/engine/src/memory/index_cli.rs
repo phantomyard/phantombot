@@ -1,8 +1,6 @@
 //! `phantombot memory index` (src/cli/memory.ts `runMemoryIndex`), R1 (#861).
 //!
-//! Behind `PHANTOMYARD_CONTRACT_ROUTE=memory` until R9, like the other R1
-//! writes: the TypeScript engine stays the live writer of
-//! `memory-index/<persona>.sqlite`. `None` is left for host and config states
+//! Writes `memory-index/<persona>.sqlite`. `None` is left for host and config states
 //! the shared resolver does not take; a failure after that is reported here.
 //!
 //! The backends are the merged R1 pieces: [`index_write::IndexWriter`]

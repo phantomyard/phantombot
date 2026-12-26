@@ -24,6 +24,9 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; Apps up to the Rust switch shipped the TypeScript engine as a second
+  ; program. An update installs over the top, so that file would stay behind.
+  Delete "$INSTDIR\phantombot-host.exe"
   !insertmacro PHANTOMYARD_USER_PATH add
 !macroend
 

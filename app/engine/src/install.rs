@@ -12,8 +12,6 @@
 //! Both actions also keep the S-last `phantombot` alias current: when the
 //! installed binary is `phantomyard-ai`, [`crate::migrate::alias::ensure_alias`]
 //! runs after a successful install, exactly as the update path does.
-//!
-//! Behind `PHANTOMYARD_CONTRACT_ROUTE=install` until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::services::launchd::{
@@ -35,9 +33,6 @@ use std::path::{Path, PathBuf};
 /// Vault key under which the Windows account password is stored so a later
 /// reinstall / boot-schema migration can reuse it without re-prompting.
 pub const WINDOWS_PASSWORD_VAULT_KEY: &str = "WINDOWS_PASSWORD";
-
-/// A run the native side declines: the TypeScript engine answers that one.
-const HAND_OVER: i32 = i32::MIN;
 
 const INSTALL_ARGS: &[ArgDef] = &[
     ArgDef {
@@ -1131,8 +1126,7 @@ pub(crate) const UNINSTALL: CommandDef = CommandDef {
     run: Some(uninstall_handler),
 };
 
-/// `install | uninstall` (the command name, then its arguments). `None` when
-/// the action itself must be answered by TypeScript.
+/// `install | uninstall` (the command name, then its arguments).
 pub fn run(command: &str, args: &[String]) -> Option<i32> {
     let cmd: &'static CommandDef = match command {
         "install" => &INSTALL,
@@ -1147,11 +1141,7 @@ pub fn run(command: &str, args: &[String]) -> Option<i32> {
             version: Some(version::VERSION),
         }),
     );
-    if code == HAND_OVER {
-        None
-    } else {
-        Some(code)
-    }
+    Some(code)
 }
 
 #[cfg(test)]

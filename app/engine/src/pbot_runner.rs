@@ -143,8 +143,6 @@ impl ActionBackend for NativeBackend {
                 if command != "task" {
                     return None;
                 }
-                // `task cancel` is behind the contract route at the front door
-                // only; call the action directly.
                 match rest.first().map(String::as_str) {
                     Some("cancel") => crate::tasks::native_cancel(&rest[1..]),
                     _ => crate::tasks::run(rest),

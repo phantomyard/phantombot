@@ -4,8 +4,7 @@
 //!
 //! A device shows up only while the app is running and the principal has turned
 //! this persona's "Local tools" switch ON there. Called from a PhantomChat
-//! group turn, the call carries that group's id. Trusted tier only. Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=device` until R9.
+//! group turn, the call carries that group's id. Trusted tier only.
 
 use std::collections::BTreeMap;
 use std::io::Write;

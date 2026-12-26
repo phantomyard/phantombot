@@ -1,7 +1,6 @@
 /**
  * Contract cases for `phantombot memory capture` — R1 memory writes, ported to
- * Rust behind `PHANTOMYARD_CONTRACT_ROUTE=memory` (app/engine/src/memory/
- * capture.rs; app/PLAN.md R1). Expectations: memory-writes.expected.json,
+ * Rust (app/engine/src/memory/capture.rs; app/PLAN.md R1). Expectations: memory-writes.expected.json,
  * recorded from the TypeScript engine.
  *
  * Every case starts from a persona a real host has: its directory, identity,
@@ -159,7 +158,6 @@ const S = (args: string[], env: Record<string, string> = {}) => ({
 
 export const memoryWritesSuite: Suite = {
   area: "memory-writes",
-  route: "memory",
   logPrefix: "journal",
   // A restore point's name carries the second it was taken.
   normText: (t) => t.replace(/\d{8}T\d{6}Z/g, "<STAMP>"),

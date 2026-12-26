@@ -1,5 +1,5 @@
 //! The diagnostics log: one plain-text file a user can send us, with the
-//! shell's own lines, the sidecar's stderr and page-freeze reports. A trimmed
+//! shell's own lines, the engine's log lines and page-freeze reports. A trimmed
 //! port of the Electron app's diagnostics.ts: the log, `--log-path` and the
 //! renderer heartbeat gap. Rotates once at 5 MB to `<name>.1`.
 

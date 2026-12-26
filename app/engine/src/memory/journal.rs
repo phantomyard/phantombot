@@ -7,7 +7,6 @@
 //! block are checked byte-for-byte against goldens recorded from the
 //! TypeScript (tests/contract/record-journal-goldens.ts).
 //!
-//! Not routed yet: the TypeScript engine stays the live writer until R9.
 //! The markdown ingest (journalIngest.ts: absorbDay, indexOpenDay) lands
 //! with the turn index in R1e.
 

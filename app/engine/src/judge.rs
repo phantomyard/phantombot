@@ -12,7 +12,6 @@
 //! The command tree, help/usage and the parser are the shared [`crate::cli`]
 //! mirror; the write path is the same [`crate::memory::drawers`] rows and
 //! [`crate::memory::drawer_index`] sync the TypeScript `fileRuling` uses.
-//! Behind `PHANTOMYARD_CONTRACT_ROUTE=judge` until R9 (app/PLAN.md).
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::js;

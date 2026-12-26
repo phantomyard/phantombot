@@ -4,24 +4,23 @@
 //! persona that exists), the store, the refusals, the schedule, one task per
 //! group delivery, the row, the `[commitment]` journal line and the echo. The
 //! `pbot_task` tool calls it with typed arguments and the TURN's env; the CLI
-//! ([`run`]) parses its flags into the same input and stays behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=tasks` until R9.
+//! ([`run`]) parses its flags into the same input.
 //!
-//! `None` = the TypeScript engine's answer: a date or cron form Rust does not
-//! read exactly ([`crate::schedule`]), a local time it cannot print
-//! ([`crate::localtime`]), a store TypeScript would migrate. Every such case
-//! is settled BEFORE anything is printed, cancelled or inserted.
+//! `None` = the command cannot go on, with its reason left for the front door
+//! ([`resolve::take_failure`]). Every such case is settled BEFORE anything is
+//! printed, cancelled or inserted.
 
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::cli::{Parsed, RawStr};
 use crate::localtime::format_local;
 use crate::memory::api::{AppendJournal, JournalSource};
 use crate::memory::config;
 use crate::memory::journal_ingest::write_journal_entry;
 use crate::schedule;
 use crate::tasks::store::{self, NewTask, Store, Task};
-use crate::vault::{err, out, parse_repeatable, resolve};
+use crate::vault::{err, out, resolve};
 
 const COMMAND_TASK_ENV_VAR: &str = "PHANTOMBOT_COMMAND_TASK";
 const GROUP_CONVERSATION_PREFIX: &str = "phantomchat:group:";
@@ -467,51 +466,54 @@ fn add_to(
     Some(0)
 }
 
-/// `task add <prompt> <description> [schedule] [flags]` from the CLI; `None`
-/// for a shape the native parser does not take.
-pub fn run(rest: &[String]) -> Option<i32> {
-    create(&cli_input(rest)?, &|name| {
+/// `task add <prompt> <description> [flags]` from the CLI, parsed by
+/// [`crate::cli`] (which has already refused a missing positional).
+pub fn run(p: &Parsed) -> Option<i32> {
+    create(&cli_input(p)?, &|name| {
         std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
     })
 }
 
-fn cli_input(rest: &[String]) -> Option<AddInput> {
-    let a = parse_repeatable(
-        rest,
-        3,
-        &[
-            "schedule", "in", "at", "every", "until", "count", "for", "command", "secret", "group",
-            "persona",
-        ],
-        &["count"],
-        &["silent", "trusted", "replace", "force-long-running"],
-        // `normalizeCliSecretArg`: one `--secret` per env var.
-        &["secret"],
-    )?;
-    // prompt + description are the two positionals; citty prints usage for
-    // fewer and ignores extras, both of which stay TypeScript's.
-    let [prompt, description] = a.positionals[..] else {
-        return None;
-    };
-    let text = |name: &str| a.value(name).map(str::to_string);
+/// One value of a string flag: `None` in the answer when it was not given (or
+/// given as `--no-<name>`). A flag given twice has no one value: the reason is
+/// left for the front door, and the command ends there.
+pub(super) fn one_value(p: &Parsed, name: &str) -> Option<Option<String>> {
+    match p.str_value(name) {
+        RawStr::Str(s) => Some(Some(s.to_string())),
+        RawStr::Absent => Some(None),
+        RawStr::Other if p.is_false_flag(name) => Some(None),
+        RawStr::Other => {
+            resolve::fail(format!("--{name} takes one value"));
+            None
+        }
+    }
+}
+
+fn cli_input(p: &Parsed) -> Option<AddInput> {
+    let text = |name: &str| one_value(p, name);
     Some(AddInput {
-        prompt: prompt.to_string(),
-        description: description.to_string(),
-        schedule: text("schedule"),
-        rel_in: text("in"),
-        abs_at: text("at"),
-        every: text("every"),
-        until: text("until"),
-        count: a.value("count").and_then(|v| v.parse().ok()),
-        rel_for: text("for"),
-        silent: a.has("silent"),
-        command: text("command"),
-        command_secrets: a.values("secret").into_iter().map(str::to_string).collect(),
-        force_long_running: a.has("force-long-running"),
-        trusted: a.has("trusted"),
-        group: text("group"),
-        replace: a.has("replace"),
-        persona: text("persona"),
+        prompt: p.text("prompt").unwrap_or_default(),
+        description: p.text("description").unwrap_or_default(),
+        schedule: text("schedule")?,
+        rel_in: text("in")?,
+        abs_at: text("at")?,
+        every: text("every")?,
+        until: text("until")?,
+        count: text("count")?.map(|v| crate::log_rotate::js_number_str(&v)),
+        rel_for: text("for")?,
+        silent: p.truthy("silent"),
+        command: text("command")?,
+        // `normalizeCliSecretArg`: one `--secret` per env var.
+        command_secrets: if p.is_false_flag("secret") {
+            vec![]
+        } else {
+            p.texts("secret")
+        },
+        force_long_running: p.truthy("force-long-running"),
+        trusted: p.truthy("trusted"),
+        group: text("group")?,
+        replace: p.truthy("replace"),
+        persona: text("persona")?,
     })
 }
 

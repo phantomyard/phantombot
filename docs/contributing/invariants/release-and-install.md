@@ -84,7 +84,7 @@ phantombot**: one pipeline, one version, one release.
 - **PR checks.** The classifier has two classes: `runtime` (not docs, not
   `app/`) runs the phantombot suites; `app` (`app/` code, any runtime change,
   or a pipeline change) runs the desktop jobs. The app embeds phantombot
-  compiled from the branch (`PHANTOMBOT_HOST_ENGINE=tree`), so an engine PR
+  compiled from the branch, so an engine PR
   gets its own unsigned installers. No PR job sees a secret.
 - **Release.** Every runtime merge to main (now including `app/` code) builds
   the phantombot binaries, then the desktop bundles from the same stamped
@@ -120,21 +120,19 @@ phantombot**: one pipeline, one version, one release.
   switch can't clear or replace a newer staged download
   (`stale_check_cannot_wipe_a_newer_staged_download`).
 - **One version everywhere.** The run's `1.1.<run>` is baked into
-  `src/version.ts` (the engine, including the one inside the app) and passed to
+  `src/version.ts` and `app/engine/src/version.rs` (the engine inside the app) and passed to
   Tauri (`--config version`), and the app reports Tauri's package version, so
   phantombot, the app and its installer all say the same version
-  (`Cargo.toml` stays `0.1.0`). Each desktop job asserts its sidecar reports it.
-- **The engine is this commit's.** Release and PR builds compile the sidecar
-  (`app/host`) from the tree. `PHANTOMBOT_HOST_ENGINE=latest|vX.Y.Z` remain for
-  deliberate local one-offs only; a tag from before the S1 front door gets its
-  `src/cliMain.ts` generated from its own `src/index.ts` (`legacyCliMain`).
+  (`Cargo.toml` stays `0.1.0`). Each desktop job runs the built app and asserts it reports it.
+- **The engine is this commit's.** Release and PR builds compile it from the tree, into
+  the app itself. No second program ships: the installers of an update remove a
+  `phantombot-host` an older app left behind.
 - **Signer bytes are pinned.** `publish` fetches CodeSignTool by a reviewed URL +
   sha256 and sets `CODESIGNTOOL_PATH`, so the eSigner action never downloads
   its own copy onto the `ES_*` path.
 - **The app is also a command line.** `phantomyard-ai` routes argv before any
-  GUI code (invariant 99) to the Rust engine for ported commands
-  (invariant 101) and otherwise to `phantombot-host`, which is the full phantombot CLI
-  until the Rust port replaces it. On Windows the NSIS installer adds
+  GUI code (invariant 99) to the engine in its own process
+  (invariant 101). On Windows the NSIS installer adds
   `<install dir>\bin` (holding only the `phantomyard-ai.com` console launcher)
   to the front of the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);
   the bundle job installs, reinstalls and uninstalls it and checks PATH, the
@@ -192,7 +190,6 @@ Every resolver of the fleet's update target accepts ONLY a phantombot release ta
 - a `stable` host trusts GitHub's `latest` pointer (it may legitimately point backwards after a rollback, so it must not be replaced by a list walk), but if that pointer lands on a non-phantombot tag it **fails closed**: no install, an error naming the tag;
 - `promote.yml` picks the newest non-draft phantombot prerelease and refuses an explicit non-phantombot `tag` input;
 - the desktop app's preview lookup (`preview_feed_from_releases`) applies the same tag shape;
-- `app/host/build.ts` refuses a non-phantombot `latest` for a one-off engine build.
 
 Tests: `tests/lib-githubReleases.test.ts` ("shared feed with app-v* releases" and "a unified release"), `app/src-tauri/src/update.rs` (`preview_takes_the_newest_release_with_the_manifest`).
 

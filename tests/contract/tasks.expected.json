@@ -690,6 +690,123 @@
       ]
     }
   },
+  "add: a one-off, a recurring and a command task": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 2 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  schedule:    0 */1 * * *\n  expiry:      3 runs\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 3 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  schedule:    0 */1 * * *\n  expiry:      none (runs forever — command tasks do not self-review)\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":3,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"[\\\"A\\\",\\\"B\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "add: extra and numeric positionals, unknown, empty, negated and repeated flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 2 scheduled\n  description: 007\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 3 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 4 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 5 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": "warning: --silent is deprecated and now a no-op. Scheduled task fires are silent by default; call `phantombot notify` from inside the task prompt if you want the user notified.\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "task 6 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  schedule:    0 */1 * * *\n  expiry:      none (runs forever — agent self-polices)\n  hygiene:     no expiry — every fire will ask if it's still needed.\n               cancel with: phantombot task cancel 6\n",
+        "stderr": ""
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--command cannot be empty.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group: not a PhantomChat group: \n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "one-off task requires --in or --at.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"007\",\"schedule\":\"\",\"prompt\":\"123\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":1,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "selftest: plain, with an extra positional and with an empty --persona": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "selftest task 1 scheduled\n  fires at: <LOCAL> (<TIME>)\n  verify with: phantombot task log 1\n  or wait 60s and check phantombot task list\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "selftest task 2 scheduled\n  fires at: <LOCAL> (<TIME>)\n  verify with: phantombot task log 2\n  or wait 60s and check phantombot task list\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "selftest task 3 scheduled\n  fires at: <LOCAL> (<TIME>)\n  verify with: phantombot task log 3\n  or wait 60s and check phantombot task list\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
   "help and subcommand help": {
     "steps": [
       {
@@ -819,7 +936,7 @@
       ]
     }
   },
-  "number-coerced ids hand over to TypeScript": {
+  "ids read as JavaScript reads a number": {
     "steps": [
       {
         "exit": 1,
