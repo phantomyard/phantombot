@@ -66,6 +66,8 @@ pub const DECISION_MODEL_FILE: &str = "decision-model.json";
 pub const EMBEDDINGS_FILE: &str = "embeddings.json";
 /// Electron's voice-model file — one safeStorage ciphertext for the whole file.
 pub const VOICE_MODELS_FILE: &str = "voice-models.enc";
+/// Where Chromium keeps the page's databases (sign-in, chats) in the profile.
+const PAGE_STORAGE_DIR: &str = "IndexedDB";
 /// The only receipt version this build understands.
 pub const HANDOVER_VERSION: u32 = 1;
 
@@ -254,6 +256,11 @@ fn read_sha256_file(path: &Path) -> Result<String, io::Error> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// [`read_sha256_file`] for the desktop switch (`desktop/switch.rs`).
+pub(crate) fn collect_file_hash(path: &Path) -> io::Result<String> {
+    read_sha256_file(path)
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -983,6 +990,19 @@ pub fn run_handover(
     created: &str,
 ) -> Result<HandoverOutcome, HandoverError> {
     let profile_dir = roots.phantomchat_user_data_dir();
+    // The keys are not all there is: this profile also holds the page's
+    // sign-in and chats, and only the desktop app can prove those moved
+    // (`desktop/switch.rs`).
+    if profile_dir.join(PAGE_STORAGE_DIR).exists() {
+        return Ok(HandoverOutcome::Kept {
+            reasons: vec![
+                "PhantomChat still holds a sign-in and chats; its own update moves them to \
+                 Phantomyard Desktop"
+                    .to_owned(),
+            ],
+            keys_to_reenter: Vec::new(),
+        });
+    }
     match verify_handover(roots) {
         Proof::NothingToDo => Ok(HandoverOutcome::NoProfile),
         Proof::NotProven {
@@ -1136,6 +1156,28 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_with_page_storage_is_not_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let roots = Roots::under(t.path());
+        let profile_dir = profile(&roots);
+        write_receipt(
+            &profile_dir,
+            json!({"version": 1, "complete": true, "keys": []}),
+        );
+        fs::create_dir(profile_dir.join(PAGE_STORAGE_DIR)).unwrap();
+        assert!(matches!(
+            run_handover(&roots, "s", "c").unwrap(),
+            HandoverOutcome::Kept { .. }
+        ));
+        assert!(profile_dir.is_dir());
+        fs::remove_dir(profile_dir.join(PAGE_STORAGE_DIR)).unwrap();
+        assert!(matches!(
+            run_handover(&roots, "s", "c").unwrap(),
+            HandoverOutcome::Removed { .. }
+        ));
+    }
+
+    #[test]
     fn no_receipt_keeps_the_profile() {
         let t = tempfile::tempdir().unwrap();
         let roots = Roots::under(t.path());
@@ -1210,8 +1252,8 @@ mod tests {
         .unwrap();
         fs::write(profile_dir.join(EMBEDDINGS_FILE), "{\"key\":\"ZW1iZWQ=\"}").unwrap();
         fs::write(profile_dir.join(VOICE_MODELS_FILE), b"voice-bytes").unwrap();
-        fs::create_dir_all(profile_dir.join("IndexedDB")).unwrap();
-        fs::write(profile_dir.join("IndexedDB").join("chat.ldb"), b"chats").unwrap();
+        fs::create_dir_all(profile_dir.join("Local Storage")).unwrap();
+        fs::write(profile_dir.join("Local Storage").join("chat.ldb"), b"chats").unwrap();
         write_receipt(
             &profile_dir,
             json!({
@@ -1259,7 +1301,7 @@ mod tests {
                 assert_eq!(manifest["files"].as_array().unwrap().len(), files);
                 let copied = backup_dir
                     .join("profile")
-                    .join("IndexedDB")
+                    .join("Local Storage")
                     .join("chat.ldb");
                 assert_eq!(fs::read(copied).unwrap(), b"chats");
             }

@@ -37,7 +37,12 @@ use std::{
     time::Duration,
 };
 
-use phantomyard_engine::{channels::hosted, engine::dispatch::HostEvent};
+use phantomyard_engine::{
+    channels::hosted,
+    desktop::switch::{self, Switch},
+    engine::dispatch::HostEvent,
+    migrate::detect::Roots,
+};
 use serde_json::{json, Value};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -67,6 +72,8 @@ struct AppState {
     data_dir: PathBuf,
     frontend: Url,
     host: OnceLock<HostClient>,
+    /// Moving in from the Electron app.
+    switch: Arc<Switch>,
     permissions: Mutex<PermissionSettings>,
     presence: Mutex<PresenceSettings>,
     capability: Mutex<PresenceCapability>,
@@ -109,6 +116,7 @@ fn ensure_host(app: &AppHandle) -> HostClient {
                 root: state.data_dir.join("phantombot"),
                 data: state.data_dir.clone(),
                 app_key: keystore::app_key(),
+                switch: Some(state.switch.clone()),
                 listen: Some(Arc::new(hosted::listen)),
                 on_event: Arc::new(move |event| {
                     let payload = match event {
@@ -920,6 +928,74 @@ fn desktop_clipboard_read(
     }
 }
 
+/// The Electron app's bundle waiting for this page, or null.
+#[tauri::command]
+fn switch_get(webview: Webview, state: tauri::State<AppState>) -> Value {
+    if !from_app(&webview, &state) {
+        return Value::Null;
+    }
+    state
+        .switch
+        .pending()
+        .map(|ready| json!({"id": ready.id, "npub": ready.npub}))
+        .unwrap_or_default()
+}
+
+/// The page's part of that bundle from `offset`; empty at its end.
+#[tauri::command(async)]
+fn switch_read(
+    webview: Webview,
+    state: tauri::State<AppState>,
+    offset: u64,
+) -> Result<tauri::ipc::Response, String> {
+    if !from_app(&webview, &state) {
+        return Err(NOT_AVAILABLE.into());
+    }
+    let bytes = state.switch.read_page(offset);
+    bytes
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
+}
+
+/// The page is signed in as `npub`: put the old app away.
+#[tauri::command]
+async fn switch_finish(
+    app: AppHandle,
+    webview: Webview,
+    id: String,
+    npub: String,
+) -> Result<Value, String> {
+    let state = app.state::<AppState>();
+    if !from_app(&webview, &state) {
+        return Err(NOT_AVAILABLE.into());
+    }
+    // The engine takes the in-app phantoms over when it opens.
+    ensure_host(&app).call("info", json!({})).await;
+    let switch = state.switch.clone();
+    let done = tauri::async_runtime::spawn_blocking(move || {
+        let (stamp, created) = switch::backup_names();
+        switch.finish(&id, &npub, &stamp, &created)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match &done {
+        Ok(finished) => state
+            .logger
+            .write("I", "switch", &format!("finished: {finished:?}")),
+        Err(err) => state.logger.write("W", "switch", err),
+    }
+    done.map(|finished| switch::finished_json(&finished))
+}
+
+/// The page keeps its own account: drop the bundle, the old app stays.
+#[tauri::command(async)]
+fn switch_decline(webview: Webview, state: tauri::State<AppState>) -> Result<(), String> {
+    if !from_app(&webview, &state) {
+        return Err(NOT_AVAILABLE.into());
+    }
+    state.switch.decline().map_err(|e| e.to_string())
+}
+
 /// GTK's clipboard, read on the main thread with its async requests (no
 /// nested loop): copied files first, else an image as PNG.
 #[cfg(target_os = "linux")]
@@ -1286,6 +1362,10 @@ pub fn run() {
             desktop_prompt_answer,
             desktop_clipboard_files,
             desktop_clipboard_read,
+            switch_get,
+            switch_read,
+            switch_finish,
+            switch_decline,
             diag_heartbeat,
         ])
         .setup(move |app| {
@@ -1298,6 +1378,11 @@ pub fn run() {
                 "boot",
                 &format!("phantomyard-ai {}", handle.package_info().version),
             );
+            // Before anything reads the settings files.
+            let switch = Arc::new(Switch::new(Roots::from_env(), data_dir.clone()));
+            if let Err(err) = switch.take_settings() {
+                logger.write("W", "switch", &format!("settings not taken over: {err}"));
+            }
             let frontend = frontend_url(
                 cfg!(debug_assertions),
                 std::env::var("PHANTOMYARD_FRONTEND_ORIGIN").ok().as_deref(),
@@ -1340,6 +1425,7 @@ pub fn run() {
                 data_dir: data_dir.clone(),
                 frontend,
                 host: OnceLock::new(),
+                switch: switch.clone(),
                 permissions: Mutex::new(permissions),
                 presence: Mutex::new(presence_settings),
                 capability: Mutex::new(capability.clone()),
@@ -1386,7 +1472,7 @@ pub fn run() {
             }
             // Provider contacts answer while the app is open, before any page
             // call: the host starts every hosted channel with an allowlist.
-            if data_dir.join("phantombot").exists() {
+            if data_dir.join("phantombot").exists() || switch.pending().is_some() {
                 let boot = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     ensure_host(&boot).call("info", json!({})).await;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-switch-finish"
+description = "Enables the switch_finish command without any pre-configured scope."
+commands.allow = ["switch_finish"]
+
+[[permission]]
+identifier = "deny-switch-finish"
+description = "Denies the switch_finish command without any pre-configured scope."
+commands.deny = ["switch_finish"]

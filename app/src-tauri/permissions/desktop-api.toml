@@ -28,5 +28,9 @@ permissions = [
   "allow-desktop-prompt-answer",
   "allow-desktop-clipboard-files",
   "allow-desktop-clipboard-read",
+  "allow-switch-get",
+  "allow-switch-read",
+  "allow-switch-finish",
+  "allow-switch-decline",
   "allow-diag-heartbeat"
 ]

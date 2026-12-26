@@ -99,6 +99,13 @@ Decided with the principal 2026-12-19.
   existing phantombot or PhantomChat install, copy, verify, switch over, keep
   a backup, and remove the old programs only after the switch is proven. A
   failure at any step leaves the old install working.
+- **The sign-in and chats move with the last Electron update.** They live in
+  the browser storage of that app, which nothing else can open. So it installs
+  this app, leaves its account in a short-lived bundle and quits; this app
+  takes over the in-app phantoms before the engine opens
+  (`engine/src/desktop/switch.rs`), the page imports the account, and only
+  then the old profile goes to the backups and the old program is removed.
+  `phantomyard-ai migrate` never removes a profile that still holds a sign-in.
 - **Electron's encrypted API keys move too, and are proven before removal.**
   PhantomChat Electron keeps the decision-model, embeddings and voice-model
   API keys under Electron `safeStorage` (OS keychain / DPAPI / libsecret),

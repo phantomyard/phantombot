@@ -594,9 +594,24 @@ jobs:
           if (@($after -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw "user PATH lacks $bin exactly once: $after" }
           # The hook prepends: a legacy phantombot folder left on PATH must not shadow it.
           if (@($after -split ';' | Where-Object { $_ })[0].TrimEnd('\') -ine $bin) { throw "user PATH does not put $bin first: $after" }
+          # A phantom that starts with Windows runs this program in a session the
+          # installer may not close: a silent install leaves it running.
+          $exe = Join-Path $dir 'phantomyard-ai.exe'
+          $size = (Get-Item $exe).Length
+          $exe, $com | ForEach-Object { Copy-Item (Get-Command node).Source $_ -Force }
+          $running = @($exe, $com | ForEach-Object {
+            $info = [Diagnostics.ProcessStartInfo]::new($_, '-e setTimeout(Date,600000)'); $info.UseShellExecute = $false
+            [Diagnostics.Process]::Start($info) })
+          Start-Sleep 2
+          $update = Start-Process -Wait -PassThru -FilePath $installer -ArgumentList '/S'
+          if ($update.ExitCode -ne 0) { throw "install over a running phantom: exit $($update.ExitCode)" }
+          if ($running.HasExited -contains $true) { throw 'the install closed the running phantom' }
+          if ((Get-Item $exe).Length -ne $size) { throw 'the install did not replace the program' }
+          $running | ForEach-Object { $_.Kill(); $_.WaitForExit() }
           # Reinstalling over the top (an update) keeps one entry.
           Start-Process -Wait -FilePath $installer -ArgumentList '/S'
           if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw 'reinstall duplicated the PATH entry' }
+          if (Get-ChildItem $dir -Recurse -Filter '*.old') { throw 'the reinstall left an old program behind' }
           if (@((& $userPath) -split ';' | Where-Object { $_ })[0].TrimEnd('\') -ine $bin) { throw "reinstall moved $bin off the front: $(& $userPath)" }
           # PE optional header Subsystem: 3 = console (shell waits), 2 = GUI.
           $pe = [IO.File]::ReadAllBytes($com); $off = [BitConverter]::ToInt32($pe, 0x3C)

@@ -25,6 +25,10 @@ const COMMANDS: &[&str] = &[
     "desktop_prompt_answer",
     "desktop_clipboard_files",
     "desktop_clipboard_read",
+    "switch_get",
+    "switch_read",
+    "switch_finish",
+    "switch_decline",
     "diag_heartbeat",
 ];
 
