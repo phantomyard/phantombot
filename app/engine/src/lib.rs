@@ -259,7 +259,12 @@ fn dispatch(args: &[String]) -> Option<i32> {
     if let Some(code) = tui::start::entry(args) {
         return Some(code);
     }
-    let (command, rest) = args.split_first()?;
+    // citty runs the first argument that is not a flag, and drops what is
+    // before it: `phantombot --foo task list` is `task list`.
+    let Some(at) = args.iter().position(|a| !a.starts_with('-')) else {
+        return Some(root_help::show_with_error(None));
+    };
+    let (command, rest) = args[at..].split_first()?;
     match command.as_str() {
         sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
         native::cli::NATIVE_SUBCOMMAND => Some(native::cli::native_main(rest)),
@@ -292,7 +297,8 @@ fn dispatch(args: &[String]) -> Option<i32> {
         "persona" => Some(persona_cli::run(rest)),
         "doctor" => Some(doctor_cli::run(rest)),
         "run" => Some(run_cli::run(rest)),
-        _ => None,
+        // With a launch flag beside it, an unknown name gets this far.
+        name => Some(root_help::show_with_error(Some(name))),
     }
 }
 

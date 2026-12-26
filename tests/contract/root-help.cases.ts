@@ -94,5 +94,16 @@ export const rootHelpSuite: Suite = {
         { env: PLAIN, args: () => ["--version", "x"], color: false },
       ],
     },
+    {
+      name: "a flag before the command, and a launch flag beside an unknown one",
+      steps: [
+        // The flag is dropped and the command runs.
+        { env: PLAIN, args: () => ["--foo", "p2p", "--help"], color: false },
+        { env: PLAIN, args: () => ["--no-tui", "p2p", "--help"], color: false },
+        // `--persona` takes no value at the root: `p` is the command.
+        { env: PLAIN, args: () => ["--persona", "p", "p2p"], color: false },
+        { env: PLAIN, args: () => ["bogus", "--persona", "p"], color: false },
+      ],
+    },
   ],
 };

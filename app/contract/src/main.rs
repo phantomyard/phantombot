@@ -1665,8 +1665,8 @@ mod tests {
         assert_eq!(suite.area, "root-help");
         assert_eq!(suite.log_prefix, "rootHelp:");
         assert_eq!(suite.files, "none");
-        assert_eq!(suite.cases.len(), 6);
-        assert_eq!(suite.cases.iter().map(|c| c.steps.len()).sum::<usize>(), 13);
+        assert_eq!(suite.cases.len(), 7);
+        assert_eq!(suite.cases.iter().map(|c| c.steps.len()).sum::<usize>(), 17);
         assert!(suite.cases[0].engine_only);
         assert!(!suite.cases[2].engine_only);
     }

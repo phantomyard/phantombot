@@ -387,7 +387,7 @@ mod tests {
         // The upgrade committed after the check; the snapshot still shows v1.
         assert_eq!(version(&ix.db), MEMORY_INDEX_SCHEMA_VERSION);
         drop(ix);
-        // And the next open sees v2 and hands over to TypeScript.
+        // And the next open sees v2 and declines it.
         assert!(open(&path).is_none());
     }
 

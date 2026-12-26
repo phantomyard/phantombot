@@ -281,7 +281,8 @@ fn show_version() -> i32 {
     0
 }
 
-fn show_with_error(unknown: Option<&str>) -> i32 {
+/// The root help on stdout, then the error on stderr; exit 1.
+pub(crate) fn show_with_error(unknown: Option<&str>) -> i32 {
     use std::io::Write;
     let text = render(stdout_columns(), crate::version::VERSION);
     {

@@ -940,7 +940,6 @@ jobs:
             XDG_CONFIG_HOME="$work/home/.config" \
             XDG_DATA_HOME="$work/home/.local/share" \
             XDG_STATE_HOME="$work/home/.local/state" \
-            PHANTOMYARD_CONTRACT_ROUTE=root-help \
             "$work/bin/phantombot" --version > "$work/out.txt" 2> "$work/err.txt"
           echo '--- stdout'; cat "$work/out.txt"
           echo '--- stderr'; cat "$work/err.txt"
@@ -958,7 +957,6 @@ jobs:
             XDG_CONFIG_HOME="$work/home/.config" \
             XDG_DATA_HOME="$work/home/.local/share" \
             XDG_STATE_HOME="$work/home/.local/state" \
-            PHANTOMYARD_CONTRACT_ROUTE=maintain \
             PHANTOMBOT_UPDATE_REPO=phantomyard/phantombot-r9-ci-nonexistent \
             "$work/bin/phantombot" update --check > "$work/update.txt" 2>&1 || code=$?
           cat "$work/update.txt"
@@ -1108,7 +1106,6 @@ jobs:
           $env:XDG_DATA_HOME = Join-Path $home2 '.local\share'
           $env:XDG_STATE_HOME = Join-Path $home2 '.local\state'
           $env:PHANTOMYARD_INSTALL_DIR = $app
-          $env:PHANTOMYARD_CONTRACT_ROUTE = 'root-help'
           $errFile = Join-Path $work 'err.txt'
           $out = & (Join-Path $bin 'phantombot.exe') --version 2> $errFile
           $code = $LASTEXITCODE
@@ -1141,7 +1138,6 @@ jobs:
           $env:XDG_DATA_HOME = Join-Path $home2 '.local\share'
           $env:XDG_STATE_HOME = Join-Path $home2 '.local\state'
           $env:PHANTOMYARD_INSTALL_DIR = $app
-          $env:PHANTOMYARD_CONTRACT_ROUTE = 'maintain'
           $env:PHANTOMBOT_UPDATE_REPO = 'phantomyard/phantombot-r9-ci-nonexistent'
           $alias = Join-Path $app 'bin\phantombot.com'
           $out = & $env:ComSpec /c "`"$alias`" update --check" 2>&1

@@ -215,8 +215,8 @@ pub struct IndexConversationTurnsInput<'a> {
     pub now_ms: i64,
 }
 
-/// `indexConversationTurnsIfDue`. `None` where TypeScript answers
-/// `undefined`: indexing off, or a failure anywhere (logged and swallowed).
+/// `indexConversationTurnsIfDue`. `None`: indexing
+/// off, or a failure anywhere (logged and swallowed).
 pub fn index_conversation_turns_if_due(
     input: &IndexConversationTurnsInput,
 ) -> Option<IndexConversationTurnsResult> {

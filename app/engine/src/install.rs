@@ -34,9 +34,6 @@ use std::path::{Path, PathBuf};
 /// reinstall / boot-schema migration can reuse it without re-prompting.
 pub const WINDOWS_PASSWORD_VAULT_KEY: &str = "WINDOWS_PASSWORD";
 
-/// The command could not go on; its reason is left for the front door.
-const HAND_OVER: i32 = i32::MIN;
-
 const INSTALL_ARGS: &[ArgDef] = &[
     ArgDef {
         name: "run-logged-off",
@@ -1129,8 +1126,7 @@ pub(crate) const UNINSTALL: CommandDef = CommandDef {
     run: Some(uninstall_handler),
 };
 
-/// `install | uninstall` (the command name, then its arguments). `None` when
-/// the action itself must be answered by TypeScript.
+/// `install | uninstall` (the command name, then its arguments).
 pub fn run(command: &str, args: &[String]) -> Option<i32> {
     let cmd: &'static CommandDef = match command {
         "install" => &INSTALL,
@@ -1145,11 +1141,7 @@ pub fn run(command: &str, args: &[String]) -> Option<i32> {
             version: Some(version::VERSION),
         }),
     );
-    if code == HAND_OVER {
-        None
-    } else {
-        Some(code)
-    }
+    Some(code)
 }
 
 #[cfg(test)]
