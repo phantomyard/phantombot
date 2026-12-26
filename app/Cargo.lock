@@ -3723,6 +3723,11 @@ version = "0.1.0"
 name = "phantomyard-contract"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "bech32",
+ "hkdf",
+ "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3766,6 +3771,23 @@ dependencies = [
  "url",
  "webrtc",
  "zeroize",
+]
+
+[[package]]
+name = "phantomyard-guards"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "tempfile",
+]
+
+[[package]]
+name = "phantomyard-updater-manifest"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

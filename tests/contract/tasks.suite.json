@@ -1,0 +1,2895 @@
+{
+  "area": "tasks",
+  "logPrefix": "task",
+  "files": "tasks",
+  "normText": "tasks",
+  "cases": [
+    {
+      "name": "an empty queue, and ids that are not there",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "--all"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "99"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "log",
+            "7"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "007"
+          ],
+          "env": {}
+        }
+      ]
+    },
+    {
+      "name": "list: active tasks by next run, then --all with the inactive ones",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "--all"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "Asia/Kolkata"
+          }
+        }
+      ]
+    },
+    {
+      "name": "show: every field, local times in three zones",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "2"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "3"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "3"
+          ],
+          "env": {
+            "TZ": "Etc/UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "4"
+          ],
+          "env": {
+            "TZ": "Australia/Lord_Howe"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "5"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "6"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "8"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "9"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "0002"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        }
+      ]
+    },
+    {
+      "name": "log: runs newest first, flags, and the 120-unit excerpt cut",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "log",
+            "2"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "log",
+            "1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "log",
+            "2"
+          ],
+          "env": {
+            "TZ": "Asia/Kolkata"
+          }
+        }
+      ]
+    },
+    {
+      "name": "--persona and PHANTOMBOT_PERSONA pick the queue",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": "kai"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            },
+            {
+              "op": "seedVault",
+              "persona": "kai",
+              "secrets": {}
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "--persona",
+            "kai"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_PERSONA": "kai"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "--persona=kai",
+            "--all"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        }
+      ]
+    },
+    {
+      "name": "claims: running here, a dead runner, another host's",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "running now",
+                  "next_run_at": "2026-12-20T16:00:00.000Z",
+                  "one_off": 1,
+                  "claim": {
+                    "claimed_at": 1797782370000,
+                    "host": "<HOST>",
+                    "pid": "<LIVE_PID>"
+                  }
+                },
+                {
+                  "description": "runner died",
+                  "next_run_at": "2026-12-20T16:01:00.000Z",
+                  "one_off": 1,
+                  "claim": {
+                    "claimed_at": 1797782370000,
+                    "host": "<HOST>",
+                    "pid": "<DEAD_PID>"
+                  }
+                },
+                {
+                  "description": "other host",
+                  "next_run_at": "2026-12-20T16:02:00.000Z",
+                  "one_off": 1,
+                  "claim": {
+                    "claimed_at": 1797782370000,
+                    "host": "some-other-host",
+                    "pid": "<DEAD_PID>"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "2"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "3"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cancel: an existing id goes inactive; an unknown id exits 1",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "2"
+          ],
+          "env": {},
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "2"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "99"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "0004"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "7"
+          ],
+          "env": {}
+        }
+      ]
+    },
+    {
+      "name": "a zone at a zero offset (London in winter)",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "Europe/London"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "log",
+            "2"
+          ],
+          "env": {
+            "TZ": "Europe/Lisbon"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a zone with an abbreviated name (CST)",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "America/Tegucigalpa"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "2"
+          ],
+          "env": {
+            "TZ": "America/New_York"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a time not in the engine's ISO form",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "short iso",
+                  "next_run_at": "2026-12-20T16:05:00Z",
+                  "one_off": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        }
+      ]
+    },
+    {
+      "name": "two tasks due at the same instant",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "first",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "second",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a secrets cell that is not JSON, a fractional claim time",
+      "unixOnly": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "bad secrets",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "command": "true",
+                  "command_secrets": "[oops"
+                },
+                {
+                  "description": "odd claim",
+                  "next_run_at": "2026-12-20T16:06:00.000Z",
+                  "claim": "{\"claimed_at\":1797782370000.5,\"host\":\"x\",\"pid\":1}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "2"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unstamped database is stamped by TypeScript; no database is created",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {},
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [],
+              "user_version": 0
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        }
+      ]
+    },
+    {
+      "name": "no memory.sqlite yet",
+      "steps": [
+        {
+          "args": [
+            "task",
+            "show",
+            "1"
+          ],
+          "env": {}
+        }
+      ],
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ]
+    },
+    {
+      "name": "a persona that does not exist",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "--persona",
+            "ghost"
+          ],
+          "env": {}
+        }
+      ]
+    },
+    {
+      "name": "cancel on a database TypeScript would stamp",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "1"
+          ],
+          "env": {},
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "later",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                }
+              ],
+              "user_version": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cancel on a database not in WAL mode",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "1"
+          ],
+          "env": {},
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "later",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                }
+              ],
+              "rollback_journal": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cancel with no database yet",
+      "steps": [
+        {
+          "args": [
+            "task",
+            "cancel",
+            "1"
+          ],
+          "env": {}
+        }
+      ],
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ]
+    },
+    {
+      "name": "cancel with an id TypeScript has to coerce",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "abc"
+          ],
+          "env": {},
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "later",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "1.0"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "1",
+            "2"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "--help"
+          ],
+          "env": {}
+        }
+      ]
+    },
+    {
+      "name": "add: --trusted refused from an untrusted turn, a sandbox and a command task",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--trusted"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TURN_ID": "turn-1"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            },
+            {
+              "op": "seedVault",
+              "persona": "phantom",
+              "secrets": {}
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--trusted"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TURN_ID": "turn-1",
+            "PHANTOMBOT_SECURITY_SESSION": "sess-1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--trusted"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_COMMAND_TASK": "1",
+            "PHANTOMBOT_TURN_ID": "turn-1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--trusted",
+            "--command",
+            "/bin/true"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TRUSTED": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "add: --group refused from the same callers",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--group",
+            "g-1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_CONVERSATION": "conv-1"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            },
+            {
+              "op": "seedVault",
+              "persona": "phantom",
+              "secrets": {}
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--group",
+            "g-1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_SECURITY_SESSION": "sess-1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--group",
+            "g-1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_COMMAND_TASK": "1",
+            "PHANTOMBOT_TURN_ID": "turn-1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--command",
+            "/bin/true",
+            "--group",
+            "g-1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TRUSTED": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "add: --silent warns before a refusal; a blank --command is refused",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--silent",
+            "--trusted"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TURN_ID": "turn-1"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            },
+            {
+              "op": "seedVault",
+              "persona": "phantom",
+              "secrets": {}
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--command",
+            "   "
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TURN_ID": "turn-1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "add: a persona with no dir is refused before the store is touched",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--trusted",
+            "--persona",
+            "nobody"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TURN_ID": "turn-1"
+          },
+          "setup": [
+            {
+              "op": "seedTasks",
+              "rows": [
+                {
+                  "description": "one-off reminder",
+                  "next_run_at": "2026-12-20T16:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "hourly mail check",
+                  "schedule": "0 * * * *",
+                  "last_run_at": "2026-12-20T16:00:00.000Z",
+                  "next_run_at": "2026-12-20T17:00:00.000Z",
+                  "run_count": 41,
+                  "next_review_at": "2027-01-03T09:00:00.000Z",
+                  "review_count": 2
+                },
+                {
+                  "description": "jira poller",
+                  "schedule": "*/15 * * * *",
+                  "next_run_at": "2026-12-21T07:30:00.000Z",
+                  "run_count": 12,
+                  "expires_at": "2027-02-01T00:00:00.000Z",
+                  "max_runs": 500,
+                  "command": "/usr/local/bin/jira-poll --quiet",
+                  "command_secrets": "[\"JIRA_API_KEY\",7,\"JIRA_USER\"]"
+                },
+                {
+                  "description": "cancelled task",
+                  "schedule": "0 9 * * 1",
+                  "next_run_at": "2026-12-14T08:00:00.000Z",
+                  "active": 0
+                },
+                {
+                  "description": "summer one-off",
+                  "next_run_at": "2027-07-01T00:05:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "empty command is a prompt task",
+                  "next_run_at": "2026-12-22T12:00:00.000Z",
+                  "command": "",
+                  "command_secrets": "[\"X\"]"
+                },
+                {
+                  "persona": "kai",
+                  "description": "kai's task",
+                  "next_run_at": "2026-12-23T10:00:00.000Z",
+                  "one_off": 1
+                },
+                {
+                  "description": "corrupt claim reads as none",
+                  "next_run_at": "2026-12-24T10:00:00.000Z",
+                  "one_off": 1,
+                  "claim": "{\"claimed_at\":\"x\"}"
+                },
+                {
+                  "description": "secrets not an array",
+                  "next_run_at": "2026-12-25T10:00:00.000Z",
+                  "command": "true",
+                  "command_secrets": "{\"A\":1}"
+                },
+                {
+                  "description": "owner-trusted overnight job",
+                  "next_run_at": "2026-12-26T10:00:00.000Z",
+                  "one_off": 1,
+                  "trusted": 1
+                }
+              ],
+              "runs": [
+                [
+                  2,
+                  "2026-12-20T16:00:00.412Z",
+                  "ok",
+                  0,
+                  "checked 3 mailboxes",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T15:00:00.100Z",
+                  "error",
+                  1,
+                  "line one of the output zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀 and the rest past the 120-unit cut",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T14:00:00.000Z",
+                  "held",
+                  0,
+                  "held by the judge",
+                  0
+                ],
+                [
+                  2,
+                  "2026-12-20T13:00:00.000Z",
+                  "ok",
+                  0,
+                  "old delivered row",
+                  1
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "add: a refusal on a database Rust will not open still refuses (and creates it)",
+      "steps": [
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--trusted"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "PHANTOMBOT_TURN_ID": "turn-1"
+          },
+          "setup": [
+            {
+              "op": "seedVault",
+              "persona": "phantom",
+              "secrets": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "add: a one-off, a recurring and a command task",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m"
+          ],
+          "env": {
+            "TZ": "UTC"
+          },
+          "setup": [
+            {
+              "op": "seedVault",
+              "persona": "phantom",
+              "secrets": {}
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--every",
+            "1h",
+            "--count",
+            "3"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--every",
+            "1h",
+            "--command",
+            "true",
+            "--secret",
+            "A",
+            "--secret=B"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        }
+      ]
+    },
+    {
+      "name": "add: extra and numeric positionals, unknown, empty, negated and repeated flags",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "extra",
+            "--in",
+            "10m"
+          ],
+          "env": {
+            "TZ": "UTC"
+          },
+          "setup": [
+            {
+              "op": "seedVault",
+              "persona": "phantom",
+              "secrets": {}
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "123",
+            "007",
+            "--in",
+            "10m",
+            "--bogus"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--persona",
+            ""
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--no-persona",
+            "--no-trusted",
+            "--no-secret"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--silent",
+            "--silent"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--every",
+            "1h",
+            "--count",
+            "0"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--command",
+            ""
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in",
+            "10m",
+            "--group",
+            ""
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "p",
+            "d",
+            "--in"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        }
+      ]
+    },
+    {
+      "name": "selftest: plain, with an extra positional and with an empty --persona",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "selftest"
+          ],
+          "env": {
+            "TZ": "UTC"
+          },
+          "setup": [
+            {
+              "op": "seedVault",
+              "persona": "phantom",
+              "secrets": {}
+            }
+          ]
+        },
+        {
+          "args": [
+            "task",
+            "selftest",
+            "x",
+            "--bogus"
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "selftest",
+            "--persona",
+            ""
+          ],
+          "env": {
+            "TZ": "UTC"
+          }
+        }
+      ]
+    },
+    {
+      "name": "help and subcommand help",
+      "steps": [
+        {
+          "args": [
+            "task",
+            "--help"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "-h"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "--help"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "-h"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "--help"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "cancel",
+            "--help"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "log",
+            "--help"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "selftest",
+            "--help"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    },
+    {
+      "name": "usage errors",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "show"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "add",
+            "only a prompt"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "bogus"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "-1"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam",
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    },
+    {
+      "name": "parser corner cases: extra positionals, --all=, repeated and unknown flags",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "x"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "--all=true"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "list",
+            "--no-all"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "log",
+            "1",
+            "--all"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "1",
+            "2"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        }
+      ]
+    },
+    {
+      "name": "ids read as JavaScript reads a number",
+      "steps": [
+        {
+          "prepare": true,
+          "args": [
+            "task",
+            "list"
+          ],
+          "env": {}
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "0x10"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "1.5"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        },
+        {
+          "args": [
+            "task",
+            "show",
+            "1e3"
+          ],
+          "env": {
+            "TZ": "Europe/Amsterdam"
+          }
+        }
+      ]
+    }
+  ]
+}

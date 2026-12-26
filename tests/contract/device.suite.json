@@ -168,6 +168,132 @@
           "color": true
         }
       ]
+    },
+    {
+      "name": "an untrusted turn may not use the principal's PC",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_TURN_ID": "t-1"
+          },
+          "args": [
+            "device",
+            "list"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_TURN_ID": "t-1"
+          },
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash",
+            "--args",
+            "{}"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "call checks its JSON and timeout before anything else",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_TURN_ID": "t-1"
+          },
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash",
+            "--args",
+            "{nope"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_TURN_ID": "t-1"
+          },
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash",
+            "--args",
+            "{}",
+            "--timeout",
+            "0"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_TURN_ID": "t-1"
+          },
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash",
+            "--args",
+            "{}",
+            "--timeout",
+            "601"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_TURN_ID": "t-1"
+          },
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash",
+            "--args",
+            "{}",
+            "--timeout",
+            "soon"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a persona without a PhantomChat channel has no device",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "device",
+            "list",
+            "--persona",
+            "ana"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_PERSONA": "kai"
+          },
+          "args": [
+            "device",
+            "call",
+            "pc",
+            "bash",
+            "--args",
+            "{}"
+          ]
+        }
+      ]
     }
   ]
 }
