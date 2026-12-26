@@ -1,9 +1,8 @@
 //! The phantombot engine in Rust, one area per PR (app/PLAN.md, S2+).
 //!
-//! `phantomyard-ai` asks [`run_native`] first; a command it does not take
-//! (not ported yet, or a form only the TypeScript parser handles) goes to the
-//! built-in phantombot engine as before. A ported area only takes over once
-//! the contract tests in tests/contract/ pass against it on every build.
+//! `phantomyard-ai` and `phantomyard-native` answer every command line run
+//! through [`run_cli`]. The contract tests in tests/contract/ hold each area to
+//! the TypeScript engine's recorded answers on every build.
 //!
 //! Ported so far: `workspace lock|unlock|status` (S2, with help/usage/parser
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
@@ -15,9 +14,6 @@
 //! `acp`, `device` and `notify` (help/usage/parser only, the action stays
 //! TypeScript), plus `nightly` (action native on `turn::nightly_driver`,
 //! `nightly_cli`) (R7).
-//!
-//! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
-//! TypeScript engine, for comparing the two or backing out of a port.
 //!
 //! R9 (item 16): every ported area runs natively by default. The contract
 //! runner still sets `PHANTOMYARD_CONTRACT_ROUTE=<area>` to open one area only
@@ -174,12 +170,18 @@ pub mod windows_path;
 pub mod workspace;
 pub mod workspace_lock;
 
-/// Runs `args` (phantombot's argv without the program name) natively and
-/// returns the exit code, or `None` when the engine should run it.
-pub fn run_native(args: &[String]) -> Option<i32> {
-    if !native_enabled() {
-        return None;
-    }
+/// Runs `args` (phantombot's argv without the program name) and returns the
+/// exit code. Nothing stands behind this engine: a command it does not take
+/// (only when the contract runner opened another area, [`contract_route`])
+/// ends with exit 3 and a note.
+pub fn run_cli(args: &[String]) -> i32 {
+    run_native(args).unwrap_or_else(|| {
+        eprintln!("phantombot: this command is closed in this contract run: {args:?}");
+        3
+    })
+}
+
+fn run_native(args: &[String]) -> Option<i32> {
     // Before the vault, the migration or anything else touches the disk: a
     // tab press and claude's per-Bash hook must stay cheap and offline.
     if let Some(code) = entrypoint(args) {
@@ -305,10 +307,6 @@ fn dispatch(args: &[String]) -> Option<i32> {
         "run" if contract_route("setup") => Some(run_cli::run(rest)),
         _ => None,
     }
-}
-
-pub fn native_enabled() -> bool {
-    js::toggle("PHANTOMYARD_NATIVE", true)
 }
 
 /// Whether `area` runs natively: always, unless the contract runner narrowed

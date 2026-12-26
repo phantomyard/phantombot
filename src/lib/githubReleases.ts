@@ -63,7 +63,7 @@ const PREVIEW_PAGE_SIZE = 20;
  * This repo's release feed is shared. The phantomyard-ai desktop app
  * releases from it too, under `app-v*` tags, so "the newest release" is not
  * automatically a phantombot release. Every resolver of the fleet's update
- * target (this file, promote.yml, app/host/build.ts) accepts ONLY this shape
+ * target (this file, promote.yml) accepts ONLY this shape
  * and skips everything else. A non-matching tag is not "a newer version we
  * can't parse"; it is someone else's release.
  */

@@ -37,9 +37,7 @@ import { BROWSER_SUBCOMMAND, runBrowserDaemon } from "./browser/daemon.ts";
 import { BROWSER_PROBE_SUBCOMMAND, runBrowserProbe } from "./browser/discovery.ts";
 
 /**
- * The whole phantombot CLI, argv already in `process.argv`. Exported so a
- * second compiled entry (the Phantomyard Desktop engine, app/host/host.ts) runs
- * exactly this, with the same static import graph, instead of a copy.
+ * The whole phantombot CLI, argv already in `process.argv`.
  */
 export async function runPhantombotMain(): Promise<void> {
   if (process.argv[2] === BROWSER_SUBCOMMAND) {

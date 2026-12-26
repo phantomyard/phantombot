@@ -1,6 +1,4 @@
-//! The ported commands alone, for the contract tests where the desktop app
-//! cannot be built (no GTK). Not shipped. A command that is not ported exits
-//! 3 with a note on stderr.
+//! The phantombot commands without the desktop app (no GTK).
 //!
 //! Item 15 (app/PLAN.md): the engine-only build is also the legacy
 //! `phantombot-<tag>-<target>` payload once R9 lands, so it carries the front
@@ -17,11 +15,5 @@ fn main() {
         std::process::exit(1);
     }
     let args = phantomyard_engine::front::map_launch(&args);
-    match phantomyard_engine::run_native(&args) {
-        Some(code) => std::process::exit(code),
-        None => {
-            eprintln!("phantomyard-native: not ported, the TypeScript engine runs this: {args:?}");
-            std::process::exit(3);
-        }
-    }
+    std::process::exit(phantomyard_engine::run_cli(&args));
 }

@@ -8,11 +8,12 @@ PRs, not dates.
 
 - **Step 1 is a swap, not a rewrite.** PhantomChat's UI stays exactly as it is
   (the PWA from chat.phantomyard.ai); Electron is replaced by a Tauri 2 shell;
-  the phantombot engine ships as a sidecar. Binary `phantomyard-ai`.
+  the phantombot engine shipped as a sidecar until R9 and is now inside the
+  app. Binary `phantomyard-ai`.
 - **Licences.** This directory is MIT. The PWA (a Telegram Web K fork, GPL-3)
   stays in the phantomchat repo and is only loaded by the app.
-- **Shell = OS glue, sidecar = logic.** Electron main's Node-only services moved
-  into the sidecar with their tests; Rust holds window, tray, presence,
+- **Shell = OS glue, engine = logic.** Electron main's Node-only services live
+  in the engine crate with their tests; Rust holds window, tray, presence,
   permission prompts, keystore and the bridge.
 - **The engine in a release is built from the same commit** as the app and
   ships in the same `v1.1.N` release as phantombot (one pipeline since 3b);
@@ -32,7 +33,7 @@ PRs, not dates.
 | 3 | In-app updates: tauri-plugin-updater, signing key, per-ring feed (#848, merged; first release app-v0.1.1) | — |
 | 3b | One pipeline: phantombot + Phantomyard in the same `v1.1.N` release, app rings = phantombot rings, app-* workflows and releases retired (this PR) | reinstall 0.1.1 installs once from the first unified release |
 | 4 | ~~Move an Electron install across~~: folded into the single-binary migration (S-last) so it is written once, in Rust | — |
-| 5 | Windows: sign the inner `phantomyard-ai.exe`, `phantombot-host.exe` and `bin\phantomyard-ai.com`, not just the installer; Linux AppImage `--install` menu entry | — |
+| 5 | Windows: sign the inner `phantomyard-ai.exe` and `bin\phantomyard-ai.com`, not just the installer; Linux AppImage `--install` menu entry | — |
 | 6 | Baseline vs Electron: cold start, RAM, install size, time to open a chat, per-turn overhead | first signed release |
 | 7 | ~~Retire the Electron app~~: folded into the single-binary hand-over (S-last) | — |
 
@@ -152,8 +153,8 @@ Rust binary. A port is judged from the outside instead, by
   files on a real machine until R9.
 - Rust takes an area over only when its suite passes against
   `phantomyard-native` (the engine crate alone, `app-core`, Ubuntu only) and
-  against every packaged app on all 5 builds (`app-bundle`): Rust, the
-  built-in TypeScript engine (`PHANTOMYARD_NATIVE=0`), and both taking turns.
+  against every packaged app on all 5 builds (`app-bundle`): Rust alone and
+  taking turns with the TypeScript engine of the same tree.
   For R1-R8, which are not routed before R9, the contract runner sets
   `PHANTOMYARD_CONTRACT_ROUTE=<area>` so the packaged app's Rust and `--alt`
   runs really reach the Rust code on macOS and Windows too.
@@ -167,8 +168,7 @@ Rust binary. A port is judged from the outside instead, by
 - Until R7, the Rust side takes only the plain forms of a command and leaves
   anything else (help, usage errors, parser corner cases) to TypeScript. R7
   ports those for every command, each recorded by a contract case first, so
-  R9 deletes no user-visible help or error text without a Rust owner. `PHANTOMYARD_NATIVE=0` sends everything
-  to TypeScript, to compare or to back out.
+  R9 deletes no user-visible help or error text without a Rust owner.
 - A rule that only a race can show (two processes inside one guard) is a Rust
   unit test next to the code, since one command at a time cannot reach it.
 

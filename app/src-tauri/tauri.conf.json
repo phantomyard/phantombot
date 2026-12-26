@@ -51,10 +51,7 @@
       "nsis": {
         "installMode": "currentUser"
       }
-    },
-    "externalBin": [
-      "binaries/phantombot-host"
-    ]
+    }
   },
   "plugins": {
     "updater": {

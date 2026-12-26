@@ -1,6 +1,6 @@
 //! Page-facing helpers that need no Tauri types: who may call the bridge,
 //! which links may leave the app, and what a desktop API returns when the
-//! sidecar cannot answer.
+//! engine cannot answer.
 
 use serde_json::{json, Value};
 use url::Url;
@@ -46,7 +46,7 @@ pub fn node_platform() -> &'static str {
 }
 
 /// What each desktop API returned in Electron when it could not run (caller
-/// refused, or here: the sidecar is down). The PWA handles these shapes.
+/// refused, or here: the engine is not up). The PWA handles these shapes.
 pub fn desktop_fallback(method: &str, message: &str) -> Value {
     match method {
         "desktop.decisionModel.get" | "desktop.embeddings.get" => Value::Null,

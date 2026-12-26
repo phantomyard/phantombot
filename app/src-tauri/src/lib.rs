@@ -62,7 +62,6 @@ use presence::APP_NAME;
 const MAIN: &str = "main";
 const API_JS: &str = include_str!("api.js");
 const NOT_AVAILABLE: &str = "not available to this page";
-const SIDECAR: &str = "phantombot-host";
 
 struct AppState {
     data_dir: PathBuf,
@@ -95,13 +94,6 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn sidecar_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent()
-        .map(|d| d.join(format!("{SIDECAR}{}", std::env::consts::EXE_SUFFIX)))
-        .unwrap_or_default()
 }
 
 /// The bridge, built on first use: the app key comes from the OS keystore,
@@ -1215,16 +1207,15 @@ fn run_cli(args: &[String]) -> Option<i32> {
         return Some(0);
     }
     if args.iter().any(|a| a == "--phantombot-probe") {
-        // Packaging probe: proves the bundled engine runs on this install.
-        let out = std::process::Command::new(sidecar_path())
-            .arg("--version")
-            .output();
-        let ok = out
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-            .map(|v| v["phantombot"].is_string() && v["pi"].is_string())
-            .unwrap_or(false);
+        // Packaging probe: the installed program starts again as a command
+        // line run and its engine answers with this build's version.
+        let ok = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("--version").output())
+            .is_ok_and(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout).trim()
+                        == phantomyard_engine::version::VERSION
+            });
         println!(
             "{}",
             if ok {
@@ -1249,7 +1240,7 @@ pub fn run() {
         front::interactive(),
     ) {
         front::Route::Desktop => {}
-        route => std::process::exit(front::launch(route, &sidecar_path())),
+        route => std::process::exit(front::launch(route)),
     }
     if let Some(code) = run_cli(&args) {
         std::process::exit(code);
