@@ -16,7 +16,8 @@ name: PR checks
 #                                security-sandbox x4, release-guards, app-host,
 #                                app-core (cargo fmt/clippy/test + contract
 #                                suites), app-bundle x5 (two macOS, two Windows),
-#                                legacy-linux x2 (engine-only, x64 + arm64).
+#                                legacy-linux x2, legacy-macos x2, legacy-windows
+#                                x2 (engine-only files for all six legacy targets).
 # Rationale: every PR used to fire ~16 jobs including 4 macOS legs on a 2-slot
 # macOS pool, so 80 approved PRs queued ~320 macOS jobs for code that was
 # already reviewed. main is deliberately NOT a heavy trigger here: release.yml
@@ -859,5 +860,353 @@ jobs:
         with:
           name: legacy-${{ matrix.name }}
           path: dist/phantombot-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 7
+
+  legacy-macos:
+    # Item 15 tail: the two macOS legacy files — `phantombot-<tag>-darwin-x64`
+    # and `phantombot-<tag>-darwin-arm64` — are the ENGINE-ONLY build (release
+    # `phantomyard-native`): the desktop app ships only in its own installers.
+    # This job builds both on native runners and proves per arch:
+    #   - no WebKit / AppKit / other GUI framework is linked (`otool -L`);
+    #   - the minimum macOS version matches the Bun file it replaces
+    #     (LC_BUILD_VERSION minos 13.0 — `otool -l` on a published
+    #     phantombot-<tag>-darwin-*); built with MACOSX_DEPLOYMENT_TARGET=13.0,
+    #     and a floor outside 10.15..13.0 fails;
+    #   - a built file dropped in as `phantombot` really runs its first run:
+    #     it installs itself as `phantomyard-ai`, the permanent `phantombot`
+    #     alias becomes a symlink to it, the old program is in the migrate
+    #     backups, and the command's own stdout is untouched;
+    #   - `phantombot update` treats the build as engine-only and swaps itself
+    #     (the backend tests run natively here).
+    # Heavy matrix (pushed `rust` tip only).
+    if: github.event_name == 'push'
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, name: darwin-arm64 }
+          - { runner: macos-15-intel, name: darwin-x64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: app
+    env:
+      # The floor the TypeScript Bun file carries (LC_BUILD_VERSION minos 13.0
+      # in phantombot-v1.1.560-darwin-x64 / -arm64).
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: legacy-macos-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: legacy-macos-${{ matrix.name }}-
+      - name: Build the engine-only legacy file
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p phantomyard-engine --bin phantomyard-native
+          mkdir -p ../dist
+          cp target/release/phantomyard-native "../dist/phantombot-${{ matrix.name }}"
+      - name: Its minimum macOS version matches the Bun file (13.0)
+        run: |
+          set -euo pipefail
+          bin="../dist/phantombot-${{ matrix.name }}"
+          minos=$(otool -l "$bin" | awk '
+            $1 == "cmd" && $2 == "LC_BUILD_VERSION" { b = 1; next }
+            b && $1 == "minos" { print $2; exit }
+            $1 == "cmd" && $2 == "LC_VERSION_MIN_MACOSX" { v = 1; next }
+            v && $1 == "version" { print $2; exit }
+          ')
+          echo "minimum macOS ${minos:-missing}"
+          if [ -z "$minos" ]; then
+            echo "::error::$bin has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX load command"
+            exit 1
+          fi
+          newest=$(printf '%s\n13.0\n' "$minos" | sort -V | tail -1)
+          oldest=$(printf '%s\n10.15\n' "$minos" | sort -V | head -1)
+          if [ "$newest" != "13.0" ] || [ "$oldest" != "10.15" ]; then
+            echo "::error::$bin requires macOS $minos; the Bun file it replaces has floor 13.0 (the file must support macOS 10.15 through 13.0)"
+            exit 1
+          fi
+      - name: It links no WebKit, AppKit or other GUI framework
+        run: |
+          set -euo pipefail
+          bin="../dist/phantombot-${{ matrix.name }}"
+          libs=$(otool -L "$bin")
+          echo "$libs"
+          if printf '%s\n' "$libs" | grep -Ei 'webkit|appkit|swiftui|cocoa|quartz|coregraphics|coreimage|coretext|coreaudio|corevideo|avfoundation|avkit|metalkit|opengl|glkit|mapkit|javascriptcore|libgtk|libsoup|gdk|pango'; then
+            echo "::error::$bin links a GUI or webview library; the legacy macOS file is the engine-only build"
+            exit 1
+          fi
+      - name: A real first run as `phantombot`
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/firstrun"
+          rm -rf "$work"
+          mkdir -p "$work/bin" "$work/home"
+          cp "../dist/phantombot-${{ matrix.name }}" "$work/bin/phantombot"
+          chmod +x "$work/bin/phantombot"
+          env HOME="$work/home" \
+            XDG_CONFIG_HOME="$work/home/.config" \
+            XDG_DATA_HOME="$work/home/.local/share" \
+            XDG_STATE_HOME="$work/home/.local/state" \
+            PHANTOMYARD_CONTRACT_ROUTE=root-help \
+            "$work/bin/phantombot" --version > "$work/out.txt" 2> "$work/err.txt"
+          echo '--- stdout'; cat "$work/out.txt"
+          echo '--- stderr'; cat "$work/err.txt"
+          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' "$work/out.txt"
+          # The hook says nothing on stdout: the command's own answer is there.
+          test "$(wc -l < "$work/out.txt" | tr -d ' ')" -eq 1
+          # It installed itself as phantomyard-ai in the same folder ...
+          test -x "$work/bin/phantomyard-ai"
+          # ... the permanent phantombot alias is a symlink to it ...
+          test -L "$work/bin/phantombot"
+          test "$(readlink "$work/bin/phantombot")" = "phantomyard-ai"
+          # ... and the old program was backed up with its manifest.
+          ls "$work/home/.local/share/phantombot/backups"/migrate-*/manifest.json
+      - name: "`phantombot update` treats the build as engine-only and swaps itself"
+        # `phantomyard-native`'s main marks the process engine-only
+        # (build_kind::mark_engine_only) and update's backend tests run here
+        # natively: the production host is not the desktop app, the migrated
+        # phantomyard-ai path is the swap target, and apply_update swaps it and
+        # keeps the `phantombot` alias.
+        run: |
+          set -euo pipefail
+          for t in \
+            update::host::tests::an_engine_only_build_is_not_a_desktop_update_host \
+            update::action::tests::the_engine_only_build_replaces_itself_after_the_migration_to_phantomyard_ai \
+            update::binary::tests::swaps_in_the_new_binary_and_cleans_up_the_bak \
+            update::binary::tests::the_alias_hook_creates_phantombot_beside_phantomyard_ai_and_is_idempotent ; do
+            cargo test --release --locked -p phantomyard-engine --lib -- "$t"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: legacy-${{ matrix.name }}
+          path: dist/phantombot-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 7
+
+  legacy-windows:
+    # Item 15 tail: the two Windows legacy files —
+    # `phantombot-<tag>-windows-x64.exe` and `phantombot-<tag>-windows-arm64.exe`
+    # — are the ENGINE-ONLY build (release `phantomyard-native`, console
+    # subsystem): the desktop app ships only in its own installer. This job
+    # builds both on native runners and proves per arch:
+    #   - no WebView2 / GUI library is imported (`dumpbin /dependents`);
+    #   - no VC++ runtime DLL a host may lack is imported (no VCRUNTIME /
+    #     MSVCP / UCRT); built with `-C target-feature=+crt-static` through an
+    #     explicit `--target` so host proc-macros stay dynamic;
+    #   - a built file dropped in as `%LOCALAPPDATA%\Programs\phantombot\phantombot.exe`
+    #     really runs its first run: it installs itself as
+    #     `%LOCALAPPDATA%\Phantomyard Desktop\phantomyard-ai.exe`, creates the
+    #     console launcher and the `phantombot.com` hard-link alias, puts
+    #     `<app dir>\bin` first on the user PATH, backs up the old program, and
+    #     the command's own stdout is untouched;
+    #   - `phantombot update` treats the build as engine-only and swaps itself
+    #     (the Windows backend tests run natively here).
+    # Heavy matrix (pushed `rust` tip only).
+    if: github.event_name == 'push'
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, name: windows-x64, triple: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, name: windows-arm64, triple: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.triple }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: legacy-windows-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: legacy-windows-${{ matrix.name }}-
+      - name: Build the engine-only legacy file
+        shell: bash
+        env:
+          # Static CRT: no VCRUNTIME/MSVCP runtime DLL on a host that lacks it.
+          # The explicit --target keeps RUSTFLAGS on the target artifacts only
+          # (proc-macros and build scripts stay on the host toolchain).
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target ${{ matrix.triple }} -p phantomyard-engine --bin phantomyard-native
+          mkdir -p ../dist
+          cp "target/${{ matrix.triple }}/release/phantomyard-native.exe" "../dist/phantombot-${{ matrix.name }}.exe"
+      - name: It links no WebView2 or GUI library and needs no VC++ runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $bin = (Resolve-Path "../dist/phantombot-${{ matrix.name }}.exe").Path
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) {
+            $vswhere = Join-Path $env:ProgramFiles 'Microsoft Visual Studio\Installer\vswhere.exe'
+          }
+          if (-not (Test-Path $vswhere)) { throw 'vswhere.exe not found; cannot locate dumpbin' }
+          $candidates = @(& $vswhere -products * -find 'VC\Tools\MSVC\**\bin\Host*\*\dumpbin.exe' 2>$null)
+          $dumpbin = $null
+          $lines = $null
+          foreach ($c in $candidates) {
+            $out = & $c /dependents $bin 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out) { $dumpbin = $c; $lines = $out; break }
+          }
+          if (-not $dumpbin) { throw "could not run dumpbin /dependents on $bin" }
+          Write-Host "dumpbin: $dumpbin"
+          $deps = @()
+          foreach ($line in $lines) {
+            if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $deps += $Matches[1] }
+          }
+          if ($deps.Count -eq 0) { throw "dumpbin /dependents reported no DLL imports for $bin" }
+          $deps | Sort-Object -Unique | ForEach-Object { Write-Host "  $_" }
+          $gui = @($deps | Where-Object { $_ -match 'webview|mshtml|edgehtml|winui|xaml|d3d|dxgi|opengl|vulkan|gdi32|user32|comctl32|shell32|ole32|oleaut32|shlwapi|winmm|dwrite|d2d1|windows\.ui' })
+          if ($gui.Count -gt 0) {
+            throw "GUI or webview library linked: $($gui -join ', '); the legacy Windows file is the engine-only build"
+          }
+          $crt = @($deps | Where-Object { $_ -match 'vcruntime|msvcp|msvcrt|ucrtbase|api-ms-win-crt|vcomp|concrt' })
+          if ($crt.Count -gt 0) {
+            throw "VC++ runtime dependency present: $($crt -join ', '); the legacy Windows file must link the static CRT or system DLLs only"
+          }
+          Write-Host 'ok: only system DLLs; no GUI/webview library, no VC++ runtime dependency'
+      - name: A real first run as `phantombot`
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $work = Join-Path $env:RUNNER_TEMP 'firstrun'
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          $fakeHome = Join-Path $work 'home'
+          $local = Join-Path $fakeHome 'AppData\Local'
+          $roaming = Join-Path $fakeHome 'AppData\Roaming'
+          $oldDir = Join-Path $local 'Programs\phantombot'
+          New-Item -ItemType Directory -Force -Path $oldDir, $roaming | Out-Null
+          $bin = Join-Path $oldDir 'phantombot.exe'
+          $dist = (Resolve-Path "../dist/phantombot-${{ matrix.name }}.exe").Path
+          Copy-Item $dist $bin
+          $env:USERPROFILE = $fakeHome
+          $env:HOME = $fakeHome
+          $env:LOCALAPPDATA = $local
+          $env:APPDATA = $roaming
+          $env:XDG_CONFIG_HOME = Join-Path $fakeHome '.config'
+          $env:XDG_DATA_HOME = Join-Path $fakeHome '.local\share'
+          $env:XDG_STATE_HOME = Join-Path $fakeHome '.local\state'
+          $env:PHANTOMYARD_CONTRACT_ROUTE = 'root-help'
+          # The first run prepends <app dir>\bin to the user PATH (HKCU); put
+          # the runner's value back afterwards.
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+          $before = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+          $beforeKind = if ($null -eq $before) { $null } else { $key.GetValueKind('Path') }
+          try {
+            $outFile = Join-Path $work 'out.txt'
+            $errFile = Join-Path $work 'err.txt'
+            $p = Start-Process -FilePath $bin -ArgumentList '--version' -NoNewWindow -Wait -PassThru `
+              -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+            $stdout = [string](Get-Content $outFile -Raw); $stdout = $stdout.Trim()
+            $stderr = if (Test-Path $errFile) { Get-Content $errFile -Raw } else { '' }
+            Write-Host "--- stdout: $stdout"
+            Write-Host "--- stderr: $stderr"
+            if ($p.ExitCode -ne 0) { throw "first run --version exited $($p.ExitCode)" }
+            if ($stdout -notmatch '^\d+\.\d+\.\d+') { throw "stdout is not the version: $stdout" }
+            if (($stdout -split "`r?`n").Count -ne 1) { throw "the first-run hook wrote to stdout: $stdout" }
+            if ($stderr -notmatch 'phantombot: first run') { throw "first-run hook did not run: $stderr" }
+            $appDir = Join-Path $local 'Phantomyard Desktop'
+            $installed = Join-Path $appDir 'phantomyard-ai.exe'
+            $binDir = Join-Path $appDir 'bin'
+            $launcher = Join-Path $binDir 'phantomyard-ai.com'
+            $alias = Join-Path $binDir 'phantombot.com'
+            if (-not (Test-Path $installed)) { throw "missing $installed" }
+            if ((Get-FileHash $installed).Hash -ne (Get-FileHash $dist).Hash) { throw "installed $installed is not the built file" }
+            if (-not (Test-Path $launcher)) { throw "missing $launcher" }
+            if (-not (Test-Path $alias)) { throw "missing $alias" }
+            if (-not ('PhmFileId' -as [type])) {
+              $src = @(
+                'using System;',
+                'using System.Runtime.InteropServices;',
+                'using Microsoft.Win32.SafeHandles;',
+                'public static class PhmFileId {',
+                '  [StructLayout(LayoutKind.Sequential)] struct FILETIME { public uint lo; public uint hi; }',
+                '  [StructLayout(LayoutKind.Sequential)] struct INFO {',
+                '    public uint attrs; public FILETIME created; public FILETIME accessed; public FILETIME written;',
+                '    public uint volume; public uint sizeHigh; public uint sizeLow; public uint links;',
+                '    public uint indexHigh; public uint indexLow; }',
+                '  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]',
+                '  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr templ);',
+                '  [DllImport("kernel32.dll", SetLastError = true)]',
+                '  static extern bool GetFileInformationByHandle(SafeFileHandle h, out INFO info);',
+                '  public static string Id(string path) {',
+                '    using (var h = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x80, IntPtr.Zero)) {',
+                '      if (h.IsInvalid) throw new Exception("cannot open " + path);',
+                '      INFO i; if (!GetFileInformationByHandle(h, out i)) throw new Exception("cannot stat " + path);',
+                '      return i.volume + ":" + i.indexHigh + ":" + i.indexLow; } } }'
+              )
+              Add-Type -TypeDefinition ($src -join "`n")
+            }
+            if (([PhmFileId]::Id($alias)) -ne ([PhmFileId]::Id($installed))) {
+              throw "phantombot.com is not a hard link of $installed"
+            }
+            if (([PhmFileId]::Id($launcher)) -ne ([PhmFileId]::Id($installed))) {
+              throw "phantomyard-ai.com is not a hard link of $installed"
+            }
+            # The old program was backed up with its manifest.
+            $manifests = @(Get-ChildItem -Path (Join-Path $fakeHome '.local\share\phantombot\backups') -Filter manifest.json -Recurse)
+            if ($manifests.Count -lt 1) { throw 'no migrate backup manifest' }
+            # <app dir>\bin leads the user PATH, once.
+            $after = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            $entries = @($after -split ';' | Where-Object { $_ })
+            $want = $binDir.TrimEnd('\')
+            if (@($entries | Where-Object { $_.TrimEnd('\') -ieq $want }).Count -ne 1) {
+              throw "user PATH lacks $want exactly once: $after"
+            }
+            if ($entries[0].TrimEnd('\') -ine $want) { throw "user PATH does not put $want first: $after" }
+            Write-Host 'first run + engine-only layout ok'
+          } finally {
+            if ($null -eq $before) { $key.DeleteValue('Path', $false) } else { $key.SetValue('Path', $before, $beforeKind) }
+            $key.Close()
+          }
+      - name: "`phantombot update` treats the build as engine-only and swaps itself"
+        # `phantomyard-native`'s main marks the process engine-only
+        # (build_kind::mark_engine_only) and update's Windows backend tests run
+        # natively here: the production host is not the desktop app, the
+        # migrated phantomyard-ai.exe path is the swap target, the rename-aside
+        # swap replaces it and re-links the console launcher and alias.
+        shell: bash
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          set -euo pipefail
+          for t in \
+            update::host::tests::an_engine_only_build_is_not_a_desktop_update_host \
+            update::action::tests::the_engine_only_build_replaces_itself_after_the_migration_to_phantomyard_ai \
+            update::binary::tests::windows_swap_moves_the_running_binary_to_old_and_installs_the_new_one \
+            migrate::alias::tests::windows_relink_after_swap_moves_both_console_links_to_the_new_binary ; do
+            cargo test --release --locked --target ${{ matrix.triple }} -p phantomyard-engine --lib -- "$t"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: legacy-${{ matrix.name }}
+          path: dist/phantombot-${{ matrix.name }}.exe
           if-no-files-found: error
           retention-days: 7

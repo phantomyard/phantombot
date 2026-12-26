@@ -411,6 +411,15 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_only_build_is_not_a_desktop_update_host() {
+        // `phantomyard-native`'s main marks the process engine-only at launch
+        // (build_kind::mark_engine_only); `phantombot update` must then take
+        // the swap path instead of refusing as the desktop app.
+        crate::build_kind::mark_engine_only();
+        assert!(!SystemUpdateHost::new().is_desktop_build());
+    }
+
+    #[test]
     fn channel_override_answers_without_reading_config() {
         let mut host = SystemUpdateHost::new().with_channel(UpdateChannel::Preview);
         assert_eq!(host.resolve_channel(), UpdateChannel::Preview);
