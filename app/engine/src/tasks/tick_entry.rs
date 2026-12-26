@@ -41,7 +41,8 @@ pub(crate) const TICK: CommandDef = CommandDef {
     run: Some(tick_run),
 };
 
-/// Outside every exit code the command uses: hand over to TypeScript.
+/// Outside every exit code the command uses: it could not go on, and
+/// [`crate::vault::resolve::take_failure`] holds the reason.
 const HAND_OVER: i32 = i32::MIN;
 
 /// `phantombot tick`: the command entry.
@@ -65,13 +66,21 @@ fn tick_run(p: &Parsed) -> i32 {
             std::io::stderr().write_all(b"phantombot tick: --run-task needs a numeric task id\n");
         return 2;
     }
-    let Ok(config) = config::load(None) else {
+    let Some(config) = loaded(config::load(None)) else {
         return HAND_OVER;
     };
     match id.flatten() {
         Some(id) => run_host_wake(&config, id),
         None => run_host_tick(&config),
     }
+}
+
+/// The loaded config, or `None` with the reason recorded for the front door,
+/// which prints it and exits 1 as TypeScript's thrown error does.
+fn loaded<T, E: std::fmt::Display>(config: Result<T, E>) -> Option<T> {
+    config
+        .map_err(|e| crate::vault::resolve::fail(e.to_string()))
+        .ok()
 }
 
 /// `Number(raw)` + `Number.isInteger(id) && id > 0` (src/cli/tick.ts). Accepts
@@ -820,6 +829,17 @@ mod tests {
 
     static EMPTY: std::sync::LazyLock<BTreeMap<String, String>> =
         std::sync::LazyLock::new(BTreeMap::new);
+
+    #[test]
+    fn a_config_that_cannot_be_read_leaves_its_reason_for_the_front_door() {
+        assert_eq!(loaded(Ok::<_, String>(7)), Some(7));
+        assert_eq!(crate::vault::resolve::take_failure(), None);
+        assert_eq!(loaded(Err::<i32, _>("bad toml")), None);
+        assert_eq!(
+            crate::vault::resolve::take_failure().as_deref(),
+            Some("bad toml")
+        );
+    }
 
     #[test]
     fn run_task_id_matches_js_number_semantics() {

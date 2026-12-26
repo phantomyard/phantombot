@@ -171,9 +171,9 @@ pub mod workspace;
 pub mod workspace_lock;
 
 /// Runs `args` (phantombot's argv without the program name) and returns the
-/// exit code. Nothing stands behind this engine: a command it does not take
-/// (only when the contract runner opened another area, [`contract_route`])
-/// ends with exit 3 and a note.
+/// exit code. Nothing stands behind this engine: a command that cannot go on
+/// records why and exits 1. Exit 3 is only for a command outside the one area
+/// the contract runner opened ([`contract_route`]).
 pub fn run_cli(args: &[String]) -> i32 {
     run_native(args).unwrap_or_else(|| {
         eprintln!("phantombot: this command is closed in this contract run: {args:?}");
