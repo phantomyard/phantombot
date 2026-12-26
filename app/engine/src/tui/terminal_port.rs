@@ -1516,14 +1516,15 @@ mod tests {
         let mut master: libc::c_int = -1;
         let mut slave: libc::c_int = -1;
         // SAFETY: openpty fills both descriptors; nulls mean the default
-        // termios and no slave name.
+        // termios and no slave name. `null_mut` because macOS declares the
+        // last two pointers `*mut` (Linux: `*const`).
         let rc = unsafe {
             libc::openpty(
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         };
         assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());

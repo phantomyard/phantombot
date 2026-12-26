@@ -210,8 +210,8 @@ pub fn run_update<H: UpdateHost>(input: &RunUpdateInput, host: &mut H) -> i32 {
 
     let Some(target) = target else {
         host.err(&format!(
-            "phantombot is only released for linux-x64, linux-arm64, darwin-arm64, \
-windows-x64, and windows-arm64; this machine reports platform={proc_platform} arch={proc_arch}\n"
+            "phantombot is only released for linux-x64, linux-arm64, darwin-x64, \
+darwin-arm64, windows-x64, and windows-arm64; this machine reports platform={proc_platform} arch={proc_arch}\n"
         ));
         return 1;
     };
@@ -786,8 +786,8 @@ mod tests {
         assert_eq!(
             f.err,
             vec![
-                "phantombot is only released for linux-x64, linux-arm64, darwin-arm64, \
-windows-x64, and windows-arm64; this machine reports platform=linux arch=ia32\n"
+                "phantombot is only released for linux-x64, linux-arm64, darwin-x64, \
+darwin-arm64, windows-x64, and windows-arm64; this machine reports platform=linux arch=ia32\n"
             ]
         );
         assert!(f.calls.is_empty());
@@ -843,6 +843,83 @@ Build a release binary with 'bun run build' first.\n"
         w.exec = "C:\\Users\\x\\bin\\phantomyard-ai.exe".to_string();
         assert_eq!(run_update(&install(), &mut w), 0);
         assert!(w.calls.contains(&"swap".to_string()));
+    }
+
+    #[test]
+    fn the_engine_only_build_self_swaps_each_legacy_macos_and_windows_file() {
+        // Principal's 2026-12-26 decision: the legacy macOS and Windows files
+        // are the engine-only build too. Each migrated install (`phantombot`
+        // alias -> `phantomyard-ai`) must be accepted and swapped in place,
+        // and on macOS the stable-signing step runs on the new file.
+        struct Case {
+            platform: &'static str,
+            arch: &'static str,
+            asset: &'static str,
+            exec: &'static str,
+            realpath: Option<&'static str>,
+            target: &'static str,
+        }
+        let cases = [
+            Case {
+                platform: "darwin",
+                arch: "x64",
+                asset: "phantombot-v1.2.0-darwin-x64",
+                exec: "/Users/x/.local/bin/phantombot",
+                realpath: Some("/Users/x/.local/bin/phantomyard-ai"),
+                target: "/Users/x/.local/bin/phantomyard-ai",
+            },
+            Case {
+                platform: "darwin",
+                arch: "arm64",
+                asset: "phantombot-v1.2.0-darwin-arm64",
+                exec: "/Users/x/.local/bin/phantombot",
+                realpath: Some("/Users/x/.local/bin/phantomyard-ai"),
+                target: "/Users/x/.local/bin/phantomyard-ai",
+            },
+            Case {
+                platform: "win32",
+                arch: "x64",
+                asset: "phantombot-v1.2.0-windows-x64.exe",
+                exec: "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantombot.com",
+                realpath: None,
+                target: "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\phantomyard-ai.exe",
+            },
+            Case {
+                platform: "win32",
+                arch: "arm64",
+                asset: "phantombot-v1.2.0-windows-arm64.exe",
+                exec: "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\bin\\phantombot.com",
+                realpath: None,
+                target: "C:\\Users\\x\\AppData\\Local\\Phantomyard Desktop\\phantomyard-ai.exe",
+            },
+        ];
+        for c in cases {
+            let mut f = Fake::new();
+            f.platform = c.platform.to_string();
+            f.arch = c.arch.to_string();
+            f.exec = c.exec.to_string();
+            f.realpath = c.realpath.map(str::to_string);
+            let mut rel = release();
+            rel.binary_name = c.asset.to_string();
+            f.release = Ok(rel);
+            assert_eq!(run_update(&install(), &mut f), 0, "{}", c.asset);
+            assert_eq!(f.swap_target.as_deref(), Some(c.target), "{}", c.asset);
+            assert!(
+                f.out
+                    .contains(&format!("installed v1.2.0 at {}.\n", c.target)),
+                "{}: {:?}",
+                c.asset,
+                f.out
+            );
+            assert!(f.calls.contains(&"swap".to_string()), "{}", c.asset);
+            assert_eq!(
+                f.calls.contains(&"resign".to_string()),
+                c.platform == "darwin",
+                "{}",
+                c.asset
+            );
+            assert!(!f.calls.contains(&"heal".to_string()), "{}", c.asset);
+        }
     }
 
     #[test]

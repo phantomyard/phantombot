@@ -42,15 +42,29 @@ PRs, not dates.
 Decided with the principal 2026-12-19.
 
 - **One binary everywhere**, desktop and server. The Linux desktop bundles
-  link GTK/WebKit, because a screen is needed only for `--desktop`. The
-  legacy Linux files, `phantombot-<tag>-linux-x64` and `-linux-arm64`, are
-  the engine-only build (release `phantomyard-native`): they link neither
-  GTK, WebKit nor libsoup, so a server installs no extra libraries (decided
-  with the principal 2026-12-25), and their glibc floor is 2.17 — the same
-  as the TypeScript file they replace — so a host on Ubuntu 20.04 or Debian
-  11 still starts after updating. Built with cargo-zigbuild against the
-  glibc 2.17 stubs; the `legacy-linux` CI job fails a file that needs a
-  newer `GLIBC_*` symbol.
+  link GTK/WebKit, because a screen is needed only for `--desktop`. All six
+  legacy files — `phantombot-<tag>-linux-x64`, `-linux-arm64`, `-darwin-x64`,
+  `-darwin-arm64`, `-windows-x64.exe` and `-windows-arm64.exe` — are the
+  engine-only build (release `phantomyard-native`): no GTK, WebKit, libsoup,
+  AppKit or WebView2 is linked, so a server starts one with no display. The
+  desktop app ships only in its own installers. Decided with the principal:
+  the two Linux files 2026-12-25, macOS and Windows 2026-12-26. Each keeps
+  the floor of the TypeScript file it replaces, so an old host still starts
+  after updating: Linux glibc 2.17 (cargo-zigbuild against the 2.17 stubs;
+  the `legacy-linux` CI job fails a file that needs a newer `GLIBC_*`
+  symbol), macOS 13.0 (`minos` no newer than the Bun file's; `legacy-darwin`
+  fails a newer one and any dylib outside the four system ones the Bun file
+  linked and the engine's own three (Security, CoreFoundation, libiconv)),
+  Windows the console subsystem with no VC++ runtime
+  (`+crt-static`; `legacy-windows` fails a non-console PE, an import outside
+  the OS DLLs the Bun file needed plus the DLLs the engine links itself
+  (user32 for the window station, advapi32, ws2_32, combase, oleaut32,
+  crypt32, iphlpapi, userenv, dnsapi, secur32, and the `api-ms-win-core-*`
+  sets), or any VCRUNTIME/MSVCP/UCRT DLL). The
+  same three jobs drop a built file in as `phantombot` and prove its first
+  run migrates; `legacy-darwin` and `legacy-windows` also prove
+  `phantombot update` treats it as engine-only (never the desktop refusal)
+  and run the update module's swap tests on that OS.
 - **Commands.** No arguments = the TUI in the terminal (no window);
   `--desktop` = Phantomyard Desktop (installers create shortcuts that run
   this); `-p` = one headless answer; `serve` = the phantom as a service;
@@ -122,7 +136,7 @@ Decided with the principal 2026-12-19.
 | R7 | Remaining CLI, install, update, services, Windows scheduler; help, usage errors and parser corner cases for EVERY command, including the S1-R6 ones that hand those to TypeScript today; the contract runner rewritten in Rust (cases and expectations as data files) so the suites outlive Bun | R2-R6 |
 | R8 | TUI in Rust: same screens, keys and flows as the Ink TUI, checked against frames recorded from it first (it calls channel commands and status, the MCP hub and the CLI flows) | R1-R7 |
 | S-last | `migrate` + clean-up of phantombot and PhantomChat, permanent `phantombot` alias (symlink; hard link or shim on Windows), the hand-over in the last phantombot + Electron updates; Electron API keys handed over and recovery verified before Electron is removed. Built and contract-tested unrouted (like R1-R8) and merged BEFORE R9, so the first Rust-only Preview release already carries it; the hand-over reaches the fleet only with the Stable promote after R10 | R1-R8 |
-| R9 | Switch: Rust is the only engine; delete all TypeScript, Bun and `phantombot-host`; Preview 100% Rust. Keeps the legacy update contract: the release still publishes `phantombot-<tag>-<target>` (now the Rust binary, which answers as `phantombot` by its call name), so a Preview host's TypeScript `phantombot update` fetches it, its services keep calling `phantombot`, and its first run goes through S-last's migrate. On Linux those two files are the engine-only build (no GTK/WebKit/libsoup), built with cargo-zigbuild against glibc 2.17 (the TypeScript file's floor) and proven by the `legacy-linux` CI job, which also fails a file that needs a newer `GLIBC_*` symbol — the R9 release job must build them the same way (zig 0.17.1 + cargo-zigbuild 0.25.1, target `<arch>-unknown-linux-gnu.2.17`). The desktop bundle drops the `phantombot-host` sidecar in the same release, and the app updater replaces the whole bundle | S-last |
+| R9 | Switch: Rust is the only engine; delete all TypeScript, Bun and `phantombot-host`; Preview 100% Rust. Keeps the legacy update contract: the release still publishes `phantombot-<tag>-<target>` (now the Rust binary, which answers as `phantombot` by its call name), so a Preview host's TypeScript `phantombot update` fetches it, its services keep calling `phantombot`, and its first run goes through S-last's migrate. All six files are the engine-only build: the Linux pair built with cargo-zigbuild against glibc 2.17 (the TypeScript file's floor; R9 release job: zig 0.17.1 + cargo-zigbuild 0.25.1, target `<arch>-unknown-linux-gnu.2.17`), the macOS pair with its `minos` no newer than 13.0 and only the four system dylibs the Bun file linked plus the engine's own (Security, CoreFoundation, libiconv), the Windows pair with `+crt-static` and no GUI/webview or VC++ runtime import. Proven by the `legacy-linux`, `legacy-darwin` and `legacy-windows` CI jobs: each fails a file below that floor or outside those link rules, drops a built file in as `phantombot` for a real first run, and the macOS/Windows jobs also prove `phantombot update` treats it as engine-only and run the update swap tests on that OS (`detect_supported_target` now serves darwin-x64, so an Intel Mac updates too). The desktop bundle drops the `phantombot-host` sidecar in the same release, and the app updater replaces the whole bundle | S-last |
 | R10 | Headless upgrade on the rig and the VPS, fixed until clean: Stable -> Preview AND a Preview host that was on the last pre-R9 release -> R9+, both through S-last's migrate path; then the principal promotes Stable, which ships the hand-over | R9 |
 | S-end | Remove other old names; the `phantombot` alias is never removed | nothing calls them |
 

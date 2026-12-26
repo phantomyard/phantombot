@@ -81,9 +81,10 @@ pub fn is_phantombot_release_value(v: Option<&Value>) -> bool {
 }
 
 /// The targets the release workflow actually builds, in the resolver's order.
-pub const SUPPORTED_TARGETS: [&str; 5] = [
+pub const SUPPORTED_TARGETS: [&str; 6] = [
     "linux-x64",
     "linux-arm64",
+    "darwin-x64",
     "darwin-arm64",
     "windows-x64",
     "windows-arm64",
@@ -100,7 +101,7 @@ pub fn detect_supported_arch(proc_arch: &str) -> Option<&'static str> {
 }
 
 /// Map (platform, arch) to one of the release-target tuples we ship. `None`
-/// for combinations the workflow doesn't build (e.g. darwin-x64, linux-ia32).
+/// for combinations the workflow doesn't build (e.g. linux-ia32).
 pub fn detect_supported_target(proc_platform: &str, proc_arch: &str) -> Option<&'static str> {
     let arch = detect_supported_arch(proc_arch)?;
     match proc_platform {
@@ -109,7 +110,11 @@ pub fn detect_supported_target(proc_platform: &str, proc_arch: &str) -> Option<&
         } else {
             "linux-arm64"
         }),
-        "darwin" if arch == "arm64" => Some("darwin-arm64"),
+        "darwin" => Some(if arch == "x64" {
+            "darwin-x64"
+        } else {
+            "darwin-arm64"
+        }),
         "win32" => Some(if arch == "x64" {
             "windows-x64"
         } else {
@@ -691,7 +696,7 @@ mod tests {
             detect_supported_target("darwin", "arm64"),
             Some("darwin-arm64")
         );
-        assert_eq!(detect_supported_target("darwin", "x64"), None);
+        assert_eq!(detect_supported_target("darwin", "x64"), Some("darwin-x64"));
         assert_eq!(detect_supported_target("win32", "x64"), Some("windows-x64"));
         assert_eq!(
             detect_supported_target("win32", "arm64"),
@@ -706,6 +711,10 @@ mod tests {
         assert_eq!(
             release_asset_name("v1.2.3", "linux-x64"),
             "phantombot-v1.2.3-linux-x64"
+        );
+        assert_eq!(
+            release_asset_name("v1.2.3", "darwin-x64"),
+            "phantombot-v1.2.3-darwin-x64"
         );
         assert_eq!(
             release_asset_name("v1.2.3", "darwin-arm64"),
@@ -1115,7 +1124,6 @@ mod tests {
             let n = release_asset_name(tag, t);
             assets.push(json!({ "name": n, "browser_download_url": format!("https://example/{n}"), "size": 1 }));
         }
-        assets.push(json!({ "name": "phantombot-v1.1.560-darwin-x64", "browser_download_url": "https://example/x", "size": 1 }));
         assets.push(json!({ "name": "SHA256SUMS", "browser_download_url": "https://example/SHA256SUMS", "size": 1 }));
         let unified = json!({
             "tag_name": tag,
