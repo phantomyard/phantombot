@@ -1,0 +1,408 @@
+{
+  "area": "reply-mode",
+  "logPrefix": "replyMode:",
+  "files": "reply-mode",
+  "cases": [
+    {
+      "name": "reply-mode --help and -h print the usage",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "reply-mode",
+            "--help"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "reply-mode",
+            "-h"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a missing mode prints the usage and the citty error",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "reply-mode"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "reply-mode",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "setting, overwriting and clearing one conversation's override",
+      "steps": [
+        {
+          "args": [
+            "reply-mode",
+            "text",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "voice",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "default",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "clear",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "mode aliases and case normalise like normalizeReplyModeRequest",
+      "steps": [
+        {
+          "args": [
+            "reply-mode",
+            "VOICE",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "auto",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "disable",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "disabled",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "Text",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two conversations keep separate overrides",
+      "steps": [
+        {
+          "args": [
+            "reply-mode",
+            "text",
+            "--persona",
+            "p",
+            "--conversation",
+            "c1"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "voice",
+            "--persona",
+            "p",
+            "--conversation",
+            "c2"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "default",
+            "--persona",
+            "p",
+            "--conversation",
+            "c1"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "persona and conversation fall back to PHANTOMBOT_PERSONA and PHANTOMBOT_CONVERSATION",
+      "steps": [
+        {
+          "env": {
+            "PHANTOMBOT_PERSONA": "lena",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:dm:seed"
+          },
+          "args": [
+            "reply-mode",
+            "text"
+          ]
+        },
+        {
+          "env": {
+            "PHANTOMBOT_PERSONA": "lena",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:dm:seed"
+          },
+          "args": [
+            "reply-mode",
+            "voice",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a missing persona or conversation is an error",
+      "steps": [
+        {
+          "args": [
+            "reply-mode",
+            "text",
+            "--persona",
+            "p"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "text",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "text"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "text",
+            "--persona",
+            "",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an invalid mode is an error",
+      "steps": [
+        {
+          "args": [
+            "reply-mode",
+            "loud",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "text ",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unknown flags are accepted and --flag=value forms parse",
+      "steps": [
+        {
+          "args": [
+            "reply-mode",
+            "text",
+            "--persona=p",
+            "--conversation=c",
+            "--bogus"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "--persona",
+            "p",
+            "--conversation",
+            "c",
+            "voice"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an empty PHANTOMBOT_PERSONA or PHANTOMBOT_CONVERSATION is falsy and errors",
+      "steps": [
+        {
+          "env": {
+            "PHANTOMBOT_PERSONA": "",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:dm:seed"
+          },
+          "args": [
+            "reply-mode",
+            "text"
+          ]
+        },
+        {
+          "env": {
+            "PHANTOMBOT_PERSONA": "lena",
+            "PHANTOMBOT_CONVERSATION": ""
+          },
+          "args": [
+            "reply-mode",
+            "text"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an override file holding a JSON array is kept as that array",
+      "setup": [
+        {
+          "op": "write",
+          "dir": "statePhantombotDir",
+          "name": "reply-mode-overrides.json",
+          "body": "[\"x\"]"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "reply-mode",
+            "text",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "args": [
+            "reply-mode",
+            "default",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "PHANTOMBOT_REPLY_MODE_STATE moves the override file",
+      "steps": [
+        {
+          "env": {
+            "PHANTOMBOT_REPLY_MODE_STATE": "<HOME>/custom-state.json"
+          },
+          "args": [
+            "reply-mode",
+            "text",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        },
+        {
+          "env": {
+            "PHANTOMBOT_REPLY_MODE_STATE": "<HOME>/custom-state.json"
+          },
+          "args": [
+            "reply-mode",
+            "default",
+            "--persona",
+            "p",
+            "--conversation",
+            "c"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,807 @@
+{
+  "area": "memory",
+  "logPrefix": "memory index",
+  "files": "memory",
+  "cases": [
+    {
+      "name": "link-graph mode (the default): BM25F hits, then linked neighbours",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {"args": ["memory", "search", "rustacean gateway"]},
+        {"args": ["memory", "search", "gateway", "--limit", "2"]},
+        {"args": ["memory", "search", "front door"]},
+        {"args": ["memory", "search", "kospel", "--scope", "kb"]},
+        {"args": ["memory", "search", "kospel", "--scope", "memory"]},
+        {"args": ["memory", "search", "heat pump", "--limit", "1"]}
+      ]
+    },
+    {
+      "name": "plain BM25 when expansion is off; limits clamp to 1..50, 0 means 5",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[retrieval.graph_expansion]\nenabled = false\n"}
+          ]
+        },
+        {"args": ["memory", "search", "rustacean gateway"]},
+        {"args": ["memory", "search", "gateway", "--limit", "60"]},
+        {"args": ["memory", "search", "gateway", "--limit", "0"]},
+        {"args": ["memory", "search", "gateway", "--limit=1"]},
+        {"args": ["memory", "search", "restart", "--scope=kb"]}
+      ]
+    },
+    {
+      "name": "graph expansion settings: more hops and neighbours, or none",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[retrieval.graph_expansion]\nhops = 3\nmax_add = 20\n"}
+          ]
+        },
+        {"args": ["memory", "search", "front door", "--limit", "1"]},
+        {"args": ["memory", "search", "orphan"]},
+        {"env": {"PHANTOMBOT_RETRIEVAL_GRAPH_MAX_ADD": "0"}, "args": ["memory", "search", "front door", "--limit", "1"]},
+        {"env": {"PHANTOMBOT_RETRIEVAL_GRAPH_HOPS": "1"}, "args": ["memory", "search", "front door", "--limit", "1"]},
+        {"env": {"PHANTOMBOT_RETRIEVAL_GRAPH_EXPANSION_ENABLED": "off"}, "args": ["memory", "search", "front door", "--limit", "1"]}
+      ]
+    },
+    {
+      "name": "queries the FTS sanitiser rewrites, and ones that match nothing",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {"args": ["memory", "search", "café señal"]},
+        {"args": ["memory", "search", "\"rustacean\" AND (gateway) NEAR"]},
+        {"args": ["memory", "search", "!!!"]},
+        {"args": ["memory", "search", "   "]},
+        {"args": ["memory", "search", "zzqx nothing here"]},
+        {"args": ["memory", "search", "ünïcode", "--scope", "memory"]}
+      ]
+    },
+    {
+      "name": "active drawer rows are searchable; closed ones are not",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {"args": ["memory", "search", "health before a deploy"]},
+        {"args": ["memory", "search", "comfort stays"]},
+        {"args": ["memory", "search", "audit done"]},
+        {"args": ["memory", "search", "rustacean", "--scope", "memory", "--limit", "10"]}
+      ]
+    },
+    {
+      "name": "conversation turns: their own scope, with provenance",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[retrieval.graph_expansion]\nenabled = false\n"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "rustacean gateway", "--scope", "turns"],
+          "setup": [
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/1", "persona": "phantom", "conversation": "telegram:1", "role": "user", "turnId": 1, "source": "principal", "audience": "private", "origin": "channel", "content": "[user 2026-12-01T10:00:00.000Z]\nIs the rustacean gateway up?"},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/2", "persona": "phantom", "conversation": "telegram:1", "role": "assistant", "turnId": 2, "source": "self", "audience": "private", "origin": "channel", "content": "[assistant 2026-12-01T10:00:05.000Z]\nThe rustacean gateway is up; kospel too."},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/phantomchat%3Agroup%3Ax/3", "persona": "phantom", "conversation": "phantomchat:group:x", "role": "user", "turnId": 3, "source": null, "audience": null, "origin": null, "content": "[user 2026-12-02T10:00:00.000Z]\nheat pump quotes in the group"}
+          ]
+        },
+        {"args": ["memory", "search", "rustacean gateway", "--limit", "10"]},
+        {"args": ["memory", "search", "heat pump quotes"]}
+      ]
+    },
+    {
+      "name": "--persona and PHANTOMBOT_PERSONA pick the persona searched",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime", "--persona", "kai"],
+          "env": {"PHANTOMBOT_PERSONA": "kai"},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/kai/kb", "name": "kai.md", "body": "---\ntype: concept\ntitle: Kai note\n---\n\nKai's rustacean gateway note.\n"}
+          ]
+        },
+        {"args": ["memory", "search", "rustacean", "--persona", "kai"]},
+        {"env": {"PHANTOMBOT_PERSONA": "kai"}, "args": ["memory", "search", "rustacean", "--limit", "1"]},
+        {"args": ["memory", "search", "rustacean", "--limit", "1"]}
+      ]
+    },
+    {
+      "name": "hybrid mode: BM25 and mock-embedder vectors fused by RRF",
+      "mockEmbed": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[embeddings]\nprovider = \"openai-compatible\"\n[embeddings.openai_compatible]\nbase_url = \"http://127.0.0.1:<MOCK_EMBED_PORT>/v1\"\nmodel = \"mock-embed\"\ndims = 8\nquery_prefix = \"query: \"\n"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "rustacean gateway"],
+          "setup": [
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/1", "persona": "phantom", "conversation": "telegram:1", "role": "user", "turnId": 1, "source": "principal", "audience": "private", "origin": "channel", "content": "[user 2026-12-01T10:00:00.000Z]\nIs the rustacean gateway up?"},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/2", "persona": "phantom", "conversation": "telegram:1", "role": "assistant", "turnId": 2, "source": "self", "audience": "private", "origin": "channel", "content": "[assistant 2026-12-01T10:00:05.000Z]\nThe rustacean gateway is up; kospel too."},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/phantomchat%3Agroup%3Ax/3", "persona": "phantom", "conversation": "phantomchat:group:x", "role": "user", "turnId": 3, "source": null, "audience": null, "origin": null, "content": "[user 2026-12-02T10:00:00.000Z]\nheat pump quotes in the group"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/decisions/aaaa000000000002.md", "chunkIndex": 0, "values": [-0.5625, -0.765625, -0.875, -0.3125, -0.890625, -0.0625, 0.7578125, -0.78125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/decisions/aaaa000000000002.md", "chunkIndex": 1, "values": [0.109375, -0.9375, 0.5859375, 0.3359375, 0.34375, 0.0078125, -0.640625, 0.3046875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/lessons/aaaa000000000001.md", "chunkIndex": 0, "values": [-0.96875, 0.8671875, 0.28125, -0.96875, -0.6171875, 0.8359375, -0.4765625, -0.5625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/lessons/aaaa000000000001.md", "chunkIndex": 1, "values": [0.421875, -0.9609375, -0.53125, -0.140625, 0.5, -0.6796875, 0.609375, -0.0078125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/gateway.md", "chunkIndex": 0, "values": [0.7578125, -0.796875, 0.0234375, 0.1796875, 0.9375, -0.953125, -0.4453125, -0.75], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/gateway.md", "chunkIndex": 1, "values": [0.2109375, 0.875, -0.6015625, 0.8984375, 0.921875, 0.875, 0.078125, 0.9609375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/heat-pump.md", "chunkIndex": 0, "values": [-0.171875, 0.265625, 0.7890625, 0.7578125, 0.546875, -0.6484375, 0.6328125, -0.890625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/heat-pump.md", "chunkIndex": 1, "values": [-0.5703125, -0.6484375, 0.5, 0.6875, -0.75, -0.34375, -0.1171875, 0.25], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/projects/archive/kept.md", "chunkIndex": 0, "values": [-0.2421875, 0.4140625, -0.078125, 0.5234375, 0.421875, 0.7109375, 0.71875, 0.953125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/projects/archive/kept.md", "chunkIndex": 1, "values": [-0.046875, 0.9375, 0.7265625, 0.21875, 0.6484375, 0.9453125, -0.0234375, -0.5625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/long-notes.md", "chunkIndex": 0, "values": [0.1484375, 0.0546875, 0.6484375, 0.640625, 0.8046875, 0.984375, 0.171875, 0.796875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/long-notes.md", "chunkIndex": 1, "values": [0.46875, -0.9609375, -0.640625, -0.9765625, -0.765625, 0.2734375, -0.46875, -0.203125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 0, "values": [0.125, 0.5546875, 0.859375, 0.8984375, 0.5234375, -0.640625, -0.65625, -0.84375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 1, "values": [-0.5, -0.1640625, 0.9375, 0.5234375, 0.4765625, -0.2578125, 0.484375, -0.9140625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 0, "values": [-0.609375, 0.953125, 0.40625, -0.4765625, 0.8125, 0.921875, -0.796875, 0.203125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 1, "values": [0.484375, 0.2890625, -0.3984375, -0.3828125, 0.1328125, -0.359375, 0.1484375, 0.7734375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "memory/2026-12-01.md", "chunkIndex": 0, "values": [-0.1328125, -0.6875, -0.8984375, 0.1484375, 0.65625, 0.046875, 0.9765625, -0.875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "memory/2026-12-01.md", "chunkIndex": 1, "values": [-0.4453125, 0.3515625, 0.5078125, 0.4296875, 0.796875, -0.671875, 0.6484375, -0.4609375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 7, "values": [0.6953125, -0.6796875, 0.078125, -0.875, 0.6328125, 0.375, -0.1015625, -0.3125], "spaceFingerprint": "v1:other"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 9, "values": [], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/telegram%3A1/1", "chunkIndex": null, "values": [0.8984375, -0.015625, -0.421875, 0.0234375, 0.6875, -0.21875, 0.890625, -0.5859375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/telegram%3A1/2", "chunkIndex": null, "values": [-0.5078125, 0.921875, -0.71875, -0.234375, 0.125, 0.359375, 0.1015625, 0.7578125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/phantomchat%3Agroup%3Ax/3", "chunkIndex": null, "values": [0.5390625, -0.5859375, 0.0078125, -0.9140625, 0.0625, -0.828125, 0.1640625, -0.1171875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"}
+          ]
+        },
+        {"args": ["memory", "search", "kospel", "--limit", "10"]},
+        {"args": ["memory", "search", "heat pump quotes", "--scope", "turns"]},
+        {"args": ["memory", "search", "restart", "--scope", "kb", "--limit", "3"]},
+        {"args": ["memory", "search", "nothing lexical zzqx", "--scope", "memory"]},
+        {"args": ["memory", "search", "!!!"]}
+      ]
+    },
+    {
+      "name": "hybrid mode: a vector of another size is skipped with a warning",
+      "mockEmbed": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[embeddings]\nprovider = \"openai-compatible\"\n[embeddings.openai_compatible]\nbase_url = \"http://127.0.0.1:<MOCK_EMBED_PORT>/v1\"\nmodel = \"mock-embed\"\ndims = 8\nquery_prefix = \"query: \"\n"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "rustacean gateway", "--limit", "3"],
+          "setup": [
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/1", "persona": "phantom", "conversation": "telegram:1", "role": "user", "turnId": 1, "source": "principal", "audience": "private", "origin": "channel", "content": "[user 2026-12-01T10:00:00.000Z]\nIs the rustacean gateway up?"},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/2", "persona": "phantom", "conversation": "telegram:1", "role": "assistant", "turnId": 2, "source": "self", "audience": "private", "origin": "channel", "content": "[assistant 2026-12-01T10:00:05.000Z]\nThe rustacean gateway is up; kospel too."},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/phantomchat%3Agroup%3Ax/3", "persona": "phantom", "conversation": "phantomchat:group:x", "role": "user", "turnId": 3, "source": null, "audience": null, "origin": null, "content": "[user 2026-12-02T10:00:00.000Z]\nheat pump quotes in the group"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/decisions/aaaa000000000002.md", "chunkIndex": 0, "values": [-0.5625, -0.765625, -0.875, -0.3125, -0.890625, -0.0625, 0.7578125, -0.78125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/decisions/aaaa000000000002.md", "chunkIndex": 1, "values": [0.109375, -0.9375, 0.5859375, 0.3359375, 0.34375, 0.0078125, -0.640625, 0.3046875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/lessons/aaaa000000000001.md", "chunkIndex": 0, "values": [-0.96875, 0.8671875, 0.28125, -0.96875, -0.6171875, 0.8359375, -0.4765625, -0.5625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/lessons/aaaa000000000001.md", "chunkIndex": 1, "values": [0.421875, -0.9609375, -0.53125, -0.140625, 0.5, -0.6796875, 0.609375, -0.0078125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/gateway.md", "chunkIndex": 0, "values": [0.7578125, -0.796875, 0.0234375, 0.1796875, 0.9375, -0.953125, -0.4453125, -0.75], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/gateway.md", "chunkIndex": 1, "values": [0.2109375, 0.875, -0.6015625, 0.8984375, 0.921875, 0.875, 0.078125, 0.9609375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/heat-pump.md", "chunkIndex": 0, "values": [-0.171875, 0.265625, 0.7890625, 0.7578125, 0.546875, -0.6484375, 0.6328125, -0.890625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/heat-pump.md", "chunkIndex": 1, "values": [-0.5703125, -0.6484375, 0.5, 0.6875, -0.75, -0.34375, -0.1171875, 0.25], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/projects/archive/kept.md", "chunkIndex": 0, "values": [-0.2421875, 0.4140625, -0.078125, 0.5234375, 0.421875, 0.7109375, 0.71875, 0.953125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/projects/archive/kept.md", "chunkIndex": 1, "values": [-0.046875, 0.9375, 0.7265625, 0.21875, 0.6484375, 0.9453125, -0.0234375, -0.5625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/long-notes.md", "chunkIndex": 0, "values": [0.1484375, 0.0546875, 0.6484375, 0.640625, 0.8046875, 0.984375, 0.171875, 0.796875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/long-notes.md", "chunkIndex": 1, "values": [0.46875, -0.9609375, -0.640625, -0.9765625, -0.765625, 0.2734375, -0.46875, -0.203125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 0, "values": [0.125, 0.5546875, 0.859375, 0.8984375, 0.5234375, -0.640625, -0.65625, -0.84375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 1, "values": [-0.5, -0.1640625, 0.9375, 0.5234375, 0.4765625, -0.2578125, 0.484375, -0.9140625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 0, "values": [-0.609375, 0.953125, 0.40625, -0.4765625, 0.8125, 0.921875, -0.796875, 0.203125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 1, "values": [0.484375, 0.2890625, -0.3984375, -0.3828125, 0.1328125, -0.359375, 0.1484375, 0.7734375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "memory/2026-12-01.md", "chunkIndex": 0, "values": [-0.1328125, -0.6875, -0.8984375, 0.1484375, 0.65625, 0.046875, 0.9765625, -0.875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "memory/2026-12-01.md", "chunkIndex": 1, "values": [-0.4453125, 0.3515625, 0.5078125, 0.4296875, 0.796875, -0.671875, 0.6484375, -0.4609375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 7, "values": [0.6953125, -0.6796875, 0.078125, -0.875, 0.6328125, 0.375, -0.1015625, -0.3125], "spaceFingerprint": "v1:other"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 9, "values": [], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/telegram%3A1/1", "chunkIndex": null, "values": [0.8984375, -0.015625, -0.421875, 0.0234375, 0.6875, -0.21875, 0.890625, -0.5859375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/telegram%3A1/2", "chunkIndex": null, "values": [-0.5078125, 0.921875, -0.71875, -0.234375, 0.125, 0.359375, 0.1015625, 0.7578125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/phantomchat%3Agroup%3Ax/3", "chunkIndex": null, "values": [0.5390625, -0.5859375, 0.0078125, -0.9140625, 0.0625, -0.828125, 0.1640625, -0.1171875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/gateway.md", "chunkIndex": 5, "values": [0.5, 0.5, 0.5, 0.5], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an edited note: TypeScript refreshes, then the index is fresh again",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "zeppelin"],
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps, now with a zeppelin.\n"},
+            {"op": "markFixtureModified", "path": "data/phantombot/personas/phantom/kb/runbooks/restart.md"}
+          ]
+        },
+        {"args": ["memory", "search", "zeppelin"]}
+      ]
+    },
+    {
+      "name": "a new note and a deleted one",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "zeppelin"],
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "new.md", "body": "a brand new zeppelin note\n"},
+            {"op": "removeFixtureFile", "path": "data/phantombot/personas/phantom/kb/runbooks/orphan.md"}
+          ]
+        },
+        {"args": ["memory", "search", "orphan"]}
+      ]
+    },
+    {
+      "name": "a drawer row filed after the last index",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "zeppelins routine"],
+          "setup": [
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000004", "kind": "norms", "content": "Zeppelins are routine here.", "status": "active"}
+          ]
+        },
+        {"args": ["memory", "search", "zeppelins routine"]}
+      ]
+    },
+    {
+      "name": "an index without the version stamp is stamped by TypeScript",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "rustacean", "--limit", "1"],
+          "setup": [
+            {"op": "clearIndexVersion", "persona": "phantom"}
+          ]
+        },
+        {"args": ["memory", "search", "rustacean", "--limit", "1"]}
+      ]
+    },
+    {
+      "name": "a persona with no index yet",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "rustacean", "--persona", "kai"],
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/kai/kb", "name": "kai.md", "body": "kai rustacean note\n"}
+          ]
+        },
+        {"args": ["memory", "search", "rustacean", "--persona", "kai"]}
+      ]
+    },
+    {
+      "name": "a failed query embedding is TypeScript's to report",
+      "mockEmbed": true,
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[embeddings]\nprovider = \"openai-compatible\"\n[embeddings.openai_compatible]\nbase_url = \"http://127.0.0.1:<MOCK_EMBED_PORT>/fail/v1\"\nmodel = \"mock-embed\"\ndims = 8\nquery_prefix = \"query: \"\n"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "rustacean gateway", "--limit", "2"],
+          "setup": [
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/1", "persona": "phantom", "conversation": "telegram:1", "role": "user", "turnId": 1, "source": "principal", "audience": "private", "origin": "channel", "content": "[user 2026-12-01T10:00:00.000Z]\nIs the rustacean gateway up?"},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/telegram%3A1/2", "persona": "phantom", "conversation": "telegram:1", "role": "assistant", "turnId": 2, "source": "self", "audience": "private", "origin": "channel", "content": "[assistant 2026-12-01T10:00:05.000Z]\nThe rustacean gateway is up; kospel too."},
+            {"op": "seedIndexedTurn", "path": "turns/phantom/phantomchat%3Agroup%3Ax/3", "persona": "phantom", "conversation": "phantomchat:group:x", "role": "user", "turnId": 3, "source": null, "audience": null, "origin": null, "content": "[user 2026-12-02T10:00:00.000Z]\nheat pump quotes in the group"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/decisions/aaaa000000000002.md", "chunkIndex": 0, "values": [-0.5625, -0.765625, -0.875, -0.3125, -0.890625, -0.0625, 0.7578125, -0.78125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/decisions/aaaa000000000002.md", "chunkIndex": 1, "values": [0.109375, -0.9375, 0.5859375, 0.3359375, 0.34375, 0.0078125, -0.640625, 0.3046875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/lessons/aaaa000000000001.md", "chunkIndex": 0, "values": [-0.96875, 0.8671875, 0.28125, -0.96875, -0.6171875, 0.8359375, -0.4765625, -0.5625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "drawers/lessons/aaaa000000000001.md", "chunkIndex": 1, "values": [0.421875, -0.9609375, -0.53125, -0.140625, 0.5, -0.6796875, 0.609375, -0.0078125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/gateway.md", "chunkIndex": 0, "values": [0.7578125, -0.796875, 0.0234375, 0.1796875, 0.9375, -0.953125, -0.4453125, -0.75], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/gateway.md", "chunkIndex": 1, "values": [0.2109375, 0.875, -0.6015625, 0.8984375, 0.921875, 0.875, 0.078125, 0.9609375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/heat-pump.md", "chunkIndex": 0, "values": [-0.171875, 0.265625, 0.7890625, 0.7578125, 0.546875, -0.6484375, 0.6328125, -0.890625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/concepts/heat-pump.md", "chunkIndex": 1, "values": [-0.5703125, -0.6484375, 0.5, 0.6875, -0.75, -0.34375, -0.1171875, 0.25], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/projects/archive/kept.md", "chunkIndex": 0, "values": [-0.2421875, 0.4140625, -0.078125, 0.5234375, 0.421875, 0.7109375, 0.71875, 0.953125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/projects/archive/kept.md", "chunkIndex": 1, "values": [-0.046875, 0.9375, 0.7265625, 0.21875, 0.6484375, 0.9453125, -0.0234375, -0.5625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/long-notes.md", "chunkIndex": 0, "values": [0.1484375, 0.0546875, 0.6484375, 0.640625, 0.8046875, 0.984375, 0.171875, 0.796875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/long-notes.md", "chunkIndex": 1, "values": [0.46875, -0.9609375, -0.640625, -0.9765625, -0.765625, 0.2734375, -0.46875, -0.203125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 0, "values": [0.125, 0.5546875, 0.859375, 0.8984375, 0.5234375, -0.640625, -0.65625, -0.84375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 1, "values": [-0.5, -0.1640625, 0.9375, 0.5234375, 0.4765625, -0.2578125, 0.484375, -0.9140625], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 0, "values": [-0.609375, 0.953125, 0.40625, -0.4765625, 0.8125, 0.921875, -0.796875, 0.203125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 1, "values": [0.484375, 0.2890625, -0.3984375, -0.3828125, 0.1328125, -0.359375, 0.1484375, 0.7734375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "memory/2026-12-01.md", "chunkIndex": 0, "values": [-0.1328125, -0.6875, -0.8984375, 0.1484375, 0.65625, 0.046875, 0.9765625, -0.875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "memory/2026-12-01.md", "chunkIndex": 1, "values": [-0.4453125, 0.3515625, 0.5078125, 0.4296875, 0.796875, -0.671875, 0.6484375, -0.4609375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/restart.md", "chunkIndex": 7, "values": [0.6953125, -0.6796875, 0.078125, -0.875, 0.6328125, 0.375, -0.1015625, -0.3125], "spaceFingerprint": "v1:other"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "kb/runbooks/orphan.md", "chunkIndex": 9, "values": [], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/telegram%3A1/1", "chunkIndex": null, "values": [0.8984375, -0.015625, -0.421875, 0.0234375, 0.6875, -0.21875, 0.890625, -0.5859375], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/telegram%3A1/2", "chunkIndex": null, "values": [-0.5078125, 0.921875, -0.71875, -0.234375, 0.125, 0.359375, 0.1015625, 0.7578125], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"},
+            {"op": "seedIndexVector", "persona": "phantom", "path": "turns/phantom/phantomchat%3Agroup%3Ax/3", "chunkIndex": null, "values": [0.5390625, -0.5859375, 0.0078125, -0.9140625, 0.0625, -0.828125, 0.1640625, -0.1171875], "spaceFingerprint": "v1:bf3739d250eca87d7a1284ba5fecbc97d5a40a322afb2e1f02364054ece8aff8"}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a config.toml key that loses to the environment is warned about",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[embeddings]\nprovider = \"none\"\n[embeddings.gemini]\napi_key = \"from-toml\"\n"}
+          ]
+        },
+        {"env": {"PHANTOMBOT_GEMINI_API_KEY": "from-env"}, "args": ["memory", "search", "rustacean", "--limit", "1"]}
+      ]
+    },
+    {
+      "name": "embeddings on the PhantomOps endpoint are kept or turned off by the brain that pays for them",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[embeddings]\nprovider = \"openai-compatible\"\n[embeddings.openai_compatible]\nbase_url = \"https://phantomops.app/api/v1\"\nmodel = \"phantomops/embeddings\"\ndims = 8\napi_key = \"k\"\n"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "rustacean", "--limit", "1"],
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/lena", "name": "config.toml", "body": "[harnesses]\nchain = [\"pi\"]\n[harnesses.pi.routing]\nprovider = \"phantomops\"\nprimary_model = \"m\"\n[embeddings]\nprovider = \"openai-compatible\"\n[embeddings.openai_compatible]\nbase_url = \"https://phantomops.app/api/v1\"\nmodel = \"phantomops/embeddings\"\ndims = 8\napi_key = \"k\"\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/lena/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"}
+          ]
+        },
+        {"env": {"PHANTOMBOT_DEFAULT_PERSONA": "lena"}, "args": ["memory", "search", "rustacean", "--limit", "1"]}
+      ]
+    },
+    {
+      "name": "a persona layer naming a host-only key is warned about, not refused",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {
+          "args": ["memory", "search", "kospel", "--limit", "1"],
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom", "name": "config.toml", "body": "memory_db = \"/nowhere/else.sqlite\"\n"}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "loosely typed retrieval and embedding settings are read as loadConfig reads them",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"},
+            {"op": "write", "dir": "config/phantombot", "name": "config.toml", "body": "[retrieval.graph_expansion]\nenabled = \"off\"\nhops = \"2\"\nmax_add = 1.7\n[embeddings]\nprovider = \"gemini\"\n[embeddings.gemini]\ndims = \"768\"\n"}
+          ]
+        },
+        {"args": ["memory", "search", "gateway", "--limit", "2"]},
+        {"env": {"PHANTOMBOT_RETRIEVAL_GRAPH_HOPS": "two", "PHANTOMBOT_RETRIEVAL_GRAPH_MAX_ADD": " 2 "}, "args": ["memory", "search", "gateway", "--limit", "2"]},
+        {"env": {"PHANTOMBOT_RETRIEVAL_GRAPH_EXPANSION_ENABLED": "1"}, "args": ["memory", "search", "gateway", "--limit", "2"]}
+      ]
+    },
+    {
+      "name": "a persona that does not exist",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {"args": ["memory", "search", "rustacean", "--persona", "ghost"]}
+      ]
+    },
+    {
+      "name": "help: the command tree, every subcommand, and the usage errors",
+      "steps": [
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "-h"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "search", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "get", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "list", "-h"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "today", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "journal", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "index", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "capture", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "drawers", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "backup", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "restore", "--help"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "bogus"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "get"]},
+        {"env": {"FORCE_COLOR": "1"}, "args": ["memory", "get", "--help"]}
+      ]
+    },
+    {
+      "name": "get, list and today read the persona directory and refuse escapes",
+      "steps": [
+        {
+          "prepare": true,
+          "args": ["memory", "search", "prime"],
+          "env": {},
+          "setup": [
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory", "name": "2026-12-01.md", "body": "# 2026-12-01\n\n- Deployed the rustacean gateway; kospel boiler held at 65 C.\n- café señal ünïcode probe.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "gateway.md", "body": "---\ntype: concept\ntitle: Rustacean Gateway\ndescription: What the front door is\ntags: [gateway, proxy]\naliases: [front door, edge proxy]\n---\n\n# Gateway\n\nThe rustacean gateway sits before everything. See [[Heat Pump]] and [restart](../runbooks/restart.md).\n\n## Limits\n\nKeep it small.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/concepts", "name": "heat-pump.md", "body": "---\ntype: concept\ntitle: Heat Pump\ntags: [heating]\n---\n\nThe kospel boiler and the heat pump quotes. Links to [[long-notes]].\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "restart.md", "body": "---\ntype: runbook\ntitle: Restart\n---\n\nRestart steps for the box.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "long-notes.md", "body": "---\ntype: procedure\ntitle: Long notes\n---\n\nRestart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. Restart notes. xxx😀😀 tail after the cut that no snippet shows.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/runbooks", "name": "orphan.md", "body": "---\ntype: atomic-note\ntitle: Orphan\n---\n\nNothing links here; gateway word once.\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/memory/archive", "name": "old.md", "body": "rustacean gateway in the archive\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": ".hidden.md", "body": "rustacean gateway hidden\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb", "name": "notes.txt", "body": "rustacean gateway text\n"},
+            {"op": "write", "dir": "data/phantombot/personas/phantom/kb/projects/archive", "name": "kept.md", "body": "rustacean gateway kept\n"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000001", "kind": "lessons", "content": "  Always check the rustacean gateway health before a deploy.  ", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000002", "kind": "decisions", "content": "Kospel comfort stays at 65 C max.", "status": "active"},
+            {"op": "seedDrawer", "persona": "phantom", "id": "aaaa000000000003", "kind": "commitments", "content": "Closed: rustacean gateway audit done.", "status": "discharged"}
+          ]
+        },
+        {"args": ["memory", "get", "memory/2026-12-01.md"]},
+        {"args": ["memory", "get", "kb/concepts/heat-pump.md"]},
+        {"args": ["memory", "get", "missing.md"]},
+        {"args": ["memory", "get", "./kb/../memory/2026-12-01.md"]},
+        {"args": ["memory", "get", "/etc/hosts"]},
+        {"args": ["memory", "get", "../../escape.md"]},
+        {"args": ["memory", "get", "memory/2026-12-01.md", "--persona", "kai"]},
+        {"args": ["memory", "get", "drawers/lessons/aaaa000000000001.md"]},
+        {"args": ["memory", "get", "drawers/commitments/aaaa000000000003.md"]},
+        {"args": ["memory", "get", "drawers/lessons/aaaa000000000002.md"]},
+        {"args": ["memory", "get", "drawers/lessons/aaaa000000009999.md"]},
+        {"args": ["memory", "list", "memory/archive"]},
+        {"args": ["memory", "list", "kb/projects"]},
+        {"args": ["memory", "list", "nope"]},
+        {"args": ["memory", "list", "../../../etc"]},
+        {"args": ["memory", "today", "--persona", "ghost"]}
+      ]
+    },
+    {
+      "name": "a read on a host without memory.sqlite creates nothing",
+      "steps": [
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "get", "drawers/lessons/aaaa000000000001.md"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "list"]},
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "today"]}
+      ]
+    },
+    {
+      "name": "a drive-letter path is not absolute on Unix: read answers not found",
+      "unixOnly": true,
+      "steps": [
+        {"env": {"NO_COLOR": "1"}, "args": ["memory", "get", "C:foo"]}
+      ]
+    }
+  ]
+}

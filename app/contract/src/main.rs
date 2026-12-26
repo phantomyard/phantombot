@@ -16,15 +16,17 @@
 //! file). `--alt` runs every other step on a second binary. Exits 1 on any
 //! mismatch.
 //!
-//! Slice 1 (R7): step-only suites with `"files": "none"`. Slice 2 (R7): the
-//! default workspace/turn snapshot (`"files": "snapshot"`, the default) and a
-//! declarative `setup` (seed a turn, a lock record or a guard ticket; write or
-//! chmod a file under the case home), so the workspace suite runs as data too.
-//! Anything the format cannot express yet (a setup hook that runs the engine
-//! itself, a custom `files` or `normText` function) is refused by name — it
-//! still runs under `tests/contract/run.ts`. The skip flags (`engineOnly`,
-//! `fallback`, `unixOnly`, `posixOnly`) are honoured the same way as the TS
-//! runner.
+//! Suites select a file snapshot with `"files"` and can prepare the case
+//! home with declarative `setup` operations. Suites that need unsupported
+//! setup or snapshots still run under `tests/contract/run.ts`. The skip flags
+//! (`engineOnly`, `fallback`, `unixOnly`, `posixOnly`) are honoured the same
+//! way as the TS runner.
+
+mod judge_snapshot;
+mod memory_snapshot;
+mod mock_embed;
+mod tasks_snapshot;
+mod vault_snapshot;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -270,6 +272,9 @@ struct Impl {
 }
 
 struct Step {
+    // Fixture preparation runs on the primary engine and does not enter the golden.
+    prepare: bool,
+    setup: Vec<SetupOp>,
     args: Vec<String>,
     env: BTreeMap<String, String>,
     cwd: Option<String>,
@@ -281,9 +286,46 @@ struct Step {
 /// (the TypeScript runner's ctx seeder helpers, spelled out).
 #[derive(Clone)]
 enum SetupOp {
+    RemoveFixtureFile {
+        path: String,
+    },
+    MarkFixtureModified {
+        path: String,
+    },
+    ClearIndexVersion {
+        persona: String,
+    },
+    SeedTasks(tasks_snapshot::Fixture),
+    SeedIndexedTurn(memory_snapshot::TurnFixture),
+    SeedIndexVector(memory_snapshot::VectorFixture),
+    SeedDrawer {
+        persona: String,
+        id: String,
+        kind: String,
+        content: String,
+        status: String,
+    },
+    SeedVault {
+        persona: String,
+        identity_file: Option<String>,
+        secrets: BTreeMap<String, String>,
+    },
+    PoisonVaultRow {
+        persona: String,
+        name: String,
+    },
+    SeedEnvVault {
+        secrets: BTreeMap<String, String>,
+    },
+    Mkdir {
+        dir: String,
+    },
     /// `seedTurn(id, state)`: a turn registry record for a live, finished,
     /// crashed or expired turn.
-    SeedTurn { id: String, state: String },
+    SeedTurn {
+        id: String,
+        state: String,
+    },
     /// `seedLock(label, fields, agoMs)`: a workspace lock record whose pid is
     /// a process that has already exited.
     SeedLock {
@@ -292,7 +334,10 @@ enum SetupOp {
         ago_ms: u64,
     },
     /// `seedTicket(label, owner)`: a guard ticket next to a lock record.
-    SeedTicket { label: String, owner: String },
+    SeedTicket {
+        label: String,
+        owner: String,
+    },
     /// `write(dir, name, body)`: a raw file under the case home.
     Write {
         dir: String,
@@ -300,10 +345,14 @@ enum SetupOp {
         body: String,
     },
     /// `chmod(dir, mode)`: a permission change on a directory under the home.
-    Chmod { dir: String, mode: u32 },
+    Chmod {
+        dir: String,
+        mode: u32,
+    },
 }
 
 struct Case {
+    mock_embed: bool,
     name: String,
     engine_only: bool,
     fallback: bool,
@@ -315,8 +364,13 @@ struct Case {
 
 struct Suite {
     area: String,
+    route: String,
     log_prefix: String,
     files: String,
+    /// The TypeScript suite's `normText`, for the normalisations that are not
+    /// a property of the area's output shape: `"stamp"` folds a backup /
+    /// restore stamp (`\d{8}T\d{6}Z`) to `<STAMP>`.
+    norm_text: Option<String>,
     cases: Vec<Case>,
 }
 
@@ -358,6 +412,64 @@ fn parse_setup(v: Option<&OJson>, area: &str, name: &str) -> Result<Vec<SetupOp>
     for item in list {
         let op = str_of(item, "op", &what)?;
         let parsed = match op {
+            "removeFixtureFile" => SetupOp::RemoveFixtureFile {
+                path: str_of(item, "path", &what)?.to_string(),
+            },
+            "markFixtureModified" => SetupOp::MarkFixtureModified {
+                path: str_of(item, "path", &what)?.to_string(),
+            },
+            "clearIndexVersion" => SetupOp::ClearIndexVersion {
+                persona: str_of(item, "persona", &what)?.to_string(),
+            },
+            "seedTasks" => {
+                let mut json = String::new();
+                item.write(&mut json);
+                SetupOp::SeedTasks(
+                    serde_json::from_str(&json)
+                        .map_err(|error| format!("{what} seedTasks: {error}"))?,
+                )
+            }
+            "seedIndexVector" => {
+                let mut json = String::new();
+                item.write(&mut json);
+                SetupOp::SeedIndexVector(
+                    serde_json::from_str(&json)
+                        .map_err(|error| format!("{what} seedIndexVector: {error}"))?,
+                )
+            }
+            "seedIndexedTurn" => {
+                let mut json = String::new();
+                item.write(&mut json);
+                SetupOp::SeedIndexedTurn(
+                    serde_json::from_str(&json)
+                        .map_err(|error| format!("{what} seedIndexedTurn: {error}"))?,
+                )
+            }
+            "seedDrawer" => SetupOp::SeedDrawer {
+                persona: str_of(item, "persona", &what)?.to_string(),
+                id: str_of(item, "id", &what)?.to_string(),
+                kind: str_of(item, "kind", &what)?.to_string(),
+                content: str_of(item, "content", &what)?.to_string(),
+                status: str_of(item, "status", &what)?.to_string(),
+            },
+            "seedVault" => SetupOp::SeedVault {
+                persona: str_of(item, "persona", &what)?.to_string(),
+                identity_file: item
+                    .get("identityFile")
+                    .map(|_| str_of(item, "identityFile", &what).map(str::to_string))
+                    .transpose()?,
+                secrets: str_map(item.get("secrets"), &what)?,
+            },
+            "poisonVaultRow" => SetupOp::PoisonVaultRow {
+                persona: str_of(item, "persona", &what)?.to_string(),
+                name: str_of(item, "name", &what)?.to_string(),
+            },
+            "seedEnvVault" => SetupOp::SeedEnvVault {
+                secrets: str_map(item.get("secrets"), &what)?,
+            },
+            "mkdir" => SetupOp::Mkdir {
+                dir: str_of(item, "dir", &what)?.to_string(),
+            },
             "seedTurn" => SetupOp::SeedTurn {
                 id: str_of(item, "id", &what)?.to_string(),
                 state: str_of(item, "state", &what)?.to_string(),
@@ -403,17 +515,47 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
         return Err("suite must be an object".to_string());
     }
     let area = str_of(&root, "area", "suite")?.to_string();
+    let route = root
+        .get("route")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&area)
+        .to_string();
     let log_prefix = str_of(&root, "logPrefix", "suite")?.to_string();
     let files = root
         .get("files")
         .and_then(|v| v.as_str())
         .unwrap_or("snapshot")
         .to_string();
-    if files != "none" && files != "snapshot" {
+    if !matches!(
+        files.as_str(),
+        "none"
+            | "snapshot"
+            | "reply-mode"
+            | "judge"
+            | "env"
+            | "vault"
+            | "memory"
+            | "memory-writes"
+            | "tasks"
+    ) {
         return Err(format!(
-            "{area}: files \"{files}\" is not supported by the Rust runner yet (\"none\" or \"snapshot\")"
+            "{area}: files \"{files}\" is not supported by the Rust runner"
         ));
     }
+    let norm_text = match root.get("normText") {
+        None => None,
+        Some(v) => {
+            let kind = v
+                .as_str()
+                .ok_or_else(|| "suite: normText must be a string".to_string())?;
+            if !matches!(kind, "stamp" | "tasks") {
+                return Err(format!(
+                    "{area}: normText \"{kind}\" is not supported by the Rust runner"
+                ));
+            }
+            Some(kind.to_string())
+        }
+    };
     let cases_v = require(&root, "cases", "suite")?
         .as_array()
         .ok_or("suite: cases must be an array")?;
@@ -442,7 +584,15 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
                         .ok_or_else(|| format!("{step_what}: args must be strings"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            let prepare = match s.get("prepare") {
+                None => false,
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| format!("{step_what}: prepare must be a boolean"))?,
+            };
             steps.push(Step {
+                prepare,
+                setup: parse_setup(s.get("setup"), &area, &step_what)?,
                 args,
                 env: str_map(s.get("env"), &step_what)?,
                 cwd: s.get("cwd").and_then(|v| v.as_str()).map(str::to_string),
@@ -452,6 +602,10 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
         }
         let setup = parse_setup(c.get("setup"), &area, &name)?;
         out.push(Case {
+            mock_embed: c
+                .get("mockEmbed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             name,
             engine_only: c
                 .get("engineOnly")
@@ -469,8 +623,10 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
     }
     Ok(Suite {
         area,
+        route,
         log_prefix,
         files,
+        norm_text,
         cases: out,
     })
 }
@@ -708,6 +864,16 @@ fn replace_uuids(text: &str) -> String {
 fn subst_tokens(text: &str, home: &str) -> String {
     let mut out = text.replace("<HOME>", home);
     out = out.replace("<SELF_PID>", &std::process::id().to_string());
+    if out.contains("<BACKUP_FILE>") {
+        if let Some(name) = first_backup_name(Path::new(home)) {
+            let path = Path::new(home)
+                .join("data")
+                .join("phantombot")
+                .join("backups")
+                .join(name);
+            out = out.replace("<BACKUP_FILE>", &path.to_string_lossy());
+        }
+    }
     for label in LABELS {
         let token = format!("<LOCK:{label}>");
         if out.contains(&token) {
@@ -725,16 +891,55 @@ fn subst_tokens(text: &str, home: &str) -> String {
     out
 }
 
+/// The restore point a case took: the first `memory.<stamp>.sqlite` in the
+/// backups directory (runner.ts `backupFile(ctx)`).
+fn first_backup_name(home: &Path) -> Option<String> {
+    let dir = home.join("data").join("phantombot").join("backups");
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_backup_name(name))
+        .collect();
+    names.sort();
+    names.into_iter().next()
+}
+
+/// `memory.<YYYYMMDD>T<HHMMSS>Z.sqlite`.
+fn is_backup_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("memory.") else {
+        return false;
+    };
+    let Some(stamp) = rest.strip_suffix(".sqlite") else {
+        return false;
+    };
+    let bytes = stamp.as_bytes();
+    bytes.len() == 16
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'T'
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'Z'
+}
+
 /// A named directory under the case home that setup can write to.
 fn setup_dir(home: &str, name: &str) -> Result<PathBuf, String> {
     let base = Path::new(home);
     match name {
         "home" => Ok(base.to_path_buf()),
         "stateDir" => Ok(base.join("state")),
+        "statePhantombotDir" => Ok(base.join("state").join("phantombot")),
         "lockDir" => Ok(base.join("state").join("phantombot").join("workspaces")),
         "turnDir" => Ok(base.join("state").join("phantombot").join("turns")),
         "configDir" => Ok(base.join("config")),
         "dataDir" => Ok(base.join("data")),
+        relative
+            if relative.contains('/')
+                && relative.split('/').all(|part| {
+                    !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', ':'])
+                }) =>
+        {
+            Ok(base.join(relative))
+        }
         other => Err(format!("unknown setup dir \"{other}\"")),
     }
 }
@@ -758,10 +963,52 @@ fn me_entries() -> Vec<(String, OJson)> {
 }
 
 /// Apply a case's declarative setup before its first step.
-fn apply_setup(case: &Case, home: &Path) -> Result<(), String> {
+fn apply_setup(ops: &[SetupOp], home: &Path) -> Result<(), String> {
     let home_s = home.to_string_lossy().into_owned();
-    for op in &case.setup {
+    for op in ops {
         match op {
+            SetupOp::RemoveFixtureFile { path } => {
+                fs::remove_file(setup_dir(&home_s, path)?)
+                    .map_err(|error| format!("remove fixture {path}: {error}"))?;
+            }
+            SetupOp::MarkFixtureModified { path } => {
+                let file = setup_dir(&home_s, path)?;
+                let modified = SystemTime::now() + Duration::from_secs(60);
+                fs::File::options()
+                    .write(true)
+                    .open(file)
+                    .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(modified)))
+                    .map_err(|error| format!("mark fixture modified {path}: {error}"))?;
+            }
+            SetupOp::ClearIndexVersion { persona } => {
+                memory_snapshot::clear_index_version(home, persona)?;
+            }
+            SetupOp::SeedTasks(tasks) => tasks.seed(home)?,
+            SetupOp::SeedIndexedTurn(turn) => turn.seed(home)?,
+            SetupOp::SeedIndexVector(vector) => vector.seed(home)?,
+            SetupOp::SeedDrawer {
+                persona,
+                id,
+                kind,
+                content,
+                status,
+            } => {
+                memory_snapshot::seed_drawer(home, persona, id, kind, content, status)?;
+            }
+            SetupOp::SeedVault {
+                persona,
+                identity_file,
+                secrets,
+            } => vault_snapshot::seed_vault(home, persona, identity_file.as_deref(), secrets)
+                .map_err(|err| format!("seed vault: {err}"))?,
+            SetupOp::PoisonVaultRow { persona, name } => {
+                vault_snapshot::poison_row(home, persona, name)
+                    .map_err(|err| format!("seed unreadable vault row: {err}"))?
+            }
+            SetupOp::SeedEnvVault { secrets } => vault_snapshot::seed(home, secrets)
+                .map_err(|err| format!("seed env vault: {err}"))?,
+            SetupOp::Mkdir { dir } => fs::create_dir_all(setup_dir(&home_s, dir)?)
+                .map_err(|e| format!("mkdir {dir}: {e}"))?,
             SetupOp::SeedTurn { id, state } => {
                 let mut rec: Vec<(String, OJson)> = vec![
                     ("id".into(), OJson::from_str(id)),
@@ -875,7 +1122,12 @@ fn apply_setup(case: &Case, home: &Path) -> Result<(), String> {
             SetupOp::Write { dir, name, body } => {
                 let d = setup_dir(&home_s, dir)?;
                 let name = subst_tokens(name, &home_s);
-                let body = subst_tokens(body, &home_s);
+                let mut body = subst_tokens(body, &home_s);
+                if body.contains("<MOCK_EMBED_PORT>") {
+                    let port = fs::read_to_string(home.join("mock-port"))
+                        .map_err(|error| format!("read mock embedder port: {error}"))?;
+                    body = body.replace("<MOCK_EMBED_PORT>", &port);
+                }
                 write_file(&d, &name, &body)?;
             }
             SetupOp::Chmod { dir, mode } => {
@@ -1134,6 +1386,32 @@ fn norm_text(text: &str, home: &str, log_prefix: &str) -> String {
     lines.join("\n").replace('\\', "/")
 }
 
+/// The TypeScript suite's own `normText`, applied to a step's normalised
+/// stdout/stderr after the shared normalisation.
+fn apply_suite_norm(step: Value, norm: Option<&str>) -> Value {
+    let normalize = match norm {
+        Some("stamp") => fold_stamp,
+        Some("tasks") => tasks_snapshot::normalize_text,
+        _ => return step,
+    };
+    let mut out = step;
+    for field in ["stdout", "stderr"] {
+        if let Some(text) = out[field].as_str() {
+            out[field] = Value::String(normalize(text));
+        }
+    }
+    out
+}
+
+/// `\d{8}T\d{6}Z` → `<STAMP>`: a backup or restore point's name carries the
+/// second it was taken.
+pub fn fold_stamp(text: &str) -> String {
+    use std::sync::LazyLock;
+    static STAMP: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\d{8}T\d{6}Z").unwrap());
+    STAMP.replace_all(text, "<STAMP>").into_owned()
+}
+
 fn bun_argv(suite_path: &Path) -> Vec<String> {
     let root = absolute(suite_path)
         .parent()
@@ -1319,6 +1597,7 @@ fn run_step(
     home: &Path,
     imp: &Impl,
     step: &Step,
+    route: &str,
     log_prefix: &str,
     case: &str,
     idx: usize,
@@ -1408,10 +1687,40 @@ fn run_step(
             ));
         }
     }
+    let normalize = |text| {
+        let text = norm_text(text, &home_s, log_prefix);
+        if route == "judge" {
+            return judge_snapshot::normalize_output(&text);
+        }
+        if route == "memory" {
+            return memory_snapshot::normalize_output(&text);
+        }
+        if !matches!(route, "reply-mode" | "env" | "vault") {
+            return text;
+        }
+        let mut text = text
+            .split('\n')
+            .filter(|line| {
+                !(line.starts_with(char::is_whitespace) && line.trim_start().starts_with("at "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if route == "vault" {
+            static TOML_REASON: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(Invalid TOML document: ).*").unwrap()
+                });
+            text = TOML_REASON.replace_all(&text, "${1}<REASON>").into_owned();
+        }
+        while text.contains("\n\n\n") {
+            text = text.replace("\n\n\n", "\n\n");
+        }
+        text
+    };
     Ok(json!({
         "exit": status.code().map(Value::from).unwrap_or(Value::Null),
-        "stdout": norm_text(&stdout, &home_s, log_prefix),
-        "stderr": norm_text(&stderr, &home_s, log_prefix),
+        "stdout": normalize(&stdout),
+        "stderr": normalize(&stderr),
     }))
 }
 
@@ -1428,29 +1737,96 @@ fn read_all<R: Read>(pipe: Option<R>) -> Vec<u8> {
 fn run_case(suite: &Suite, case: &Case, imp: &Impl, alt: Option<&Impl>) -> Result<Value, String> {
     let home = temp_home(&suite.area);
     let home_s = home.to_string_lossy().into_owned();
-    if let Err(e) = apply_setup(case, &home) {
+    let _mock = if case.mock_embed {
+        match mock_embed::MockEmbed::start(&home) {
+            Ok(mock) => Some(mock),
+            Err(error) => {
+                let _ = fs::remove_dir_all(&home);
+                return Err(format!("start mock embedder: {error}"));
+            }
+        }
+    } else {
+        None
+    };
+    if let Err(e) = apply_setup(&case.setup, &home) {
         let _ = fs::remove_dir_all(&home);
         return Err(e);
     }
     let mut steps: Vec<Value> = Vec::new();
     let mut failure: Option<String> = None;
     for (i, step) in case.steps.iter().enumerate() {
-        let run = match (alt, i % 2) {
-            (Some(a), 1) => a,
+        let run = match (alt, step.prepare, steps.len() % 2) {
+            (Some(a), false, 1) => a,
             _ => imp,
         };
-        match run_step(&home, run, step, &suite.log_prefix, &case.name, i) {
-            Ok(v) => steps.push(v),
+        if let Err(e) = apply_setup(&step.setup, &home) {
+            failure = Some(e);
+            break;
+        }
+        match run_step(
+            &home,
+            run,
+            step,
+            &suite.route,
+            &suite.log_prefix,
+            &case.name,
+            i,
+        ) {
+            Ok(v) if step.prepare => {
+                if v["exit"].as_i64() != Some(0) {
+                    failure = Some(format!(
+                        "{}: preparation step {} failed: {v}",
+                        case.name,
+                        i + 1
+                    ));
+                    break;
+                }
+            }
+            Ok(v) => steps.push(apply_suite_norm(v, suite.norm_text.as_deref())),
             Err(e) => {
                 failure = Some(e);
                 break;
             }
         }
     }
-    let files = if suite.files == "none" {
-        json!({})
-    } else {
-        json!({
+    let files = match suite.files.as_str() {
+        "env" => vault_snapshot::snapshot(&home, false)
+            .map(|personas| json!({ "personas": personas }))
+            .map_err(|err| format!("env vault snapshot: {err}")),
+        "vault" => vault_snapshot::snapshot(&home, true)
+            .map(|personas| {
+                let legacy: Vec<_> = [
+                    ".env",
+                    ".env.migrated-to-vault",
+                    "config/phantombot/.env",
+                    "config/phantombot/.env.migrated-to-vault",
+                ]
+                .into_iter()
+                .filter(|path| home.join(path).exists())
+                .collect();
+                json!({ "personas": personas, "legacy": legacy })
+            })
+            .map_err(|err| format!("vault snapshot: {err}")),
+        "judge" => judge_snapshot::snapshot(&home).map(|memory| json!({ "memory": memory })),
+        "memory" => memory_snapshot::snapshot(&home),
+        "memory-writes" => memory_snapshot::writes_snapshot(&home),
+        "tasks" => tasks_snapshot::snapshot(&home),
+        "none" => Ok(json!({})),
+        "reply-mode" => {
+            let state: Vec<_> = [
+                "state/phantombot/reply-mode-overrides.json",
+                "custom-state.json",
+            ]
+            .into_iter()
+            .filter_map(|name| {
+                let body = fs::read_to_string(home.join(name)).ok()?;
+                let body = replace_iso(&body.replace(&home_s, "<HOME>"));
+                Some(format!("{name} {body}"))
+            })
+            .collect();
+            Ok(json!({ "state": state }))
+        }
+        _ => Ok(json!({
             "workspaces": snapshot_dir(
                 &home.join("state").join("phantombot").join("workspaces"),
                 &home_s,
@@ -1459,7 +1835,7 @@ fn run_case(suite: &Suite, case: &Case, imp: &Impl, alt: Option<&Impl>) -> Resul
                 &home.join("state").join("phantombot").join("turns"),
                 &home_s,
             ),
-        })
+        })),
     };
     // A setup chmod can leave the lock dir read-only; make cleanup possible.
     #[cfg(unix)]
@@ -1474,7 +1850,7 @@ fn run_case(suite: &Suite, case: &Case, imp: &Impl, alt: Option<&Impl>) -> Resul
     if let Some(e) = failure {
         return Err(e);
     }
-    Ok(json!({ "steps": steps, "files": files }))
+    Ok(json!({ "steps": steps, "files": files? }))
 }
 
 fn pretty(v: &Value) -> String {
@@ -1745,10 +2121,11 @@ mod tests {
         let mut names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
         names.sort();
         assert_eq!(names, keys);
-        assert!(suite.cases.iter().any(|c| c
-            .setup
-            .iter()
-            .any(|op| matches!(op, SetupOp::SeedLock { .. }))));
+        assert!(suite.cases.iter().any(|c| {
+            c.setup
+                .iter()
+                .any(|op| matches!(op, SetupOp::SeedLock { .. }))
+        }));
     }
 
     #[test]
@@ -1756,6 +2133,7 @@ mod tests {
         let text = r#"{"area":"x","logPrefix":"x:","cases":[{"name":"c","steps":[]}]}"#;
         let suite = parse_suite(text, Path::new("x.suite.json")).unwrap();
         assert_eq!(suite.files, "snapshot");
+        assert_eq!(suite.route, "x");
         let bad = r#"{"area":"x","logPrefix":"x:","files":"custom","cases":[]}"#;
         let err = parse_suite(bad, Path::new("x.suite.json")).err().unwrap();
         assert!(err.contains("custom"), "{err}");
@@ -1811,6 +2189,7 @@ mod tests {
     #[test]
     fn a_declarative_setup_writes_its_state_before_the_steps() {
         let case = Case {
+            mock_embed: false,
             name: "c".into(),
             engine_only: false,
             fallback: false,
@@ -1831,7 +2210,7 @@ mod tests {
         };
         let home = temp_home("setup-test");
         let home_s = home.to_string_lossy().into_owned();
-        apply_setup(&case, &home).unwrap();
+        apply_setup(&case.setup, &home).unwrap();
         let turn = fs::read_to_string(home.join("state/phantombot/turns/t-1.json")).unwrap();
         assert!(
             turn.starts_with(
@@ -1852,5 +2231,87 @@ mod tests {
         );
         assert!(snap[0].contains("\"pid\":\"<PID>\""), "{snap:?}");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn memory_writes_suite_parses_as_data_with_its_stamp_norm() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/contract");
+        let path = dir.join("memory-writes.suite.json");
+        let suite = parse_suite(&fs::read_to_string(&path).unwrap(), &path).unwrap();
+        assert_eq!(suite.files, "memory-writes");
+        assert_eq!(suite.route, "memory");
+        assert_eq!(suite.norm_text.as_deref(), Some("stamp"));
+        let expected: Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("memory-writes.expected.json")).unwrap(),
+        )
+        .unwrap();
+        let mut keys: Vec<String> = expected.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        let mut names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
+        names.sort();
+        assert_eq!(names, keys);
+        assert!(suite.cases.iter().any(|c| c
+            .steps
+            .iter()
+            .any(|s| s.args.iter().any(|a| a == "<BACKUP_FILE>"))));
+        let bad = r#"{"area":"x","logPrefix":"x:","normText":"lower","cases":[]}"#;
+        let err = parse_suite(bad, Path::new("x.suite.json")).err().unwrap();
+        assert!(err.contains("lower"), "{err}");
+    }
+
+    #[test]
+    fn stamps_fold_and_backup_names_are_recognised() {
+        assert_eq!(
+            fold_stamp("memory.20261226T033000Z.sqlite"),
+            "memory.<STAMP>.sqlite"
+        );
+        assert_eq!(
+            fold_stamp("no stamp 2026-12-26T03:30:00Z"),
+            "no stamp 2026-12-26T03:30:00Z"
+        );
+        assert!(is_backup_name("memory.20261226T033000Z.sqlite"));
+        assert!(!is_backup_name("memory.sqlite"));
+        assert!(!is_backup_name("memory.20261226T033000Z.sqlite.tmp"));
+        assert!(!is_backup_name(".memory.20261226T033000Z.sqlite"));
+        let home = temp_home("backup-token");
+        let backups = home.join("data/phantombot/backups");
+        fs::create_dir_all(&backups).unwrap();
+        fs::write(backups.join("memory.20261226T033000Z.sqlite"), b"x").unwrap();
+        fs::write(backups.join(".hidden"), b"x").unwrap();
+        let out = subst_tokens("restore --from <BACKUP_FILE>", &home.to_string_lossy());
+        assert!(
+            out.ends_with("data/phantombot/backups/memory.20261226T033000Z.sqlite"),
+            "{out}"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn every_suite_case_names_match_its_expectations() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/contract");
+        let mut checked = 0;
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json")
+                || !path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with(".suite.json")
+            {
+                continue;
+            }
+            let suite = parse_suite(&fs::read_to_string(&path).unwrap(), &path).unwrap();
+            let expected_path = path.with_file_name(format!("{}.expected.json", suite.area));
+            let expected: Value =
+                serde_json::from_str(&fs::read_to_string(&expected_path).unwrap()).unwrap();
+            let mut keys: Vec<String> = expected.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            let mut names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
+            names.sort();
+            assert_eq!(names, keys, "{}", suite.area);
+            checked += 1;
+        }
+        assert_eq!(checked, 21);
     }
 }

@@ -1,0 +1,387 @@
+{
+  "area": "judge",
+  "logPrefix": "ruling:",
+  "files": "judge",
+  "cases": [
+    {
+      "name": "judge --help and judge rule --help print the usage",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "judge",
+            "--help"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "judge",
+            "rule",
+            "--help"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "judge",
+            "rule",
+            "-h"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "judge with no subcommand and an unknown subcommand show the usage and error",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "judge"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "judge",
+            "bogus"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "judge rule with a missing positional shows the usage and the citty error",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "judge",
+            "rule"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false,
+          "args": [
+            "judge",
+            "rule",
+            "allow"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "allow files a ruling into the decisions drawer and syncs its index note",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "billing@vendor.com",
+            "--note",
+            "invoice PDFs only"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a second ruling on the same subject supersedes the first, and clear withdraws it",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "billing@vendor.com"
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "deny",
+            "Billing@Vendor.com",
+            "--note",
+            "any bank-detail change comes back to me"
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "clear",
+            "billing@vendor.com"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rulings on different subjects coexist and clear only touches its own key",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "hook-a"
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "deny",
+            "hook-b"
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "clear",
+            "hook-a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an unknown ruling or an empty subject is refused with exit 2",
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "maybe",
+            "hook-a"
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "ALLOW",
+            "  "
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "",
+            "hook-a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the ruling word is trimmed and lowercased; the subject is normalised into the key",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "  Allow  ",
+            "  [Webhook]  Stripe\n\nevents "
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "DENY",
+            "[webhook] stripe events"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "persona picks the drawer the ruling files into",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "hook-a",
+            "--persona",
+            "lena"
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "hook-a",
+            "--persona",
+            "lena",
+            "--note",
+            "second"
+          ]
+        },
+        {
+          "env": {
+            "PHANTOMBOT_PERSONA": "kai"
+          },
+          "args": [
+            "judge",
+            "rule",
+            "deny",
+            "hook-a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a persona with its own config.toml files its ruling like any other",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        },
+        {
+          "op": "write",
+          "dir": "data/phantombot/personas/lena",
+          "name": "config.toml",
+          "body": "memory_db = \"/nowhere/else.sqlite\"\n[embeddings]\nprovider = \"none\"\n"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "hook-a",
+            "--persona",
+            "lena"
+          ]
+        },
+        {
+          "env": {
+            "PHANTOMBOT_PERSONA": "lena"
+          },
+          "args": [
+            "judge",
+            "rule",
+            "deny",
+            "hook-a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unknown flags are accepted and --flag=value forms parse",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "hook-a",
+            "--note=one line",
+            "--bogus"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "without a primed data directory the store cannot open: allow fails, clear reports zero",
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "rule",
+            "allow",
+            "hook-a"
+          ]
+        },
+        {
+          "args": [
+            "judge",
+            "rule",
+            "clear",
+            "hook-a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the rule gate applies with flags before the subcommand",
+      "setup": [
+        {
+          "op": "mkdir",
+          "dir": "data/phantombot"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "judge",
+            "--bogus",
+            "rule",
+            "allow",
+            "hook-a"
+          ]
+        }
+      ]
+    }
+  ]
+}
