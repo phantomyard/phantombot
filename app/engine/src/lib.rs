@@ -7,8 +7,7 @@
 //!
 //! Ported so far: `workspace lock|unlock|status` (S2, with help/usage/parser
 //! in Rust since R7), `vault list|get|set|unset|exec` (S3), `memory search`
-//! (S3 memory, D), `task list|show|log` (tasks, T1), and behind the
-//! contract-route gate `memory capture` (R1), root `--help` and the root
+//! (S3 memory, D), `task list|show|log` (tasks, T1), `memory capture` (R1), root `--help` and the root
 //! invocation (`--version`, unknown command, no command), `reply-mode`,
 //! `judge rule`, the `env` alias of `vault`, and the R7 command trees —
 //! `logs`/`start`/`stop`/`restart`, `update`/`fix-signing`/`backfill-identity`,
@@ -20,11 +19,10 @@
 //! `PHANTOMYARD_NATIVE=0` (or off/false/no) sends everything to the
 //! TypeScript engine, for comparing the two or backing out of a port.
 //!
-//! R1-R8 are built alongside TypeScript but are NOT routed until R9
-//! (app/PLAN.md): they run natively only when the contract runner sets
-//! `PHANTOMYARD_CONTRACT_ROUTE=<area>` ([`contract_route`]), so a suite proves
-//! its area on every build in the PR that ports it and everything else stays
-//! on the TypeScript engine.
+//! R9 (item 16): every ported area runs natively by default. The contract
+//! runner still sets `PHANTOMYARD_CONTRACT_ROUTE=<area>` to open one area only
+//! ([`contract_route`]), so a suite can keep taking turns with the TypeScript
+//! engine until that engine is deleted.
 
 pub mod acp;
 pub mod acp_auto_install;
@@ -182,6 +180,11 @@ pub fn run_native(args: &[String]) -> Option<i32> {
     if !native_enabled() {
         return None;
     }
+    // Before the vault, the migration or anything else touches the disk: a
+    // tab press and claude's per-Bash hook must stay cheap and offline.
+    if let Some(code) = entrypoint(args) {
+        return Some(code);
+    }
     vault::bootstrap::enter_cli();
     // Item 15: the first run under the legacy `phantombot` name installs
     // itself as `phantomyard-ai` and runs the program migration. Best-effort,
@@ -213,7 +216,35 @@ pub fn run_native(args: &[String]) -> Option<i32> {
     }
 }
 
+/// The hidden commands phantombot starts itself with that need no config:
+/// tab completion, the body-path hook and the bounded turn's MCP server.
+fn entrypoint(args: &[String]) -> Option<i32> {
+    use std::io::Read;
+    let (command, rest) = args.split_first()?;
+    match command.as_str() {
+        completion::COMPLETE_SUBCOMMAND => Some(completion::complete_main(rest)),
+        turn::body_guard::BODY_GUARD_SUBCOMMAND => {
+            let mut event = Vec::new();
+            let _ = std::io::stdin().read_to_end(&mut event);
+            Some(turn::body_guard::run_body_guard_hook(
+                &String::from_utf8_lossy(&event),
+                vault::err,
+            ))
+        }
+        sandbox::mcp_server::SECURITY_MCP_SUBCOMMAND => {
+            Some(sandbox::mcp_server::security_mcp_main())
+        }
+        _ => None,
+    }
+}
+
 fn dispatch(args: &[String]) -> Option<i32> {
+    // Not in the root help, so the root checks below would call it unknown.
+    if let Some((command, rest)) = args.split_first() {
+        if command == "migrate" && contract_route("migrate") {
+            return migrate::cli::run(rest);
+        }
+    }
     if root_help::requested(args) {
         return contract_route("root-help").then(root_help::show);
     }
@@ -243,8 +274,6 @@ fn dispatch(args: &[String]) -> Option<i32> {
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
-        // S-last b (app/PLAN.md): the migration entry is unrouted until R9.
-        "migrate" if contract_route("migrate") => migrate::cli::run(rest),
         "tick" if contract_route("tick") => tasks::tick_entry::run(rest),
         "reply-mode" if contract_route("reply-mode") => reply_mode::run(rest),
         "env" if contract_route("env") => env::run(rest),
@@ -282,9 +311,8 @@ pub fn native_enabled() -> bool {
     js::toggle("PHANTOMYARD_NATIVE", true)
 }
 
-/// `PHANTOMYARD_CONTRACT_ROUTE=<area>`: the contract runner's gate for an
-/// R1-R8 area (app/PLAN.md). Set only by `tests/contract/runner.ts`; without
-/// it an R area's commands go to the TypeScript engine as before R9.
+/// Whether `area` runs natively: always, unless the contract runner narrowed
+/// this run to one area with `PHANTOMYARD_CONTRACT_ROUTE=<area>`.
 pub fn contract_route(area: &str) -> bool {
     route_matches(
         std::env::var("PHANTOMYARD_CONTRACT_ROUTE").ok().as_deref(),
@@ -293,7 +321,7 @@ pub fn contract_route(area: &str) -> bool {
 }
 
 fn route_matches(value: Option<&str>, area: &str) -> bool {
-    value == Some(area)
+    value.is_none_or(|v| v == area)
 }
 
 #[cfg(test)]
@@ -301,11 +329,12 @@ mod tests {
     use super::route_matches;
 
     #[test]
-    fn contract_route_only_opens_its_own_area() {
+    fn every_area_is_open_unless_the_runner_names_one() {
+        assert!(route_matches(None, "memory"));
+        assert!(route_matches(None, "setup"));
         assert!(route_matches(Some("memory"), "memory"));
         assert!(!route_matches(Some("tasks"), "memory"));
         assert!(!route_matches(Some(""), "memory"));
-        assert!(!route_matches(None, "memory"));
     }
 }
 pub mod mcp_catalog;

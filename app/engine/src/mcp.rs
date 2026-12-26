@@ -1254,7 +1254,7 @@ const PROXY: CommandDef = CommandDef {
     run: Some(proxy_run),
 };
 
-const MCP: CommandDef = CommandDef {
+pub(crate) const MCP: CommandDef = CommandDef {
     name: "mcp",
     description: "Connect this persona to MCP servers; the agent manages them, not a config file.",
     args: &[],

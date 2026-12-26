@@ -506,7 +506,7 @@ const NOTIFY_ARGS: &[ArgDef] = &[
     },
 ];
 
-const NOTIFY: CommandDef = CommandDef {
+pub(crate) const NOTIFY: CommandDef = CommandDef {
     name: "notify",
     description: "Send a message to every authorised owner on every configured channel.",
     args: NOTIFY_ARGS,

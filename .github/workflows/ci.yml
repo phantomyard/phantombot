@@ -639,7 +639,8 @@ jobs:
           front -p --help | grep 'phantombot ask' >/dev/null
           front notify --help | grep 'phantombot notify' >/dev/null
           code=0; front update || code=$?
-          test "$code" = 2 || { echo "update must be refused (exit 2), got $code"; exit 1; }
+          test "$code" = 1 || { echo "update must be refused (exit 1), got $code"; exit 1; }
+          grep -q 'Phantomyard Desktop updates itself' "$RUNNER_TEMP/front.err"
           # A real piped prompt and a literal desktop flag as the prompt, on a
           # scratch home and a persona that does not exist: both must get past
           # the parser to ask (which then refuses the persona), never to GTK.
@@ -836,13 +837,10 @@ jobs:
           mkdir -p "$work/bin" "$work/home"
           cp "../dist/phantombot-${{ matrix.name }}" "$work/bin/phantombot"
           chmod +x "$work/bin/phantombot"
-          # The command parse is behind the R9 gate until R9 opens it, and the
-          # probe migrate runs through the alias needs it today.
           env HOME="$work/home" \
             XDG_CONFIG_HOME="$work/home/.config" \
             XDG_DATA_HOME="$work/home/.local/share" \
             XDG_STATE_HOME="$work/home/.local/state" \
-            PHANTOMYARD_CONTRACT_ROUTE=root-help \
             "$work/bin/phantombot" --version > "$work/out.txt" 2> "$work/err.txt"
           echo '--- stdout'; cat "$work/out.txt"
           echo '--- stderr'; cat "$work/err.txt"

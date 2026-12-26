@@ -64,7 +64,7 @@ const BACKFILL_IDENTITY_ARGS: &[ArgDef] = &[
     },
 ];
 
-const UPDATE: CommandDef = CommandDef {
+pub(crate) const UPDATE: CommandDef = CommandDef {
     name: "update",
     description:
         "Fetch the latest release, verify its SHA256, swap the binary, optionally restart.",
@@ -85,7 +85,7 @@ fn update_run(p: &Parsed) -> i32 {
     crate::update::action::run_update(&input, &mut host)
 }
 
-const FIX_SIGNING: CommandDef = CommandDef {
+pub(crate) const FIX_SIGNING: CommandDef = CommandDef {
     name: "fix-signing",
     description:
         "macOS: install a stable signing identity so permissions stop re-prompting after updates.",
@@ -94,7 +94,7 @@ const FIX_SIGNING: CommandDef = CommandDef {
     run: Some(fix_signing_run),
 };
 
-const BACKFILL_IDENTITY: CommandDef = CommandDef {
+pub(crate) const BACKFILL_IDENTITY: CommandDef = CommandDef {
     name: "backfill-identity",
     description:
         "Fill gaps in every persona's SOUL.md and IDENTITY.md. Never overwrites; idempotent.",

@@ -144,7 +144,7 @@ const PERSONA_NEW_ARGS: &[ArgDef] = &[
     },
 ];
 
-const PERSONA: CommandDef = CommandDef {
+pub(crate) const PERSONA: CommandDef = CommandDef {
     name: "persona",
     description:
         "Create, import, list or switch personas. With no arguments it opens the persona TUI.",

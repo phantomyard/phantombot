@@ -28,7 +28,7 @@ const PERSONA_ARGS: &[ArgDef] = &[ArgDef {
     alias: None,
 }];
 
-const DECISION_MODEL: CommandDef = CommandDef {
+pub(crate) const DECISION_MODEL: CommandDef = CommandDef {
     name: "decision-model",
     description: "Configure the decision model (TypeSafe Jev) that scores the threat judge.",
     args: PERSONA_ARGS,
@@ -36,7 +36,7 @@ const DECISION_MODEL: CommandDef = CommandDef {
     run: Some(decision_model_run),
 };
 
-const JEV: CommandDef = CommandDef {
+pub(crate) const JEV: CommandDef = CommandDef {
     name: "jev",
     description: "Deprecated alias for `phantombot decision-model`.",
     args: PERSONA_ARGS,

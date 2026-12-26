@@ -150,7 +150,7 @@ const VOICE_ARGS: &[ArgDef] = &[ArgDef {
     alias: None,
 }];
 
-const ASK: CommandDef = CommandDef {
+pub(crate) const ASK: CommandDef = CommandDef {
     name: "ask",
     description: "Run one prompt through the persona and harness chain and print the reply.",
     args: ASK_ARGS,
@@ -203,7 +203,7 @@ fn ask_run(a: &Parsed) -> i32 {
     })
 }
 
-const BROWSER: CommandDef = CommandDef {
+pub(crate) const BROWSER: CommandDef = CommandDef {
     name: "browser",
     description:
         "Browse rendered pages with Chrome: text, screenshots, clicks and typing via Bun.WebView.",
@@ -212,7 +212,7 @@ const BROWSER: CommandDef = CommandDef {
     run: Some(crate::browser_cli::run),
 };
 
-const EMBEDDING: CommandDef = CommandDef {
+pub(crate) const EMBEDDING: CommandDef = CommandDef {
     name: "embedding",
     description:
         "Configure semantic-memory embeddings: Gemini, an OpenAI-compatible endpoint, or none.",
@@ -248,7 +248,7 @@ fn heartbeat_run(a: &Parsed) -> i32 {
     crate::heartbeat_cli::run_heartbeat_cli(persona.as_deref())
 }
 
-const HEARTBEAT: CommandDef = CommandDef {
+pub(crate) const HEARTBEAT: CommandDef = CommandDef {
     name: "heartbeat",
     description: "Mechanical 30-minute upkeep: promote captures, refresh the index, embed notes. No model call.",
     args: HEARTBEAT_ARGS,
@@ -256,7 +256,7 @@ const HEARTBEAT: CommandDef = CommandDef {
     run: Some(heartbeat_run),
 };
 
-const VOICE: CommandDef = CommandDef {
+pub(crate) const VOICE: CommandDef = CommandDef {
     name: "voice",
     description:
         "Configure speech-to-text and text-to-speech providers. Validates the key before saving.",

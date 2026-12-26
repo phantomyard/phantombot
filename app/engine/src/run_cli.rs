@@ -23,7 +23,7 @@ const RUN_ARGS: &[ArgDef] = &[ArgDef {
     alias: None,
 }];
 
-const RUN: CommandDef = CommandDef {
+pub(crate) const RUN: CommandDef = CommandDef {
     name: "run",
     description: "Run in the foreground: channels and harness loop. Ctrl-C to stop.",
     args: RUN_ARGS,

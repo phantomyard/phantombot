@@ -6,10 +6,139 @@
 //! candidate per line. `install` writes these stubs to the user's shell (see
 //! [`crate::completion_install`]).
 //!
-//! Only the script side is ported here. The `_complete` backend walks the whole
-//! command surface (subcommands, flags, aliases of every R7 command tree), so
-//! it stays on the TypeScript engine until every CLI tree is in Rust; the stubs
-//! call `phantombot _complete`, which routes there unchanged.
+//! [`complete_main`] is that backend. It reads the same command tables the
+//! parser and `--help` use, so a completion cannot name a flag that does not
+//! exist, and it never opens the vault or writes to disk.
+
+use crate::cli::{ArgKind, CommandDef};
+use crate::{
+    acp, decision_model, device, doctor_cli, env, group, install, judge, maintain, mcp, memory,
+    misc, notify, p2p, persona_cli, reply_mode, run_cli, service, setup, tasks, vault, workspace,
+};
+
+/// The hidden subcommand the shell stubs call.
+pub const COMPLETE_SUBCOMMAND: &str = "_complete";
+
+/// `mainCommand` (src/cli/index.ts): every command, in its order.
+const ROOT: CommandDef = CommandDef {
+    name: "phantombot",
+    description: "",
+    args: &[],
+    subcommands: &[
+        persona_cli::PERSONA,
+        maintain::BACKFILL_IDENTITY,
+        setup::TELEGRAM,
+        setup::PHANTOMCHAT,
+        setup::HARNESS,
+        misc::EMBEDDING,
+        env::ENV,
+        vault::VAULT,
+        mcp::MCP,
+        setup::INIT,
+        install::INSTALL,
+        install::UNINSTALL,
+        run_cli::RUN,
+        service::START,
+        service::STOP,
+        service::RESTART,
+        service::LOGS,
+        misc::ASK,
+        misc::BROWSER,
+        acp::ACP,
+        memory::MEMORY,
+        notify::NOTIFY,
+        misc::HEARTBEAT,
+        setup::NIGHTLY,
+        doctor_cli::DOCTOR,
+        tasks::TASK,
+        tasks::tick_entry::TICK,
+        maintain::UPDATE,
+        maintain::FIX_SIGNING,
+        misc::VOICE,
+        decision_model::DECISION_MODEL,
+        decision_model::JEV,
+        reply_mode::REPLY_MODE,
+        p2p::P2P,
+        device::DEVICE,
+        group::GROUP,
+        judge::JUDGE,
+        workspace::WORKSPACE,
+    ],
+    run: None,
+};
+
+/// `computeCompletions`: candidates for the last of `tokens` (the word under
+/// the cursor, possibly empty), given the words typed before it.
+fn compute_completions(tokens: &[String]) -> Vec<String> {
+    let (current, completed) = match tokens.split_last() {
+        Some((last, before)) => (last.as_str(), before),
+        None => ("", tokens),
+    };
+    // Flags never select a subcommand; the first other word that is not a
+    // subcommand is a positional of the current command, so descent stops.
+    let mut path: Vec<&CommandDef> = vec![&ROOT];
+    for word in completed.iter().filter(|w| !w.starts_with('-')) {
+        let node = path[path.len() - 1];
+        match node.subcommands.iter().find(|c| c.name == word) {
+            Some(next) => path.push(next),
+            None => break,
+        }
+    }
+    let node = path[path.len() - 1];
+
+    let pool: Vec<String> = if !current.starts_with('-') && !node.subcommands.is_empty() {
+        node.subcommands
+            .iter()
+            .map(|c| c.name.to_string())
+            .collect()
+    } else {
+        flags(node, path.len() == 1)
+    };
+    let mut out: Vec<String> = Vec::new();
+    for candidate in pool {
+        if candidate.starts_with(current) && !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+fn flags(node: &CommandDef, is_root: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in node.args {
+        if matches!(arg.kind, ArgKind::Positional) {
+            continue;
+        }
+        out.push(format!("--{}", arg.name));
+        if matches!(arg.kind, ArgKind::Boolean) {
+            out.push(format!("--no-{}", arg.name));
+        }
+        if let Some(alias) = arg.alias {
+            let dashes = if alias.len() == 1 { "-" } else { "--" };
+            out.push(format!("{dashes}{alias}"));
+        }
+    }
+    out.push("--help".to_string());
+    if is_root {
+        out.push("--version".to_string());
+    }
+    out
+}
+
+/// `phantombot _complete -- <words…>`: one candidate per line, always exit 0.
+pub fn complete_main(args: &[String]) -> i32 {
+    use std::io::Write;
+    let tokens = match args.iter().position(|a| a == "--") {
+        Some(i) => &args[i + 1..],
+        None => args,
+    };
+    let text: String = compute_completions(tokens)
+        .iter()
+        .map(|c| format!("{c}\n"))
+        .collect();
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    0
+}
 
 /// The shells `completionScript` emits a script for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +232,33 @@ complete -c {program} -f -a '(__{program}_complete)'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn complete(words: &[&str]) -> Vec<String> {
+        compute_completions(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_root_offers_every_command_the_help_names() {
+        let all = complete(&[""]);
+        for group in crate::root_help::HELP_GROUPS {
+            for name in group.commands {
+                assert!(all.iter().any(|c| c == name), "{name}");
+            }
+        }
+        assert_eq!(complete(&["--"]), ["--help", "--version"]);
+        assert_eq!(complete(&[]), all);
+    }
+
+    #[test]
+    fn subcommands_then_flags_filtered_by_the_typed_prefix() {
+        assert_eq!(complete(&["pers"]), ["persona"]);
+        assert_eq!(complete(&["vault", "un"]), ["unset"]);
+        assert!(complete(&["task", "add", ""]).contains(&"--in".to_string()));
+        assert_eq!(complete(&["tick", "--"]), ["--run-task", "--help"]);
+        // A word that is no subcommand is a positional: descent stops there.
+        assert_eq!(complete(&["vault", "nope", "un"]), ["unset"]);
+        assert!(complete(&["zzz"]).is_empty());
+    }
 
     #[test]
     fn every_supported_shell_is_a_valid_non_empty_script() {
