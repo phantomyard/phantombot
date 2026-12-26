@@ -1508,7 +1508,7 @@ fn skipped(case: &Case, imp: &Impl, alt: Option<&Impl>) -> bool {
     cfg!(windows) || is_root()
 }
 
-fn child_env(home: &Path, imp: &Impl, step: &Step, route: &str) -> BTreeMap<String, String> {
+fn child_env(home: &Path, imp: &Impl, step: &Step) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in std::env::vars_os() {
         // Non-Unicode env values (rare) are skipped rather than panicking.
@@ -1545,7 +1545,6 @@ fn child_env(home: &Path, imp: &Impl, step: &Step, route: &str) -> BTreeMap<Stri
         ("TEMP", tmp.to_string_lossy().into_owned()),
         ("TMP", tmp.to_string_lossy().into_owned()),
         ("PHANTOMBOT_LOG_LEVEL", "debug".to_string()),
-        ("PHANTOMYARD_CONTRACT_ROUTE", route.to_string()),
     ];
     for (k, v) in pairs {
         env.insert(k.to_string(), v);
@@ -1603,7 +1602,7 @@ fn run_step(
     case: &str,
     idx: usize,
 ) -> Result<Value, String> {
-    let env = child_env(home, imp, step, route);
+    let env = child_env(home, imp, step);
     // Node's `join(home, step.cwd)` appends cwd as a segment even when it
     // starts with a separator; `Path::join` would replace the home.
     let cwd = match &step.cwd {
