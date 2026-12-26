@@ -803,6 +803,40 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"old");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_swap_of_the_engine_only_build_relinks_the_console_launchers() {
+        // The engine-only legacy file after its first run: the installed
+        // `phantomyard-ai.exe` with `bin\phantomyard-ai.com` and the
+        // `phantombot.com` alias hard-linked to it. A self-update renames the
+        // old exe aside and must re-point both console links at the new file.
+        let dir = tmpdir();
+        let target = dir.path().join("phantomyard-ai.exe");
+        let launcher = crate::migrate::alias::console_launcher_path(&target);
+        let alias = crate::migrate::alias::alias_path(&target);
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::write(&target, b"old").unwrap();
+        fs::hard_link(&target, &launcher).unwrap();
+        fs::hard_link(&launcher, &alias).unwrap();
+        let temp = dir.path().join("phantomyard-ai.exe.update.tmp");
+        // A different size from `old`: `same_windows_file` compares size as
+        // well as timestamps, and two same-size writes a moment apart can share
+        // one, making the stale launcher look like it already links the new
+        // file.
+        fs::write(&temp, b"new build").unwrap();
+        let out = apply_update(&ApplyUpdateOpts {
+            temp_path: temp,
+            target_path: target.clone(),
+            proc_platform: Some("win32".into()),
+        })
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new build");
+        assert_eq!(fs::read(&launcher).unwrap(), b"new build");
+        assert_eq!(fs::read(&alias).unwrap(), b"new build");
+        assert_eq!(out.alias.unwrap().unwrap(), AliasState::Repaired);
+        assert!(dir.path().join("phantomyard-ai.exe.old").exists());
+    }
+
     // ---- cleanup_stale_update_artifacts -----------------------------
 
     #[test]

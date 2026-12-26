@@ -699,7 +699,7 @@ pub fn run_update_flow(
     let Some(target) = deps.detect_target(&platform, &arch) else {
         return Ok(UpdateFlowResult {
             reply: format!(
-                "can't self-update on this host: phantombot only ships binaries for linux-x64, linux-arm64, darwin-arm64, windows-x64, and windows-arm64 (this machine reports platform={platform} arch={arch})"
+                "can't self-update on this host: phantombot only ships binaries for linux-x64, linux-arm64, darwin-x64, darwin-arm64, windows-x64, and windows-arm64 (this machine reports platform={platform} arch={arch})"
             ),
             restart: None,
         });
@@ -1978,7 +1978,7 @@ mod tests {
         let r = run_update_flow(&input, &mut deps).unwrap();
         assert_eq!(
             r.reply,
-            "can't self-update on this host: phantombot only ships binaries for linux-x64, linux-arm64, darwin-arm64, windows-x64, and windows-arm64 (this machine reports platform=plan9 arch=mips)"
+            "can't self-update on this host: phantombot only ships binaries for linux-x64, linux-arm64, darwin-x64, darwin-arm64, windows-x64, and windows-arm64 (this machine reports platform=plan9 arch=mips)"
         );
         assert!(r.restart.is_none());
         assert_eq!(read_pending_update(&pending), None);
