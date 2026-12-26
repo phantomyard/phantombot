@@ -1,49 +1,39 @@
-# Phantombot dev/build/test in containers.
+# Phantombot build and test in containers.
 #
-# Usage:
-#   docker compose run --rm test         # run unit tests (bun test)
-#   docker compose run --rm typecheck    # tsc --noEmit
-#   docker compose run --rm build        # produce ./dist/phantombot on the host
-#   docker compose run --rm dev          # interactive shell with bun + watch
+#   docker compose run --rm test     # the engine's unit tests
+#   docker compose run --rm lint     # rustfmt and clippy
+#   docker compose run --rm build    # ./dist/phantombot on the host
+#   docker compose run --rm dev      # a shell with the toolchain
 #
-# All services share a single base image (target=source). The named volume
-# bun_modules keeps node_modules from being shadowed by the host bind mount.
+# The named volume keeps the build cache between runs.
 
 x-base: &base
-  build:
-    context: .
-    target: source
-  image: phantombot:source
-  working_dir: /app
-  # Run as the host user so dist/ and any other written files end up owned
-  # by you, not root. ${UID}/${GID} fall through to 1000 if unset.
+  build: .
+  image: phantombot:rust
+  # Run as the host user so dist/ ends up owned by you, not root.
   user: "${UID:-1000}:${GID:-1000}"
   volumes:
-    - .:/app
-    - bun_modules:/app/node_modules
+    - .:/repo
+    - cache:/cache
 
 services:
   test:
     <<: *base
-    container_name: phantombot-test
-    command: bun test
+    command: cargo test -p phantomyard-engine --lib --locked
 
-  typecheck:
+  lint:
     <<: *base
-    container_name: phantombot-typecheck
-    command: bun tsc --noEmit
+    command: sh -c "cargo fmt --all -- --check && cargo clippy -p phantomyard-engine --all-targets --locked -- -D warnings"
 
   build:
     <<: *base
-    container_name: phantombot-build
-    command: sh -c "mkdir -p dist && bun build --compile --target=bun-linux-x64 ./src/index.ts --outfile dist/phantombot && ls -lah dist/phantombot"
+    command: sh -c "cargo build --release -p phantomyard-engine --locked && install -D /cache/target/release/phantomyard-native ../dist/phantombot && ls -lah ../dist/phantombot"
 
   dev:
     <<: *base
-    container_name: phantombot-dev
-    command: bun --watch src/index.ts
+    command: bash
     tty: true
     stdin_open: true
 
 volumes:
-  bun_modules:
+  cache:

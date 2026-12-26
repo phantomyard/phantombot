@@ -8,7 +8,7 @@ name: Promote to Stable
 #
 # release.yml cuts EVERY merge to main as a prerelease, which GitHub keeps out
 # of `/releases/latest`. That endpoint is what a stable host resolves against
-# (src/lib/githubReleases.ts), so a merge reaches only hosts running
+# (app/engine/src/update/releases.rs), so a merge reaches only hosts running
 # `update_channel = "preview"`. This workflow is the button that ships a build
 # to everyone else.
 #
@@ -86,7 +86,7 @@ jobs:
             # public assets and no git tag, so it cannot be promoted) and
             # any non-phantombot tag: phantomyard-ai's app-v* releases share
             # this feed and must never become the fleet's "latest". Same
-            # tag shape as isPhantombotReleaseTag in githubReleases.ts. The
+            # tag shape as is_phantombot_release_tag in app/engine/src/update/releases.rs. The
             # list is newest-first, same ordering a preview host sees.
             TAG=$(gh api "repos/${REPO}/releases?per_page=50" \
               --jq '[.[] | select(.draft == false) | select(.prerelease == true) | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0].tag_name // ""')

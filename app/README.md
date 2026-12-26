@@ -14,7 +14,7 @@ the same API the Electron app exposed, so the PWA runs unchanged.
 | `src-tauri/` | Rust shell (the Electron main process): window, tray, start at login, permission prompts, the bridge to the engine, diagnostics log. `src/api.js` injects `window.phantomchatDesktop`. |
 | `engine/` | The phantombot engine: every command, plus the desktop services Electron main ran (Decision Model, Embeddings, Voice models, Local tools, Scan) in `engine/src/desktop/`. |
 | `scripts/` | Release helpers: macOS DMG notarization, the fail-closed Windows signature check and its real-signature test. |
-| `console/` | `phantomyard-ai.com`, the Windows console launcher (built by `scripts/console-launcher.ts` on Windows). |
+| `console/` | `phantomyard-ai.com`, the Windows console launcher (built by `scripts/console-launcher.mjs` on Windows). |
 | `static/` | Placeholder `frontendDist` Tauri requires; never shown. |
 | `PLAN.md` | Where this goes next, as a PR train. |
 
@@ -39,7 +39,7 @@ anywhere else is data for the command (`-p -- --hidden` asks about the word
 Every command runs in the app's own process (`engine/`) on the normal
 phantombot data, the same personas a standalone phantombot on that machine
 sees. The contract tests (`tests/contract/`, app/PLAN.md) hold the answers to
-the TypeScript engine's recorded ones. The desktop app keeps its own engine
+the recorded ones. The desktop app keeps its own engine
 root. `update` is refused: the app updates as a bundle. No route but Desktop starts GTK, so a Linux server runs them
 with the libraries installed and no display.
 
@@ -59,12 +59,12 @@ new terminal after installing.
 
 ## Build
 
-Needs Rust stable, [Bun](https://bun.sh), and on Linux
+Needs Rust stable, Node 22 or newer (for the Tauri command line), and on Linux
 `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf`.
 
 ```sh
-bun install && (cd app && bun install)
-cd app && bun node_modules/@tauri-apps/cli/tauri.js build   # local unsigned bundle
+cd app && npm ci
+node node_modules/@tauri-apps/cli/tauri.js build   # local unsigned bundle
 cargo test --workspace                               # engine, shell, repo guards and manifest tests
 ```
 

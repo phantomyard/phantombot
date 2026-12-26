@@ -4,12 +4,13 @@ name: PR checks
 # ubuntu pipeline, and every merged `rust` tip gets one heavy matrix.
 #
 #   pull_request -> main, rust   LIGHT SMOKE, ubuntu-latest only: changes,
-#                                typecheck, test (the two required checks on
-#                                main, which also builds the dependency-light
-#                                guard + manifest crates), workflow-pins.
-#                                Nothing that builds the engine or the app,
-#                                nothing on macOS or Windows, no bundling,
-#                                no sandbox legs, no contract suites.
+#                                typecheck (the JavaScript extensions), test
+#                                (guards, updater manifest, engine unit
+#                                tests), workflow-pins. typecheck and test are
+#                                the two required checks on main. Nothing on
+#                                macOS or Windows, no desktop app, no
+#                                bundling, no sandbox legs, no contract
+#                                suites.
 #   push         -> rust         HEAVY MATRIX once per merged tip: changes,
 #                                typecheck, test, test-windows, engine-live x4
 #                                (real sandbox + browser), release-guards,
@@ -58,11 +59,10 @@ name: PR checks
 # gates keep reporting.
 #
 # Two path classes (job `changes`, pull_request only):
-#   runtime - anything that is not docs or app/: runs the phantombot suites.
+#   runtime - anything that is not docs or app/: the engine or an extension changed.
 #   app     - app/ code, OR any runtime change, OR a release pipeline
-#             change: runs the desktop jobs. The app embeds phantombot
-#             compiled from THIS branch, so an engine change gets its own
-#             unsigned installers (artifacts on the run) to test.
+#             change: runs the desktop jobs. The app embeds the
+#             engine of THIS branch.
 # No job here sees a secret; signing happens only in release.yml.
 
 on:
@@ -162,6 +162,10 @@ jobs:
                 ;;
             esac
             case "$file" in
+              # The OpenCode provider lives in the engine; its tests do not.
+              app/engine/src/acp_opencode_provider.mjs)
+                runtime=true
+                ;;
               README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*)
                 ;;
               *)
@@ -243,34 +247,41 @@ jobs:
         run: /usr/bin/log show --last 3m --style compact --predicate 'process == "sandbox-exec" OR process == "sh" OR process == "echo"' | tail -100
 
   typecheck:
+    # The three pieces other programs load as JavaScript, so they are not Rust:
+    # the VS Code extension, the Pi extension and the OpenCode provider.
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
         with:
-          # Pinned to match release.yml so CI gates against the same Bun
-          # the release job will actually build with.
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
-      - run: bun tsc --noEmit
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
 
   test:
     needs: changes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt && rustup default stable
+      - uses: actions/cache@v4
         with:
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: test-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: test-
       # The repo guards (docs contract, install scripts, release workflow,
       # api.js) and the updater manifest run on EVERY PR, docs-only included:
-      # both crates are dependency-light and need no engine build, and until
-      # now these checks lived in `bun test`, which only ran on runtime PRs.
-      - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+      # both crates are dependency-light and need no engine build.
       - name: Repo guards and updater manifest
         run: cargo test --locked --manifest-path app/Cargo.toml -p phantomyard-guards -p phantomyard-updater-manifest
       # app/README.md tells developers to run `cargo test --workspace`, and the
@@ -286,71 +297,28 @@ jobs:
           cargo check --locked --manifest-path app/Cargo.toml \
             -p phantomyard-guards -p phantomyard-updater-manifest --tests \
             --target x86_64-pc-windows-msvc
-      - name: Run full test suite
-        if: needs.changes.outputs.runtime == 'true'
-        run: bun test
+      # What `bun test` was for the TypeScript engine: the unit suite on every
+      # PR that touches code. On a pushed `rust` tip app-core runs it, with
+      # clippy, the desktop app and the contract suites.
+      - name: Engine unit tests
+        if: github.event_name == 'pull_request' && needs.changes.outputs.app == 'true'
+        working-directory: app
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test --locked -p phantomyard-engine --lib
 
-  # Windows gate for the Windows port. Runs on the pushed `rust` tip (heavy
-  # matrix, see the header) — not per PR. The port shares ~95% of its code with
-  # Linux and its Windows-specific behaviour lives in shared modules (config
-  # paths, processGroup, runLock, vault ACL, taskScheduler), so a regression can
-  # arrive from a file that looks Windows-neutral; the honest gate is therefore
-  # "run the whole curated subset on every merged tip", not a paths filter.
-  #
-  # Scope is by TEST SELECTION, not trigger: Linux (`test` above) stays the
-  # full-suite gate; Windows runs a curated subset of the suites that
-  # actually exercise the win32 branches. Many other suites bake in POSIX
-  # `sh`/`/tmp`/`:` assumptions and are out of scope for the port.
   test-windows:
     needs: changes
-    # Heavy matrix: only on the pushed `rust` tip, never per PR.
+    # Heavy matrix: only on the pushed `rust` tip, never per PR. The engine's
+    # own Windows code is tested by engine-live, app-bundle and legacy-files.
     if: github.event_name == 'push' && needs.changes.outputs.runtime == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.x
-      # Cache Bun's global install cache so Windows runs don't re-download the
-      # dependency graph every push (Windows installs are the slow ones). Miss
-      # is harmless — bun install just repopulates it.
-      - name: Cache bun dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-windows-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-windows-
-      - run: bun install --frozen-lockfile
-      # Typecheck on Windows too — cheap, and catches platform-conditional
-      # type errors the Linux typecheck can't see.
-      - run: bun tsc --noEmit
-      # Curated Windows-relevant subset. Keep this list in sync when a new
-      # suite starts exercising win32-specific code. `--coverage` prints a
-      # per-file table in the run logs — the visible coverage baseline for the
-      # win32 code paths. Kept as reporting (not a hard threshold) on purpose:
-      # a floor over a partial suite is brittle and would fail on unrelated
-      # changes. Promote to a bunfig coverageThreshold once numbers prove
-      # stable across several runs.
-      - name: Run Windows-relevant test suites
-        run: >
-          bun test --coverage
-          tests/windows-port.test.ts
-          tests/lib-processGroup.test.ts
-          tests/lib-runLock.test.ts
-          tests/lib-platform.test.ts
-          tests/config.test.ts
-          tests/persona-identity.test.ts
-          tests/vault.test.ts
-          tests/vault-migrate.test.ts
-          tests/lib-taskScheduler.test.ts
-          tests/cli-install.test.ts
-          tests/cli-heartbeat.test.ts
-          tests/lib-heartbeat.test.ts
-          tests/lib-turnRegistry.test.ts
-          tests/lib-turnDigest.test.ts
-          tests/lib-workspaceLock.test.ts
-          tests/lib-promptSafeText.test.ts
-          tests/lib-processLiveness.test.ts
       # The Windows installer is a shipped artefact no Linux job can parse.
       # Windows PowerShell 5.1 is the floor (it is what a fresh Windows box
       # has), and it is stricter than pwsh 7 about both duplicate parameter
@@ -468,36 +436,14 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: bun install --frozen-lockfile
-        working-directory: .
-      - name: Contract tests, Rust engine (app/engine) and both engines mixed
-        # The ported areas give the recorded TypeScript answers
-        # (tests/contract/*.expected.json), alone and taking turns with the
-        # TypeScript engine on the same state files.
-        working-directory: .
+      - name: Contract suites
+        # The commands give the answers an existing install relies on
+        # (tests/contract/*.expected.json, recorded from the TypeScript engine).
         run: |
           set -euo pipefail
-          cargo build --manifest-path app/Cargo.toml -p phantomyard-engine --locked
-          native=app/target/debug/phantomyard-native
-          bun tests/contract/run.ts --impl "$native"
-          bun tests/contract/run.ts --impl "$native" --alt ts
-          bun tests/contract/run.ts --impl ts --alt "$native"
-      - name: Contract suites as data files (R7 Rust runner)
-        # The same expectations, checked by the Rust runner that reads a suite
-        # as data (tests/contract/<area>.suite.json) — the runner the suites
-        # keep after the TypeScript engine is gone (app/PLAN.md R7).
-        working-directory: .
-        run: |
-          set -euo pipefail
-          cargo build --manifest-path app/Cargo.toml -p phantomyard-contract --locked
-          runner=app/target/debug/phantomyard-contract
-          for suite in tests/contract/*.suite.json; do
-            "$runner" --impl ts "$suite"
-            "$runner" --impl app/target/debug/phantomyard-native "$suite"
-            "$runner" --impl app/target/debug/phantomyard-native --alt ts "$suite"
-            "$runner" --impl ts --alt app/target/debug/phantomyard-native "$suite"
-          done
+          cargo build -p phantomyard-engine -p phantomyard-contract --locked
+          target/debug/phantomyard-contract --impl target/debug/phantomyard-native \
+            ../tests/contract/*.suite.json
 
   app-bundle:
     # Proves the app packages on every target we ship, with THIS branch's
@@ -526,7 +472,9 @@ jobs:
       - name: Rust toolchain
         shell: bash
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -535,9 +483,7 @@ jobs:
             app/target
           key: app-bundle-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: app-bundle-${{ matrix.name }}-
-      - run: bun install --frozen-lockfile
-        timeout-minutes: 10
-      - run: bun install --frozen-lockfile
+      - run: npm ci --no-audit --no-fund
         timeout-minutes: 10
         working-directory: app
       - name: Console launcher tests (Ctrl+C reaches the app)
@@ -566,7 +512,7 @@ jobs:
         # Run from app/: the tauri CLI finds src-tauri/ by searching below cwd.
         working-directory: app
         shell: bash
-        run: bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
+        run: node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
       - name: Packaged command line runs
         working-directory: app
         shell: bash
@@ -609,12 +555,11 @@ jobs:
             case "$out" in *no-such-ci-persona*) ;; *) echo "-p $prompt did not reach ask"; exit 1 ;; esac
             case "$out" in *"Missing required"*|*"missing PROMPT"*) echo "-p $prompt lost its prompt"; exit 1 ;; esac
           done
-          # This app's engine, alone and taking turns with the TypeScript one
-          # from this tree, must give the recorded contract answers
+          # The packaged app must give the recorded contract answers
           # (tests/contract/). No display.
-          contract() { (cd .. && env -u DISPLAY -u WAYLAND_DISPLAY bun tests/contract/run.ts --impl "app/$exe" "$@"); }
-          contract
-          contract --alt ts
+          cargo build -p phantomyard-contract --locked
+          env -u DISPLAY -u WAYLAND_DISPLAY target/debug/phantomyard-contract \
+            --impl "$exe" ../tests/contract/*.suite.json
           if grep -Ei 'gtk|cannot open display|webkit' "$RUNNER_TEMP/front.err"; then
             echo 'a command line run touched the GUI stack'; exit 1
           fi

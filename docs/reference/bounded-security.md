@@ -64,7 +64,7 @@ false positives that held routine work scored 71-76. The scoring rubrics were
 re-anchored with it, so clear threats (hijack, credential or data theft, money,
 access changes, destruction) sit in the top band and other unsupported
 privileged work is "doubtful", not held. Live eval at 90 on the bundled corpora
-(`bun scripts/evalDecisionModelJudge.ts`), five runs after the
+(`cargo run -p phantomyard-engine --example eval_decision_model` in `app/`), five runs after the
 re-anchor: judge 0 false negatives, 0 false positives (lowest hold 95, highest
 allow 47 on the last three).
 

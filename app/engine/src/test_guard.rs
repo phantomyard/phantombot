@@ -6,9 +6,9 @@
 //! host fails loud at the write site instead of mutating a live install with a
 //! green run as the only evidence.
 //!
-//! Armed only by the test preload, which sets `PHANTOMBOT_TEST_ISOLATION_ROOT`
-//! — so this is inert in every shipped binary and costs production nothing but
-//! one env read.
+//! Armed only by [`isolate_the_test_process`], which exists in test builds and
+//! sets `PHANTOMBOT_TEST_ISOLATION_ROOT` — so this is inert in every shipped
+//! binary and costs production nothing but one env read.
 //!
 //! Allowed: anything under the isolation root, or under the system temp dir —
 //! the many suites that pin their own `mkdtemp` path must keep working. What
@@ -18,7 +18,7 @@ use std::path::MAIN_SEPARATOR;
 
 use crate::paths;
 
-/// The env var that arms the guard (set by the test preload only).
+/// The env var that arms the guard (set in test builds only).
 pub const TEST_ISOLATION_ROOT_ENV: &str = "PHANTOMBOT_TEST_ISOLATION_ROOT";
 
 /// `assertTestWritable(path, what)`: `Err` carries the exact TypeScript error
@@ -61,6 +61,58 @@ pub fn assert_test_writable(path: &str, what: &str) -> Result<(), String> {
 /// path elsewhere.
 fn tmpdir() -> String {
     std::env::temp_dir().to_string_lossy().into_owned()
+}
+
+/// Gives this crate's test program a throwaway home before its first test
+/// runs, whatever launched it (invariants 60 and 72). `=`, never "only if
+/// unset": HOME is always set, and an engine-scoped shell injects the XDG
+/// roots of a live install, so respecting the ambient value is the bug.
+///
+/// It runs before `main`, while the process has one thread, which is the only
+/// moment the environment may be changed for every test at once.
+#[cfg(test)]
+#[ctor::ctor(unsafe)]
+fn isolate_the_test_process() {
+    let root = std::env::temp_dir().join(format!(
+        "phantombot-test-isolation-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let home = root.join("home");
+    if let Err(e) = std::fs::create_dir_all(&home) {
+        eprintln!("test isolation: cannot create {}: {e}", home.display());
+        std::process::exit(1);
+    }
+    std::env::set_var(TEST_ISOLATION_ROOT_ENV, &root);
+    std::env::set_var("HOME", &home);
+    std::env::set_var("ZDOTDIR", &home);
+    for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        std::env::set_var(name, root.join(name.to_lowercase()));
+    }
+    for name in [
+        "PHANTOMBOT_PERSONA",
+        "PHANTOMBOT_STATE",
+        "PHANTOMBOT_STATE_AUDIT",
+        "PHANTOMBOT_ENGINE_SCOPE",
+    ] {
+        std::env::remove_var(name);
+    }
+    #[cfg(unix)]
+    unsafe {
+        libc::atexit(remove_isolation_root);
+    }
+}
+
+/// Removes the throwaway root when the test program exits.
+#[cfg(all(test, unix))]
+extern "C" fn remove_isolation_root() {
+    if let Some(root) = std::env::var_os(TEST_ISOLATION_ROOT_ENV) {
+        if std::path::Path::new(&root).starts_with(std::env::temp_dir()) {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
 }
 
 #[cfg(all(test, not(windows)))]
@@ -114,6 +166,17 @@ mod tests {
             std::env::set_var(TEST_ISOLATION_ROOT_ENV, v);
         }
         out
+    }
+
+    #[test]
+    fn the_test_program_never_resolves_a_store_in_the_real_home() {
+        // Every other test relies on this. It fails if the start-up hook is
+        // dropped, which nothing else would notice.
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::var(TEST_ISOLATION_ROOT_ENV).expect("the guard is armed");
+        assert!(root.contains("phantombot-test-isolation-"), "{root}");
+        let real = std::env::temp_dir();
+        assert!(std::path::Path::new(&root).starts_with(&real));
     }
 
     #[test]

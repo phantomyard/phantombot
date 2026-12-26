@@ -7,8 +7,6 @@
  *  - request (text + dragged/pasted attachments) → ACP content blocks.
  */
 
-import { describe, expect, test } from "bun:test";
-
 import {
   cwdFromResourcePath,
   EDITOR_OPEN_COMMAND,

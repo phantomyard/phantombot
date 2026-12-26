@@ -38,8 +38,9 @@ flowchart LR
 - **Editors:** ACP over stdio for VS Code, Zed, and JetBrains.
 - **Background work:** SQLite-backed tasks fired by the platform scheduler,
   with heartbeat and nightly maintenance.
-- **Engine:** an embeddable Bun/TypeScript facade scoped by
-  `AsyncLocalStorage`, never by mutating global location or credential state.
+- **Engine:** one Rust library behind the command line and the desktop app. The
+  desktop app runs it on its own root, never by mutating global location or
+  credential state.
 
 ## Isolation
 

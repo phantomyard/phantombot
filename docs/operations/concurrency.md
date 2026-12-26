@@ -51,8 +51,7 @@ claims expire after their owner disappears.
 `$XDG_STATE_HOME/phantombot/workspaces` directory. On macOS,
 `PHANTOMBOT_PROCESS_START_PROBE=0` disables the helper-based process identity
 probe and falls back to pid-only liveness checks. Windows reads the process
-start time from the kernel and spawns nothing, so the switch only affects it
-where Bun's FFI is unavailable.
+start time from the kernel and spawns nothing, so the switch has no effect there.
 
 ## Notifications
 

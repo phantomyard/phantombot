@@ -9,8 +9,6 @@
  * src/connectors/acp/server.ts).
  */
 
-import { describe, expect, test } from "bun:test";
-
 import {
   AcpClient,
   buildAcpSpawnCommand,

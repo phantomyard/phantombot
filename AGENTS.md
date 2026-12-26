@@ -44,9 +44,9 @@ If unsure, update the docs. Cheaper than the post-merge "wait, the README says X
 Pointers, not the rules themselves: the linked text is authoritative.
 
 - **Untrusted input reaches a harness only through the threat screener** — email, web, webhooks, a raw `phantombot ask`, a scheduled task wake. One gate per channel; a screen with no verdict holds the turn. Never add a second gate or a fail-open path. [Security perimeter](docs/contributing/invariants/security-perimeter.md)
-- **Every `runTurn` call states its `workingDir`, and either passes `screen` or is on the trusted-by-construction list** that `tests/perimeter-entrypoints.test.ts` enforces. [Architecture at a glance](docs/contributing/invariants/architecture-and-orchestrator.md)
+- **Every `runTurn` call states its `workingDir`, and either passes `screen` or is on the trusted-by-construction list** that `app/guards/tests/engine_rules.rs` enforces. [Architecture at a glance](docs/contributing/invariants/architecture-and-orchestrator.md)
 - **Resolve the persona before loading config, and write where the read path looks.** [27](docs/contributing/invariants/personas-and-config.md#inv-27)
-- **Secrets live in the persona's encrypted vault** — never in `.env`, never in a command argument, and a resolved key is never written back into `process.env`. [Credentials](docs/contributing/invariants/personas-and-config.md), [32](docs/contributing/invariants/personas-and-config.md#inv-32)
+- **Secrets live in the persona's encrypted vault** — never in `.env`, never in a command argument, and a resolved key is never written back into the process environment. [Credentials](docs/contributing/invariants/personas-and-config.md), [32](docs/contributing/invariants/personas-and-config.md#inv-32)
 - **Tool start/end events are paired by stable IDs**; the idle watchdog is suspended while any is in flight, and every terminal path clears the set. [74](docs/contributing/invariants/harnesses.md#inv-74)
 - **Slash commands are answered only for an authenticated principal**, enforced once in `handleSlashCommand`. [24](docs/contributing/invariants/security-perimeter.md#inv-24)
 - **Tests never touch the developer's real HOME or a live install's stores.** [60](docs/contributing/invariants/testing.md#inv-60), [72](docs/contributing/invariants/testing.md#inv-72)
@@ -59,52 +59,65 @@ The project's hard-won rules are **numbered invariants**, filed by area under [`
 
 | You are touching | Read first |
 |---|---|
-| `src/orchestrator/screen.ts`, `src/lib/threatJudge.ts`, `src/lib/decisionModel*.ts`, `src/lib/promptSafeText.ts`, `src/cli/ask.ts` | [security-perimeter.md](docs/contributing/invariants/security-perimeter.md) |
-| `src/orchestrator/turn.ts`, `src/orchestrator/promptCache.ts`, `src/persona/`, `src/engine/`, `src/lib/engineScope.ts`, `src/lib/scratch.ts` | [architecture-and-orchestrator.md](docs/contributing/invariants/architecture-and-orchestrator.md) |
-| `src/harnesses/`, `src/orchestrator/fallback.ts`, `src/orchestrator/resume.ts`, `src/orchestrator/softDeadline.ts`, `src/lib/harness*.ts`, `src/lib/embeddedPi.ts`, `src/lib/nativeAgentDir.ts` | [harnesses.md](docs/contributing/invariants/harnesses.md) |
-| `src/memory/`, `src/orchestrator/retrieval.ts`, `src/lib/memoryIndex.ts`, `src/lib/dailyRecall.ts`, `src/lib/nightly*.ts`, `src/cli/memory.ts`, `src/cli/nightly.ts` | [memory.md](docs/contributing/invariants/memory.md) |
-| `src/channels/`, `src/connectors/acp/` | [channels.md](docs/contributing/invariants/channels.md) |
-| `src/cli/tick.ts`, `src/lib/tasks.ts`, `src/lib/turnRegistry.ts`, `src/lib/turnDigest.ts`, `src/lib/workspaceLock.ts`, `app/engine/src/workspace_lock.rs` | [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md) |
-| `src/config.ts`, `src/lib/personaConfig.ts`, `src/lib/personaDefault.ts`, `src/lib/vault*.ts`, `src/importer/` | [personas-and-config.md](docs/contributing/invariants/personas-and-config.md) |
-| `src/lib/platform.ts`, `src/lib/systemd.ts`, `src/lib/launchd.ts`, `src/lib/taskScheduler.ts`, `src/lib/maintenanceHeal.ts`, `src/lib/logRotate.ts`, `src/lib/macSigning.ts`, `src/lib/windowsPath.ts`, `app/console/` | [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md) |
-| `.github/workflows/`, `app/` release + signing, `install.sh`, `install.ps1`, `src/cli/update.ts`, `src/lib/binaryUpdate.ts`, `app/engine/src/version.rs` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
-| `src/tui/`, `src/lib/tuiGate.ts`, `app/src-tauri/src/front.rs`, `src/cli/harness.ts`, `src/cli/voice.ts`, `src/cli/embedding.ts`, `src/cli/decision-model.ts` | [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md) |
-| `tests/`, `tests/contract/`, `app/engine/` | [testing.md](docs/contributing/invariants/testing.md) |
+| `app/engine/src/turn/screen.rs`, `app/engine/src/turn/threat_judge.rs`, `app/engine/src/turn/decision_model*.rs`, `app/engine/src/turn/prompt_safe.rs`, `app/engine/src/ask.rs` | [security-perimeter.md](docs/contributing/invariants/security-perimeter.md) |
+| `app/engine/src/turn/orchestrator.rs`, `app/engine/src/turn/prompt_cache.rs`, `app/engine/src/persona/`, `app/engine/src/engine/`, `app/engine/src/engine_scope.rs`, `app/engine/src/turn/scratch.rs` | [architecture-and-orchestrator.md](docs/contributing/invariants/architecture-and-orchestrator.md) |
+| `app/engine/src/turn/`, `app/engine/src/turn/fallback.rs`, `app/engine/src/turn/resume.rs`, `app/engine/src/turn/soft_deadline.rs`, `app/engine/src/turn/harness*.rs`, `app/engine/src/config/harness_*.rs`, `app/engine/src/turn/pi_native.rs`, `app/engine/src/turn/native_agent_dir.rs` | [harnesses.md](docs/contributing/invariants/harnesses.md) |
+| `app/engine/src/memory/`, `app/engine/src/memory/retrieval.rs`, `app/engine/src/memory/index_write.rs`, `app/engine/src/memory/journal.rs`, `app/engine/src/turn/nightly*.rs`, `app/engine/src/memory/mod.rs`, `app/engine/src/nightly_cli.rs` | [memory.md](docs/contributing/invariants/memory.md) |
+| `app/engine/src/channels/`, `app/engine/src/acp*.rs` | [channels.md](docs/contributing/invariants/channels.md) |
+| `app/engine/src/tasks/tick.rs`, `app/engine/src/tasks/store.rs`, `app/engine/src/registry.rs`, `app/engine/src/turn/turn_digest.rs`, `app/engine/src/workspace_lock.rs` | [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md) |
+| `app/engine/src/config/load.rs`, `app/engine/src/config/persona_config.rs`, `app/engine/src/persona_default.rs`, `app/engine/src/vault/`, `app/engine/src/importer/` | [personas-and-config.md](docs/contributing/invariants/personas-and-config.md) |
+| `app/engine/src/services/platform.rs`, `app/engine/src/services/systemd.rs`, `app/engine/src/services/launchd.rs`, `app/engine/src/services/task_scheduler.rs`, `app/engine/src/maintenance_heal.rs`, `app/engine/src/log_rotate.rs`, `app/engine/src/mac_signing.rs`, `app/engine/src/windows_path.rs`, `app/console/` | [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md) |
+| `.github/workflows/`, `app/` release + signing, `install.sh`, `install.ps1`, `app/engine/src/update/action.rs`, `app/engine/src/update/binary.rs`, `app/engine/src/version.rs` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
+| `app/engine/src/tui/`, `app/engine/src/tui/gate.rs`, `app/src-tauri/src/front.rs`, `app/engine/src/harness_cli.rs`, `app/engine/src/voice_cli.rs`, `app/engine/src/embedding_cli.rs`, `app/engine/src/decision_model_cli.rs` | [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md) |
+| `tests/contract/`, `app/contract/`, `app/guards/`, `app/engine/tests/`, `app/engine/src/test_guard.rs` | [testing.md](docs/contributing/invariants/testing.md) |
 
-## Build / test / typecheck
+## Build / test / lint
+
+Everything that runs is Rust, in the Cargo workspace under `app/`:
 
 ```bash
-~/.bun/bin/bun install                  # install deps (cron-parser, citty, smol-toml, @clack/prompts)
-~/.bun/bin/bun tsc --noEmit             # typecheck
-~/.bun/bin/bun test                     # full test suite
-~/.bun/bin/bun test tests/lib-X.test.ts # one file
-~/.bun/bin/bun run build                # → dist/phantombot (linux x64-baseline; ~98 MB)
-~/.bun/bin/bun run build:arm64          # → dist/phantombot-arm64 (cross-compile)
+cd app
+cargo build -p phantomyard-engine                  # → target/debug/phantomyard-native, the command line without the desktop app
+cargo test -p phantomyard-engine --lib             # the engine's unit tests
+cargo test -p phantomyard-engine --lib tasks::     # one module
+cargo test -p phantomyard-guards -p phantomyard-updater-manifest   # repo guards (docs, installers, workflows, engine rules)
+cargo fmt --all -- --check
+cargo clippy -p phantomyard-engine --all-targets --locked -- -D warnings
+cargo build -p phantomyard-engine -p phantomyard-contract && \
+  target/debug/phantomyard-contract --impl target/debug/phantomyard-native ../tests/contract/*.suite.json
 ```
 
-`bun-version` is pinned to `1.x` in CI for reproducibility (see `.github/workflows/release.yml`).
+`cargo test --workspace` also builds the desktop app, which needs the GUI libraries listed in [app/README.md](app/README.md).
 
-The Linux x64 release file **must stay on the plain `x86_64` CPU level** (no `target-cpu`; a local Bun build uses `bun-linux-x64-baseline`). The supervisor box that runs kai is pre-AVX2 silicon; a build that assumes AVX2 SIGILLs on launch there. If you "optimise" it, you'll break production. See PR #37 for the post-mortem.
+Three pieces stay JavaScript or TypeScript because another program loads them: the VS Code extension (`editors/vscode`), the Pi extension (`pi-extension/capability-routing`) and the OpenCode provider (`app/engine/src/acp_opencode_provider.mjs`). Node 22 or newer checks them:
+
+```bash
+cd editors/vscode && npm ci && npm run typecheck && npm test
+npm run package:vsix    # after changing the extension: refreshes the copy inside the binary
+```
+
+The Linux x64 release file **must stay on the plain `x86_64` CPU level** (no `target-cpu`). The supervisor box that runs kai is pre-AVX2 silicon; a build that assumes AVX2 SIGILLs on launch there. If you "optimise" it, you'll break production. See PR #37 for the post-mortem.
 
 ## Repo layout
 
-Moved to [docs/contributing/repo-layout.md](docs/contributing/repo-layout.md) — the annotated tree of `src/`, `tests/` and `docs/`. Open it when you need to find where something lives; it is not needed for every change.
+Moved to [docs/contributing/repo-layout.md](docs/contributing/repo-layout.md) — the annotated tree of `app/`, `tests/` and `docs/`. Open it when you need to find where something lives; it is not needed for every change.
 
 ## How to add a new subcommand
 
-1. **Write the file** at `src/cli/<name>.ts`. Export `defineCommand({ … })` as default and a `run<Name>` function for testability (the function takes injectable deps + returns an exit code).
-2. **Register** in `src/cli/index.ts` `subCommands` (alphabetical order).
-3. **Update the test** in `tests/cli.test.ts` — the `expect(names).toEqual([…])` list must include the new subcommand.
-4. **Test the function directly** (in `tests/cli-<name>.test.ts`) by injecting fake deps. Don't drive `defineCommand` end-to-end; @clack/prompts is non-TTY-hostile in tests.
-5. **Update README** — add the command to the "Commands" section.
-6. **Add it to `HELP_GROUPS`** in `src/cli/help.ts` (exactly one group) and keep its `meta.description` at 20 words or fewer — `tests/cli-help.test.ts` fails otherwise (invariant 84).
+1. **Write the module** in `app/engine/src/<name>.rs` and declare it in `lib.rs`. Take what the command touches (clock, network, service manager) as parameters, so a test can inject it, and return an exit code.
+2. **Describe the command** in the tree in `app/engine/src/cli.rs`. Help, usage errors and parsing come from that description; do not parse argv by hand.
+3. **Route it** in `run_cli` in `app/engine/src/lib.rs`.
+4. **Add it to `HELP_GROUPS`** in `app/engine/src/root_help.rs` (exactly one group) and keep its description at 20 words or fewer; a test there fails otherwise (invariant 84).
+5. **Test it twice**: unit tests in the module with injected parts, and contract cases for what a user sees (`tests/contract/<area>.suite.json`, invariant 101).
+6. **Update README**: add the command to the "Commands" section.
 7. **Add or update an invariant** (its area file, plus its index line here) if the command introduces new conventions (a new lockfile, a new file location, a new credential interaction).
 
 ## Testing conventions
 
-- **Per-test `mkdtemp`**, never write to real `~/.config/phantombot/` or `~/.local/share/phantombot/`. Each test creates an isolated workdir in `os.tmpdir()` and cleans it in `afterEach`. The `installPhantombotUnit` test pollution from PR #44 was exactly this problem (untracked).
-- **Mock external IO** via fetch override (`globalThis.fetch = …`), `SystemctlRunner` injection, `TelegramTransport` injection, etc.
-- **Don't drive @clack/prompts** in tests — it requires a TTY and will hang in CI. Either extract a prompt-free helper (the `maybeUpgradeUnit` / `ConfirmFn` pattern) or inject a stub confirm.
+- **One temporary directory per test**, never the real `~/.config/phantombot/` or `~/.local/share/phantombot/`. The `installPhantombotUnit` test pollution from PR #44 was exactly this problem.
+- **Inject external IO**: a fake HTTP, service-manager or transport parameter. No unit test talks to the internet.
+- **Do not change the process environment in a test** unless every test that reads the same variable takes the same lock: tests run in parallel in one process.
+- **Do not drive a prompt without a terminal.** Test the function behind it (invariant 5).
 - **Tests should pass on a fresh clean Linux runner.** If a test passes locally but fails in the GH workflow, suspect environment leakage (real systemd dir, real $HOME, etc.) — see PR #43 / #44.
 
 The isolation rules the suite itself enforces (sandboxed `HOME`/XDG roots, the live-store write guard) are invariants 60 and 72 in [testing.md](docs/contributing/invariants/testing.md).
@@ -120,7 +133,7 @@ One line per rule: its stable number, then its title. Click through for the full
 - [42](docs/contributing/invariants/architecture-and-orchestrator.md#inv-42) A hosted prompt-cache key follows a CONTEXT EPOCH, never a conversation (issue #504).
 - [45](docs/contributing/invariants/architecture-and-orchestrator.md#inv-45) Reply LANGUAGE is stated to the harness as ONE deterministic rule that names the SOURCE — it is never inferred from turn content, never classified in code, and never restated a second time (issues #534, #548, #580).
 - [46](docs/contributing/invariants/architecture-and-orchestrator.md#inv-46) Fleet-wide behavioural rules ship as PROSE IN THE BINARY, not as a file on the host.
-- [64](docs/contributing/invariants/architecture-and-orchestrator.md#inv-64) The embeddable engine (`src/engine/`) is a FACADE over the daemon's own functions, scoped by AsyncLocalStorage — never by `process.env` (`phantombot/engine`, docs/reference/engine.md).
+- [64](docs/contributing/invariants/architecture-and-orchestrator.md#inv-64) The embeddable engine (`app/engine/src/engine/`) is a FACADE over the daemon's own functions, scoped by a per-thread engine scope — never by the process environment.
 - [69](docs/contributing/invariants/architecture-and-orchestrator.md#inv-69) A turn's scratch files live under the PERSONA dir, are named INJECTIVELY, and the env var is RUNTIME-owned (issue #661).
 - [89](docs/contributing/invariants/architecture-and-orchestrator.md#inv-89) Browser profiles are process-isolated by persona and trust tier; shutdown flushes Chrome before force cleanup.
 
@@ -172,7 +185,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [33](docs/contributing/invariants/harnesses.md#inv-33) A turn wedged mid-flight is RESUMED with context, not dropped — and the trade that buys is stated, not hidden (issue #459).
 - [44](docs/contributing/invariants/harnesses.md#inv-44) Two Pi providers are two harness INSTANCES, never one shared Pi config.
 - [48](docs/contributing/invariants/harnesses.md#inv-48) `recoverable` on an orchestrator error chunk describes what the ORCHESTRATOR may do, NOT whether the user was spared — never filter on it at a channel.
-- [56](docs/contributing/invariants/harnesses.md#inv-56) The native harness runs the pi engine EMBEDDED in the binary; everything else about pi is the host's business.
+- [56](docs/contributing/invariants/harnesses.md#inv-56) The native harness is this program's OWN engine; everything else about pi is the host's business.
 - [59](docs/contributing/invariants/harnesses.md#inv-59) A failed-over harness dies with its stream, and heartbeats are not progress.
 - [61](docs/contributing/invariants/harnesses.md#inv-61) A harness crash may fail a turn; it may not erase the request or its evidence (issue #571).
 - [66](docs/contributing/invariants/harnesses.md#inv-66) The hard cap is a backstop, not the deadline — and outage alerts speak for the persona that died (issues #639, #638).
@@ -192,15 +205,15 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [71](docs/contributing/invariants/memory.md#inv-71) Embedding providers are interchangeable transports, not interchangeable vector spaces.
 - [73](docs/contributing/invariants/memory.md#inv-73) The nightly renders the just-closed day BEFORE it builds the sweep queue (issue #633).
 - [86](docs/contributing/invariants/memory.md#inv-86) Drawer rows reach every turn and the index, in BULK — and the prompt never promises the whole drawer (issue #758).
-- [102](docs/contributing/invariants/memory.md#inv-102) memory.sqlite has ONE schema, defined in ONE file, with ONE version number — and only TypeScript changes it (#852 S3 memory, D0).
-- [103](docs/contributing/invariants/memory.md#inv-103) The search index has ONE file version, only TypeScript writes it, and Rust searches it only when TypeScript's refresh would do nothing (#852 S3 memory, D).
+- [102](docs/contributing/invariants/memory.md#inv-102) memory.sqlite has ONE schema, defined in ONE file, with ONE version number (#852 S3 memory, D0).
+- [103](docs/contributing/invariants/memory.md#inv-103) The search index has ONE file version, and a read-only search runs only when a refresh would do nothing (#852 S3 memory, D).
 
 ### Scheduler and concurrency — [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md)
 
 - [19](docs/contributing/invariants/scheduler-and-concurrency.md#inv-19) A turn is registered for its lifetime, and `tick` defers a wake while the principal is talking (issue #391).
 - [20](docs/contributing/invariants/scheduler-and-concurrency.md#inv-20) A background turn reports what it did, and a shared checkout can be claimed (issue #405).
 - [70](docs/contributing/invariants/scheduler-and-concurrency.md#inv-70) A wake's budget is config, and three things are derived from it — never re-hard-code one of them (issue #668).
-- [104](docs/contributing/invariants/scheduler-and-concurrency.md#inv-104) Rust reads the task tables only as TypeScript would print them, and hands every local time it cannot name with certainty to TypeScript (#852 tasks, T1).
+- [104](docs/contributing/invariants/scheduler-and-concurrency.md#inv-104) Task output prints local time as the TypeScript engine did, and the zone table is a recording, not a guess (#852 tasks, T1).
 
 ### Services and platforms — [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md)
 
@@ -227,8 +240,8 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 
 ### CLI, TUI and wizards — [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md)
 
-- [5](docs/contributing/invariants/cli-tui-and-wizards.md#inv-5) @clack/prompts confirm in non-TTY context
-- [6](docs/contributing/invariants/cli-tui-and-wizards.md#inv-6) Forgetting `tests/cli.test.ts` subcommand list
+- [5](docs/contributing/invariants/cli-tui-and-wizards.md#inv-5) A prompt in a non-TTY context
+- [6](docs/contributing/invariants/cli-tui-and-wizards.md#inv-6) Forgetting `app/engine/src/cli.rs` subcommand list
 - [35](docs/contributing/invariants/cli-tui-and-wizards.md#inv-35) The TUI is TTY-GATED and strictly additive — the CLI does not change (issue #471).
 - [36](docs/contributing/invariants/cli-tui-and-wizards.md#inv-36) The chat screen dispatches slash commands AHEAD of the harness, and renders replies as markdown (issues #480, #481).
 - [43](docs/contributing/invariants/cli-tui-and-wizards.md#inv-43) System observability is platform-neutral and failure-tolerant (issue #478).
@@ -252,7 +265,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 
 - [60](docs/contributing/invariants/testing.md#inv-60) The test suite never runs with the developer's real HOME.
 - [72](docs/contributing/invariants/testing.md#inv-72) Test runs never touch a live install's stores, and orphaned tasks are terminal, not retried forever (issue #632).
-- [101](docs/contributing/invariants/testing.md#inv-101) A command ported to Rust gives the TypeScript engine's RECORDED answers, alone and taking turns with TypeScript on the same files.
+- [101](docs/contributing/invariants/testing.md#inv-101) The contract suites are frozen golden answers, and every build must give them.
 
 ## Process for updating this file
 

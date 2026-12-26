@@ -3060,7 +3060,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_asset_matches_the_ts_sha256() {
+    fn provider_asset_matches_its_sha256() {
         use sha2::{Digest, Sha256};
         let digest = format!("{:x}", Sha256::digest(OPENCODE_PROVIDER_SOURCE.as_bytes()));
         assert_eq!(digest, OPENCODE_PROVIDER_SHA256);

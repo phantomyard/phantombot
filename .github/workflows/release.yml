@@ -81,7 +81,7 @@ name: Release
 #
 # `gh release create --prerelease` below is the whole mechanism. GitHub's
 # `/releases/latest` endpoint EXCLUDES prereleases by design, and that is the
-# endpoint a stable host resolves against (src/lib/githubReleases.ts), so a
+# endpoint a stable host resolves against (app/engine/src/update/releases.rs), so a
 # merge to main now reaches only hosts that opted in with
 # `update_channel = "preview"` — they resolve the `/releases` LIST instead and
 # take its newest entry.
@@ -224,21 +224,34 @@ jobs:
           echo "behaviour_change=$BEHAVIOUR_CHANGE" >> "$GITHUB_OUTPUT"
           echo "Resolved PR number='$NUMBER' title='$TITLE' behaviour_change='$BEHAVIOUR_CHANGE'"
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # Pinned to a major to keep releases reproducible.
-          bun-version: 1.x
+          node-version: 22
 
-      - name: Install dependencies
+      - name: Test the extensions
         timeout-minutes: 10
-        run: bun install --frozen-lockfile
+        working-directory: editors/vscode
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
 
-      - name: Typecheck
-        run: bun tsc --noEmit
-
-      - name: Test
-        run: bun test
+      - name: Test the engine
+        # Before the version stamp: some expected answers carry the
+        # development version.
+        working-directory: app
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo test --locked -p phantomyard-engine --lib
+          cargo test --locked -p phantomyard-guards -p phantomyard-updater-manifest
+          cargo build --locked -p phantomyard-engine -p phantomyard-contract
+          target/debug/phantomyard-contract --impl target/debug/phantomyard-native \
+            ../tests/contract/*.suite.json
 
       - name: Compute version + bake into the engine
         id: version
@@ -263,7 +276,7 @@ jobs:
         env:
           PHANTOMBOT_EXT_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          bun run gen:vscode-vsix
+          (cd editors/vscode && npm run package:vsix)
           # The compiled binary is what users get; if it embedded the wrong
           # version the install would be skipped client-side and we'd never
           # know. Fail loudly here instead.
@@ -321,19 +334,19 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
+          node-version: 22
       - name: Install dependencies
         timeout-minutes: 10
         shell: bash
         run: |
-          cd app && bun install --frozen-lockfile
+          cd app && npm ci --no-audit --no-fund
       - name: Build deb + AppImage
         working-directory: app
         run: |
           set -euo pipefail
-          bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
           # The runner is native for its arch, so the built program runs here:
           # it must report exactly this release's version.
@@ -398,14 +411,14 @@ jobs:
           done
           (( ${#missing[@]} == 0 )) || { echo "::error::missing Apple secrets: ${missing[*]}"; exit 1; }
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
+          node-version: 22
       - name: Install dependencies
         timeout-minutes: 10
         shell: bash
         run: |
-          cd app && bun install --frozen-lockfile
+          cd app && npm ci --no-audit --no-fund
       - name: Build + Developer ID sign (hardened runtime)
         working-directory: app
         env:
@@ -415,7 +428,7 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CSC_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles app,dmg \
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles app,dmg \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
           app=$(ls -d target/release/bundle/macos/*.app)
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -488,20 +501,20 @@ jobs:
           grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs
       - shell: bash
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
+          node-version: 22
       - name: Install dependencies
         timeout-minutes: 10
         shell: bash
         run: |
-          cd app && bun install --frozen-lockfile
+          cd app && npm ci --no-audit --no-fund
       - name: Build NSIS installer (signed in publish)
         working-directory: app
         shell: bash
         run: |
           set -euo pipefail
-          bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis \
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
           # The runner is native for its arch, so the built program runs here:
           # it must report exactly this release's version.
@@ -528,7 +541,7 @@ jobs:
       VERSION: ${{ needs.phantombot.outputs.version }}
     steps:
       # app/scripts (verify-authenticode.sh), app/manifest (the manifest
-      # tool) and the pinned Tauri CLI (app/package.json + bun.lock) for
+      # tool) and the pinned Tauri CLI (app/package.json + package-lock.json) for
       # minisign.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -813,10 +826,10 @@ jobs:
       # AFTER Authenticode: a signature over the pre-signing .exe would not
       # match the bytes users download. The key's public half is
       # plugins.updater.pubkey in app/src-tauri/tauri.conf.json.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
         timeout-minutes: 10
         working-directory: app
       - name: Rust toolchain
@@ -839,7 +852,7 @@ jobs:
           mkdir -p "$sigs"
           for suffix in linux-x64.deb linux-x64.AppImage macos-arm64.app.tar.gz macos-x64.app.tar.gz windows-x64.exe windows-arm64.exe; do
             f="dist/phantomyard-${TAG}-${suffix}"
-            bun app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
+            node app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
             mv "$f.sig" "$sigs/"
           done
       - name: Write phantomyard-update.json

@@ -989,20 +989,4 @@ mod tests {
         let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(digest, PI_EXTENSION_ASSETS_HASH);
     }
-
-    #[test]
-    fn embedded_assets_match_the_repo_sources() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("pi-extension")
-            .join("capability-routing");
-        if !root.is_dir() {
-            return; // crate built outside the monorepo checkout
-        }
-        for (rel, content) in PI_EXTENSION_FILES {
-            let on_disk = fs::read_to_string(root.join(rel)).expect("repo source");
-            assert_eq!(&on_disk, content, "drift in pi-extension/{rel}");
-        }
-    }
 }

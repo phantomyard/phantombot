@@ -1177,5 +1177,33 @@ mod tests {
         assert_eq!(&bytes[..4], b"PK\x03\x04");
         assert!(VSCODE_VSIX_FILENAME.contains(VSCODE_EXTENSION_VERSION));
         assert_eq!(VSCODE_EXTENSION_ID, ID);
+        // Entry names are plain bytes in a zip, so no zip library is needed.
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        for name in [
+            "extension.vsixmanifest",
+            "extension/package.json",
+            "extension/dist/extension.js",
+        ] {
+            assert!(has(name.as_bytes()), "the vsix lacks {name}");
+        }
+    }
+
+    #[test]
+    fn embedded_vsix_names_the_extension_in_editors_vscode() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../editors/vscode/package.json")).unwrap();
+        let field = |name: &str| manifest[name].as_str().unwrap().to_string();
+        assert_eq!(
+            VSCODE_EXTENSION_ID,
+            format!("{}.{}", field("publisher"), field("name"))
+        );
+        // A release stamps its own version into the asset, never into the manifest.
+        if crate::version::VERSION == "0.1.0-dev" {
+            assert_eq!(VSCODE_EXTENSION_VERSION, field("version"));
+        }
+        assert_eq!(
+            VSCODE_VSIX_FILENAME,
+            format!("{}-{VSCODE_EXTENSION_VERSION}.vsix", field("name"))
+        );
     }
 }

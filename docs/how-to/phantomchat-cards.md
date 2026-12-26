@@ -56,7 +56,7 @@ Select(name, label, options[])              Checkbox(name, label)
 DateInput(name, label)
 ```
 
-Arguments are positional. The prompt text lives in `PHANTOMCHAT_CARDS_INSTRUCTION` (`src/channels/core/prompts.ts`).
+Arguments are positional. The prompt text lives in `PHANTOMCHAT_CARDS_INSTRUCTION` (`app/engine/src/channels/prompts.rs`).
 
 ## Buttons and forms run on the phantom's side
 

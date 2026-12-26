@@ -8,8 +8,6 @@
  * all with no `vscode` dependency, against structural fakes.
  */
 
-import { describe, expect, test } from "bun:test";
-
 import {
   driveLmResponse,
   estimateTokens,

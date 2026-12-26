@@ -58,15 +58,15 @@ server-side).
 ## Building
 
 ```bash
-bun install
-bun run build      # bundles src/extension.ts → dist/extension.js via esbuild
-bun run typecheck
-bun test ./tests
+npm ci
+npm run build      # bundles src/extension.ts → dist/extension.js via esbuild
+npm run typecheck
+npm test
+npm run package:vsix   # refreshes the copy inside the phantombot binary
 ```
 
 The ACP client, binary resolver and prompt bridge are pure modules with no
-`vscode` dependency, so they run under `bun test` alongside the rest of the
-phantombot suite.
+`vscode` dependency, so they run without an editor.
 
 ## Platform support
 

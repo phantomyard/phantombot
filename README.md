@@ -58,7 +58,7 @@ Deletes [propagate](docs/how-to/channels.md#delete-a-message-for-everyone).
 ## Built-in web browser
 
 Phantoms can read rendered pages, click, type, and inspect screenshots with
-`phantombot browser`. It uses Bun.WebView and an installed Chrome-family browser
+`phantombot browser`. It uses an installed Chrome-family browser
 (or a Playwright Chromium cache), with isolated persona profiles and lazy startup.
 Sandboxed turns get temporary profiles; page downloads are denied. Tabs take an
 optional `open --user-agent "custom UA"`.
@@ -153,7 +153,6 @@ Inside a turn, every harness reaches these as typed `pbot_*` tools — see
   [Scheduled tasks](docs/how-to/scheduled-tasks.md) ·
   [Harnesses and models](docs/how-to/harnesses-and-models.md) ·
   [Editors](docs/how-to/editors.md) ·
-  [Embedding the engine](docs/reference/engine.md) ·
   [Desktop app](app/README.md)
 
 ## Contributing

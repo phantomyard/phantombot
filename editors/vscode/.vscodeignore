@@ -7,5 +7,6 @@ tsconfig.json
 **/*.map
 node_modules/**
 .gitignore
-bun.lock
-bun.lockb
+package-lock.json
+package-vsix.mjs
+vitest.config.mjs

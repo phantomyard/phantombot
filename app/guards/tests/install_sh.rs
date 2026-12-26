@@ -147,8 +147,7 @@ fn a_failed_service_install_is_surfaced_not_swallowed() {
 fn an_install_dir_containing_spaces_still_verifies_and_installs() {
     // `exec $PB_BIN` relied on word splitting, so a PHANTOMBOT_INSTALL_DIR
     // with a space in it split the binary path into two words and every call
-    // site broke (review, Lena). The dev-fallback's `bun src/index.ts` was
-    // the only thing allowed to split, and it now lives in $PB_ARGS.
+    // site broke (review, Lena).
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_bin(
         dir.path(),
@@ -194,7 +193,7 @@ fn path_setup_writes_only_the_sandboxed_homes_rc_file_once() {
 #[test]
 fn pb_bin_is_quoted_at_every_call_site() {
     let text = fs::read_to_string(repo_root().join("install.sh")).expect("install.sh");
-    // An unquoted $PB_BIN is the bug itself; $PB_ARGS unquoted is deliberate.
+    // An unquoted $PB_BIN is the bug itself.
     let unquoted = Regex::new(r#"[^"$]\$PB_BIN\b"#).unwrap();
     let hits: Vec<String> = text
         .lines()

@@ -81,11 +81,13 @@ Decided with the principal 2026-12-19.
   one process on the same files, and on Linux and macOS a `close()` in one copy
   drops the other's POSIX locks (a documented corruption path). Separate
   processes sharing the files, as the fleet does today, are safe.
-- **On `rust`, every command runs in Rust.** Since R9 steps 1 and 2 the
-  packaged app and `phantomyard-native` answer every command line in their own
-  process. There is no second engine in the app to hand a command to, and no
-  switch that picks an engine, so the contract suites test the same path users
-  run. `main` stays on TypeScript until `rust` merges.
+- **On `rust`, Rust is the only engine.** The TypeScript engine, its tests and
+  Bun are gone. The packaged app and `phantomyard-native` answer every command
+  line in their own process, and the contract suites test that same path.
+  `main` stays on TypeScript until `rust` merges.
+- **Three pieces stay JavaScript or TypeScript**, because another program
+  loads them: the VS Code extension, the Pi extension and the OpenCode
+  provider. Node checks them; none of them is part of the engine.
 - **Same files, no conversion.** The Rust engine reads today's
   `identity.json`, vault, `memory.sqlite`, tasks and chat keys as they are.
   `identity.json` and the phantoms' chat keys are never rewritten: a changed
@@ -146,43 +148,14 @@ dependencies are a chain, so the tail is sequential.
 
 ## Contract tests (S2)
 
-The engine's own unit tests call TypeScript functions, so they cannot judge a
-Rust binary. A port is judged from the outside instead, by
-`tests/contract/`:
-
-- Each area has a suite of cases (`<area>.cases.ts`): seed files, run the
-  real binary with a throwaway home, and record exit code, stdout, stderr and
-  the files left in the engine's state directories. Paths, timestamps, pids
-  and UUIDs are normalised; log lines count only for the area under test.
-- Until R9, the expectations (`<area>.expected.json`) are RECORDED from the
-  TypeScript engine (`bun tests/contract/run.ts --impl ts --record`) and
-  checked in.
-  `tests/contract-<area>.test.ts` keeps TypeScript honest against them in the
-  normal test run, so a behaviour change has to be re-recorded, and then the
-  Rust side fails until it is ported too.
-- `--alt` runs every other step on a second engine, so a claim one engine
-  writes is read, judged and released by the other. Both engines share these
-  files on a real machine until R9.
-- Rust takes an area over only when its suite passes against
-  `phantomyard-native` (the engine crate alone, `app-core`, Ubuntu only) and
-  against every packaged app on all 5 builds (`app-bundle`): Rust alone and
-  taking turns with the TypeScript engine of the same tree.
-- **After R9 the suites stay, frozen.** R7 rewrites the runner in Rust and
-  moves the cases to data files; at R9 the TypeScript recording step, the
-  `--impl ts`/`--alt` modes and `tests/contract-<area>.test.ts` go with
-  TypeScript, and the checked-in expectations become golden files that the
-  Rust runner replays against `phantomyard-native` and every packaged build.
-  A deliberate behaviour change after R9 edits the expectation by hand in the
-  same PR.
-- Until R7, the Rust side takes only the plain forms of a command and leaves
-  anything else (help, usage errors, parser corner cases) to TypeScript. R7
-  ports those for every command, each recorded by a contract case first, so
-  R9 deletes no user-visible help or error text without a Rust owner.
-- A rule that only a race can show (two processes inside one guard) is a Rust
-  unit test next to the code, since one command at a time cannot reach it.
-
-Each later area adds a suite before its port, records it from TypeScript,
-then ports until it passes.
+A port is judged from the outside, by `tests/contract/`: seed files, run the
+real binary with a throwaway home, and compare exit code, stdout, stderr and
+the files left in the state directories with recorded answers. The answers
+were recorded from the TypeScript engine before it was removed and are now
+golden files. `app/contract/` replays them against `phantomyard-native`
+(`app-core`) and every packaged app on all 5 builds (`app-bundle`). The rules
+for changing one are in invariant 101
+(`docs/contributing/invariants/testing.md`).
 
 ## Open risks
 
