@@ -193,8 +193,7 @@ fn persona_run(a: &Parsed) -> i32 {
             return 1;
         }
     };
-    let stdin = std::io::stdin();
-    let mut prompter = crate::cli_prompt::LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut prompter = crate::cli_prompt::LinePrompter::stdin(std::io::stdout());
     let mut service = crate::services::platform::default_service_control();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();

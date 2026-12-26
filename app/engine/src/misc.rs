@@ -223,8 +223,7 @@ pub(crate) const EMBEDDING: CommandDef = CommandDef {
 /// `phantombot embedding`: the native wizard ([`crate::embedding_cli`]) over
 /// stdin/stdout, the persona's vault and the live one-token embed.
 fn embedding_run(_a: &Parsed) -> i32 {
-    let stdin = std::io::stdin();
-    let mut prompter = crate::cli_prompt::LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut prompter = crate::cli_prompt::LinePrompter::stdin(std::io::stdout());
     let mut err = std::io::stderr();
     let mut deps = crate::embedding_cli::LiveEmbeddingDeps;
     let code = crate::embedding_cli::run_embedding(crate::embedding_cli::RunEmbeddingInput {
@@ -268,8 +267,7 @@ pub(crate) const VOICE: CommandDef = CommandDef {
 /// stdin/stdout, the persona's vault and the live provider probes.
 fn voice_run(a: &Parsed) -> i32 {
     let persona = a.truthy_text("persona");
-    let stdin = std::io::stdin();
-    let mut prompter = crate::cli_prompt::LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut prompter = crate::cli_prompt::LinePrompter::stdin(std::io::stdout());
     let mut err = std::io::stderr();
     crate::voice_cli::run_voice(crate::voice_cli::RunVoiceInput {
         persona: persona.as_deref(),

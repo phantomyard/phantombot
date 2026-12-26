@@ -14,6 +14,7 @@
 //! runs after a successful install, exactly as the update path does.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
+use crate::cli_prompt::{LinePrompter, Prompter, ValuePrompt};
 use crate::services::launchd::{
     self, InstallLaunchdOptions, LaunchctlRunner, ProcessLaunchctlRunner, UninstallLaunchdOptions,
 };
@@ -811,23 +812,18 @@ fn default_prompt_run_logged_off(default_logged_off: bool) -> Option<bool> {
 }
 
 fn default_prompt_password(username: &str, saved: Option<&str>) -> Option<String> {
-    loop {
-        let message = if saved.is_some() {
-            format!("Windows password for {username} (press Enter to reuse the saved password): ")
-        } else {
-            format!("Windows password for {username} (stored encrypted with the scheduled task): ")
-        };
-        print!("{message}");
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).ok()?;
-        let typed = line.trim_end_matches(['\r', '\n']).to_string();
-        if typed.is_empty() && saved.is_none() {
-            println!("password may not be empty");
-            continue;
-        }
-        return Some(typed);
-    }
+    let title = if saved.is_some() {
+        format!("Windows password for {username} (press Enter to reuse the saved password):")
+    } else {
+        format!("Windows password for {username} (stored encrypted with the scheduled task):")
+    };
+    LinePrompter::stdin(std::io::stdout()).value(&ValuePrompt {
+        title,
+        hint: None,
+        masked: true,
+        initial: None,
+        allow_empty: saved.is_some(),
+    })
 }
 
 /// Read the saved Windows password from the persona vault, or `None`. Never

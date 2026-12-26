@@ -55,8 +55,7 @@ fn jev_run(a: &Parsed) -> i32 {
 /// the persona's config + vault, the live key probe and model catalogue.
 fn run_native(deprecated: bool, a: &Parsed) -> i32 {
     let persona = a.truthy_text("persona");
-    let stdin = std::io::stdin();
-    let mut prompter = LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut prompter = LinePrompter::stdin(std::io::stdout());
     let mut err = std::io::stderr();
 
     let mut write_secret =

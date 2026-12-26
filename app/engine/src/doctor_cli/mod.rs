@@ -733,7 +733,7 @@ pub(crate) fn ask_key_live(question: &str) -> Option<String> {
         return None;
     }
     // stderr, so `--json` keeps stdout to the document.
-    LinePrompter::new(stdin.lock(), std::io::stderr()).value(&ValuePrompt {
+    LinePrompter::stdin(std::io::stderr()).value(&ValuePrompt {
         title: question.to_string(),
         hint: None,
         masked: true,
