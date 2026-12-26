@@ -1,26 +1,22 @@
-//! The contract runner in Rust (app/PLAN.md R7): suites and their recorded
-//! expectations as DATA FILES, so the suites outlive the TypeScript engine.
+//! The contract runner (app/PLAN.md R7). A suite is a data file,
+//! `tests/contract/<area>.suite.json`, next to its recorded answers,
+//! `tests/contract/<area>.expected.json`. Each case runs a real binary against
+//! a throwaway home and compares exit code, normalised stdout/stderr and the
+//! files left behind. The answers were recorded from the TypeScript engine
+//! before it was deleted, so they are what an existing install relies on.
 //!
-//! A suite is `tests/contract/<area>.suite.json`, checked into the tree next
-//! to its expectations `tests/contract/<area>.expected.json` (recorded from
-//! the TypeScript engine by `tests/contract/run.ts --impl ts --record`). Each
-//! case runs a real binary against a throwaway home and compares exit code,
-//! normalised stdout/stderr and the files left behind — the same comparison
-//! the TypeScript runner makes, so both runners accept the same expectations.
-//!
-//!   phantomyard-contract --impl ts tests/contract/root-help.suite.json
 //!   phantomyard-contract --impl app/target/debug/phantomyard-native \
-//!       --alt ts tests/contract/root-help.suite.json
+//!       tests/contract/*.suite.json
 //!
-//! `ts` is this tree's engine (`bun src/index.ts`, resolved from the suite
-//! file). `--alt` runs every other step on a second binary. Exits 1 on any
-//! mismatch.
+//! `--alt <binary>` runs every other step on a second binary, on the same
+//! state files: use it to check a new build against an older one. `--record`
+//! writes the answers of `--impl` into the expected files, for a new case or a
+//! deliberate change of behaviour; only cases that differ are rewritten.
+//! Without `--record` the runner exits 1 on any mismatch.
 //!
-//! Suites select a file snapshot with `"files"` and can prepare the case
-//! home with declarative `setup` operations. Suites that need unsupported
-//! setup or snapshots still run under `tests/contract/run.ts`. The skip flags
-//! (`engineOnly`, `fallback`, `unixOnly`, `posixOnly`) are honoured the same
-//! way as the TS runner.
+//! Suites select a file snapshot with `"files"` and can prepare the case home
+//! with declarative `setup` operations. A case can be limited with
+//! `engineOnly`, `unixOnly` and `posixOnly`.
 
 mod judge_snapshot;
 mod memory_snapshot;
@@ -157,6 +153,61 @@ impl OJson {
                 out.push(']');
             }
             OJson::Value(v) => out.push_str(&json_scalar(v)),
+        }
+    }
+
+    /// `JSON.stringify(value, null, 2)` plus a newline: the shape the expected
+    /// files are kept in, so a recording changes only the cases that changed.
+    fn to_pretty_json(&self) -> String {
+        let mut out = String::new();
+        self.write_pretty(&mut out, 0);
+        out.push('\n');
+        out
+    }
+
+    fn write_pretty(&self, out: &mut String, depth: usize) {
+        let indent = |out: &mut String, depth: usize| {
+            out.push('\n');
+            out.push_str(&"  ".repeat(depth));
+        };
+        match self {
+            OJson::Object(entries) if !entries.is_empty() => {
+                out.push('{');
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    indent(out, depth + 1);
+                    out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                    out.push_str(": ");
+                    v.write_pretty(out, depth + 1);
+                }
+                indent(out, depth);
+                out.push('}');
+            }
+            OJson::Array(items) if !items.is_empty() => {
+                out.push('[');
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    indent(out, depth + 1);
+                    v.write_pretty(out, depth + 1);
+                }
+                indent(out, depth);
+                out.push(']');
+            }
+            other => other.write(out),
+        }
+    }
+
+    /// Replace a key in place, or add it at the end.
+    fn set(&mut self, key: &str, value: OJson) {
+        if let OJson::Object(entries) = self {
+            match entries.iter_mut().find(|(k, _)| k == key) {
+                Some(e) => e.1 = value,
+                None => entries.push((key.to_string(), value)),
+            }
         }
     }
 
@@ -355,7 +406,6 @@ struct Case {
     mock_embed: bool,
     name: String,
     engine_only: bool,
-    fallback: bool,
     unix_only: bool,
     posix_only: bool,
     setup: Vec<SetupOp>,
@@ -611,7 +661,6 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
                 .get("engineOnly")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            fallback: c.get("fallback").and_then(|v| v.as_bool()).unwrap_or(false),
             unix_only: c.get("unixOnly").and_then(|v| v.as_bool()).unwrap_or(false),
             posix_only: c
                 .get("posixOnly")
@@ -1366,7 +1415,9 @@ fn norm_text(text: &str, home: &str, log_prefix: &str) -> String {
                         if k == "error" {
                             *v = OJson::Value(Value::String("<ERROR>".to_string()));
                         } else if let OJson::Value(Value::String(s)) = v {
-                            *s = norm_path(s, home);
+                            // Before it is escaped again below, or a Windows
+                            // separator ends up as two slashes.
+                            *s = norm_path(s, home).replace('\\', "/");
                         }
                     }
                     // Re-emitted in the order the engine wrote its keys (the
@@ -1412,26 +1463,6 @@ pub fn fold_stamp(text: &str) -> String {
     STAMP.replace_all(text, "<STAMP>").into_owned()
 }
 
-fn bun_argv(suite_path: &Path) -> Vec<String> {
-    let root = absolute(suite_path)
-        .parent()
-        .and_then(|p| p.parent())
-        .and_then(|p| p.parent())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    let entry = root.join("src").join("index.ts");
-    let bun = std::env::var("BUN").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let candidate = Path::new(&home).join(".bun").join("bin").join("bun");
-        if candidate.exists() {
-            candidate.to_string_lossy().into_owned()
-        } else {
-            "bun".to_string()
-        }
-    });
-    vec![bun, entry.to_string_lossy().into_owned()]
-}
-
 fn absolute(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -1440,26 +1471,11 @@ fn absolute(path: &Path) -> PathBuf {
     }
 }
 
-fn impl_of(spec: &str, suite_path: &Path) -> Impl {
-    if spec == "ts" {
-        Impl {
-            argv: bun_argv(suite_path),
-            env: BTreeMap::new(),
-        }
-    } else {
-        let argv = vec![absolute(Path::new(spec)).to_string_lossy().into_owned()];
-        Impl {
-            argv,
-            env: BTreeMap::new(),
-        }
+fn impl_of(spec: &str) -> Impl {
+    Impl {
+        argv: vec![absolute(Path::new(spec)).to_string_lossy().into_owned()],
+        env: BTreeMap::new(),
     }
-}
-
-/// True for the bare Rust engine (`phantomyard-native`), which has no
-/// TypeScript to hand a fallback to.
-fn is_bare_native(imp: &Impl) -> bool {
-    exe_name(imp).eq_ignore_ascii_case("phantomyard-native")
-        || exe_name(imp).eq_ignore_ascii_case("phantomyard-native.exe")
 }
 
 /// True for the packaged app whose front door answers a bare `--help`.
@@ -1489,13 +1505,9 @@ fn is_root() -> bool {
     }
 }
 
-/// Cases that cannot run here — the TS runner's `skipped()`.
+/// Cases that cannot run here.
 fn skipped(case: &Case, imp: &Impl, alt: Option<&Impl>) -> bool {
-    let alt_native = alt.map(is_bare_native).unwrap_or(false);
     let alt_app = alt.map(is_packaged_app).unwrap_or(false);
-    if case.fallback && (is_bare_native(imp) || alt_native) {
-        return true;
-    }
     if case.engine_only && (is_packaged_app(imp) || alt_app) {
         return true;
     }
@@ -1869,8 +1881,9 @@ fn main() {
             .position(|a| a == name)
             .and_then(|i| args.get(i + 1).cloned())
     };
-    let impl_spec = opt("--impl").unwrap_or_else(|| "ts".to_string());
+    let impl_spec = opt("--impl");
     let alt_spec = opt("--alt");
+    let record = args.iter().any(|a| a == "--record");
     let mut suites: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -1883,12 +1896,12 @@ fn main() {
             }
         }
     }
-    if suites.is_empty() {
+    let (Some(impl_spec), false) = (impl_spec, suites.is_empty()) else {
         eprintln!(
-            "usage: phantomyard-contract --impl <ts|binary> [--alt <ts|binary>] <suite.json>..."
+            "usage: phantomyard-contract --impl <binary> [--alt <binary>] [--record] <suite.json>..."
         );
         std::process::exit(2);
-    }
+    };
     let mut failed = 0usize;
     for suite_path in &suites {
         let path_buf = absolute(Path::new(suite_path.as_str()));
@@ -1908,9 +1921,17 @@ fn main() {
             }
         };
         let expected_path = path.with_file_name(format!("{}.expected.json", suite.area));
-        let expected: Value = match fs::read_to_string(&expected_path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+        let expected_text = match fs::read_to_string(&expected_path) {
+            Ok(t) => t,
+            // A new area has no answers yet.
+            Err(e) if record && e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+            Err(e) => {
+                eprintln!("expected {expected_path:?}: {e}");
+                std::process::exit(1);
+            }
+        };
+        let (expected, mut answers): (Value, OJson) = match serde_json::from_str(&expected_text)
+            .and_then(|v| Ok((v, serde_json::from_str(&expected_text)?)))
         {
             Ok(v) => v,
             Err(e) => {
@@ -1918,8 +1939,9 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let imp = impl_of(&impl_spec, path);
-        let alt = alt_spec.as_deref().map(|s| impl_of(s, path));
+        let mut recorded = 0usize;
+        let imp = impl_of(&impl_spec);
+        let alt = alt_spec.as_deref().map(impl_of);
         let mut mismatches = 0usize;
         let mut ran = 0usize;
         for case in &suite.cases {
@@ -1936,13 +1958,24 @@ fn main() {
                     continue;
                 }
             };
-            if want.as_ref() != Some(&got) {
+            if want.as_ref() != Some(&got) && record {
+                let got = serde_json::from_value(got).expect("an answer is plain JSON");
+                answers.set(&case.name, got);
+                recorded += 1;
+            } else if want.as_ref() != Some(&got) {
                 eprintln!("✗ {}: {}", suite.area, case.name);
                 let want_text = want.unwrap_or(Value::Null);
                 eprintln!("  expected: {}", pretty(&want_text).replace('\n', "\n  "));
                 eprintln!("  actual:   {}", pretty(&got).replace('\n', "\n  "));
                 mismatches += 1;
             }
+        }
+        if recorded > 0 {
+            if let Err(e) = fs::write(&expected_path, answers.to_pretty_json()) {
+                eprintln!("expected {expected_path:?}: {e}");
+                std::process::exit(1);
+            }
+            println!("{}: recorded {recorded} cases", suite.area);
         }
         let alt_note = match &alt {
             Some(a) => format!(" alternating with {}", a.argv.join(" ")),
@@ -1983,6 +2016,16 @@ mod tests {
     fn home_is_normalised_both_ways() {
         let out = norm_text("see /home/x/a and /home/x/b\r\n", "/home/x", "service:");
         assert_eq!(out, "see <HOME>/a and <HOME>/b\n");
+    }
+
+    #[test]
+    fn windows_paths_in_log_lines_get_single_slashes() {
+        let text = r#"{"level":"debug","msg":"service: at C:\\h\\config\\.env","workspace":"C:\\h\\ws\\a"}"#;
+        let out = norm_text(text, r"C:\h", "service:");
+        assert_eq!(
+            out,
+            r#"[log] {"level":"debug","msg":"service: at <HOME>/config/.env","workspace":"<HOME>/ws/a"}"#
+        );
     }
 
     #[test]
@@ -2074,10 +2117,6 @@ mod tests {
             argv: vec!["/bin/phantomyard-ai".to_string()],
             env: BTreeMap::new(),
         };
-        let bun = Impl {
-            argv: vec!["/bin/bun".to_string(), "src/index.ts".to_string()],
-            env: BTreeMap::new(),
-        };
         let mut case = parse_suite(
             r#"{"area":"x","logPrefix":"x:","files":"none","cases":[{"name":"c","engineOnly":true,"steps":[]}]}"#,
             Path::new("x.suite.json"),
@@ -2086,15 +2125,25 @@ mod tests {
         .cases
         .remove(0);
         assert!(skipped(&case, &app, None));
-        assert!(!skipped(&case, &bun, None));
+        assert!(skipped(&case, &plain, Some(&app)));
         assert!(!skipped(&case, &plain, None));
         case.engine_only = false;
-        case.fallback = true;
-        assert!(skipped(&case, &plain, None));
-        assert!(!skipped(&case, &bun, None));
-        case.fallback = false;
+        assert!(!skipped(&case, &app, None));
         case.unix_only = true;
-        assert_eq!(skipped(&case, &bun, None), cfg!(windows));
+        assert_eq!(skipped(&case, &plain, None), cfg!(windows));
+    }
+
+    #[test]
+    fn recording_replaces_a_case_in_place_and_adds_new_ones_last() {
+        let mut answers: OJson =
+            serde_json::from_str(r#"{"b":{"steps":[]},"a":{"steps":[1]}}"#).unwrap();
+        let new = |text: &str| serde_json::from_str::<OJson>(text).unwrap();
+        answers.set("b", new(r#"{"steps":[2]}"#));
+        answers.set("c", new("{}"));
+        assert_eq!(
+            answers.to_json(),
+            r#"{"b":{"steps":[2]},"a":{"steps":[1]},"c":{}}"#
+        );
     }
 
     #[test]
@@ -2192,7 +2241,6 @@ mod tests {
             mock_embed: false,
             name: "c".into(),
             engine_only: false,
-            fallback: false,
             unix_only: false,
             posix_only: false,
             setup: vec![
@@ -2310,6 +2358,12 @@ mod tests {
             let mut names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
             names.sort();
             assert_eq!(names, keys, "{}", suite.area);
+            // A recording must not reformat the cases it leaves alone.
+            let text = fs::read_to_string(&expected_path)
+                .unwrap()
+                .replace("\r\n", "\n");
+            let answers: OJson = serde_json::from_str(&text).unwrap();
+            assert!(answers.to_pretty_json() == text, "{} differs", suite.area);
             checked += 1;
         }
         assert_eq!(checked, 21);

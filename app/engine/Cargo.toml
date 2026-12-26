@@ -85,6 +85,8 @@ libc = "0.2"
 iana-time-zone = "0.1.65"
 
 [dev-dependencies]
+# Gives the test program a throwaway home before main (src/test_guard.rs).
+ctor = "1"
 # A clock the timeout tests can move.
 tokio = { version = "1", features = ["test-util"] }
 

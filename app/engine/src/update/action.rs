@@ -237,8 +237,8 @@ darwin-arm64, windows-x64, and windows-arm64; this machine reports platform={pro
     if bin_stem != "phantombot" && bin_stem != crate::migrate::alias::TARGET_NAME {
         host.err(&format!(
             "not a phantombot binary at {bin_path} (basename={}). \
-Are you running from source via 'bun src/index.ts'? \
-Build a release binary with 'bun run build' first.\n",
+Are you running a development build? \
+Install a release binary first.\n",
             js_basename(&bin_path)
         ));
         return 1;
@@ -802,8 +802,8 @@ darwin-arm64, windows-x64, and windows-arm64; this machine reports platform=linu
             f.err,
             vec![
                 "not a phantombot binary at /usr/local/bin/bun (basename=bun). \
-Are you running from source via 'bun src/index.ts'? \
-Build a release binary with 'bun run build' first.\n"
+Are you running a development build? \
+Install a release binary first.\n"
             ]
         );
         assert!(f.calls.is_empty());

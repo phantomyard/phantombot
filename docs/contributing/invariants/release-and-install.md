@@ -16,7 +16,7 @@ release job. The workflow at `.github/workflows/release.yml`:
    `gh release create` 403s.
 2. Checks out `github.sha` (the merge commit), so the tag pins to exactly the
    code that merged.
-3. Runs `bun tsc --noEmit` and `bun test` as gates.
+3. Tests the engine and the editor extensions as gates.
 4. `sed -i "s/0.1.0-dev/1.1.${RUN_NUMBER}/" app/engine/src/version.rs` (replaces
    only the literal placeholder, preserves the doc comment block).
 5. Regenerates + version-stamps the embedded VS Code extension.
@@ -29,7 +29,7 @@ release job. The workflow at `.github/workflows/release.yml`:
 
 **Release rings (#432).** `--prerelease` in step 8 is the whole gate. GitHub's
 `/releases/latest` excludes prereleases, and that is what a `stable` host
-resolves (`src/lib/githubReleases.ts`); a host with `update_channel = "preview"`
+resolves (`app/engine/src/update/releases.rs`); a host with `update_channel = "preview"`
 resolves the `/releases` LIST instead and takes its newest non-draft entry. So a
 merge reaches only the preview ring until a human runs the
 `.github/workflows/promote.yml` workflow_dispatch, which flips
@@ -43,14 +43,14 @@ Four things here look like tidy-up candidates and are not:
 - **CI must not decide stable.** Green tests are the bar for MERGING. If they
   were also the bar for promotion the two rings would be one ring. Stable means
   a human watched a real host run it.
-- **The updater compares versions for EQUALITY, not `>`** (`src/cli/update.ts`).
+- **The updater compares versions for EQUALITY, not `>`** (`app/engine/src/update/action.rs`).
   This is what makes rollback free: a host stranded on preview `1.1.291` flips
   `update_channel` back to `stable` and installs `1.1.280`, a LOWER number.
   Turning that into a "newer than" compare strands every preview host on
-  whatever build broke; `tests/cli-update.test.ts` has a test that goes red if
+  whatever build broke; `app/engine/src/update/action.rs` has a test that goes red if
   you do.
 - **An unrecognised `update_channel` falls back to `stable`, not preview**
-  (`resolveUpdateChannel` in `src/config.ts`). A typo must never opt a box into
+  (`resolveUpdateChannel` in `app/engine/src/config/load.rs`). A typo must never opt a box into
   a ring its operator did not choose.
 
 `phantombot update`, the `/update` chat command and the heartbeat update-check
@@ -172,7 +172,7 @@ phantombot**: one pipeline, one version, one release.
 <a id="inv-12"></a>
 ### 12. `GITHUB_TOKEN` for `phantombot update` isn't always safe to send.
 
-GitHub App installation tokens are scoped to a single org's repos; using one against the public `phantomyard/phantombot` releases endpoint returns 401 even though the endpoint is anonymously reachable. `findLatestRelease` in `src/lib/githubReleases.ts` therefore retries once *without* the auth header on 401/403 before failing, and the final error mentions org-scoping explicitly. If you add another auth'd GitHub API call (e.g. for changelog fetch, asset metadata, etc.), reuse the `buildHeaders(withAuth)` helper and replicate the unauth-retry path — otherwise users with org-scoped tokens hit a dead end on what should be a public read. See issue #115 / PR #120.
+GitHub App installation tokens are scoped to a single org's repos; using one against the public `phantomyard/phantombot` releases endpoint returns 401 even though the endpoint is anonymously reachable. `findLatestRelease` in `app/engine/src/update/releases.rs` therefore retries once *without* the auth header on 401/403 before failing, and the final error mentions org-scoping explicitly. If you add another auth'd GitHub API call (e.g. for changelog fetch, asset metadata, etc.), reuse the `buildHeaders(withAuth)` helper and replicate the unauth-retry path — otherwise users with org-scoped tokens hit a dead end on what should be a public read. See issue #115 / PR #120.
 
 <a id="inv-50"></a>
 ### 50. A progress tick must be earned. If a checklist step cannot fail, it is not a step — delete it or make it real.
@@ -187,14 +187,14 @@ Three faults shipped past a fully green CI at once (PR #539): `[switch]$DryRun` 
 <a id="inv-94"></a>
 ### 94. Fleet update resolution accepts only `vX.Y.Z` tags.
 
-Every resolver of the fleet's update target accepts ONLY a phantombot release tag, `^v\d+\.\d+\.\d+$` (`isPhantombotReleaseTag` in `src/lib/githubReleases.ts`), and treats anything else as someone else's release. Since the unification the desktop app ships inside those same `vX.Y.Z` releases, so no other tag is created; the filter stays as a guard against the retired `app-v*` / `app-feed-*` tags and anything a future workflow might add:
+Every resolver of the fleet's update target accepts ONLY a phantombot release tag, `^v\d+\.\d+\.\d+$` (`isPhantombotReleaseTag` in `app/engine/src/update/releases.rs`), and treats anything else as someone else's release. Since the unification the desktop app ships inside those same `vX.Y.Z` releases, so no other tag is created; the filter stays as a guard against the retired `app-v*` / `app-feed-*` tags and anything a future workflow might add:
 
 - a `preview` host takes the newest non-draft entry of `/releases` **with a phantombot tag**;
 - a `stable` host trusts GitHub's `latest` pointer (it may legitimately point backwards after a rollback, so it must not be replaced by a list walk), but if that pointer lands on a non-phantombot tag it **fails closed**: no install, an error naming the tag;
 - `promote.yml` picks the newest non-draft phantombot prerelease and refuses an explicit non-phantombot `tag` input;
 - the desktop app's preview lookup (`preview_feed_from_releases`) applies the same tag shape;
 
-Tests: `tests/lib-githubReleases.test.ts` ("shared feed with app-v* releases" and "a unified release"), `app/src-tauri/src/update.rs` (`preview_takes_the_newest_release_with_the_manifest`).
+Tests: `app/engine/src/update/releases.rs` ("shared feed with app-v* releases" and "a unified release"), `app/src-tauri/src/update.rs` (`preview_takes_the_newest_release_with_the_manifest`).
 
 <a id="inv-95"></a>
 ### 95. A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.

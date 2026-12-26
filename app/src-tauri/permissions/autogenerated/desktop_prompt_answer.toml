@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-prompt-answer"
+description = "Enables the desktop_prompt_answer command without any pre-configured scope."
+commands.allow = ["desktop_prompt_answer"]
+
+[[permission]]
+identifier = "deny-desktop-prompt-answer"
+description = "Denies the desktop_prompt_answer command without any pre-configured scope."
+commands.deny = ["desktop_prompt_answer"]

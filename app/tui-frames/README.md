@@ -1,17 +1,12 @@
 # Ink TUI frames (R8a)
 
-Golden screens for the Rust TUI (R8). They are recorded from the **real Ink
-TUI** (`src/tui/App.tsx`, `debug: true`, full frame per render, replayed
-through the terminal emulator the tests use) before any TypeScript is deleted,
-so the Rust TUI has an exact reference for every screen it must reproduce.
+Golden screens for the Rust TUI (R8). They were recorded from the **real Ink
+TUI** (full frame per render, replayed through a terminal emulator) before the
+TypeScript engine was removed. The tests in `app/engine/src/tui/` compare the
+Rust screens with them.
 
-Do **not** hand-edit these files. Re-record them:
-
-    bun tests/tui-frames/record.ts            # writes app/tui-frames/
-    bun tests/tui-frames/record.ts --verbose  # also prints each frame
-
-The recorder (`tests/tui-frames/record.ts`) is test tooling only - it goes
-with the rest of the TypeScript at R9; R8's Rust tests replay these frames.
+The recorder went with the TypeScript, so a frame changes only by hand, in the
+PR that changes the screen on purpose.
 
 ## What is recorded
 

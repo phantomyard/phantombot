@@ -138,16 +138,18 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "bun run build",
+    "vscode:prepublish": "npm run build",
     "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node18",
-    "watch": "bun run build -- --watch --sourcemap",
-    "typecheck": "tsc --noEmit",
-    "test": "bun test ./tests"
+    "watch": "npm run build -- --watch --sourcemap",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p ../../pi-extension",
+    "test": "vitest run",
+    "package:vsix": "node package-vsix.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.104.0",
     "esbuild": "^0.24.0",
-    "typescript": "^5.7.0"
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.4"
   }
 }

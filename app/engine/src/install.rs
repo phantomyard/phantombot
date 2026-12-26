@@ -301,7 +301,7 @@ pub fn run_install(
     if !accepted_binary_name(&bin_path) {
         err(&format!(
             "phantombot install needs the compiled binary, not '{}'. \
-             Build it with `bun run build`, then run install via `./dist/phantombot install`.\n",
+             Build it with `cargo build --release -p phantomyard-engine` in app/, copy it to a file named `phantombot` and run install from there.\n",
             last_path_segment(&bin_path)
         ));
         return 2;

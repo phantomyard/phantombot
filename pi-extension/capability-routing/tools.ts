@@ -2,7 +2,7 @@
  * Pure registration-decision logic for the capability-routing extension.
  *
  * Kept separate from index.ts (the @earendil-works/* glue) so it can be
- * unit-tested from phantombot's `bun test` without the Pi SDK on the import
+ * unit-tested (`pi-extension/tests`) without the Pi SDK on the import
  * path — the tests import THIS file and assert which tools should register
  * given a routing config object.
  *

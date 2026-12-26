@@ -97,11 +97,12 @@ edits to this repo without a rebuild):
 ln -sfn "$(pwd)/pi-extension/capability-routing" ~/.pi/agent/extensions/capability-routing
 ```
 
-After editing the extension source, regenerate the embedded assets so the binary
-ships the change: `bun run gen:pi-extension`.
+The binary embeds these files. After editing one, update
+`PI_EXTENSION_ASSETS_HASH` in `app/engine/src/config/pi_extension_assets.rs`; a
+test prints the new value.
 
 ## Files
 
 - `index.ts` — extension entry point; loads `routing.json` (per-persona override first, own dir otherwise) and registers `look_at_image` per the plan.
-- `tools.ts` — pure registration-decision logic + delegation prompts (unit-tested from phantombot's `bun test`).
+- `tools.ts` — pure registration-decision logic + delegation prompts (tested in `pi-extension/tests`).
 - `spawnPi.ts` — spawns a child `pi --mode json` process and captures structured output (messages, usage, cost, stop reason). Mirrors pi's own subagent example.

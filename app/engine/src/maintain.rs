@@ -214,7 +214,7 @@ fn run_fix_signing(
         return 0;
     }
     if !crate::binary_identity::is_phantombot_binary(bin_path) {
-        err("fix-signing must run against the installed phantombot binary, not 'bun src/index.ts'. Install a release binary first.\n");
+        err("fix-signing must run against the installed phantombot binary, not a development build. Install a release binary first.\n");
         return 1;
     }
     out("Setting up a stable code-signing identity for phantombot…\n");
@@ -496,7 +496,7 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(
             err,
-            "fix-signing must run against the installed phantombot binary, not 'bun src/index.ts'. Install a release binary first.\n"
+            "fix-signing must run against the installed phantombot binary, not a development build. Install a release binary first.\n"
         );
         assert!(seen.is_empty());
     }

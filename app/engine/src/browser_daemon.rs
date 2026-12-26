@@ -423,7 +423,7 @@ pub fn browser_call<H: BrowserDaemonHost + ?Sized, C: DaemonHttp + ?Sized>(
         }
         if endpoint.is_none() {
             return Err(format!(
-                "Browser worker did not start; see {} (requires Bun.WebView)",
+                "Browser worker did not start; see {} (requires a Chrome-family browser)",
                 log_path.display()
             ));
         }
@@ -1226,7 +1226,7 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "Browser worker did not start; see {} (requires Bun.WebView)",
+                "Browser worker did not start; see {} (requires a Chrome-family browser)",
                 dir.path().join("worker.log").display()
             )
         );

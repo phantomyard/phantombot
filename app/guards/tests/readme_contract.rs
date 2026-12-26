@@ -352,13 +352,7 @@ fn every_invariant_cited_by_number_exists() {
             cite(page, body, &doc_cite);
         }
     }
-    // The TypeScript tree is what these comments lived in before the port;
-    // the Rust tree is where they live now. Both are scanned if present.
-    for (dir, suffix, pattern) in [
-        ("src", ".ts", &code_cite),
-        ("app", ".rs", &code_cite),
-        ("tests", ".ts", &code_cite),
-    ] {
+    for (dir, suffix, pattern) in [("app", ".rs", &code_cite), ("editors", ".ts", &code_cite)] {
         let mut files = Vec::new();
         collect_files(&root, dir, suffix, &mut files);
         for f in files {

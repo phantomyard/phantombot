@@ -193,6 +193,30 @@ mod tests {
         assert_eq!(names, ["stop", "reset", "status", "harness", "help"]);
     }
 
+    /// VS Code has no way to receive the menu at run time, so the extension
+    /// declares it in its manifest, and the two lists must stay the same.
+    #[test]
+    fn the_vscode_manifest_declares_the_same_menu() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../editors/vscode/package.json")).unwrap();
+        let declared: Vec<(&str, &str)> = manifest["contributes"]["chatSessions"][0]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["name"].as_str().unwrap(),
+                    c["description"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        let served: Vec<(&str, &str)> = ACP_AVAILABLE_COMMANDS
+            .iter()
+            .map(|c| (c.name, c.description))
+            .collect();
+        assert_eq!(declared, served);
+    }
+
     #[test]
     fn every_advertised_command_is_actually_handled() {
         for c in ACP_AVAILABLE_COMMANDS {

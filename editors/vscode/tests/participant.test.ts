@@ -8,8 +8,6 @@
  * fires session/cancel.
  */
 
-import { describe, expect, test } from "bun:test";
-
 import {
   bridgePromptToStream,
   type CancellationLike,
