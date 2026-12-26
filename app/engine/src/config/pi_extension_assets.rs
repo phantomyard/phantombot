@@ -6,7 +6,7 @@
 /// It decides whether a host's copy is current. After changing a file, the
 /// test in `pi_extension_provision` prints the new value.
 pub const PI_EXTENSION_ASSETS_HASH: &str =
-    "40add75d42e9981ab4e6b03c051fb763cbe9fc2ac94bbf8c0b765a446cc78800";
+    "3e37abf79fa814d88f92387216696e8fb9b7a419c195e07a29d5a259d3481229";
 
 /// Relative path -> source text.
 pub const PI_EXTENSION_FILES: &[(&str, &str)] = &[

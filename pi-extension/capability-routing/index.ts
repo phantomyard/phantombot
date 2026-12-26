@@ -22,8 +22,8 @@
  * ~/.pi/agent/extensions/capability-routing/ on every phantombot startup (and
  * repaired by `phantombot doctor`), overwriting any local edits. To change the
  * extension, edit pi-extension/capability-routing/ in the phantombot repo and
- * regenerate the embedded assets (`bun run gen:pi-extension`). A manual symlink
- * (see ./README.md) is only for extension development.
+ * update `PI_EXTENSION_ASSETS_HASH` (see ./README.md); the binary embeds these
+ * files. A manual symlink is only for extension development.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
