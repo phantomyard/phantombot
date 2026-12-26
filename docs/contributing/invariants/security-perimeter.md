@@ -102,4 +102,4 @@ the session. Before a new profile, reap abandoned profiles older than one hour,
 preserving any live owner PID even for long-running turns. Only random, exclusively created PNGs enter the scratch root;
 broker screenshot replies carry model-visible images in native and MCP tools.
 See [invariant 89](architecture-and-orchestrator.md#inv-89) and the real compiled
-sandbox regression in `tests/browser-broker-live.test.ts`.
+sandbox regression in `app/engine/tests/live/browser.rs`.
