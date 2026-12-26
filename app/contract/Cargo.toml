@@ -18,6 +18,11 @@ path = "src/main.rs"
 # IndexMap and change what it prints (cargo test --workspace proved it). The
 # runner keeps its own ordered JSON view (OJson in src/main.rs) for the log
 # lines that have to be re-emitted in the order the engine wrote them.
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+aes-gcm = "0.10"
+bech32 = "0.11"
+hkdf = "0.12"
