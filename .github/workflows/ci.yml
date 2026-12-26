@@ -870,8 +870,9 @@ jobs:
     # ENGINE-ONLY build (release `phantomyard-native`) too, like the two Linux
     # files. Built on native runners and proven per arch:
     #   - no GUI or webview library is linked: the Bun file it replaces links
-    #     only libSystem, libc++, libicucore and libresolv, so those four are
-    #     the whole whitelist;
+    #     only libSystem, libc++, libicucore and libresolv; the Rust engine
+    #     adds Security, CoreFoundation and libiconv. Nothing else may be
+    #     linked;
     #   - the deployment target (minos) is no newer than macOS 13.0, the Bun
     #     file's floor, so a Mac on Ventura still starts the file after an
     #     update;
@@ -930,8 +931,11 @@ jobs:
             [ -n "$lib" ] || continue
             case "$lib" in
               /usr/lib/libSystem.B.dylib|/usr/lib/libc++.1.dylib|/usr/lib/libicucore.A.dylib|/usr/lib/libresolv.9.dylib) ;;
+              # The Rust engine's own: TLS certificates and text conversion.
+              # Part of every macOS; none opens a window.
+              /System/Library/Frameworks/Security.framework/*|/System/Library/Frameworks/CoreFoundation.framework/*|/usr/lib/libiconv.2.dylib) ;;
               *)
-                echo "::error::$bin links $lib; the legacy macOS file is the engine-only build and may link only the libraries the Bun file did (libSystem, libc++, libicucore, libresolv)"
+                echo "::error::$bin links $lib; the legacy macOS file is the engine-only build and may link only libSystem, libc++, libicucore, libresolv, libiconv, Security and CoreFoundation"
                 exit 1 ;;
             esac
           done <<< "$libs"
@@ -1088,10 +1092,10 @@ jobs:
           $dlls = @($dump | Select-String '^\s+DLL Name:\s*(.+?)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
           $dlls | Sort-Object -Unique | ForEach-Object { Write-Host "import: $_" }
           if ($dlls.Count -eq 0) { Write-Host "::error::no import table found in $bin"; exit 1 }
-          # Whitelist: the OS DLLs the Bun file imported plus the inbox DLLs
-          # the engine links itself (user32 for the window-station sandbox,
-          # advapi32, ws2_32, combase/oleaut32, the networking/account DLLs),
-          # and the OS API sets.
+          # Whitelist: the OS DLLs the Bun file imported plus the DLLs the
+          # engine links itself (user32 for the window-station sandbox,
+          # advapi32, ws2_32, combase/oleaut32, crypt32, the networking and
+          # account DLLs), and the OS API sets.
           $allowed = @(
             'kernel32.dll', 'ntdll.dll', 'bcryptprimitives.dll', 'bcrypt.dll',
             'api-ms-win-core-synch-l1-2-0.dll', 'ws2_32.dll', 'advapi32.dll',
@@ -1110,7 +1114,7 @@ jobs:
             if ($vc.Count -gt 0) {
               Write-Host "::error::$bin needs the VC++ runtime ($($vc -join ', ')); the legacy Windows file is built with +crt-static so no redistributable is needed"
             } else {
-              Write-Host "::error::$bin imports non-whitelisted DLL(s) ($($bad -join ', ')); the legacy Windows file is the engine-only build and may import only the OS DLLs the Bun file did"
+              Write-Host "::error::$bin imports non-whitelisted DLL(s) ($($bad -join ', ')); the legacy Windows file is the engine-only build and may import only the OS DLLs the Bun file did plus the DLLs the engine links itself (user32, advapi32, ws2_32, combase, oleaut32, crypt32, iphlpapi, userenv, dnsapi, secur32)"
             }
             exit 1
           }
