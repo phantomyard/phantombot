@@ -43,8 +43,8 @@ bun test
 bun run build
 ```
 
-The Linux x64 release target is deliberately `bun-linux-x64-baseline` so it
-runs on hosts without AVX2. Contributors should read the
+The Linux x64 release file is deliberately built for plain `x86_64`, so it runs
+on hosts without AVX2. Contributors should read the
 [release invariants](../contributing/invariants/release-and-install.md)
 before changing build or release behavior.
 

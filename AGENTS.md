@@ -67,7 +67,7 @@ The project's hard-won rules are **numbered invariants**, filed by area under [`
 | `src/cli/tick.ts`, `src/lib/tasks.ts`, `src/lib/turnRegistry.ts`, `src/lib/turnDigest.ts`, `src/lib/workspaceLock.ts`, `app/engine/src/workspace_lock.rs` | [scheduler-and-concurrency.md](docs/contributing/invariants/scheduler-and-concurrency.md) |
 | `src/config.ts`, `src/lib/personaConfig.ts`, `src/lib/personaDefault.ts`, `src/lib/vault*.ts`, `src/importer/` | [personas-and-config.md](docs/contributing/invariants/personas-and-config.md) |
 | `src/lib/platform.ts`, `src/lib/systemd.ts`, `src/lib/launchd.ts`, `src/lib/taskScheduler.ts`, `src/lib/maintenanceHeal.ts`, `src/lib/logRotate.ts`, `src/lib/macSigning.ts`, `src/lib/windowsPath.ts`, `app/console/` | [services-and-platforms.md](docs/contributing/invariants/services-and-platforms.md) |
-| `.github/workflows/`, `app/` release + signing, `install.sh`, `install.ps1`, `src/cli/update.ts`, `src/lib/binaryUpdate.ts`, `src/version.ts` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
+| `.github/workflows/`, `app/` release + signing, `install.sh`, `install.ps1`, `src/cli/update.ts`, `src/lib/binaryUpdate.ts`, `app/engine/src/version.rs` | [release-and-install.md](docs/contributing/invariants/release-and-install.md) |
 | `src/tui/`, `src/lib/tuiGate.ts`, `app/src-tauri/src/front.rs`, `src/cli/harness.ts`, `src/cli/voice.ts`, `src/cli/embedding.ts`, `src/cli/decision-model.ts` | [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md) |
 | `tests/`, `tests/contract/`, `app/engine/` | [testing.md](docs/contributing/invariants/testing.md) |
 
@@ -84,7 +84,7 @@ The project's hard-won rules are **numbered invariants**, filed by area under [`
 
 `bun-version` is pinned to `1.x` in CI for reproducibility (see `.github/workflows/release.yml`).
 
-The build target **must remain `bun-linux-x64-baseline`** (not plain `bun-linux-x64`). The supervisor box that runs kai is pre-AVX2 silicon; the non-baseline binary SIGILLs on launch there. If you "optimise" to plain x64, you'll break production. See PR #37 for the post-mortem.
+The Linux x64 release file **must stay on the plain `x86_64` CPU level** (no `target-cpu`; a local Bun build uses `bun-linux-x64-baseline`). The supervisor box that runs kai is pre-AVX2 silicon; a build that assumes AVX2 SIGILLs on launch there. If you "optimise" it, you'll break production. See PR #37 for the post-mortem.
 
 ## Repo layout
 
@@ -214,8 +214,8 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 
 ### Release and install — [release-and-install.md](docs/contributing/invariants/release-and-install.md)
 
-- [1](docs/contributing/invariants/release-and-install.md#inv-1) `bun-linux-x64` instead of baseline
-- [2](docs/contributing/invariants/release-and-install.md#inv-2) `echo … > src/version.ts` in CI
+- [1](docs/contributing/invariants/release-and-install.md#inv-1) A Linux x64 build that needs AVX2
+- [2](docs/contributing/invariants/release-and-install.md#inv-2) `echo … > app/engine/src/version.rs` in CI
 - [3](docs/contributing/invariants/release-and-install.md#inv-3) `sudo cp` to install someone's binary
 - [4](docs/contributing/invariants/release-and-install.md#inv-4) `copyFile` over an existing foreign-owned file
 - [8](docs/contributing/invariants/release-and-install.md#inv-8) `install.sh` piped to `sh` runs without a TTY
