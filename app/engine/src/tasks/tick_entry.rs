@@ -478,7 +478,7 @@ fn tick_self_command() -> (String, Vec<String>) {
 /// Assemble and run `phantombot tick` from the real environment.
 pub fn run_host_tick(config: &Config) -> i32 {
     let ambient: BTreeMap<String, String> = std::env::vars().collect();
-    let mut spawner = ProcessWakeSpawner;
+    let mut spawner = ProcessWakeSpawner::default();
     let load = |persona: &str| config::load_for_persona(persona);
     let mut out = |line: &str| {
         let mut o = std::io::stdout().lock();
@@ -823,6 +823,9 @@ mod tests {
             _on_exit: Box<dyn FnOnce(Option<i32>) + Send>,
         ) -> Result<Option<u32>, String> {
             Ok(Some(4242))
+        }
+        fn wait_detached(&mut self, _pid: u32) -> crate::tasks::dispatch::Detached {
+            crate::tasks::dispatch::Detached::Moved
         }
     }
 
