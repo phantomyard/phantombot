@@ -455,12 +455,71 @@ pub trait WakeSpawner {
         env: &BTreeMap<String, String>,
         on_exit: Box<dyn FnOnce(Option<i32>) + Send>,
     ) -> Result<Option<u32>, String>;
+
+    /// Block until a scoped child no longer depends on this process: it has
+    /// left our control group, or it has exited and `on_exit` has returned.
+    fn wait_detached(&mut self, pid: u32) -> Detached;
+}
+
+/// How [`WakeSpawner::wait_detached`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detached {
+    /// In its own control group: this process may exit.
+    Moved,
+    /// Already gone, and its exit callback has run.
+    Exited,
+    /// Still in our control group when the bound ran out.
+    TimedOut,
+}
+
+/// Upper bound on [`WakeSpawner::wait_detached`]. The move normally takes
+/// tens of milliseconds; a stuck user bus must not hold the tick for ever.
+const DETACH_TIMEOUT: Duration = Duration::from_secs(10);
+const DETACH_POLL: Duration = Duration::from_millis(10);
+
+/// Poll until the child's control group differs from `own`, or `exited`
+/// answers. `cgroup` is `None` when it cannot be read (the child is going
+/// away), which is never taken as a move.
+fn poll_detached(
+    own: &str,
+    mut cgroup: impl FnMut() -> Option<String>,
+    exited: &std::sync::mpsc::Receiver<()>,
+    timeout: Duration,
+) -> Detached {
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cgroup().is_some_and(|c| c != own) {
+            return Detached::Moved;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Detached::TimedOut;
+        }
+        match exited.recv_timeout(left.min(DETACH_POLL)) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return Detached::Exited,
+        }
+    }
+}
+
+/// `/proc/<pid>/cgroup` of a live process; `None` once it is gone or a zombie
+/// (whose control group no longer says anything about the wake).
+fn live_cgroup(pid: u32) -> Option<String> {
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let state = stat.rsplit_once(')')?.1.trim_start().chars().next()?;
+    (!matches!(state, 'Z' | 'X')).then_some(cgroup)
 }
 
 /// The real detached spawn: stdin null, stdout/stderr inherited (so the
 /// wake's structured logs land in the tick unit's journal), its own process
-/// group, no waiting in the parent.
-pub struct ProcessWakeSpawner;
+/// group. The parent waits only in [`WakeSpawner::wait_detached`].
+#[derive(Default)]
+pub struct ProcessWakeSpawner {
+    /// Per child: disconnects once it was reaped and `on_exit` returned.
+    exits: BTreeMap<u32, std::sync::mpsc::Receiver<()>>,
+}
 
 impl WakeSpawner for ProcessWakeSpawner {
     fn spawn(
@@ -484,11 +543,29 @@ impl WakeSpawner for ProcessWakeSpawner {
         }
         let mut child = c.spawn().map_err(|e| e.to_string())?;
         let pid = child.id();
+        let (done, exited) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let code = child.wait().ok().and_then(|s| s.code());
             on_exit(code);
+            drop(done);
         });
+        self.exits.insert(pid, exited);
         Ok(Some(pid))
+    }
+
+    fn wait_detached(&mut self, pid: u32) -> Detached {
+        let Some(exited) = self.exits.get(&pid) else {
+            return Detached::Exited;
+        };
+        // Without our own control group there is nothing to compare with:
+        // treat the child as never moved and let the bound decide.
+        let own = std::fs::read_to_string("/proc/self/cgroup").ok();
+        poll_detached(
+            own.as_deref().unwrap_or_default(),
+            || own.as_ref().and_then(|_| live_cgroup(pid)),
+            exited,
+            DETACH_TIMEOUT,
+        )
     }
 }
 
@@ -515,6 +592,9 @@ pub struct WakeChildOpts<'a> {
 /// On Linux inside a systemd unit the child launches through
 /// `systemd-run --user --scope --collect` so it outlives the tick oneshot's
 /// control group; everywhere else a plain detached spawn survives its parent.
+/// `systemd-run` starts INSIDE that control group and only then asks systemd
+/// to move it, so the dispatch waits for the move: when the tick exits first,
+/// systemd kills the wake together with the unit.
 /// Inside the unit with no user bus the dispatch is REFUSED (#672) and the
 /// claim released so the task stays due.
 pub fn spawn_wake_child(o: &mut WakeChildOpts) {
@@ -616,6 +696,18 @@ pub fn spawn_wake_child(o: &mut WakeChildOpts) {
             match o.spawner.spawn("systemd-run", &argv, &o.env, on_exit) {
                 Ok(pid) => {
                     adopt_pid(o.claims, task_id, pid);
+                    if let Some(pid) = pid {
+                        if o.spawner.wait_detached(pid) == Detached::TimedOut {
+                            log::warn(
+                                "tick: wake child still in the tick's control group — it may be killed when the tick exits",
+                                &[
+                                    ("taskId", Value::from(task_id)),
+                                    ("persona", Value::from(persona.clone())),
+                                    ("pid", Value::from(pid)),
+                                ],
+                            );
+                        }
+                    }
                     log::info(
                         "tick: wake child dispatched",
                         &[
@@ -985,6 +1077,7 @@ mod tests {
         outcomes: std::collections::VecDeque<Result<Option<u32>, String>>,
         calls: Vec<(String, Vec<String>, Option<String>)>,
         exits: Vec<ExitCb>,
+        waited: Vec<u32>,
     }
     impl FakeSpawner {
         fn new(outcomes: Vec<Result<Option<u32>, String>>) -> Self {
@@ -992,6 +1085,7 @@ mod tests {
                 outcomes: outcomes.into(),
                 calls: Vec::new(),
                 exits: Vec::new(),
+                waited: Vec::new(),
             }
         }
         fn fire_exit(&mut self, index: usize, code: Option<i32>) {
@@ -1014,6 +1108,10 @@ mod tests {
             ));
             self.exits.push(on_exit);
             self.outcomes.pop_front().unwrap_or(Ok(Some(1000)))
+        }
+        fn wait_detached(&mut self, pid: u32) -> Detached {
+            self.waited.push(pid);
+            Detached::Moved
         }
     }
 
@@ -1173,6 +1271,57 @@ mod tests {
         assert_eq!(persona.as_deref(), Some("kai"));
         assert_eq!(h.claims.ops(), vec!["adopt 7 900".to_string()]);
         assert_eq!(h.err.text(), "");
+        // The tick may only return once the wake has left its control group.
+        assert_eq!(h.spawner.waited, vec![900]);
+    }
+
+    #[test]
+    fn poll_detached_waits_for_the_move() {
+        let (_alive, exited) = std::sync::mpsc::channel();
+        let mut reads = vec![Some("scope"), Some("tick"), None, Some("tick")];
+        let end = poll_detached(
+            "tick",
+            || reads.pop().unwrap().map(str::to_string),
+            &exited,
+            Duration::from_secs(30),
+        );
+        assert_eq!(end, Detached::Moved);
+        assert!(reads.is_empty());
+    }
+
+    #[test]
+    fn poll_detached_gives_up_at_the_bound() {
+        let (_alive, exited) = std::sync::mpsc::channel();
+        let end = poll_detached(
+            "tick",
+            || Some("tick".into()),
+            &exited,
+            Duration::from_millis(30),
+        );
+        assert_eq!(end, Detached::TimedOut);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wait_detached_returns_after_the_exit_callback_of_a_child_that_never_moved() {
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = ran.clone();
+        let mut spawner = ProcessWakeSpawner::default();
+        let pid = spawner
+            .spawn(
+                "/bin/sh",
+                &["-c".to_string(), "exit 3".to_string()],
+                &BTreeMap::new(),
+                Box::new(move |code| {
+                    assert_eq!(code, Some(3));
+                    std::thread::sleep(Duration::from_millis(100));
+                    seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(spawner.wait_detached(pid), Detached::Exited);
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[cfg(target_os = "linux")]
