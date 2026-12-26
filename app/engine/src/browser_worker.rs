@@ -461,6 +461,7 @@ impl BrowserDaemonHost for LiveDaemonHost {
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+            crate::detached_stdio::keep_own_stdio_from_children();
         }
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         // A long-lived caller (a turn's broker) must not keep it as a zombie.

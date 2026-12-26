@@ -23,7 +23,7 @@ use super::broker::{
 };
 use super::policy::{public_grant, validate_policy, SecurityPolicy};
 use super::runner::{run_sandbox, SandboxOptions, SandboxResult};
-use super::{prepare_sandbox_tools, SandboxContext, SandboxHostPaths, SandboxSecrets};
+use super::{prepare_sandbox_tools, real_path, SandboxContext, SandboxHostPaths, SandboxSecrets};
 use crate::turn::harness::AbortSignal;
 
 pub const ENV_SECURITY_SESSION: &str = "PHANTOMBOT_SECURITY_SESSION";
@@ -109,9 +109,9 @@ pub fn notify_landed(code: i32, output: &str) -> bool {
 /// Only a fresh, empty dir under `<persona>/scratch/untrusted/` is accepted.
 pub fn scratch_workspace(persona_dir: &Path, dir: &Path) -> Result<PathBuf, String> {
     let fail = || "sandbox workspace must be untrusted scratch".to_string();
-    let root = std::fs::canonicalize(persona_dir.join("scratch").join("untrusted"))
-        .map_err(|e| e.to_string())?;
-    let real = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    let root =
+        real_path(persona_dir.join("scratch").join("untrusted")).map_err(|e| e.to_string())?;
+    let real = real_path(dir).map_err(|e| e.to_string())?;
     let rel = real.strip_prefix(&root).map_err(|_| fail())?;
     if rel.as_os_str().is_empty() {
         return Err(fail());
@@ -233,12 +233,13 @@ impl SessionState {
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
+    /// Fires when the turn is stopped or the session closes.
+    fn signal(&self) -> AbortSignal {
+        let turn = self.external_signal.clone().unwrap_or_default();
+        AbortSignal::any([self.internal_abort.clone(), turn])
+    }
     fn is_aborted(&self) -> bool {
-        self.internal_abort.is_aborted()
-            || self
-                .external_signal
-                .as_ref()
-                .is_some_and(|s| s.is_aborted())
+        self.signal().is_aborted()
     }
     fn audit_event(&self, operation: &str, outcome: SecurityOutcome, started: Instant) {
         if let Some(audit) = &self.audit {
@@ -285,6 +286,7 @@ impl SessionState {
                         turn_id: self.turn_id.clone(),
                         session,
                     }),
+                    signal: Some(self.signal()),
                     launcher: None,
                 };
                 let result = run_sandbox(&self.workspace, command, &opts).map_err(|_| {
@@ -483,6 +485,7 @@ impl SessionState {
         };
         let opts = SandboxOptions {
             stdin: Some(archive.bytes.clone()),
+            signal: Some(self.signal()),
             ..SandboxOptions::default()
         };
         let extraction = run_sandbox(&self.workspace, &command, &opts).map_err(|_| {
@@ -690,15 +693,41 @@ fn random_hex(bytes: usize) -> String {
 
 // ── HTTP endpoint ────────────────────────────────────────────────────────
 
+/// Concurrent connection cap, as on the task endpoint: past this a new socket
+/// is closed at once, so sandboxed code cannot start unbounded threads.
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+
+/// Accept loop. Connections are served side by side, as `Bun.serve` does: a
+/// sandboxed command holds its own request open for as long as it runs, and
+/// the `phantombot` inside it asks this same endpoint. Ends once every request
+/// has, like TypeScript's `close()`.
 fn serve(listener: TcpListener, state: &Arc<SessionState>, token: &str, closed: &Arc<AtomicBool>) {
+    let mut open: Vec<JoinHandle<()>> = Vec::new();
     while !closed.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => handle_connection(stream, state, token),
+            Ok((stream, _)) => {
+                open.retain(|request| !request.is_finished());
+                if open.len() >= MAX_CONCURRENT_CONNECTIONS {
+                    continue;
+                }
+                let (state, token) = (Arc::clone(state), token.to_string());
+                let request = thread::Builder::new()
+                    .name("security-session-conn".to_string())
+                    .spawn(crate::engine_scope::inherit_scope(move || {
+                        handle_connection(stream, &state, &token)
+                    }));
+                if let Ok(request) = request {
+                    open.push(request);
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5));
             }
             Err(_) => break,
         }
+    }
+    for request in open {
+        let _ = request.join();
     }
 }
 
@@ -714,14 +743,43 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Parse a raw HTTP/1.1 request from `stream` and write the response.
+/// How long a client may stay silent, and how long it may leave an answer
+/// unread.
+const REQUEST_IDLE_LIMIT: Duration = Duration::from_secs(30);
+const RESPONSE_WRITE_LIMIT: Duration = Duration::from_secs(5);
+/// How often a waiting read looks whether the session closed, so an idle
+/// socket does not hold the close.
+const REQUEST_POLL: Duration = Duration::from_millis(200);
+
+/// The next bytes of a request; 0 at its end. Fails once the client was silent
+/// for too long or the session closed.
+fn read_request(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    state: &SessionState,
+) -> std::io::Result<usize> {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    let since = Instant::now();
+    loop {
+        match stream.read(buf) {
+            Err(e)
+                if matches!(e.kind(), WouldBlock | TimedOut | Interrupted)
+                    && !state.is_closed()
+                    && since.elapsed() < REQUEST_IDLE_LIMIT => {}
+            result => return result,
+        }
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, state: &Arc<SessionState>, token: &str) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(REQUEST_POLL));
+    let _ = stream.set_write_timeout(Some(RESPONSE_WRITE_LIMIT));
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
     let header_end;
     loop {
-        match stream.read(&mut tmp) {
+        match read_request(&mut stream, &mut tmp, state) {
             Ok(0) => return,
             Ok(n) => {
                 buf.extend_from_slice(&tmp[..n]);
@@ -762,7 +820,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<SessionState>, token: &s
     }
     let mut body = buf[header_end..].to_vec();
     while body.len() < content_length {
-        match stream.read(&mut tmp) {
+        match read_request(&mut stream, &mut tmp, state) {
             Ok(0) => break,
             Ok(n) => body.extend_from_slice(&tmp[..n]),
             Err(_) => return,

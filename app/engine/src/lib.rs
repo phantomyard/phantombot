@@ -60,6 +60,8 @@ pub mod cron;
 pub mod decision_model;
 pub mod decision_model_cli;
 pub mod desktop;
+#[cfg(windows)]
+pub mod detached_stdio;
 pub mod device;
 pub mod doctor_cli;
 pub mod embedding_cli;

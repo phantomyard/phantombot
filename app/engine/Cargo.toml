@@ -97,3 +97,9 @@ path = "src/lib.rs"
 [[bin]]
 name = "phantomyard-native"
 path = "src/bin/phantomyard-native.rs"
+
+# Its own executable is the sandbox launcher and browser worker, so it needs
+# its own `main`.
+[[test]]
+name = "live"
+harness = false

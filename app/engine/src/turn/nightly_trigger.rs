@@ -292,6 +292,7 @@ impl NightlySpawner for SystemSpawner {
             use std::os::windows::process::CommandExt;
             // Node's `detached: true`: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP.
             cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+            crate::detached_stdio::keep_own_stdio_from_children();
         }
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
         // Node's `child.unref()` lets the child outlive us, but libuv still

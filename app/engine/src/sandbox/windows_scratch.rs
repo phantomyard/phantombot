@@ -80,8 +80,18 @@ pub fn prepare_windows_untrusted_scratch(
     }
 }
 
+/// Whether an owner in SDDL (`O:...`) is this user or Administrators. SDDL
+/// writes the built-in Administrator (RID 500) as `LA`, not as its SID.
+#[cfg(any(windows, test))]
+fn owned_by(owner: &str, user_sid: &str) -> bool {
+    let is = |sddl: &str| owner.eq_ignore_ascii_case(sddl);
+    is(&format!("O:{user_sid}")) || is("O:BA") || (user_sid.ends_with("-500") && is("O:LA"))
+}
+
 /// `REPARSE_DATA_BUFFER` for a directory junction to `target` (MS-FSCC
 /// 2.1.2.4): the substitute name is the NT path, the print name the drive path.
+/// Each ends in a zero that its length must not count, or Windows refuses the
+/// buffer (error 4392).
 #[cfg(any(windows, test))]
 fn junction_reparse_buffer(target: &str) -> Vec<u8> {
     const TAG_MOUNT_POINT: u32 = 0xA000_0003;
@@ -90,16 +100,16 @@ fn junction_reparse_buffer(target: &str) -> Vec<u8> {
         .chain(std::iter::once(0))
         .collect();
     let print: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    let sub_bytes = (sub.len() * 2) as u16;
-    let print_bytes = (print.len() * 2) as u16;
-    let data_len = 8u16 + sub_bytes + print_bytes;
+    let sub_bytes = ((sub.len() - 1) * 2) as u16;
+    let print_bytes = ((print.len() - 1) * 2) as u16;
+    let data_len = 8u16 + sub_bytes + 2 + print_bytes + 2;
     let mut buf: Vec<u8> = Vec::with_capacity(8 + data_len as usize);
     buf.extend_from_slice(&TAG_MOUNT_POINT.to_le_bytes());
     buf.extend_from_slice(&data_len.to_le_bytes());
     buf.extend_from_slice(&0u16.to_le_bytes()); // Reserved
     buf.extend_from_slice(&0u16.to_le_bytes()); // SubstituteNameOffset
     buf.extend_from_slice(&sub_bytes.to_le_bytes());
-    buf.extend_from_slice(&sub_bytes.to_le_bytes()); // PrintNameOffset
+    buf.extend_from_slice(&(sub_bytes + 2).to_le_bytes()); // PrintNameOffset
     buf.extend_from_slice(&print_bytes.to_le_bytes());
     for u in sub.iter().chain(print.iter()) {
         buf.extend_from_slice(&u.to_le_bytes());
@@ -110,8 +120,8 @@ fn junction_reparse_buffer(target: &str) -> Vec<u8> {
 #[cfg(windows)]
 mod win {
     use super::{
-        sandbox_root_sddl, sandbox_user_sddl, windows_scratch_target, TRAVERSE_CAPABILITY,
-        WINDOWS_SANDBOX_ROOT,
+        owned_by, sandbox_root_sddl, sandbox_user_sddl, windows_scratch_target,
+        TRAVERSE_CAPABILITY, WINDOWS_SANDBOX_ROOT,
     };
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
@@ -402,6 +412,8 @@ mod win {
 
     /// Create directory junction `link` -> `target` (absolute).
     fn create_junction(link: &Path, target: &str) -> Result<(), String> {
+        // A junction is an empty folder that is told where to point.
+        std::fs::create_dir(link).map_err(|e| format!("create {} ({e})", link.display()))?;
         let name = wide_path(link);
         let handle = unsafe {
             CreateFileW(
@@ -440,6 +452,7 @@ mod win {
             CloseHandle(handle);
         }
         if ok == 0 {
+            let _ = std::fs::remove_dir(link);
             return Err(format!("junction {} (Win32 {err})", link.display()));
         }
         Ok(())
@@ -513,8 +526,11 @@ mod win {
         // Another user may have created (squatted) this folder: never use it.
         // An elevated process's new folders are owned by Administrators.
         let owner = descriptor(&user_dir, OWNER_SECURITY_INFORMATION)?;
-        if !same(&owner, &format!("O:{user}")) && !same(&owner, "O:BA") {
-            return Err(format!("{} is not owned by this user", user_dir.display()));
+        if !owned_by(&owner, &user) {
+            return Err(format!(
+                "{} is not owned by this user ({owner})",
+                user_dir.display()
+            ));
         }
         set_dacl(&user_dir, &sandbox_user_sddl(&user, &capability))?;
         std::fs::create_dir_all(&target).map_err(|e| format!("create {target} ({e})"))?;
@@ -572,6 +588,16 @@ mod tests {
     }
 
     #[test]
+    fn a_scratch_folder_belongs_to_the_user_or_administrators() {
+        let user = "S-1-5-21-1-2-3-1001";
+        assert!(owned_by("O:S-1-5-21-1-2-3-1001", user));
+        assert!(owned_by("O:BA", user));
+        assert!(!owned_by("O:S-1-5-21-1-2-3-1002", user));
+        assert!(!owned_by("O:LA", user));
+        assert!(owned_by("O:LA", "S-1-5-21-1-2-3-500"));
+    }
+
+    #[test]
     fn sddl_masks_match_typescript() {
         let root = sandbox_root_sddl("S-1-15-3-1");
         assert!(root.contains("(A;;0x1200a4;;;AU)"));
@@ -587,10 +613,12 @@ mod tests {
         let u16_at = |at: usize| u16::from_le_bytes(buf[at..at + 2].try_into().unwrap());
         assert_eq!(u32_at(0), 0xA000_0003);
         let data_len = u16_at(4) as usize;
-        assert_eq!(data_len, 8 + u16_at(10) as usize + u16_at(14) as usize);
+        let (sub_len, print_len) = (u16_at(10) as usize, u16_at(14) as usize);
+        // Both terminators are in the data, in neither length.
+        assert_eq!(data_len, 8 + sub_len + 2 + print_len + 2);
         assert_eq!(8 + data_len, buf.len());
         assert_eq!(u16_at(8), 0); // SubstituteNameOffset
-        assert_eq!(u16_at(12), u16_at(10)); // PrintNameOffset right after substitute
+        assert_eq!(u16_at(12) as usize, sub_len + 2); // PrintNameOffset
         let wide_at = |at: usize, units: usize| {
             fn u16_from(buf: &[u8], at: usize) -> u16 {
                 u16::from_le_bytes([buf[at], buf[at + 1]])
@@ -601,8 +629,8 @@ mod tests {
             }
             String::from_utf16(&v).unwrap()
         };
-        let sub = wide_at(16, u16_at(10) as usize / 2);
-        let print = wide_at(16 + u16_at(10) as usize, u16_at(14) as usize / 2);
+        let sub = wide_at(16, sub_len / 2 + 1);
+        let print = wide_at(16 + sub_len + 2, print_len / 2 + 1);
         assert_eq!(sub, "\\??\\C:\\phantom-sandbox\\S-1\\omar-abc\0");
         assert_eq!(print, "C:\\phantom-sandbox\\S-1\\omar-abc\0");
     }
