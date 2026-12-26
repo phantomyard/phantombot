@@ -1,5 +1,5 @@
 //! `phantombot notify` (src/cli/notify.ts, R7): the agent's out-of-band line
-//! to its owners. Behind `PHANTOMYARD_CONTRACT_ROUTE=notify` until R9.
+//! to its owners.
 //!
 //! ROUTING: notify BROADCASTS to EVERY authorized recipient on EVERY configured
 //! channel for the persona — every Telegram `allowedUserIds` entry of the

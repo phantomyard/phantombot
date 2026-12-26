@@ -5,8 +5,7 @@
 //! ported backends (`acp_install` for Zed/JetBrains, `acp_install_vscode` for
 //! VS Code, `acp_install_opencode` for OpenCode), and the bare `acp` command
 //! runs the stdio JSON-RPC server natively ([`crate::acp_server`], the port of
-//! src/connectors/acp/server.ts). Behind `PHANTOMYARD_CONTRACT_ROUTE=acp`
-//! until R9.
+//! src/connectors/acp/server.ts).
 
 use crate::acp_install::{
     install_jetbrains, install_zed, InstallJetbrainsOptions, InstallZedOptions,

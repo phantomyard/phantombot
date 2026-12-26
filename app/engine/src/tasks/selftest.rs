@@ -1,4 +1,4 @@
-//! `task selftest` — R2, behind `PHANTOMYARD_CONTRACT_ROUTE=tasks` (#861).
+//! `task selftest` — R2 (#861).
 //!
 //! `runTaskSelftest` (src/cli/task.ts): create a 60s self-test task that fires
 //! and proves the scheduler is working. The row is the runtime's own

@@ -3,8 +3,7 @@
 //!
 //! The parser lives here; the walkthrough, the questions and the write path
 //! are [`crate::decision_model_cli`] (over [`crate::tui::decision_model_flow`]),
-//! so both names run natively behind `PHANTOMYARD_CONTRACT_ROUTE=decision-model`
-//! until R9.
+//! so both names run natively.
 
 use std::io::Write;
 

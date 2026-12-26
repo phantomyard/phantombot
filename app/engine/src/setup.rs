@@ -4,8 +4,7 @@
 //!
 //! They all run natively ([`crate::nightly_cli`],
 //! [`crate::telegram_cli`], [`crate::phantomchat_cli`],
-//! [`crate::harness_cli`], [`crate::init_cli`]). Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=setup` until R9.
+//! [`crate::harness_cli`], [`crate::init_cli`]).
 
 use std::io::Write;
 

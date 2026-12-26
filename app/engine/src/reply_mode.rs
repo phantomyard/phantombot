@@ -9,8 +9,7 @@
 //!
 //! A bad mode or a missing persona/conversation was a plain `throw new
 //! Error(...)` in the TypeScript CLI; citty's `runMain` prints it twice
-//! through consola (`show_thrown` in [`crate::cli`]). Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=reply-mode` until R9 (app/PLAN.md).
+//! through consola (`show_thrown` in [`crate::cli`]).
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::js;

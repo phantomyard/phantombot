@@ -9,10 +9,9 @@
 //! disagree, and `every_listed_command_has_a_description` keeps a command
 //! wired into the table without a group from disappearing silently.
 //!
-//! `phantombot --help` and `-h` are served from here behind the R7 contract
-//! route (`PHANTOMYARD_CONTRACT_ROUTE=root-help`), together with the root
+//! `phantombot --help` and `-h` are served from here, together with the root
 //! invocation that names no command: `--version` and the citty error forms
-//! (root help on stdout, the error on stderr, exit 1). Openly routed at R9.
+//! (root help on stdout, the error on stderr, exit 1).
 
 /// One section of the root help, in display order.
 pub struct HelpGroup {
@@ -247,9 +246,8 @@ pub fn classify(args: &[String], interactive: bool) -> Option<RootInvocation> {
     }
     let positional = args.iter().find(|a| !a.starts_with('-'));
     match positional {
-        // A known command gets its own branch (or TypeScript, until R9), and
-        // a pre-citty entrypoint command belongs to the TypeScript engine
-        // (src/cliMain.ts) — never an unknown root command.
+        // A known command and a hidden entrypoint command get their own
+        // branch: never an unknown root command.
         Some(name) if is_known_command(name) || is_entrypoint_command(name) => None,
         Some(name) => Some(RootInvocation::Unknown(name.clone())),
         None if args.is_empty() && interactive => None,
@@ -262,7 +260,7 @@ fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
-/// The root invocation without a command, behind the R7 contract route:
+/// The root invocation without a command:
 /// `phantombot`, `phantombot --version`, `phantombot <unknown>`.
 ///
 /// The version goes to stdout bare (the TypeScript entrypoint writes it

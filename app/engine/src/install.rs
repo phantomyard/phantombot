@@ -12,8 +12,6 @@
 //! Both actions also keep the S-last `phantombot` alias current: when the
 //! installed binary is `phantomyard-ai`, [`crate::migrate::alias::ensure_alias`]
 //! runs after a successful install, exactly as the update path does.
-//!
-//! Behind `PHANTOMYARD_CONTRACT_ROUTE=install` until R9.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::services::launchd::{

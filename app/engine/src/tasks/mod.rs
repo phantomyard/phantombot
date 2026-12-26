@@ -1,10 +1,7 @@
 //! `phantombot task` (src/cli/task.ts), with the command tree, help, usage
 //! errors and parser in `crate::cli`.
 //!
-//! The tasks and task_runs tables live in memory.sqlite ([`store`]). `list`,
-//! `show` and `log` always run here; the writes (`add`, `cancel`, `selftest`)
-//! run here only behind `PHANTOMYARD_CONTRACT_ROUTE=tasks` until R9 (#861),
-//! and hand over otherwise. A command that cannot go on leaves its reason in
+//! The tasks and task_runs tables live in memory.sqlite ([`store`]). A command that cannot go on leaves its reason in
 //! [`resolve::take_failure`], which the front door prints.
 
 pub(crate) mod add;
@@ -53,9 +50,8 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
-/// `task cancel` without the `PHANTOMYARD_CONTRACT_ROUTE=tasks` gate: what the
-/// `pbot_task` tool runner calls through [`crate::pbot_runner`] (`task add`
-/// is [`add::create`]). The CLI front door keeps its gate until R9.
+/// `task cancel` as the `pbot_task` tool runner calls it, through
+/// [`crate::pbot_runner`] (`task add` is [`add::create`]).
 pub(crate) fn native_cancel(rest: &[String]) -> Option<i32> {
     let [id] = rest else { return None };
     cancel(parse_id(id))
@@ -197,11 +193,8 @@ fn log_handler(p: &Parsed) -> i32 {
     one(p, true).unwrap_or(HAND_OVER)
 }
 
-/// A write behind the route gate, given its own args.
+/// A write, given its own args.
 fn write(run: impl FnOnce(&[String]) -> Option<i32>) -> i32 {
-    if !crate::contract_route("tasks") {
-        return HAND_OVER;
-    }
     let args = RAW_ARGS.with(|r| r.borrow().clone());
     run(args.get(1..).unwrap_or_default()).unwrap_or(HAND_OVER)
 }

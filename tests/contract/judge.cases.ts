@@ -13,9 +13,6 @@
  * the snapshot folds both out: the rule under test is the wording, the stable
  * `[ruling judge:<subject>]` marker, the supersession chain and the index
  * note, not the minute a case ran in.
- *
- * `judge` is ported behind `PHANTOMYARD_CONTRACT_ROUTE=judge` (the suite area
- * is the route): R7 code is not live until R9 (app/PLAN.md).
  */
 
 import { Database } from "bun:sqlite";

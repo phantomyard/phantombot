@@ -4,8 +4,7 @@
 //! persona that exists), the store, the refusals, the schedule, one task per
 //! group delivery, the row, the `[commitment]` journal line and the echo. The
 //! `pbot_task` tool calls it with typed arguments and the TURN's env; the CLI
-//! ([`run`]) parses its flags into the same input and stays behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=tasks` until R9.
+//! ([`run`]) parses its flags into the same input.
 //!
 //! `None` = the TypeScript engine's answer: a date or cron form Rust does not
 //! read exactly ([`crate::schedule`]), a local time it cannot print

@@ -315,7 +315,6 @@ struct Case {
 
 struct Suite {
     area: String,
-    route: String,
     log_prefix: String,
     files: String,
     cases: Vec<Case>,
@@ -404,11 +403,6 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
         return Err("suite must be an object".to_string());
     }
     let area = str_of(&root, "area", "suite")?.to_string();
-    let route = root
-        .get("route")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&area)
-        .to_string();
     let log_prefix = str_of(&root, "logPrefix", "suite")?.to_string();
     let files = root
         .get("files")
@@ -475,7 +469,6 @@ fn parse_suite(text: &str, path: &Path) -> Result<Suite, String> {
     }
     Ok(Suite {
         area,
-        route,
         log_prefix,
         files,
         cases: out,
@@ -1237,7 +1230,7 @@ fn skipped(case: &Case, imp: &Impl, alt: Option<&Impl>) -> bool {
     cfg!(windows) || is_root()
 }
 
-fn child_env(home: &Path, imp: &Impl, step: &Step, route: &str) -> BTreeMap<String, String> {
+fn child_env(home: &Path, imp: &Impl, step: &Step) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in std::env::vars_os() {
         // Non-Unicode env values (rare) are skipped rather than panicking.
@@ -1274,7 +1267,6 @@ fn child_env(home: &Path, imp: &Impl, step: &Step, route: &str) -> BTreeMap<Stri
         ("TEMP", tmp.to_string_lossy().into_owned()),
         ("TMP", tmp.to_string_lossy().into_owned()),
         ("PHANTOMBOT_LOG_LEVEL", "debug".to_string()),
-        ("PHANTOMYARD_CONTRACT_ROUTE", route.to_string()),
     ];
     for (k, v) in pairs {
         env.insert(k.to_string(), v);
@@ -1327,12 +1319,11 @@ fn run_step(
     home: &Path,
     imp: &Impl,
     step: &Step,
-    route: &str,
     log_prefix: &str,
     case: &str,
     idx: usize,
 ) -> Result<Value, String> {
-    let env = child_env(home, imp, step, route);
+    let env = child_env(home, imp, step);
     // Node's `join(home, step.cwd)` appends cwd as a segment even when it
     // starts with a separator; `Path::join` would replace the home.
     let cwd = match &step.cwd {
@@ -1448,15 +1439,7 @@ fn run_case(suite: &Suite, case: &Case, imp: &Impl, alt: Option<&Impl>) -> Resul
             (Some(a), 1) => a,
             _ => imp,
         };
-        match run_step(
-            &home,
-            run,
-            step,
-            &suite.route,
-            &suite.log_prefix,
-            &case.name,
-            i,
-        ) {
+        match run_step(&home, run, step, &suite.log_prefix, &case.name, i) {
             Ok(v) => steps.push(v),
             Err(e) => {
                 failure = Some(e);
@@ -1773,7 +1756,6 @@ mod tests {
         let text = r#"{"area":"x","logPrefix":"x:","cases":[{"name":"c","steps":[]}]}"#;
         let suite = parse_suite(text, Path::new("x.suite.json")).unwrap();
         assert_eq!(suite.files, "snapshot");
-        assert_eq!(suite.route, "x");
         let bad = r#"{"area":"x","logPrefix":"x:","files":"custom","cases":[]}"#;
         let err = parse_suite(bad, Path::new("x.suite.json")).err().unwrap();
         assert!(err.contains("custom"), "{err}");

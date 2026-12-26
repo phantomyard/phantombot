@@ -6,8 +6,7 @@
 //! chain), `heartbeat` ([`crate::heartbeat_cli`], the mechanical 30-minute
 //! pass), `embedding` ([`crate::embedding_cli`]) and `voice`
 //! ([`crate::voice_cli`], the two setup wizards) and `browser`
-//! ([`crate::browser_cli`], Chrome for the persona) all run natively. Behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=misc` until R9.
+//! ([`crate::browser_cli`], Chrome for the persona) all run natively.
 
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
 use crate::version;

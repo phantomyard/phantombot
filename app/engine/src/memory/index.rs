@@ -1,9 +1,7 @@
 //! The search index, read-only (#852 S3 memory, D; invariant 103).
 //!
-//! `memory-index/<persona>.sqlite` is written by the TypeScript engine
-//! (src/lib/memoryIndex.ts and the 14 modules around it); the Rust writer in
-//! index_write.rs stays unrouted until R9. This reader opens it only
-//! when TypeScript would find nothing to do before searching:
+//! `memory-index/<persona>.sqlite` is written by [`super::index_write`]. This
+//! reader opens it only when it is ready to search:
 //!
 //! - the file exists, is in WAL mode, and carries exactly the
 //!   `MEMORY_INDEX_SCHEMA_VERSION` this build was written against, with the
@@ -15,10 +13,8 @@
 //! - the drawer sync would change nothing: the active drawer rows in
 //!   memory.sqlite are exactly the virtual notes under `drawers/`.
 //!
-//! Anything else (a new or edited note, a capture since the last index, a
-//! database TypeScript would migrate, an I/O error) answers `None` and the
-//! TypeScript engine refreshes the index and searches. The next search is
-//! then Rust's.
+//! [`Index::files_fresh`] and [`Index::drawers_fresh`] check the last two.
+//! Anything else answers `None`.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};

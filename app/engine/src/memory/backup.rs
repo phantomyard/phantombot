@@ -544,8 +544,7 @@ pub fn restore_memory_db(
 
 // ---------------------------------------------------------------------------
 // CLI: `memory backup [--list] [--keep N]` and
-// `memory restore --from <point> --yes | --list` (src/cli/memory.ts). Both are
-// R1 writes, routed only behind `PHANTOMYARD_CONTRACT_ROUTE=memory`.
+// `memory restore --from <point> --yes | --list` (src/cli/memory.ts).
 // ---------------------------------------------------------------------------
 
 use super::config::{self, SearchConfig};

@@ -1,5 +1,5 @@
 //! `phantombot memory capture` (src/cli/memory.ts `runMemoryCapture`), ported
-//! for R1 (#861) behind `PHANTOMYARD_CONTRACT_ROUTE=memory`.
+//! for R1 (#861).
 //!
 //! A sandboxed session forwards the capture to its broker. `None` is left for
 //! host and config states the shared resolver does not take

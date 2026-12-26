@@ -5,7 +5,6 @@
 //!
 //! A member change the app made is announced in the group by this phantom, so
 //! every member sees who did it. Trusted tier only, like `phantombot device`.
-//! Behind `PHANTOMYARD_CONTRACT_ROUTE=group` until R9.
 
 use std::collections::BTreeMap;
 use std::io::Write;

@@ -1,16 +1,8 @@
 //! `phantombot memory` (src/cli/memory.ts), native.
 //!
 //! The command tree, its help, usage errors and argument parser live in
-//! `crate::cli`. `get`, `list`, `today`, `journal` and `drawers` always run
-//! here. `search`, `index`, `capture`, `backup` and `restore` write (search
-//! refreshes the index first), and until R9 the TypeScript engine stays the
-//! live writer of `memory-index/<persona>.sqlite` and memory.sqlite, so at the
-//! front door they run here only under `PHANTOMYARD_CONTRACT_ROUTE=memory`
-//! (app/PLAN.md). The `pbot_memory` tool calls the same actions directly.
-//!
-//! One exception until R9: a plain `memory search` whose index is already
-//! fresh is answered here read-only ([`live_search`]), and handed over when a
-//! refresh would do something.
+//! `crate::cli`. `search` brings the index up to date first. The
+//! `pbot_memory` tool calls the same actions directly.
 //!
 //! One search pipeline ([`search`]) serves the three modes TypeScript picks
 //! between: hybrid BM25 + vector when an embedder is configured and the index
@@ -56,7 +48,7 @@ mod heartbeat_tests;
 use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::sandbox::sandbox_cli::forward_own_session;
 use crate::vault::resolve::stopped;
-use crate::vault::{err, out, parse, resolve};
+use crate::vault::{err, out, resolve};
 use crate::version;
 
 use api::Journal as _;
@@ -64,14 +56,6 @@ use api::Journal as _;
 const HAND_OVER: i32 = i32::MIN;
 
 pub fn run(args: &[String]) -> Option<i32> {
-    let help = args.iter().any(|a| a == "--help" || a == "-h");
-    if !help && !writes_routed() {
-        if let Some((sub, rest)) = args.split_first() {
-            if sub == "search" {
-                return live_search(rest);
-            }
-        }
-    }
     let code = cli::run_command(
         &MEMORY,
         args,
@@ -87,36 +71,24 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
-/// Whether the front door runs the writing commands here (module docs).
-fn writes_routed() -> bool {
-    crate::contract_route("memory")
-}
-
-fn routed(p: &Parsed, action: fn(&Parsed) -> Option<i32>) -> i32 {
-    if !writes_routed() {
-        return HAND_OVER;
-    }
-    action(p).unwrap_or(HAND_OVER)
-}
-
 fn search_run(p: &Parsed) -> i32 {
-    routed(p, |p| search_action(&search_input(p)))
+    search_action(&search_input(p)).unwrap_or(HAND_OVER)
 }
 
 fn index_run(p: &Parsed) -> i32 {
-    routed(p, index_cli::run)
+    index_cli::run(p).unwrap_or(HAND_OVER)
 }
 
 fn capture_run(p: &Parsed) -> i32 {
-    routed(p, capture::run)
+    capture::run(p).unwrap_or(HAND_OVER)
 }
 
 fn backup_run(p: &Parsed) -> i32 {
-    routed(p, backup::backup_command)
+    backup::backup_command(p).unwrap_or(HAND_OVER)
 }
 
 fn restore_run(p: &Parsed) -> i32 {
-    routed(p, backup::restore_command)
+    backup::restore_command(p).unwrap_or(HAND_OVER)
 }
 
 /// `resolvePersonaDir` plus the `existsSync` check: `--persona`, then
@@ -328,12 +300,7 @@ fn today_run(p: &Parsed) -> i32 {
 /// `runMemoryJournal` (src/cli/memory.ts): `--absorb` a day's markdown into
 /// rows, `--render` the closed days, `--export <dir>` every day back out as
 /// markdown, or print one day (`# <date>` + one rendered row per line).
-/// Behind `PHANTOMYARD_CONTRACT_ROUTE=memory` until R9, like the other R1
-/// writes: the TypeScript engine stays the live writer of the memory db.
 fn journal_run(p: &Parsed) -> i32 {
-    if !crate::contract_route("memory") {
-        return HAND_OVER;
-    }
     let Some((persona, dir, cfg)) = context(p) else {
         return HAND_OVER;
     };
@@ -933,60 +900,6 @@ pub(crate) fn index_path(persona: &str) -> std::path::PathBuf {
         .join("phantombot")
         .join("memory-index")
         .join(format!("{persona}.sqlite"))
-}
-
-/// The plain form only, read-only, over an index a refresh would leave as it
-/// is; `None` hands every other search to TypeScript.
-fn live_search(rest: &[String]) -> Option<i32> {
-    // forwardToSandboxSession: a sandboxed turn's search goes to its broker.
-    if std::env::var_os("PHANTOMBOT_SECURITY_SESSION").is_some() {
-        return None;
-    }
-    let a = parse(rest, 1, &["persona", "scope"], &["limit"], &[])?;
-    let query = *a.positionals.first()?;
-    let scope = match a.value("scope").unwrap_or("all") {
-        s @ ("memory" | "kb" | "turns" | "all") => s,
-        _ => return None,
-    };
-    let limit = match a.value("limit") {
-        None => 5,
-        Some(v) => match v.parse::<usize>().ok()? {
-            0 => 5,
-            n => n,
-        },
-    };
-    let host = resolve::host()?;
-    let cfg = config::resolve()?;
-    let persona = a
-        .value("persona")
-        .or(host.env_persona.as_deref())
-        .unwrap_or(&host.default_persona)
-        .to_string();
-    resolve::check_name(&persona)?;
-    let dir = host.personas_dir.join(&persona);
-    if !dir.is_dir() {
-        return None;
-    }
-    let ix = index::open(&index_path(&persona))?;
-    if !ix.files_fresh(&dir)? {
-        return None;
-    }
-    if let Some(desired) = index::desired_drawers(&cfg.memory_db, &persona)? {
-        if !ix.drawers_fresh(&desired)? {
-            return None;
-        }
-    }
-    // A failed query embed is TypeScript's to ask again and report.
-    let vector = match vector_space(&ix, &cfg)? {
-        None => None,
-        Some(space) => {
-            let req = embed::request(&cfg.embeddings, query)?;
-            Some((space, embed::embed(&req)?))
-        }
-    };
-    let hits = find(&ix, &cfg, query, scope, limit, vector)?;
-    out(&json::output(&persona, query, &hits));
-    Some(0)
 }
 
 /// `RunSearchInput` for [`search_action`].

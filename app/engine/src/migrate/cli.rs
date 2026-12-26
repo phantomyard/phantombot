@@ -2,10 +2,8 @@
 //! existing phantombot install over to `phantomyard-ai` and leave the
 //! permanent `phantombot` alias behind.
 //!
-//! Not routed yet: `run_native` only reaches this behind
-//! `PHANTOMYARD_CONTRACT_ROUTE=migrate` until R9 (app/PLAN.md), and the root
-//! help does not list `migrate` yet (the help text is a parity port of
-//! TypeScript's until R9).
+//! The root help does not list `migrate` (its text is a parity port of
+//! TypeScript's).
 //!
 //! Forms:
 //!

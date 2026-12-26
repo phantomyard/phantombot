@@ -1,32 +1,13 @@
 //! The query embedding (src/lib/openaiCompatibleEmbed.ts, geminiEmbed.ts):
 //! the same request, the same checks on the answer.
 //!
-//! Only success is taken here. On ANY failure (network, HTTP status, a body
-//! TypeScript would read differently) this answers `None` and the command goes
-//! to TypeScript, which asks again and prints its own "(query embed failed:
-//! ...)" line: Node's and Rust's network error texts differ, and that line is
-//! part of the output. The cost of the hand-over is one repeated request on a
-//! path that has already failed once.
-//!
-//! The environment that changes how Bun's fetch connects (proxy variables,
-//! extra CA certificates) is not reproduced; with any of it set, TypeScript
-//! embeds.
+//! A failure comes back as TypeScript's error text, and `memory search` then
+//! says so and searches without vectors. Proxy variables (`HTTP_PROXY`,
+//! `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) are followed, as every other request
+//! of the engine does.
 
 use super::config::Embeddings;
 use std::time::Duration;
-
-const ENV_THAT_CHANGES_FETCH: [&str; 10] = [
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "NODE_EXTRA_CA_CERTS",
-    "SSL_CERT_FILE",
-];
 
 /// The request `resolveEmbedders(config).query` makes for `query`.
 pub struct Request {
@@ -150,75 +131,6 @@ pub(crate) fn encode_uri_component(s: &str) -> String {
     out
 }
 
-/// The vector in the answer, read as TypeScript reads it; `None` for
-/// anything TypeScript would report as a failure (or read some other way).
-pub fn parse(req: &Request, status: u16, body: &[u8]) -> Option<Vec<f32>> {
-    if !(200..300).contains(&status) {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let values = if req.gemini {
-        v.get("embedding")?.get("values")?.as_array()?
-    } else {
-        v.get("data")?
-            .as_array()?
-            .first()?
-            .get("embedding")?
-            .as_array()?
-    };
-    if values.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(values.len());
-    for x in values {
-        // Gemini's Number(x) would also take strings and booleans; only real
-        // numbers are taken here.
-        let f = x.as_f64()?;
-        let g = f as f32;
-        if !f.is_finite() || !g.is_finite() {
-            return None;
-        }
-        out.push(g);
-    }
-    if !req.gemini && req.dims > 0 && out.len() as i64 != req.dims {
-        return None;
-    }
-    Some(out)
-}
-
-/// POST the request and read the vector, or `None` (see the module docs).
-pub fn embed(req: &Request) -> Option<Vec<f32>> {
-    if ENV_THAT_CHANGES_FETCH
-        .iter()
-        .any(|k| std::env::var_os(k).is_some())
-    {
-        return None;
-    }
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    rt.block_on(async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .no_proxy()
-            .build()
-            .ok()?;
-        let mut rb = client.post(&req.url).body(req.body.clone());
-        for (k, v) in &req.headers {
-            rb = rb.header(*k, v);
-        }
-        let res = rb.send().await.ok()?;
-        let status = res.status().as_u16();
-        let bytes = res.bytes().await.ok()?;
-        parse(req, status, &bytes)
-    })
-}
-
 /// POST a document (or query) request and answer TypeScript's `EmbedResult`
 /// as a plain result: the same error text on the same failures, so
 /// `isContentRejection` (turnIndexer.ts) reads our failures as it reads
@@ -233,12 +145,6 @@ pub fn embed_text(e: &Embeddings, document: bool, text: &str) -> Result<Vec<f32>
         Some(r) => r,
         None => return Err("no embedding provider configured".into()),
     };
-    if ENV_THAT_CHANGES_FETCH
-        .iter()
-        .any(|k| std::env::var_os(k).is_some())
-    {
-        return Err("network: proxy or CA environment is set".into());
-    }
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -253,7 +159,6 @@ pub fn embed_text(e: &Embeddings, document: bool, text: &str) -> Result<Vec<f32>
     rt.block_on(async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
-            .no_proxy()
             .build()
             .map_err(|e| format!("network: {e}"))?;
         let mut rb = client.post(&req.url).body(req.body.clone());
@@ -376,27 +281,36 @@ mod tests {
     #[test]
     fn answers_are_read_as_typescript_reads_them() {
         let r = request(&openai(2), "x").unwrap();
+        let read = |status, body: &str| read_answer(&r, status, body.as_bytes());
+        let fails = |status, body: &str| read(status, body).unwrap_err();
         assert_eq!(
-            parse(&r, 200, br#"{"data":[{"embedding":[0.5,-1]}]}"#),
-            Some(vec![0.5, -1.0])
+            read(200, r#"{"data":[{"embedding":[0.5,-1]}]}"#),
+            Ok(vec![0.5, -1.0])
         );
         assert_eq!(
-            parse(&r, 200, br#"{"data":[{"embedding":[0.5]}]}"#),
-            None,
-            "dims"
+            fails(200, r#"{"data":[{"embedding":[0.5]}]}"#),
+            "embedding dimension mismatch: expected 2, got 1"
         );
         assert_eq!(
-            parse(&r, 500, br#"{"data":[{"embedding":[0.5,1]}]}"#),
-            None,
-            "status"
+            fails(500, r#"{"data":[{"embedding":[0.5,1]}]}"#),
+            "HTTP 500"
         );
-        assert_eq!(parse(&r, 200, br#"{"data":[{"embedding":["1",1]}]}"#), None);
         assert_eq!(
-            parse(&r, 200, br#"{"data":[{"embedding":[1e300,1]}]}"#),
-            None,
-            "f32 overflow"
+            fails(400, r#"{"error":{"message":"too long"}}"#),
+            "too long"
         );
-        assert_eq!(parse(&r, 200, b"not json"), None);
-        assert_eq!(parse(&r, 200, br#"{"data":[]}"#), None);
+        assert_eq!(
+            fails(200, r#"{"data":[{"embedding":["1",1]}]}"#),
+            "non-numeric value in embedding"
+        );
+        assert_eq!(
+            fails(200, r#"{"data":[{"embedding":[1e300,1]}]}"#),
+            "embedding value overflows Float32"
+        );
+        assert_eq!(fails(200, "not json"), "non-JSON response (HTTP 200)");
+        assert_eq!(
+            fails(200, r#"{"data":[]}"#),
+            "no embedding in response data[0]"
+        );
     }
 }
