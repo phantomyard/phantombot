@@ -9,8 +9,9 @@
 //! Phase B runs lock-free: command-backed tasks first, in-process and serial
 //! (bounded by the persona's hard timeout, claim budget recorded as that
 //! timeout, #668), then agent wakes dispatched as detached children through
-//! [`spawn_wake_child`]. The parent exits right after dispatch; the child
-//! owns the run.
+//! [`spawn_wake_child`]. The parent exits after dispatch, for a scoped wake only
+//! once the child has left the tick's control group (bounded); the child owns
+//! the run.
 
 use super::dispatch::{
     build_command_env, run_command_task, spawn_wake_child, wake_child_env, WakeChildOpts,

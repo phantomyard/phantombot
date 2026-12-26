@@ -470,6 +470,8 @@ pub enum Detached {
     Exited,
     /// Still in our control group when the bound ran out.
     TimedOut,
+    /// Our own control group cannot be read, so a move cannot be seen.
+    Unknown,
 }
 
 /// Upper bound on [`WakeSpawner::wait_detached`]. The move normally takes
@@ -557,15 +559,12 @@ impl WakeSpawner for ProcessWakeSpawner {
         let Some(exited) = self.exits.get(&pid) else {
             return Detached::Exited;
         };
-        // Without our own control group there is nothing to compare with:
-        // treat the child as never moved and let the bound decide.
-        let own = std::fs::read_to_string("/proc/self/cgroup").ok();
-        poll_detached(
-            own.as_deref().unwrap_or_default(),
-            || own.as_ref().and_then(|_| live_cgroup(pid)),
-            exited,
-            DETACH_TIMEOUT,
-        )
+        // Without our own control group there is nothing to compare with, so
+        // waiting out the bound would only stall the tick.
+        let Ok(own) = std::fs::read_to_string("/proc/self/cgroup") else {
+            return Detached::Unknown;
+        };
+        poll_detached(&own, || live_cgroup(pid), exited, DETACH_TIMEOUT)
     }
 }
 
@@ -697,7 +696,12 @@ pub fn spawn_wake_child(o: &mut WakeChildOpts) {
                 Ok(pid) => {
                     adopt_pid(o.claims, task_id, pid);
                     if let Some(pid) = pid {
-                        if o.spawner.wait_detached(pid) == Detached::TimedOut {
+                        let end = o.spawner.wait_detached(pid);
+                        if end == Detached::Exited {
+                            // Its exit callback has already reported how.
+                            return;
+                        }
+                        if end == Detached::TimedOut {
                             log::warn(
                                 "tick: wake child still in the tick's control group — it may be killed when the tick exits",
                                 &[
@@ -1201,6 +1205,8 @@ mod tests {
         assert_eq!(persona.as_deref(), Some("kai"));
         assert_eq!(h.claims.ops(), vec!["adopt 7 4242".to_string()]);
         assert_eq!(h.err.text(), "");
+        // A plain wake is outside the scope move: nothing to wait for.
+        assert!(h.spawner.waited.is_empty());
     }
 
     #[test]
@@ -1211,6 +1217,7 @@ mod tests {
         assert_eq!(h.spawner.calls[0].0, "/opt/phantombot");
         assert_eq!(h.claims.ops(), vec!["adopt 7 55".to_string()]);
         assert_eq!(h.err.text(), "");
+        assert!(h.spawner.waited.is_empty());
     }
 
     #[test]
@@ -1334,6 +1341,7 @@ mod tests {
         assert_eq!(h.spawner.calls[1].0, "/opt/phantombot");
         assert_eq!(h.claims.ops(), vec!["adopt 7 99".to_string()]);
         assert_eq!(h.err.text(), "");
+        assert!(h.spawner.waited.is_empty());
     }
 
     #[cfg(target_os = "linux")]
