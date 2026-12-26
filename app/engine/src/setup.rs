@@ -159,12 +159,11 @@ fn load_config(persona: Option<&str>) -> Result<Config, String> {
 /// ([`crate::telegram_cli`]).
 fn telegram_run(a: &Parsed) -> i32 {
     let persona = a.truthy_text("persona");
-    let stdin = std::io::stdin();
     crate::telegram_cli::run_telegram(crate::telegram_cli::RunTelegramInput {
         persona: persona.as_deref(),
         load_config: &mut load_config,
         state_path: &crate::state::state_path(),
-        prompter: &mut LinePrompter::new(stdin.lock(), std::io::stdout()),
+        prompter: &mut LinePrompter::stdin(std::io::stdout()),
         err: &mut std::io::stderr(),
         validate_token: &mut |token| telegram_get_me(token, &ReqwestGetMeFetch, None),
         service: &mut *crate::services::platform::default_service_control(),
@@ -206,12 +205,11 @@ fn phantomchat_run(a: &Parsed) -> i32 {
             &mut err,
         );
     }
-    let stdin = std::io::stdin();
     run_phantomchat(RunPhantomchatInput {
         persona: persona.as_deref(),
         config: &config,
         state_path: &crate::state::state_path(),
-        prompter: &mut LinePrompter::new(stdin.lock(), out),
+        prompter: &mut LinePrompter::stdin(out),
         err: &mut err,
         fetch_relays: &mut fetch_canonical_relays,
         service: &mut *crate::services::platform::default_service_control(),
@@ -239,8 +237,7 @@ fn harness_run(a: &Parsed) -> i32 {
     let path_env = std::env::var("PATH").unwrap_or_default();
     let availability = detect_availability(&config, &path_env);
     let state_path = crate::state::state_path();
-    let stdin = std::io::stdin();
-    let mut prompter = LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut prompter = LinePrompter::stdin(std::io::stdout());
     if a.truthy("check") {
         return run_harness_check(&config, &availability, &state_path, &mut prompter, &mut err);
     }
@@ -330,8 +327,7 @@ pub(crate) const NIGHTLY: CommandDef = CommandDef {
 /// `phantombot init`: the fresh-install wizard
 /// ([`crate::init_cli`]). Its persona step is the persona menu.
 fn init_run(_a: &Parsed) -> i32 {
-    let stdin = std::io::stdin();
-    let mut prompter = LinePrompter::new(stdin.lock(), std::io::stdout());
+    let mut prompter = LinePrompter::stdin(std::io::stdout());
     let mut err = std::io::stderr();
     let mut persona_step = |p: &mut dyn crate::cli_prompt::Prompter| -> i32 {
         let config = match crate::config::load(None) {

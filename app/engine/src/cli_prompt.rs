@@ -15,10 +15,10 @@
 //! to write".
 //!
 //! `masked` values (API keys and tokens) are never echoed back in a prompt
-//! line or offered as a printed default. A terminal that echoes what is typed
-//! is the tty's own business; this module prints neither.
+//! line or offered as a printed default. On a terminal they are also hidden
+//! while they are typed ([`read_masked`]), as clack's `p.password` does.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 
 /// One option of a picker (`SelectOption` from `@clack/prompts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,11 +76,30 @@ pub trait Prompter {
 pub struct LinePrompter<R: BufRead, W: Write> {
     input: R,
     out: W,
+    /// `input` is a terminal, so a masked answer has to be hidden.
+    terminal: bool,
+}
+
+impl<W: Write> LinePrompter<std::io::StdinLock<'static>, W> {
+    /// The prompter a command asks the user through.
+    pub fn stdin(out: W) -> Self {
+        let stdin = std::io::stdin();
+        LinePrompter {
+            terminal: stdin.is_terminal(),
+            input: stdin.lock(),
+            out,
+        }
+    }
 }
 
 impl<R: BufRead, W: Write> LinePrompter<R, W> {
+    /// Over any reader that is not a terminal.
     pub fn new(input: R, out: W) -> LinePrompter<R, W> {
-        LinePrompter { input, out }
+        LinePrompter {
+            input,
+            out,
+            terminal: false,
+        }
     }
 
     /// One line without its terminator. `None` = closed stdin (cancel).
@@ -99,6 +118,120 @@ impl<R: BufRead, W: Write> LinePrompter<R, W> {
         let _ = self.out.flush();
         self.read_line()
     }
+
+    /// [`Self::ask`] for a secret: a terminal shows a mask, never the value.
+    fn ask_masked(&mut self, prompt: &str) -> Option<String> {
+        if !self.terminal {
+            return self.ask(prompt);
+        }
+        // Git Bash on Windows is a terminal without a console mode.
+        let Ok(_raw) = crate::tui::terminal_port::enter_raw_mode() else {
+            let _ = writeln!(self.out, "│  this terminal shows what you type");
+            return self.ask(prompt);
+        };
+        let _ = write!(self.out, "{prompt}");
+        let _ = self.out.flush();
+        read_masked(&mut self.input, &mut self.out)
+    }
+}
+
+/// clack's `S_PASSWORD_MASK`.
+const MASK: &str = "▪";
+
+/// One answer typed on a terminal in raw mode, shown as one mask per
+/// character. Enter submits, backspace and Ctrl+U edit. Ctrl+C, Esc and a
+/// closed input cancel (`None`). A longer escape sequence, such as an arrow
+/// key, is ignored.
+pub(crate) fn read_masked(input: &mut impl BufRead, out: &mut impl Write) -> Option<String> {
+    let mut typed: Vec<u8> = Vec::new();
+    let answer = loop {
+        // One read is what the terminal had ready, and it sends a key's escape
+        // sequence in one piece: an Esc at the end of a read is the Esc key.
+        let chunk = match input.fill_buf() {
+            Ok(chunk) => chunk.to_vec(),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break None,
+        };
+        if chunk.is_empty() {
+            break None;
+        }
+        let (used, done) = take_keys(&chunk, &mut typed, out);
+        input.consume(used);
+        let _ = out.flush();
+        match done {
+            Some(Key::Submit) => break Some(String::from_utf8_lossy(&typed).into_owned()),
+            Some(Key::Cancel) => break None,
+            None => {}
+        }
+    };
+    let _ = writeln!(out);
+    let _ = out.flush();
+    answer
+}
+
+enum Key {
+    Submit,
+    Cancel,
+}
+
+/// Apply the keys in `chunk` to `typed`. Returns the bytes used, and the key
+/// that ended the question if one did; what follows it stays for the next.
+fn take_keys(chunk: &[u8], typed: &mut Vec<u8>, out: &mut impl Write) -> (usize, Option<Key>) {
+    let mut at = 0;
+    while at < chunk.len() {
+        let byte = chunk[at];
+        at += 1;
+        match byte {
+            b'\r' | b'\n' => return (at, Some(Key::Submit)),
+            0x03 => return (at, Some(Key::Cancel)),
+            // Ctrl+D on an empty line closes the input, as in line mode.
+            0x04 if typed.is_empty() => return (at, Some(Key::Cancel)),
+            0x1b if at == chunk.len() => return (at, Some(Key::Cancel)),
+            0x1b => at += escape_tail(&chunk[at..]),
+            0x08 | 0x7f => {
+                if pop_char(typed) {
+                    let _ = write!(out, "\u{8} \u{8}");
+                }
+            }
+            0x15 => {
+                while pop_char(typed) {
+                    let _ = write!(out, "\u{8} \u{8}");
+                }
+            }
+            0x00..=0x1f => {}
+            _ => {
+                typed.push(byte);
+                // One mask per character: not for UTF-8 continuation bytes.
+                if byte & 0xc0 != 0x80 {
+                    let _ = write!(out, "{MASK}");
+                }
+            }
+        }
+    }
+    (at, None)
+}
+
+/// How many bytes after an Esc belong to its sequence.
+fn escape_tail(rest: &[u8]) -> usize {
+    match rest.first() {
+        // CSI: parameters, then one final byte.
+        Some(b'[') => rest[1..]
+            .iter()
+            .position(|b| (0x40..=0x7e).contains(b))
+            .map_or(rest.len(), |end| end + 2),
+        Some(b'O') => rest.len().min(2),
+        _ => 1,
+    }
+}
+
+/// Drop the last character. `false` when there is none.
+fn pop_char(typed: &mut Vec<u8>) -> bool {
+    while let Some(byte) = typed.pop() {
+        if byte & 0xc0 != 0x80 {
+            return true;
+        }
+    }
+    false
 }
 
 impl<R: BufRead, W: Write> Prompter for LinePrompter<R, W> {
@@ -189,7 +322,11 @@ impl<R: BufRead, W: Write> Prompter for LinePrompter<R, W> {
             }
         }
         loop {
-            let answer = self.ask("> ")?;
+            let answer = if input.masked {
+                self.ask_masked("> ")?
+            } else {
+                self.ask("> ")?
+            };
             if answer.is_empty() {
                 if let Some(initial) = input.initial.clone() {
                     return Some(initial);
@@ -351,6 +488,76 @@ mod tests {
         let printed = String::from_utf8(out).unwrap();
         assert!(!printed.contains("sk-secret"), "{printed}");
         assert!(printed.contains("stored in the vault"));
+    }
+
+    /// What a masked question returns for these reads, and what it printed.
+    fn typed(reads: &[&[u8]]) -> (Option<String>, String) {
+        struct Reads<'a>(Vec<&'a [u8]>);
+        impl std::io::Read for Reads<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let read = self.0.remove(0);
+                buf[..read.len()].copy_from_slice(read);
+                Ok(read.len())
+            }
+        }
+        let mut out = Vec::new();
+        let answer = read_masked(
+            &mut std::io::BufReader::new(Reads(reads.to_vec())),
+            &mut out,
+        );
+        (answer, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_masked_answer_shows_one_mask_per_character_and_never_the_value() {
+        let (answer, printed) = typed(&[b"s", b"k-", "é".as_bytes(), b"\r"]);
+        assert_eq!(answer.as_deref(), Some("sk-é"));
+        assert_eq!(printed, "▪▪▪▪\n");
+        // Enter alone is an empty answer: the caller takes its default.
+        assert_eq!(typed(&[b"\r"]).0.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_masked_answer_can_be_edited() {
+        assert_eq!(
+            typed(&["aé".as_bytes(), b"\x7f", b"b\r"]).0.as_deref(),
+            Some("ab")
+        );
+        assert_eq!(
+            typed(&[b"\x7f\x08wrong\x15right\r"]).0.as_deref(),
+            Some("right")
+        );
+        // Arrow, Delete, F1 and Alt+x type nothing.
+        assert_eq!(
+            typed(&[b"a", b"\x1b[D", b"\x1b[3~", b"\x1bOP", b"\x1bx", b"b\r"])
+                .0
+                .as_deref(),
+            Some("ab")
+        );
+    }
+
+    #[test]
+    fn ctrl_c_esc_and_a_closed_terminal_cancel_a_masked_answer() {
+        assert_eq!(typed(&[b"abc\x03"]).0, None);
+        assert_eq!(typed(&[b"abc", b"\x1b"]).0, None);
+        assert_eq!(typed(&[b"\x04"]).0, None);
+        assert_eq!(typed(&[b"abc"]).0, None);
+    }
+
+    #[test]
+    fn a_masked_answer_leaves_what_follows_it_for_the_next_question() {
+        let mut input = std::io::Cursor::new(b"key\rnext\r".to_vec());
+        assert_eq!(
+            read_masked(&mut input, &mut Vec::new()).as_deref(),
+            Some("key")
+        );
+        assert_eq!(
+            read_masked(&mut input, &mut Vec::new()).as_deref(),
+            Some("next")
+        );
     }
 
     #[test]
