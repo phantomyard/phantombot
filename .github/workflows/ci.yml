@@ -508,6 +508,7 @@ jobs:
           migrate::first_run::tests::a_dev_build_on_a_windows_path
           migrate::first_run::tests::the_kept_old_path
           migrate::alias::tests::windows_
+          test_guard::startup::
       - name: Build unsigned bundles
         # Run from app/: the tauri CLI finds src-tauri/ by searching below cwd.
         working-directory: app

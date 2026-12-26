@@ -7,6 +7,7 @@
 FROM rust:1-bookworm
 RUN rustup component add clippy rustfmt
 # Any user may write the build cache (docker-compose.yml runs as the host user).
-RUN mkdir -p /cache/target /cache/registry && chmod -R 0777 /cache
-ENV CARGO_TARGET_DIR=/cache/target
+RUN mkdir -p /cache/target /cache/cargo && chmod -R 0777 /cache
+# The toolchain stays in /usr/local; only downloads and builds go to the cache.
+ENV CARGO_HOME=/cache/cargo CARGO_TARGET_DIR=/cache/target
 WORKDIR /repo/app

@@ -88,6 +88,9 @@ fn isolate_the_test_process() {
     std::env::set_var(TEST_ISOLATION_ROOT_ENV, &root);
     std::env::set_var("HOME", &home);
     std::env::set_var("ZDOTDIR", &home);
+    // Windows takes the home directory from here, not from HOME.
+    #[cfg(windows)]
+    std::env::set_var("USERPROFILE", &home);
     for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
         std::env::set_var(name, root.join(name.to_lowercase()));
     }
@@ -112,6 +115,24 @@ extern "C" fn remove_isolation_root() {
         if std::path::Path::new(&root).starts_with(std::env::temp_dir()) {
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+}
+
+#[cfg(test)]
+mod startup {
+    /// Every other test relies on this, on every platform. Nothing else would
+    /// notice if the start-up hook were dropped.
+    #[test]
+    fn the_home_directory_is_throwaway() {
+        let home = crate::paths::home();
+        let root = home.parent().expect("a root above the home");
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        assert!(
+            name.starts_with("phantombot-test-isolation-"),
+            "{}",
+            home.display()
+        );
+        assert!(root.starts_with(std::env::temp_dir()), "{}", root.display());
     }
 }
 
@@ -166,17 +187,6 @@ mod tests {
             std::env::set_var(TEST_ISOLATION_ROOT_ENV, v);
         }
         out
-    }
-
-    #[test]
-    fn the_test_program_never_resolves_a_store_in_the_real_home() {
-        // Every other test relies on this. It fails if the start-up hook is
-        // dropped, which nothing else would notice.
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::var(TEST_ISOLATION_ROOT_ENV).expect("the guard is armed");
-        assert!(root.contains("phantombot-test-isolation-"), "{root}");
-        let real = std::env::temp_dir();
-        assert!(std::path::Path::new(&root).starts_with(&real));
     }
 
     #[test]
