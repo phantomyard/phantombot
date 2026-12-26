@@ -77,6 +77,9 @@ struct Taken {
     /// The old store as it was copied. A store that changed since was used
     /// again, and the copy here is no longer all of it.
     store: Option<String>,
+    /// The copy is checked but not in its place yet: nothing is taken over.
+    #[serde(default)]
+    placing: bool,
     /// Why the old app has to stay, if it has to.
     #[serde(default)]
     keep: Vec<String>,
@@ -148,18 +151,26 @@ impl Switch {
         };
         let root = self.data_dir.join(APP_DIR);
         let taken = self.taken();
-        if taken
-            .as_ref()
-            .is_some_and(|taken| taken.id == ready.id && (taken.store.is_none() || root.exists()))
-        {
-            return Ok(());
+        if let Some(mut taken) = taken.clone().filter(|taken| taken.id == ready.id) {
+            // `placing` with a root: stopped right after the copy got its place.
+            if !taken.placing || root.exists() {
+                if taken.placing {
+                    taken.placing = false;
+                    self.write_taken(&taken)?;
+                }
+                return Ok(());
+            }
         }
         let mut keep = self.take_keys(cipher)?;
         let from = self.profile.join(APP_DIR);
-        // Phantoms made in this app are never replaced. A copy an unfinished
-        // switch left here is not one of those.
-        let own = taken.is_none() && has_personas(&root);
-        let mut store = None;
+        // Phantoms made or used in this app are never replaced. Only the copy
+        // an unfinished switch left here, still as it was, is not one of those.
+        let own = has_personas(&root) && {
+            let copied = taken.and_then(|taken| taken.store);
+            let now = tree_digest(&root)
+                .map_err(|e| format!("could not check the phantoms in this app: {e}"))?;
+            copied != Some(now)
+        };
         if own && has_personas(&from) {
             keep.push("both apps have their own in-app phantoms".to_owned());
         } else if !own && from.is_dir() {
@@ -180,26 +191,30 @@ impl Switch {
                 )
                 .map_err(failed)?;
             }
-            store = Some(digest);
-            self.write_taken(&ready, store.clone(), &keep)?;
+            // Recorded before and after: a copy that did not get its place
+            // must not count as taken over, and one that did must not look
+            // like phantoms made here.
+            let mut taken = Taken {
+                id: ready.id,
+                store: Some(digest),
+                placing: true,
+                keep,
+            };
+            self.write_taken(&taken)?;
             fs::rename(&copy, &root).map_err(failed)?;
-            return Ok(());
+            taken.placing = false;
+            return self.write_taken(&taken);
         }
-        self.write_taken(&ready, store, &keep)
+        self.write_taken(&Taken {
+            id: ready.id,
+            store: None,
+            placing: false,
+            keep,
+        })
     }
 
-    fn write_taken(
-        &self,
-        ready: &Ready,
-        store: Option<String>,
-        keep: &[String],
-    ) -> Result<(), String> {
-        let taken = Taken {
-            id: ready.id.clone(),
-            store,
-            keep: keep.to_vec(),
-        };
-        write_settings(&self.data_dir.join(TAKEN_FILE), &taken)
+    fn write_taken(&self, taken: &Taken) -> Result<(), String> {
+        write_settings(&self.data_dir.join(TAKEN_FILE), taken)
             .map_err(|e| format!("could not record the switch: {e}"))
     }
 
@@ -224,7 +239,15 @@ impl Switch {
         ] {
             let file = self.data_dir.join(name);
             let mut setting = settings[field].clone();
-            if !setting.is_object() || file.exists() {
+            if !setting.is_object() {
+                continue;
+            }
+            if file.exists() {
+                // Perhaps from an earlier try that could not store the key.
+                let stored = read_json(&file).is_some_and(|here| here["key"].is_string());
+                if setting["key"].is_string() && !stored {
+                    keep.push(format!("the key in {name} was not moved"));
+                }
                 continue;
             }
             if let Some(key) = setting["key"].as_str().map(str::to_owned) {
@@ -281,7 +304,7 @@ impl Switch {
         }
         let taken = self
             .taken()
-            .filter(|taken| taken.id == id)
+            .filter(|taken| taken.id == id && !taken.placing)
             .ok_or("the in-app phantoms were not taken over yet")?;
         let bundle = self.bundle();
         // The sign-in is safe here now, so its open copy goes first.
@@ -701,11 +724,60 @@ mod tests {
     }
 
     #[test]
+    fn a_second_attempt_keeps_phantoms_used_here_since() {
+        let old = old();
+        old.take();
+        old.switch.decline().unwrap();
+        let bob = "phantombot/data/phantombot/personas/bob/SOUL.md";
+        write(&old.here(bob), "bob");
+        old.bundle("two");
+        old.take();
+        assert_eq!(fs::read_to_string(old.here(bob)).unwrap(), "bob");
+        assert!(!old.here("phantombot.before-switch").exists());
+        assert!(matches!(old.finish("two"), Finished::Kept(_)));
+        assert!(old.profile().join(ADA).exists());
+    }
+
+    #[test]
+    fn a_copy_that_got_no_place_is_not_taken_over() {
+        let old = old();
+        old.take();
+        // As a failed rename leaves it.
+        let mut taken = old.switch.taken().unwrap();
+        taken.placing = true;
+        old.switch.write_taken(&taken).unwrap();
+        fs::rename(old.here(APP_DIR), old.here("phantombot.switch")).unwrap();
+        assert!(old.switch.finish("one", NPUB, "s", "c").is_err());
+        assert!(old.profile().join(ADA).exists());
+        assert!(old.switch.bundle().join(PAGE_FILE).exists());
+        // The next start does it again, and then it counts.
+        old.take();
+        assert!(old.here(ADA).exists());
+        assert!(matches!(old.finish("one"), Finished::Done { .. }));
+    }
+
+    #[test]
+    fn stopped_right_after_placing_is_taken_over() {
+        let old = old();
+        old.take();
+        let mut taken = old.switch.taken().unwrap();
+        taken.placing = true;
+        old.switch.write_taken(&taken).unwrap();
+        old.take();
+        assert!(!old.here("phantombot.before-switch").exists());
+        assert!(matches!(old.finish("one"), Finished::Done { .. }));
+    }
+
+    #[test]
     fn no_keystore_keeps_the_old_app_and_its_keys() {
         let old = old();
         old.switch.take_store(&AppKeyCipher::new(None)).unwrap();
         let model = fs::read_to_string(old.here(DECISION_MODEL_FILE)).unwrap();
         assert!(!model.contains("sk-1"));
+        // Nor does a second try forget it.
+        fs::remove_file(old.here(TAKEN_FILE)).unwrap();
+        fs::remove_dir_all(old.here(APP_DIR)).unwrap();
+        old.take();
         assert!(matches!(old.finish("one"), Finished::Kept(_)));
         assert!(old.profile().exists());
     }
