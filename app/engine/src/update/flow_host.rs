@@ -258,7 +258,14 @@ mod tests {
             deps.detect_target("win32", "arm64").as_deref(),
             Some("windows-arm64")
         );
-        assert_eq!(deps.detect_target("darwin", "x64"), None);
+        assert_eq!(
+            deps.detect_target("darwin", "x64").as_deref(),
+            Some("darwin-x64")
+        );
+        assert_eq!(
+            deps.detect_target("darwin", "arm64").as_deref(),
+            Some("darwin-arm64")
+        );
         assert_eq!(deps.detect_target("linux", "ia32"), None);
     }
 
