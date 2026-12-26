@@ -1415,7 +1415,9 @@ fn norm_text(text: &str, home: &str, log_prefix: &str) -> String {
                         if k == "error" {
                             *v = OJson::Value(Value::String("<ERROR>".to_string()));
                         } else if let OJson::Value(Value::String(s)) = v {
-                            *s = norm_path(s, home);
+                            // Before it is escaped again below, or a Windows
+                            // separator ends up as two slashes.
+                            *s = norm_path(s, home).replace('\\', "/");
                         }
                     }
                     // Re-emitted in the order the engine wrote its keys (the
@@ -2014,6 +2016,16 @@ mod tests {
     fn home_is_normalised_both_ways() {
         let out = norm_text("see /home/x/a and /home/x/b\r\n", "/home/x", "service:");
         assert_eq!(out, "see <HOME>/a and <HOME>/b\n");
+    }
+
+    #[test]
+    fn windows_paths_in_log_lines_get_single_slashes() {
+        let text = r#"{"level":"debug","msg":"service: at C:\\h\\config\\.env","workspace":"C:\\h\\ws\\a"}"#;
+        let out = norm_text(text, r"C:\h", "service:");
+        assert_eq!(
+            out,
+            r#"[log] {"level":"debug","msg":"service: at <HOME>/config/.env","workspace":"<HOME>/ws/a"}"#
+        );
     }
 
     #[test]
