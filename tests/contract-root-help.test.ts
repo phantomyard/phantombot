@@ -36,6 +36,7 @@ test("engine-only cases skip the packaged app front door, not the engines", () =
   const through = [
     "an unknown positional with --help still shows the root surface",
     "an unknown command prints the root help and names it",
+    "a flag before the command, and a launch flag beside an unknown one",
   ];
   // The app front door answers a bare --help and --version itself and opens
   // Desktop for a bare call with no terminal, but passes an unknown
