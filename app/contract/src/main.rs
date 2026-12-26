@@ -2285,4 +2285,29 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn every_suite_case_names_match_its_expectations() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/contract");
+        let mut checked = 0;
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json")
+                || !path.file_name().unwrap().to_string_lossy().ends_with(".suite.json")
+            {
+                continue;
+            }
+            let suite = parse_suite(&fs::read_to_string(&path).unwrap(), &path).unwrap();
+            let expected_path = path.with_file_name(format!("{}.expected.json", suite.area));
+            let expected: Value =
+                serde_json::from_str(&fs::read_to_string(&expected_path).unwrap()).unwrap();
+            let mut keys: Vec<String> = expected.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            let mut names: Vec<String> = suite.cases.iter().map(|c| c.name.clone()).collect();
+            names.sort();
+            assert_eq!(names, keys, "{}", suite.area);
+            checked += 1;
+        }
+        assert_eq!(checked, 21);
+    }
 }

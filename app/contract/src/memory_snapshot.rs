@@ -274,20 +274,6 @@ pub fn normalize_output(text: &str) -> String {
         .into_owned()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::normalize_output;
-
-    #[test]
-    fn normalizes_only_score_fields_and_color() {
-        let text = "\x1b[31m\"ftsScore\": 0.387527783664123, \"vecScore\": 2.008887152691e-6, \"rrfScore\": -1e-7, \"other\": 1.234567890123\x1b[0m";
-        assert_eq!(
-            normalize_output(text),
-            "\"ftsScore\": 0.387527783664, \"vecScore\": 0.00000200888715269, \"rrfScore\": -1e-7, \"other\": 1.234567890123"
-        );
-    }
-}
-
 pub fn seed_drawer(
     home: &Path,
     persona: &str,
@@ -414,4 +400,18 @@ pub fn clear_index_version(home: &Path, persona: &str) -> Result<(), String> {
     open_primed_index(home, persona)?
         .pragma_update(None, "user_version", 0)
         .map_err(|error| format!("clear index version for {persona}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_output;
+
+    #[test]
+    fn normalizes_only_score_fields_and_color() {
+        let text = "\x1b[31m\"ftsScore\": 0.387527783664123, \"vecScore\": 2.008887152691e-6, \"rrfScore\": -1e-7, \"other\": 1.234567890123\x1b[0m";
+        assert_eq!(
+            normalize_output(text),
+            "\"ftsScore\": 0.387527783664, \"vecScore\": 0.00000200888715269, \"rrfScore\": -1e-7, \"other\": 1.234567890123"
+        );
+    }
 }
