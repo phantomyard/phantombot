@@ -315,7 +315,7 @@ export const tasksSuite: Suite = {
         step(["cancel", "7"], {}),
       ],
     },
-    // ---- handed to TypeScript -------------------------------------------
+    // ---- unusual rows, databases and personas ----------------------------
     {
       // Bun 1.4 prints London in winter `GMT`, Bun 1.5 `GMT+0` (normText folds both).
       name: "a zone at a zero offset (London in winter)",

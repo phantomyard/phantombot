@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 /// reinstall / boot-schema migration can reuse it without re-prompting.
 pub const WINDOWS_PASSWORD_VAULT_KEY: &str = "WINDOWS_PASSWORD";
 
-/// A run the native side declines: the TypeScript engine answers that one.
+/// The command could not go on; its reason is left for the front door.
 const HAND_OVER: i32 = i32::MIN;
 
 const INSTALL_ARGS: &[ArgDef] = &[
