@@ -7,7 +7,11 @@
 //! on the same machine, and the engine's root lock refuses a second writer.
 
 use phantomyard_engine::{
-    desktop::host::{Host, HostOptions as EngineOptions},
+    desktop::{
+        cipher::{decode_app_key, AppKeyCipher},
+        host::{Host, HostOptions as EngineOptions},
+        switch::Switch,
+    },
     engine::{dispatch::Emit, phantomchat::ChannelListener},
     engine_scope::LogSink,
     native::local::tool_runner,
@@ -67,6 +71,9 @@ pub struct HostOptions {
     pub data: PathBuf,
     /// The OS-keystore app key. None = no keystore.
     pub app_key: Option<String>,
+    /// The old desktop app's phantoms and settings, taken over before the
+    /// engine first opens its root.
+    pub switch: Option<Arc<Switch>>,
     /// Runs a phantom's PhantomChat channel.
     pub listen: Option<ChannelListener>,
     /// Events of running turns and of the hosted channels.
@@ -107,6 +114,10 @@ impl HostClient {
             return Ok(host.clone());
         }
         let opts = &self.opts;
+        if let Some(switch) = &opts.switch {
+            let key = decode_app_key(opts.app_key.as_deref());
+            switch.take_store(&AppKeyCipher::new(key.as_deref().map(|key| &key[..])))?;
+        }
         let host = Host::open(EngineOptions {
             root: opts.root.clone(),
             data_dir: opts.data.clone(),
@@ -181,6 +192,7 @@ mod tests {
             root: dir.join("phantombot"),
             data: dir.to_path_buf(),
             app_key: None,
+            switch: None,
             listen: None,
             on_event: Arc::new(move |ev| e.lock().unwrap().push(ev)),
             on_log: Arc::new(move |line: &str| l.lock().unwrap().push(line.to_owned())),

@@ -16,6 +16,7 @@ pub mod local_tools;
 pub mod platform_models;
 pub mod scan;
 pub mod services;
+pub mod switch;
 #[cfg(test)]
 mod test_support;
 pub mod voice_models;

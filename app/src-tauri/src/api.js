@@ -53,6 +53,13 @@
     resetPermissionSettings: function () { return invoke('permissions_reset'); },
     getPresence: function () { return invoke('presence_get'); },
     setPresence: function (patch) { return invoke('presence_set', {patch: patch}); },
+    // Moving in from the Electron app (engine desktop/switch.rs).
+    moveIn: {
+      get: function () { return invoke('switch_get'); },
+      read: function (offset) { return invoke('switch_read', {offset: offset}); },
+      finish: function (id, npub) { return invoke('switch_finish', {id: id, npub: npub}); },
+      decline: function () { return invoke('switch_decline'); }
+    },
     voiceModels: {
       call: function (method, params) {
         return invoke('desktop_call', {method: 'desktop.voiceModels', args: [method, params]});

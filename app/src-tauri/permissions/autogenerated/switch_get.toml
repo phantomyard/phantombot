@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-switch-get"
+description = "Enables the switch_get command without any pre-configured scope."
+commands.allow = ["switch_get"]
+
+[[permission]]
+identifier = "deny-switch-get"
+description = "Denies the switch_get command without any pre-configured scope."
+commands.deny = ["switch_get"]
