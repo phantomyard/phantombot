@@ -11,7 +11,11 @@
  * What is observable: the text, the exit code, the stderr, and what
  * memory.sqlite holds afterwards (its version stamp, journal mode and every
  * task row). A task written during a case carries the clock's times, which are
- * masked.
+ * masked; its next run and review are kept relative to its creation.
+ *
+ * Not recorded here, as Rust differs from TypeScript on purpose (add_tests.rs):
+ * a single-value flag or `--count` given twice is refused by name, and
+ * `--no-command` and `--no-group` read as not given.
  *
  * Cases that print a local time are `unixOnly`: Bun on Windows does not take
  * its zone from `TZ`. On macOS Bun joins date and time with " at " (Apple's
@@ -193,7 +197,13 @@ function seedEmpty(c: Ctx): void {
 /** A row written during the case: its times are the clock's, not a seed's. */
 function maskNewTimes(r: Record<string, unknown>): Record<string, unknown> {
   if (Math.abs(Date.now() - Date.parse(String(r.created_at))) > 3600_000) return r;
-  return { ...r, created_at: "<TIME>", next_run_at: "<TIME>", next_review_at: "<TIME>" };
+  const created = Date.parse(String(r.created_at));
+  // Kept as the distance from `created_at`, to the minute; an hourly task runs
+  // on the hour, so there it is whether that is the NEXT whole hour.
+  const after = (v: unknown) => `<CREATED + ${Math.round((Date.parse(String(v)) - created) / 60_000)}m>`;
+  const nextHour = (Math.floor(created / 3600_000) + 1) * 3600_000;
+  const next = r.schedule && Date.parse(String(r.next_run_at)) === nextHour ? "<NEXT WHOLE HOUR>" : after(r.next_run_at);
+  return { ...r, created_at: "<TIME>", next_run_at: next, next_review_at: after(r.next_review_at) };
 }
 
 /** Claims: one live on this host, one whose runner died, one from another host. */
