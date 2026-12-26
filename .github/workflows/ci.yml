@@ -1181,6 +1181,9 @@ jobs:
           }
           if ($code -ne 1) { Write-Host "::error::update --check should fail on the nonexistent repo (exit 1), got $code"; exit 1 }
           if ($text -notmatch 'update check failed \(stable channel\)') { Write-Host '::error::update did not reach the release lookup'; exit 1 }
+          # The expected exit 1 from `update --check` must not leak out:
+          # the runner's pwsh wrapper exits with $LASTEXITCODE.
+          exit 0
       - name: Windows self-swap tests (rename-aside + console alias relink)
         env:
           # The engine lib-test binary with full debuginfo overflows the MSVC
