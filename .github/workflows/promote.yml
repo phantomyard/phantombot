@@ -46,25 +46,32 @@ jobs:
   promote:
     runs-on: ubuntu-latest
 
-    # Job-wide so no step can forget it. This workflow never checks out the
-    # repo (promotion touches only the GitHub API), so `gh` has no git remote
-    # to infer the repository from: without GH_REPO it dies with
-    # "fatal: not a git repository". Setting it here rather than per step is
-    # deliberate — the original bug was one step out of four missing it.
+    # Job-wide so no step can forget it. Promotion touches only the GitHub
+    # API apart from the manifest-checker checkout, and the checkout is not
+    # guaranteed to be a git remote `gh` can infer the repository from:
+    # without GH_REPO it dies with "fatal: not a git repository". Setting it
+    # here rather than per step is deliberate — the original bug was one
+    # step out of four missing it.
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       REPO: ${{ github.repository }}
 
     steps:
-      # Only app/scripts (the manifest checker); promotion itself is API-only.
+      # Only the manifest checker (app/manifest, a workspace member) runs here;
+      # promotion itself is API-only. The workspace checkout is needed so
+      # cargo can load the member list.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: app/scripts
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.x
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Built with the job's GH_TOKEN blanked: cargo runs third-party build
+      # scripts and proc macros, and this token has contents: write.
+      - name: Build the manifest checker
+        env:
+          GH_TOKEN: ""
+        run: cargo build --locked --manifest-path app/Cargo.toml -p phantomyard-updater-manifest
 
       - name: Resolve the tag to promote
         id: resolve
@@ -156,7 +163,7 @@ jobs:
           if [ "$APP" = "true" ]; then
             mkdir -p "$RUNNER_TEMP/m"
             gh release download "$TAG" --pattern phantomyard-update.json --dir "$RUNNER_TEMP/m"
-            bun app/scripts/updater-manifest.ts --check "${TAG#v}" "$RUNNER_TEMP/m/phantomyard-update.json"
+            app/target/debug/phantomyard-updater-manifest --check "${TAG#v}" "$RUNNER_TEMP/m/phantomyard-update.json"
           fi
           echo "app=$APP" >> "$GITHUB_OUTPUT"
 
@@ -197,7 +204,7 @@ jobs:
             curl --fail --silent --show-error --location --retry 3 \
               -o "$RUNNER_TEMP/stable.json" \
               "https://github.com/${REPO}/releases/latest/download/phantomyard-update.json"
-            bun app/scripts/updater-manifest.ts --check "${TAG#v}" "$RUNNER_TEMP/stable.json"
+            app/target/debug/phantomyard-updater-manifest --check "${TAG#v}" "$RUNNER_TEMP/stable.json"
           fi
           {
             echo "### Promoted \`${TAG}\` to stable"

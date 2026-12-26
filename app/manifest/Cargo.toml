@@ -1,0 +1,25 @@
+[package]
+name = "phantomyard-updater-manifest"
+description = "Writes and checks phantomyard-update.json, the Tauri static update manifest one phantombot release carries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Both are already in Cargo.lock: serde_json from the engine, base64 0.22
+# from its channels. Nothing new enters the lockfile.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[lib]
+name = "phantomyard_updater_manifest"
+path = "src/lib.rs"
+
+# The release tool: release.yml writes the manifest with it and re-checks it
+# with `--check`; promote.yml checks it again before a release becomes Stable.
+[[bin]]
+name = "phantomyard-updater-manifest"
+path = "src/main.rs"

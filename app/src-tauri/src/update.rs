@@ -59,7 +59,8 @@ impl Channel {
     }
 }
 
-/// The update manifest every release carries (app/scripts/updater-manifest.ts).
+/// The update manifest every release carries (app/manifest, the
+/// phantomyard-updater-manifest tool).
 pub const MANIFEST_ASSET: &str = "phantomyard-update.json";
 /// The releases list the preview ring reads. 30 newest is plenty: a release
 /// without the manifest (pre-unification) is skipped, never followed.

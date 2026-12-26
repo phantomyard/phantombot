@@ -3769,6 +3769,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "phantomyard-guards"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "tempfile",
+]
+
+[[package]]
+name = "phantomyard-updater-manifest"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phf"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
