@@ -1088,12 +1088,14 @@ jobs:
           $dlls = @($dump | Select-String '^\s+DLL Name:\s*(.+?)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
           $dlls | Sort-Object -Unique | ForEach-Object { Write-Host "import: $_" }
           if ($dlls.Count -eq 0) { Write-Host "::error::no import table found in $bin"; exit 1 }
-          # Whitelist: the OS DLLs the Bun file imported plus the OS-only
-          # networking/account DLLs the engine may link, and the OS API sets.
+          # Whitelist: the OS DLLs the Bun file imported plus the inbox DLLs
+          # the engine links itself (user32 for the window-station sandbox,
+          # advapi32, ws2_32, the networking/account DLLs), and the OS API sets.
           $allowed = @(
             'kernel32.dll', 'ntdll.dll', 'bcryptprimitives.dll', 'bcrypt.dll',
             'api-ms-win-core-synch-l1-2-0.dll', 'ws2_32.dll', 'advapi32.dll',
-            'userenv.dll', 'iphlpapi.dll', 'dnsapi.dll', 'secur32.dll', 'crypt32.dll'
+            'user32.dll', 'userenv.dll', 'iphlpapi.dll', 'dnsapi.dll',
+            'secur32.dll', 'crypt32.dll'
           )
           $bad = @()
           foreach ($d in ($dlls | Sort-Object -Unique)) {

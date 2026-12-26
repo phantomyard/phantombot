@@ -55,7 +55,9 @@ Decided with the principal 2026-12-19.
   fails a newer one and any dylib outside the four system ones the Bun file
   linked), Windows the console subsystem with no VC++ runtime
   (`+crt-static`; `legacy-windows` fails a non-console PE, an import outside
-  the OS DLLs the Bun file needed, or any VCRUNTIME/MSVCP/UCRT DLL). The
+  the OS DLLs the Bun file needed plus the inbox DLLs the engine links itself
+  (user32 for the window station, advapi32, ws2_32), or any
+  VCRUNTIME/MSVCP/UCRT DLL). The
   same three jobs drop a built file in as `phantombot` and prove its first
   run migrates; `legacy-darwin` and `legacy-windows` also prove
   `phantombot update` treats it as engine-only (never the desktop refusal)
