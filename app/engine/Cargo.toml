@@ -14,10 +14,23 @@ repository.workspace = true
 # serde_json parses with float_roundtrip so an embedding reads exactly as
 # JSON.parse reads it.
 [dependencies]
+tempfile = "3"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# R7 reply-mode reads its overrides file as an ordered object tree (JavaScript
+# keeps member order; serde_json's default map sorts). Already in the lock.
 sha2 = "0.10"
 rand = "0.9"
 regex = "1"
+# East-Asian width + general category for terminal-column measurement in the
+# TUI markdown renderer (`string-width` parity). Already in the lock: icu_normalizer
+# pulls icu_properties in.
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+# NFKC for drawer relevance terms (`normalize("NFKC")`); already in the lock via url/idna.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+# ICU sentence segmentation for streamSegmenter (Intl.Segmenter granularity):
+# the live TypeScript engine always segments with ICU, so the Rust port must
+# too, or the same reply cuts into different bubbles (same icu 2 family as above).
+icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
 hkdf = "0.12"
 aes-gcm = "0.10"
 toml = "1"
@@ -27,10 +40,55 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # crates enter the lockfile. A current-thread runtime, one request.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-tokio = { version = "1", features = ["rt", "time"] }
+# R6 browser session: WHATWG URL parsing for validateRequest (`new URL(...)`).
+# Already in the lock via app/src-tauri, so no new crates.
+url = "2"
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "signal", "macros", "process", "io-util"] }
+nostr = { version = "0.44", default-features = false, features = ["std", "nip44"] }
+serde = { version = "1.0.230", features = ["derive"] }
+base64 = "0.22"
+zeroize = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+# R5 P2P: WebRTC data channels in Rust only, on the ring already used by rustls
+# (str0m brings the aws-lc-sys C library). async-trait is what its event
+# handler is declared with; already in the lock.
+webrtc = "0.21.5"
+async-trait = "0.1"
+
+# The native harness's model wires (#861 item 9): requests, streams and
+# provider dialects. No default features: it sends through our reqwest client.
+rig-core = { version = "0.47.2", default-features = false }
+# The native harness's `read` tool shrinks images to what providers accept.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+
+# The desktop app's `find` and `grep`: what `fd` and `rg` are built from, so
+# neither has to be downloaded onto the user's PC.
+globset = "0.4.22"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+ignore = "0.4.35"
+
+# The IANA time zone database, for hosts without one (Windows). Data only.
+jiff-tzdb = "1.0.0"
+
+# The desktop launch flags (`--desktop`, `--hidden`): shared with the Windows
+# console launcher so the engine-only build refuses a Desktop launch on exactly
+# the flags the app would open on. Zero dependencies of its own.
+phantomyard-ai-console = { path = "../console" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The Windows zone as an IANA name (`Intl`'s own answer comes from the same API).
+iana-time-zone = "0.1.65"
+
+[dev-dependencies]
+# Gives the test program a throwaway home before main (src/test_guard.rs).
+ctor = "1"
+# A clock the timeout tests can move.
+tokio = { version = "1", features = ["test-util"] }
 
 [lib]
 name = "phantomyard_engine"
@@ -42,5 +100,8 @@ path = "src/lib.rs"
 name = "phantomyard-native"
 path = "src/bin/phantomyard-native.rs"
 
-[dev-dependencies]
-tempfile = "3"
+# Its own executable is the sandbox launcher and browser worker, so it needs
+# its own `main`.
+[[test]]
+name = "live"
+harness = false

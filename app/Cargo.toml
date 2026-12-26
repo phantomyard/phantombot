@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri", "console", "engine"]
+members = ["src-tauri", "console", "engine", "contract", "manifest", "guards"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.97.1"
 license = "MIT"
 repository = "https://github.com/phantomyard/phantombot"

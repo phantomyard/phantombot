@@ -1,0 +1,5 @@
+# Embedded in the engine byte for byte (include_str!) and pinned by a hash:
+# never let a Windows checkout rewrite their line endings.
+app/engine/src/acp_opencode_provider.mjs -text
+app/engine/src/acp_vscode_asset.b64 -text
+pi-extension/capability-routing/* -text

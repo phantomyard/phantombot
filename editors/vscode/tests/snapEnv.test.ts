@@ -12,8 +12,6 @@
  * persona root.
  */
 
-import { describe, expect, test } from "bun:test";
-
 import {
   configHomeFor,
   configPathFor,

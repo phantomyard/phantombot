@@ -1,0 +1,28 @@
+[package]
+name = "phantomyard-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The contract runner in Rust (app/PLAN.md R7): the suites and their recorded
+# expectations as data files, so they outlive the TypeScript engine. Not
+# shipped — a test tool, like phantomyard-native.
+[[bin]]
+name = "phantomyard-contract"
+path = "src/main.rs"
+
+[dependencies]
+# No serde_json `preserve_order` here: features unify across the workspace, so
+# enabling it would flip the engine's own `serde_json::Map` from BTreeMap to
+# IndexMap and change what it prints (cargo test --workspace proved it). The
+# runner keeps its own ordered JSON view (OJson in src/main.rs) for the log
+# lines that have to be re-emitted in the order the engine wrote them.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+aes-gcm = "0.10"
+bech32 = "0.11"
+hkdf = "0.12"

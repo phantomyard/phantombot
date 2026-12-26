@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ configure ▸ choose
+
+ Which file for alice?
+
+ ▸ SOUL.md
+   IDENTITY.md
+   AGENTS.md
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ⇅ ↑↓ Select → ↵ Continue ← esc Back
+

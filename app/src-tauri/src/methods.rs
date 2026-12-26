@@ -1,6 +1,6 @@
 //! The host method allowlists. The shell refuses anything else before it
-//! reaches the sidecar, and the sidecar refuses it again (app/host/methods.ts
-//! and app/host/services.ts). A test keeps the three lists identical.
+//! reaches the engine, and the engine refuses it again (`engine/dispatch.rs`
+//! and `desktop/services.rs` in app/engine). Tests keep the lists in step.
 
 /// Engine methods: `window.phantomchatDesktop.phantombot.call`.
 pub const PHANTOMBOT_METHODS: &[&str] = &[
@@ -43,7 +43,7 @@ pub const PHANTOMBOT_METHODS: &[&str] = &[
     "tools.cancel",
 ];
 
-/// Desktop services the sidecar runs for the other page APIs.
+/// Desktop services the engine runs for the other page APIs.
 pub const DESKTOP_METHODS: &[&str] = &[
     "desktop.decisionModel.get",
     "desktop.decisionModel.check",
@@ -77,34 +77,14 @@ mod tests {
     use super::*;
 
     /// The quoted strings of the first `[ ... ] as const` array after `marker`.
-    fn ts_list(source: &str, marker: &str) -> Vec<String> {
-        let start = source.find(marker).expect("marker") + marker.len();
-        let body = &source[start..];
-        let end = body.find("] as const").expect("end of list");
-        body[..end]
-            .split('\'')
-            .enumerate()
-            .filter(|(i, _)| i % 2 == 1)
-            .map(|(_, s)| s.to_string())
-            .collect()
-    }
-
     #[test]
-    fn engine_methods_match_the_sidecar() {
-        let ts = ts_list(
-            include_str!("../../host/methods.ts"),
-            "PHANTOMBOT_METHODS = [",
+    fn desktop_methods_match_the_engine() {
+        // The engine methods are checked against its dispatcher in
+        // app/engine/src/engine/tests/dispatch.rs.
+        assert_eq!(
+            phantomyard_engine::desktop::services::DESKTOP_METHODS,
+            DESKTOP_METHODS
         );
-        assert_eq!(ts, PHANTOMBOT_METHODS);
-    }
-
-    #[test]
-    fn desktop_methods_match_the_sidecar() {
-        let ts = ts_list(
-            include_str!("../../host/services.ts"),
-            "DESKTOP_METHODS = [",
-        );
-        assert_eq!(ts, DESKTOP_METHODS);
     }
 
     #[test]

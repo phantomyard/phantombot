@@ -10,7 +10,7 @@
 Phantombot gives an AI harness a durable identity, long-term memory, encrypted
 credentials, scheduled work, and many ways to reach you. Talk to the same
 persona from PhantomChat, Telegram, a terminal, or your editor, and it
-remembers. It ships with a native harness and can also drive your existing Pi,
+remembers. It ships with a native harness and drives your Pi,
 Claude Code, or Codex install.
 
 ![Phantombot doctor: a runtime health check across core, channels and integrations](www/assets/img/phantombot-doctor.png)
@@ -58,7 +58,7 @@ Deletes [propagate](docs/how-to/channels.md#delete-a-message-for-everyone).
 ## Built-in web browser
 
 Phantoms can read rendered pages, click, type, and inspect screenshots with
-`phantombot browser`. It uses Bun.WebView and an installed Chrome-family browser
+`phantombot browser`. It uses an installed Chrome-family browser
 (or a Playwright Chromium cache), with isolated persona profiles and lazy startup.
 Sandboxed turns get temporary profiles; page downloads are denied. Tabs take an
 optional `open --user-agent "custom UA"`.
@@ -95,10 +95,8 @@ phantomyard-ai serve          # the service, as phantombot run
 phantomyard-ai task list      # any other command, same as phantombot
 ```
 
-`update`, `install` and `uninstall` stay with `phantombot`. Ported
-commands (`workspace`, `vault`, `memory search`, `task list|show|log`) run in
-Rust, gated by `tests/contract/`; `PHANTOMYARD_NATIVE=0` uses TypeScript. Rust needs
-TypeScript's stamps
+The app answers every command itself, in Rust, checked by `tests/contract/`.
+[Channels](docs/contributing/invariants/channels.md) reconnect independently; orchestration remains unwired. Rust requires stamps
 ([rules 102](docs/contributing/invariants/memory.md#inv-102),
 [103](docs/contributing/invariants/memory.md#inv-103)).
 
@@ -155,7 +153,6 @@ Inside a turn, every harness reaches these as typed `pbot_*` tools — see
   [Scheduled tasks](docs/how-to/scheduled-tasks.md) ·
   [Harnesses and models](docs/how-to/harnesses-and-models.md) ·
   [Editors](docs/how-to/editors.md) ·
-  [Embedding the engine](docs/reference/engine.md) ·
   [Desktop app](app/README.md)
 
 ## Contributing

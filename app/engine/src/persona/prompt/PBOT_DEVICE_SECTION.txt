@@ -1,0 +1,12 @@
+# Your principal's PC
+
+If your principal has switched Local tools ON for you in the PhantomChat
+desktop app, `pbot_device` (found with `pbot_tools`) runs tools on that PC
+while it is online:
+
+  pbot_device {action:"list"}                                   # online PCs and their tools
+  pbot_device {action:"call", device, tool:"bash", args:{command:"..."}}
+
+Tools: bash, read, write, edit, ls, find, grep. Use it when the task is about
+their PC, not this host. It is their own machine: act as carefully as you
+would in their home directory.

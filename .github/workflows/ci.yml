@@ -1,23 +1,86 @@
 name: PR checks
 
-# Every check a PR to main runs, for BOTH products (phantombot and
-# Phantomyard Desktop, app/). Runs on every PR targeting main. No `push:` block on purpose — the
-# `pull_request` event already restricts this to branches with an open PR
-# (equivalent to GitLab's "MR branch" behaviour). Branch protection on main
-# wires `typecheck` and `test` as required status checks; release.yml then
-# fires on PR-merged-to-main and cuts the one release that carries both.
+# The repo's ONLY CI workflow (2026-12-23): every pull request gets one light
+# ubuntu pipeline, and every merged `rust` tip gets one heavy matrix.
 #
-# Two path classes (job `changes`):
-#   runtime - anything that is not docs or app/: runs the phantombot suites.
+#   pull_request -> main, rust   LIGHT SMOKE, ubuntu-latest only: changes,
+#                                typecheck (the JavaScript extensions), test
+#                                (guards, updater manifest, engine unit
+#                                tests), workflow-pins. typecheck and test are
+#                                the two required checks on main. Nothing on
+#                                macOS or Windows, no desktop app, no
+#                                bundling, no sandbox legs, no contract
+#                                suites.
+#   push         -> rust         HEAVY MATRIX once per merged tip: changes,
+#                                typecheck, test, test-windows, engine-live x4
+#                                (real sandbox + browser), release-guards,
+#                                app-core (cargo fmt/clippy/test + contract
+#                                suites, including the repo guards and the
+#                                updater manifest), app-bundle x5 (two macOS,
+#                                two Windows),
+#                                legacy-linux x2, legacy-darwin x2 and
+#                                legacy-windows x2 (engine-files.yml: the six engine-only legacy
+#                                files: linux, macOS and Windows, x64 + arm64).
+# Rationale: every PR used to fire ~16 jobs including 4 macOS legs on a 2-slot
+# macOS pool, so 80 approved PRs queued ~320 macOS jobs for code that was
+# already reviewed. main is deliberately NOT a heavy trigger here: release.yml
+# already builds the full desktop matrix on push:main and cuts the release.
+#
+# The promotion PR (#862, same-repo `rust` -> `main`) is the ONE suppressed PR
+# run, and only while it is a draft. Once it is marked ready for review the
+# light smoke runs on the ACTUAL test-merge commit GitHub creates (main +
+# rust), so `typecheck`/`test` execute on the merge result instead of being
+# satisfied by skipped jobs — push:rust only tests the `rust` head, not the
+# combined tree. Scope is same-repo head=rust base=main, so a fork branch that
+# happens to be named `rust` (or any other PR) always gets smoke.
+# `ready_for_review` is in the pull_request types so that run starts the moment
+# the draft is marked ready. A ready promotion PR is never path-classified: the
+# classifier forces runtime=true for a same-repo rust->main PR, so a docs-only
+# or app-only promotion still runs `typecheck` and `test` on the merge tree
+# instead of reporting both required checks as skipped.
+#
+# The heavy matrix is NEVER path-filtered on push:rust. Workflow-level
+# concurrency cancels the superseded tip's run whenever a newer merge lands; if
+# the replacement filtered on its own diff, a docs-only merge could cancel a
+# code change's matrix and then skip the replacement — leaving the code change
+# untested. The newest tip contains every earlier merge, so running the full
+# matrix on every surviving rust push is the invariant that makes cancellation
+# safe. Path classes only apply to the pull_request light smoke.
+#
+# Concurrency is workflow-level (one group per PR NUMBER, one per pushed ref,
+# cancel-in-progress): a new push supersedes the previous run entirely, and on
+# `rust` a new merged tip cancels the superseded tip's matrix, so the number of
+# live pipelines is ~1 instead of one per open PR. Keying PR runs on the PR
+# number rather than the branch name stops a fork PR named `rust` from
+# cancelling the promotion PR's smoke.
+#
+# Branch protection on main wires `typecheck` and `test` as required status
+# checks — both are on pull_request (and on push, for the merged tip), so PR
+# gates keep reporting.
+#
+# Two path classes (job `changes`, pull_request only):
+#   runtime - anything that is not docs or app/: the engine or an extension changed.
 #   app     - app/ code, OR any runtime change, OR a release pipeline
-#             change: runs the desktop jobs. The app embeds phantombot
-#             compiled from THIS branch, so an engine change gets its own
-#             unsigned installers (artifacts on the run) to test.
+#             change: runs the desktop jobs. The app embeds the
+#             engine of THIS branch.
 # No job here sees a secret; signing happens only in release.yml.
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, rust]
+    # ready_for_review so the promotion PR (#862) gets its smoke the moment
+    # the draft is marked ready; the default types omit it.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [rust]
+
+concurrency:
+  # One live run per PR NUMBER (PR events) and per pushed ref (push events);
+  # a newer push cancels the older pipeline outright instead of queueing it.
+  # Keying PR runs on the number, not the branch name, keeps a fork PR whose
+  # branch is called `rust` from cancelling the promotion PR's smoke.
+  group: ${{ github.event_name == 'push' && format('ci-push-{0}', github.ref_name) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: true
 
 # Explicit least-privilege scope. `pull_request` defaults to read-only
 # already, but stating it makes the intended attack surface auditable
@@ -31,6 +94,10 @@ env:
 
 jobs:
   changes:
+    # Suppressed ONLY for the promotion PR (#862, same-repo rust -> main) while
+    # it is a draft; a ready promotion PR runs smoke on the test-merge commit.
+    # Any other PR — including a fork branch named `rust` — always runs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'rust' || github.base_ref != 'main' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
@@ -42,9 +109,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           # Fail closed: a listing/API/parser failure runs everything.
+          if [ "$EVENT_NAME" = push ]; then
+            # Never path-filter a pushed `rust` tip: concurrency may have
+            # cancelled the previous tip's run, so this surviving tip is what
+            # covers the whole matrix (see header).
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            echo "Push to rust: running the full matrix"
+            exit 0
+          fi
+          # Never path-filter the PROMOTION PR: it lands `rust` onto `main`, and
+          # the merge tree is what those required checks must cover. A docs-only
+          # or app-only diff there would otherwise skip BOTH `typecheck` and
+          # `test` and the required checks would report skipped. Scoped to a
+          # same-repo rust->main PR, so a fork branch named `rust` is unaffected.
+          if [ "${HEAD_REPO:-}" = "$REPO" ] && [ "${HEAD_REF:-}" = rust ] && [ "${BASE_REF:-}" = main ]; then
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            echo "Promotion PR (rust -> main): running the full smoke on the merge tree"
+            exit 0
+          fi
           if ! files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)'); then
             echo "Could not list PR paths; running everything" >&2
@@ -52,6 +141,13 @@ jobs:
             exit 0
           elif [ -z "$files" ]; then
             echo "PR path list was empty; running everything" >&2
+            printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The PR files endpoint caps at 3000 entries without saying so; at the
+          # cap the list may omit a runtime change, so fail closed.
+          if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 3000 ]; then
+            echo "PR file list reached the 3000-file API cap; running everything" >&2
             printf 'runtime=true\napp=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -66,7 +162,11 @@ jobs:
                 ;;
             esac
             case "$file" in
-              README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*|tests/readme-contract.test.ts)
+              # The OpenCode provider lives in the engine; its tests do not.
+              app/engine/src/acp_opencode_provider.mjs)
+                runtime=true
+                ;;
+              README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*)
                 ;;
               *)
                 runtime=true
@@ -78,52 +178,51 @@ jobs:
           printf 'runtime=%s\napp=%s\n' "$runtime" "$app" >> "$GITHUB_OUTPUT"
           echo "Runtime-affecting changes: $runtime; desktop app: $app"
 
-  browser-live:
+  engine-live:
+    # The Rust engine against the real operating system: its sandbox and the
+    # browser a turn drives (app/engine/tests/live, browser_live.rs). Nothing
+    # else in CI starts either one on macOS or Windows.
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    # Heavy matrix: only on the pushed `rust` tip, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            chrome: /usr/bin/google-chrome
-            binary: dist/browser-test
-            target: --target=bun-linux-x64-baseline
-          - os: macos-latest
-            chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
-            binary: dist/browser-test
-            target: ""
-          - os: windows-latest
-            chrome: C:\Program Files\Google\Chrome\Application\chrome.exe
-            binary: dist/browser-test.exe
-            target: ""
+          - { os: ubuntu-24.04, chrome: /usr/bin/google-chrome }
+          - { os: macos-15, chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome }
+          - { os: macos-26, chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome }
+          - { os: windows-2022, chrome: 'C:\Program Files\Google\Chrome\Application\chrome.exe' }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    concurrency:
-      group: ci-browser-${{ github.head_ref }}-${{ matrix.os }}
-      cancel-in-progress: true
+    timeout-minutes: 40
+    env:
+      # Full debuginfo overflows the MSVC program database limit (LNK1140).
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-cache
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
-      - name: Compile the browser CLI for the real sandbox regression
-        run: bun build --compile ${{ matrix.target }} src/index.ts --outfile "${{ matrix.binary }}"
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: engine-live-${{ matrix.os }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: engine-live-${{ matrix.os }}-
       - name: Install test-only cached Chromium
-        run: bunx playwright@1.65.1 install --no-shell chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pb-playwright-cache
+        run: npx --yes playwright@1.65.1 install --no-shell chromium
       - name: Configure the cached Chromium Linux sandbox
         if: runner.os == 'Linux'
-        env:
-          CACHE_ROOT: ${{ runner.temp }}/pb-playwright-cache
         run: |
           set -euo pipefail
           # Operator setup for this disposable CI browser only. The runtime
           # never elevates permissions or disables Chrome's sandbox.
           # The archive spells it chrome_sandbox; Chrome looks for the hyphen.
-          mapfile -d '' helpers < <(find "$CACHE_ROOT" -type f -name chrome_sandbox -print0)
+          mapfile -d '' helpers < <(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome_sandbox -print0)
           test "${#helpers[@]}" -gt 0
           for helper in "${helpers[@]}"; do
             sudo install -o root -g root -m 4755 "$helper" "${helper%/*}/chrome-sandbox"
@@ -131,125 +230,95 @@ jobs:
       - name: Configure the cached Chromium Windows sandbox
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          CACHE_ROOT: ${{ runner.temp }}/pb-playwright-cache
         run: |
           # Downloaded binaries need AppContainer read/execute access. Apply
           # only to this disposable cache, never the runner's other files.
-          icacls $env:CACHE_ROOT /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
+          icacls $env:PLAYWRIGHT_BROWSERS_PATH /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
           if ($LASTEXITCODE -ne 0) { throw "Cached Chromium sandbox ACL setup failed" }
-      - name: Verify real Chrome rendering and profile isolation
-        run: bun test tests/browser-discovery.test.ts tests/browser-cache-live.test.ts tests/browser-live.test.ts tests/browser-broker-live.test.ts
+      - name: Sandbox and browser on this system
+        working-directory: app
         env:
           PHANTOMBOT_BROWSER_LIVE: "1"
-          PHANTOMBOT_BROWSER_CACHE_LIVE: ${{ runner.temp }}/pb-playwright-cache
+          PHANTOMBOT_BROWSER_CACHE_LIVE: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           BUN_CHROME_PATH: ${{ matrix.chrome }}
-          PHANTOMBOT_BROWSER_TEST_BINARY: ${{ matrix.binary }}
+        run: cargo test --locked -p phantomyard-engine --test live --test browser_live --no-fail-fast
+      - name: Read macOS sandbox denials after a failed gate
+        if: failure() && runner.os == 'macOS'
+        run: /usr/bin/log show --last 3m --style compact --predicate 'process == "sandbox-exec" OR process == "sh" OR process == "echo"' | tail -100
 
   typecheck:
+    # The three pieces other programs load as JavaScript, so they are not Rust:
+    # the VS Code extension, the Pi extension and the OpenCode provider.
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
-    # Per-job concurrency so a new push to the PR cancels the in-flight run
-    # of *this* job only — the sibling `test` job has its own group and
-    # cancels independently.
-    concurrency:
-      group: ci-typecheck-${{ github.head_ref }}
-      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: editors/vscode
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
         with:
-          # Pinned to match release.yml so CI gates against the same Bun
-          # the release job will actually build with.
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
-      - run: bun tsc --noEmit
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
 
   test:
     needs: changes
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-test-${{ github.head_ref }}
-      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt && rustup default stable
+      - uses: actions/cache@v4
         with:
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
-      # Keep the existing required `test` check meaningful for docs-only PRs.
-      - name: Test documentation contract
-        if: needs.changes.outputs.runtime != 'true'
-        run: bun test tests/readme-contract.test.ts
-      - name: Run full test suite
-        if: needs.changes.outputs.runtime == 'true'
-        run: bun test
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: test-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: test-
+      # The repo guards (docs contract, install scripts, release workflow,
+      # api.js) and the updater manifest run on EVERY PR, docs-only included:
+      # both crates are dependency-light and need no engine build.
+      - name: Repo guards and updater manifest
+        run: cargo test --locked --manifest-path app/Cargo.toml -p phantomyard-guards -p phantomyard-updater-manifest
+      # app/README.md tells developers to run `cargo test --workspace`, and the
+      # Phantomyard app targets Windows: a guard that stops compiling for
+      # Windows (or a gated one that starts using a unix-only API) must fail
+      # here. `check` is a compile gate only — it never links, which is enough
+      # for these crates today (no platform link libs); add a link step here
+      # if one ever gains one.
+      - name: The guard and manifest crates still compile for Windows
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-pc-windows-msvc
+          cargo check --locked --manifest-path app/Cargo.toml \
+            -p phantomyard-guards -p phantomyard-updater-manifest --tests \
+            --target x86_64-pc-windows-msvc
+      # What `bun test` was for the TypeScript engine: the unit suite on every
+      # PR that touches code. On a pushed `rust` tip app-core runs it, with
+      # clippy, the desktop app and the contract suites.
+      - name: Engine unit tests
+        if: github.event_name == 'pull_request' && needs.changes.outputs.app == 'true'
+        working-directory: app
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test --locked -p phantomyard-engine --lib
 
-  # Windows gate for the Windows port. Runs in PARALLEL with the Linux jobs,
-  # on the same `pull_request` trigger — no path filter. The port shares ~95%
-  # of its code with Linux and its Windows-specific behaviour lives in shared
-  # modules (config paths, processGroup, runLock, vault ACL, taskScheduler),
-  # so a regression can arrive from a file that looks Windows-neutral. A
-  # paths filter would therefore give false confidence; the honest gate is
-  # "run on every PR push."
-  #
-  # Scope is by TEST SELECTION, not trigger: Linux (`test` above) stays the
-  # full-suite gate; Windows runs a curated subset of the suites that
-  # actually exercise the win32 branches. Many other suites bake in POSIX
-  # `sh`/`/tmp`/`:` assumptions and are out of scope for the port.
   test-windows:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    # Heavy matrix: only on the pushed `rust` tip, never per PR. The engine's
+    # own Windows code is tested by engine-live, app-bundle and legacy-files.
+    if: github.event_name == 'push' && needs.changes.outputs.runtime == 'true'
     runs-on: windows-latest
-    concurrency:
-      group: ci-test-windows-${{ github.head_ref }}
-      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.x
-      # Cache Bun's global install cache so Windows runs don't re-download the
-      # dependency graph every push (Windows installs are the slow ones). Miss
-      # is harmless — bun install just repopulates it.
-      - name: Cache bun dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-windows-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-windows-
-      - run: bun install --frozen-lockfile
-      # Typecheck on Windows too — cheap, and catches platform-conditional
-      # type errors the Linux typecheck can't see.
-      - run: bun tsc --noEmit
-      # Curated Windows-relevant subset. Keep this list in sync when a new
-      # suite starts exercising win32-specific code. `--coverage` prints a
-      # per-file table in the run logs — the visible coverage baseline for the
-      # win32 code paths. Kept as reporting (not a hard threshold) on purpose:
-      # a floor over a partial suite is brittle and would fail on unrelated
-      # changes. Promote to a bunfig coverageThreshold once numbers prove
-      # stable across several runs.
-      - name: Run Windows-relevant test suites
-        run: >
-          bun test --coverage
-          tests/windows-port.test.ts
-          tests/lib-processGroup.test.ts
-          tests/lib-runLock.test.ts
-          tests/lib-platform.test.ts
-          tests/config.test.ts
-          tests/persona-identity.test.ts
-          tests/vault.test.ts
-          tests/vault-migrate.test.ts
-          tests/lib-taskScheduler.test.ts
-          tests/cli-install.test.ts
-          tests/cli-heartbeat.test.ts
-          tests/lib-heartbeat.test.ts
-          tests/lib-turnRegistry.test.ts
-          tests/lib-turnDigest.test.ts
-          tests/lib-workspaceLock.test.ts
-          tests/lib-promptSafeText.test.ts
-          tests/lib-processLiveness.test.ts
       # The Windows installer is a shipped artefact no Linux job can parse.
       # Windows PowerShell 5.1 is the floor (it is what a fresh Windows box
       # has), and it is stricter than pwsh 7 about both duplicate parameter
@@ -278,7 +347,7 @@ jobs:
       # it (the `<#` opener is lost, so the help text parses as code), which is
       # why the docs strip it. This step parses the same string iex would get;
       # whether the docs actually publish that command is asserted precisely in
-      # tests/install-ps1.test.ts (a substring check here matched its own prose).
+      # app/guards/tests/install_ps1.rs (a substring check here matched its own prose).
       - name: Smoke-test the published one-liner (BOM strip, Windows PowerShell 5.1)
         shell: powershell
         run: |
@@ -307,16 +376,19 @@ jobs:
 
   workflow-pins:
     # release.yml and promote.yml handle signing credentials and the fleet's
-    # "latest", so every external action in them must be pinned to a full
-    # commit sha with a version comment (tests/release-workflow-action-
-    # pinning.test.ts enforces the same rule for release.yml).
+    # "latest", and engine-files.yml builds what release.yml ships, so every
+    # external action in them must be pinned to a full commit sha with a
+    # version comment (app/guards/tests/release_workflow.rs enforces the same
+    # rule for release.yml; the shell grep below covers all three workflows).
+    # Suppressed only for the draft promotion PR (#862); see `changes`.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'rust' || github.base_ref != 'main' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Every external action is sha-pinned and versioned
         run: |
           set -euo pipefail
-          bad=$(grep -nE '^\s*(-\s+)?uses:' .github/workflows/release.yml .github/workflows/promote.yml \
+          bad=$(grep -nE '^\s*(-\s+)?uses:' .github/workflows/release.yml .github/workflows/promote.yml .github/workflows/engine-files.yml \
             | grep -vE 'uses:\s*\./' \
             | grep -vE 'uses:\s*[^@ ]+@[0-9a-f]{40}\s+#\s*v?[0-9]+\.[0-9]+' || true)
           if [ -n "$bad" ]; then
@@ -325,7 +397,8 @@ jobs:
 
   release-guards:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     # The Windows signature guard in release.yml must fail closed. This
     # proves it against REAL Authenticode signatures (throwaway CA): accepts a
     # good file, rejects unsigned, corrupt-signature, tampered, wrong-signer,
@@ -336,40 +409,10 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
       - run: app/scripts/verify-authenticode.test.sh
 
-  app-host:
-    needs: changes
-    if: needs.changes.outputs.app == 'true'
-    # The phantombot sidecar (app/host): strict typecheck against this
-    # tree's engine, its tests, and a real compile that must answer
-    # --version and a hello + info round trip over stdin.
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: bun install --frozen-lockfile
-      - run: bun tsc --noEmit -p app/host/tsconfig.json
-      - run: bun test app/host
-      - name: macOS Notification shim lifecycle (api.js)
-        run: bun test app/src-tauri/src
-      - name: Update manifest (phantomyard-update.json) builder
-        run: bun test app/scripts
-      - name: Compile the sidecar and talk to it
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts
-          bin=app/src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
-          "$bin" --version | jq -e '.phantombot and .pi'
-          tmp=$(mktemp -d)
-          out=$( (printf '%s\n' '{"hello":{"appKey":null}}' '{"id":1,"method":"info","params":{}}' \
-            '{"id":2,"method":"desktop.decisionModel.get","params":{"args":[]}}'; sleep 5) \
-            | timeout 60 "$bin" --root "$tmp/phantombot" --data "$tmp" 2>/dev/null)
-          echo "$out"
-          echo "$out" | jq -se 'map(select(.id == 1))[0].result.phantombot'
-          echo "$out" | jq -se 'map(select(.id == 2))[0].result.canStoreKey == false'
-
   app-core:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    # Heavy matrix: pushed `rust` tip only, never per PR.
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -391,34 +434,24 @@ jobs:
           key: app-core-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: app-core-${{ runner.os }}-
       - run: cargo fmt --all -- --check
-      # tauri-build checks the sidecar file exists; the host job compiles the real one.
-      - run: mkdir -p src-tauri/binaries && touch src-tauri/binaries/phantombot-host-x86_64-unknown-linux-gnu
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: bun install --frozen-lockfile
-        working-directory: .
-      - name: Contract tests, Rust engine (app/engine) and both engines mixed
-        # The ported areas give the recorded TypeScript answers
-        # (tests/contract/*.expected.json), alone and taking turns with the
-        # TypeScript engine on the same state files.
-        working-directory: .
+      - name: Contract suites
+        # The commands give the answers an existing install relies on
+        # (tests/contract/*.expected.json, recorded from the TypeScript engine).
         run: |
           set -euo pipefail
-          cargo build --manifest-path app/Cargo.toml -p phantomyard-engine --locked
-          native=app/target/debug/phantomyard-native
-          bun tests/contract/run.ts --impl "$native"
-          bun tests/contract/run.ts --impl "$native" --alt ts
-          bun tests/contract/run.ts --impl ts --alt "$native"
+          cargo build -p phantomyard-engine -p phantomyard-contract --locked
+          target/debug/phantomyard-contract --impl target/debug/phantomyard-native \
+            ../tests/contract/*.suite.json
 
   app-bundle:
     # Proves the app packages on every target we ship, with THIS branch's
-    # phantombot inside, and that the packaged sidecar runs. Unsigned on
+    # phantombot inside, and that the packaged command line runs. Unsigned on
     # purpose; the installers are on the run's artifacts for testing.
-    needs: [app-core, app-host]
-    concurrency:
-      group: ci-app-bundle-${{ github.head_ref }}-${{ matrix.name }}
-      cancel-in-progress: true
+    # Heavy matrix (2 macOS + 2 Windows legs): only on the pushed `rust` tip.
+    needs: [app-core]
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -439,7 +472,9 @@ jobs:
       - name: Rust toolchain
         shell: bash
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -448,9 +483,7 @@ jobs:
             app/target
           key: app-bundle-${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: app-bundle-${{ matrix.name }}-
-      - run: bun install --frozen-lockfile
-        timeout-minutes: 10
-      - run: bun install --frozen-lockfile
+      - run: npm ci --no-audit --no-fund
         timeout-minutes: 10
         working-directory: app
       - name: Console launcher tests (Ctrl+C reaches the app)
@@ -458,18 +491,30 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: app
         run: cargo test -p phantomyard-ai-console --locked
-      - name: Compile the phantombot sidecar from this branch
-        shell: bash
+      - name: First-run migration tests (the Windows-only code)
+        # Only the Windows tests: other `migrate::` tests run shell scripts and
+        # unix symlinks. The step still compiles the whole engine test crate,
+        # so that must stay Windows-clean.
+        if: runner.os == 'Windows'
+        working-directory: app
         env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: ${{ matrix.arch }}
-        run: bun app/host/build.ts
+          # The engine lib-test binary with full debuginfo overflows the MSVC
+          # program database limit (LNK1140); no PDB is needed here.
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: >-
+          cargo test -p phantomyard-engine --locked --lib --
+          migrate::first_run::tests::windows_
+          migrate::first_run::tests::a_windows_process
+          migrate::first_run::tests::a_dev_build_on_a_windows_path
+          migrate::first_run::tests::the_kept_old_path
+          migrate::alias::tests::windows_
+          test_guard::startup::
       - name: Build unsigned bundles
         # Run from app/: the tauri CLI finds src-tauri/ by searching below cwd.
         working-directory: app
         shell: bash
-        run: bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
-      - name: Packaged sidecar runs
+        run: node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles '${{ matrix.bundles }}' -- --locked
+      - name: Packaged command line runs
         working-directory: app
         shell: bash
         run: |
@@ -480,7 +525,7 @@ jobs:
             *) exe=target/release/phantomyard-ai ;;
           esac
           "$exe" --phantombot-probe
-          # S1 front door: command line runs reach the built-in phantombot and
+          # S1 front door: command line runs reach the engine and
           # never start the GUI. No display on purpose: these must not need one.
           front() { env -u DISPLAY -u WAYLAND_DISPLAY "$exe" "$@" 2>>"$RUNNER_TEMP/front.err"; }
           front --version | tee "$RUNNER_TEMP/front.version"
@@ -489,7 +534,8 @@ jobs:
           front -p --help | grep 'phantombot ask' >/dev/null
           front notify --help | grep 'phantombot notify' >/dev/null
           code=0; front update || code=$?
-          test "$code" = 2 || { echo "update must be refused (exit 2), got $code"; exit 1; }
+          test "$code" = 1 || { echo "update must be refused (exit 1), got $code"; exit 1; }
+          grep -q 'Phantomyard Desktop updates itself' "$RUNNER_TEMP/front.err"
           # A real piped prompt and a literal desktop flag as the prompt, on a
           # scratch home and a persona that does not exist: both must get past
           # the parser to ask (which then refuses the persona), never to GTK.
@@ -510,13 +556,11 @@ jobs:
             case "$out" in *no-such-ci-persona*) ;; *) echo "-p $prompt did not reach ask"; exit 1 ;; esac
             case "$out" in *"Missing required"*|*"missing PROMPT"*) echo "-p $prompt lost its prompt"; exit 1 ;; esac
           done
-          # S2+: the ported areas, answered by this app's Rust engine, then by
-          # its built-in TypeScript engine, then by both taking turns, must all
-          # give the recorded contract answers (tests/contract/). No display.
-          contract() { (cd .. && env -u DISPLAY -u WAYLAND_DISPLAY bun tests/contract/run.ts --impl "app/$exe" "$@"); }
-          contract
-          contract --env PHANTOMYARD_NATIVE=0
-          contract --alt ts
+          # The packaged app must give the recorded contract answers
+          # (tests/contract/). No display.
+          cargo build -p phantomyard-contract --locked
+          env -u DISPLAY -u WAYLAND_DISPLAY target/debug/phantomyard-contract \
+            --impl "$exe" ../tests/contract/*.suite.json
           if grep -Ei 'gtk|cannot open display|webkit' "$RUNNER_TEMP/front.err"; then
             echo 'a command line run touched the GUI stack'; exit 1
           fi
@@ -535,7 +579,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # Exit codes are checked by hand below (update must exit 2).
+          # Exit codes are checked by hand below (update must exit 1).
           $PSNativeCommandUseErrorActionPreference = $false
           $installer = (Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1).FullName
           $dir = Join-Path $env:LOCALAPPDATA 'Phantomyard Desktop'
@@ -548,9 +592,12 @@ jobs:
           if ((Get-ChildItem $bin).Count -ne 1) { throw "bin must hold only the launcher: $((Get-ChildItem $bin).Name)" }
           $after = & $userPath
           if (@($after -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw "user PATH lacks $bin exactly once: $after" }
+          # The hook prepends: a legacy phantombot folder left on PATH must not shadow it.
+          if (@($after -split ';' | Where-Object { $_ })[0].TrimEnd('\') -ine $bin) { throw "user PATH does not put $bin first: $after" }
           # Reinstalling over the top (an update) keeps one entry.
           Start-Process -Wait -FilePath $installer -ArgumentList '/S'
           if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw 'reinstall duplicated the PATH entry' }
+          if (@((& $userPath) -split ';' | Where-Object { $_ })[0].TrimEnd('\') -ine $bin) { throw "reinstall moved $bin off the front: $(& $userPath)" }
           # PE optional header Subsystem: 3 = console (shell waits), 2 = GUI.
           $pe = [IO.File]::ReadAllBytes($com); $off = [BitConverter]::ToInt32($pe, 0x3C)
           if ([BitConverter]::ToUInt16($pe, $off + 0x5C) -ne 3) { throw 'launcher is not a console program' }
@@ -564,7 +611,7 @@ jobs:
           $w = cmd /c "phantomyard-ai workspace status"
           if ($LASTEXITCODE -ne 0 -or -not ($w -match 'no workspaces locked|\t')) { throw "workspace status (Rust) via launcher: $LASTEXITCODE $w" }
           cmd /c "phantomyard-ai update"
-          if ($LASTEXITCODE -ne 2) { throw "update must be refused (exit 2) via the launcher, got $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 1) { throw "update must be refused (exit 1) via the launcher, got $LASTEXITCODE" }
           Write-Host 'launcher: install, PATH, console PE, output and exit codes OK'
           Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
           if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 0) { throw 'uninstall left the PATH entry' }
@@ -572,7 +619,7 @@ jobs:
           $norm = { param($p) (@($p -split ';' | Where-Object { $_ }) -join ';') }
           if ((& $norm (& $userPath)) -ne (& $norm $before)) { throw "uninstall changed other PATH entries: '$before' -> '$(& $userPath)'" }
           Write-Host 'launcher: uninstall restored the user PATH'
-          # The runner's pwsh wrapper exits with $LASTEXITCODE (the refused update's 2).
+          # The runner's pwsh wrapper exits with $LASTEXITCODE (the refused update's 1).
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -584,3 +631,11 @@ jobs:
             app/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 7
+
+  legacy-files:
+    # The six engine-only `phantombot-<target>` files, built and run on their
+    # own OS and arch. release.yml calls the same workflow, so what is proven
+    # here is what a release ships.
+    # Heavy matrix: pushed `rust` tip only.
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/engine-files.yml

@@ -16,17 +16,20 @@ release job. The workflow at `.github/workflows/release.yml`:
    `gh release create` 403s.
 2. Checks out `github.sha` (the merge commit), so the tag pins to exactly the
    code that merged.
-3. Runs `bun tsc --noEmit` and `bun test` as gates.
-4. `sed -i "s/0.1.0-dev/1.1.${RUN_NUMBER}/" src/version.ts` (replaces only the
-   literal placeholder, preserves the doc comment block).
+3. Tests the engine and the editor extensions as gates.
+4. `sed -i "s/0.1.0-dev/1.1.${RUN_NUMBER}/" app/engine/src/version.rs` (replaces
+   only the literal placeholder, preserves the doc comment block).
 5. Regenerates + version-stamps the embedded VS Code extension.
-6. Cross-compiles linux x64-baseline/arm64, darwin x64/arm64, windows x64/arm64.
+6. Builds the six engine-only `phantombot-<tag>-<target>` files (linux, darwin,
+   windows; x64 and arm64) through `.github/workflows/engine-files.yml`, each on
+   its own OS and arch, and runs each one before it ships. CI calls the same
+   workflow on every `rust` push, so a release ships what CI proves.
 7. Computes `SHA256SUMS`.
 8. `gh release create v1.1.<RUN_NUMBER> --prerelease --target <sha> …`.
 
 **Release rings (#432).** `--prerelease` in step 8 is the whole gate. GitHub's
 `/releases/latest` excludes prereleases, and that is what a `stable` host
-resolves (`src/lib/githubReleases.ts`); a host with `update_channel = "preview"`
+resolves (`app/engine/src/update/releases.rs`); a host with `update_channel = "preview"`
 resolves the `/releases` LIST instead and takes its newest non-draft entry. So a
 merge reaches only the preview ring until a human runs the
 `.github/workflows/promote.yml` workflow_dispatch, which flips
@@ -40,14 +43,14 @@ Four things here look like tidy-up candidates and are not:
 - **CI must not decide stable.** Green tests are the bar for MERGING. If they
   were also the bar for promotion the two rings would be one ring. Stable means
   a human watched a real host run it.
-- **The updater compares versions for EQUALITY, not `>`** (`src/cli/update.ts`).
+- **The updater compares versions for EQUALITY, not `>`** (`app/engine/src/update/action.rs`).
   This is what makes rollback free: a host stranded on preview `1.1.291` flips
   `update_channel` back to `stable` and installs `1.1.280`, a LOWER number.
   Turning that into a "newer than" compare strands every preview host on
-  whatever build broke; `tests/cli-update.test.ts` has a test that goes red if
+  whatever build broke; `app/engine/src/update/action.rs` has a test that goes red if
   you do.
 - **An unrecognised `update_channel` falls back to `stable`, not preview**
-  (`resolveUpdateChannel` in `src/config.ts`). A typo must never opt a box into
+  (`resolveUpdateChannel` in `app/engine/src/config/load.rs`). A typo must never opt a box into
   a ring its operator did not choose.
 
 `phantombot update`, the `/update` chat command and the heartbeat update-check
@@ -63,7 +66,7 @@ needs migrating), add the `behaviour-change` label **before merging**. The
 release job reads the PR's labels and puts a `⚠️ Behaviour change` banner at the
 top of the notes, linking the PR, so the PR description must explain what
 changes and what to do about it. The banner stays when the release is promoted,
-because promotion never touches the notes. `tests/release-workflow-behaviour-change.test.ts`
+because promotion never touches the notes. `app/guards/tests/release_workflow.rs`
 runs the workflow's real step to pin this.
 
 **Versioning is intentionally not semver.** `1.1.<RUN_NUMBER>` — patch is the
@@ -84,7 +87,7 @@ phantombot**: one pipeline, one version, one release.
 - **PR checks.** The classifier has two classes: `runtime` (not docs, not
   `app/`) runs the phantombot suites; `app` (`app/` code, any runtime change,
   or a pipeline change) runs the desktop jobs. The app embeds phantombot
-  compiled from the branch (`PHANTOMBOT_HOST_ENGINE=tree`), so an engine PR
+  compiled from the branch, so an engine PR
   gets its own unsigned installers. No PR job sees a secret.
 - **Release.** Every runtime merge to main (now including `app/` code) builds
   the phantombot binaries, then the desktop bundles from the same stamped
@@ -120,23 +123,21 @@ phantombot**: one pipeline, one version, one release.
   switch can't clear or replace a newer staged download
   (`stale_check_cannot_wipe_a_newer_staged_download`).
 - **One version everywhere.** The run's `1.1.<run>` is baked into
-  `src/version.ts` (the engine, including the one inside the app) and passed to
+  `app/engine/src/version.rs` (the engine, also inside the app) and passed to
   Tauri (`--config version`), and the app reports Tauri's package version, so
   phantombot, the app and its installer all say the same version
-  (`Cargo.toml` stays `0.1.0`). Each desktop job asserts its sidecar reports it.
-- **The engine is this commit's.** Release and PR builds compile the sidecar
-  (`app/host`) from the tree. `PHANTOMBOT_HOST_ENGINE=latest|vX.Y.Z` remain for
-  deliberate local one-offs only; a tag from before the S1 front door gets its
-  `src/cliMain.ts` generated from its own `src/index.ts` (`legacyCliMain`).
+  (`Cargo.toml` stays `0.1.0`). Each desktop job runs the built app and asserts it reports it.
+- **The engine is this commit's.** Release and PR builds compile it from the tree, into
+  the app itself. No second program ships: the installers of an update remove a
+  `phantombot-host` an older app left behind.
 - **Signer bytes are pinned.** `publish` fetches CodeSignTool by a reviewed URL +
   sha256 and sets `CODESIGNTOOL_PATH`, so the eSigner action never downloads
   its own copy onto the `ES_*` path.
 - **The app is also a command line.** `phantomyard-ai` routes argv before any
-  GUI code (invariant 99) to the Rust engine for ported commands
-  (invariant 101) and otherwise to `phantombot-host`, which is the full phantombot CLI
-  until the Rust port replaces it. On Windows the NSIS installer adds
+  GUI code (invariant 99) to the engine in its own process
+  (invariant 101). On Windows the NSIS installer adds
   `<install dir>\bin` (holding only the `phantomyard-ai.com` console launcher)
-  to the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);
+  to the front of the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);
   the bundle job installs, reinstalls and uninstalls it and checks PATH, the
   launcher's PE subsystem and exit codes. Ctrl+C rules: invariant 100.
 - **Windows signatures fail closed** — see invariant 95.
@@ -144,14 +145,14 @@ phantombot**: one pipeline, one version, one release.
 ## Invariants
 
 <a id="inv-1"></a>
-### 1. `bun-linux-x64` instead of baseline
+### 1. A Linux x64 build that needs AVX2
 
-— SIGILLs on pre-AVX2 hardware. Use `bun-linux-x64-baseline`. Documented at the top of `.github/workflows/release.yml`.
+— SIGILLs on pre-AVX2 hardware. Build for plain `x86_64`, with no `target-cpu`. Documented at the top of `.github/workflows/release.yml`.
 
 <a id="inv-2"></a>
-### 2. `echo … > src/version.ts` in CI
+### 2. `echo … > app/engine/src/version.rs` in CI
 
-— would clobber the comment block. Use `sed -i "s/0.1.0-dev/$VERSION/" src/version.ts` instead. The placeholder literal must round-trip exactly; if you change `version.ts`, also update the sed pattern in the workflow.
+— would clobber the comment block. Use `sed -i "s/0.1.0-dev/$VERSION/" app/engine/src/version.rs` instead. The placeholder literal must round-trip exactly; if you change `version.rs`, also update the sed pattern in the workflow.
 
 <a id="inv-3"></a>
 ### 3. `sudo cp` to install someone's binary
@@ -171,30 +172,29 @@ phantombot**: one pipeline, one version, one release.
 <a id="inv-12"></a>
 ### 12. `GITHUB_TOKEN` for `phantombot update` isn't always safe to send.
 
-GitHub App installation tokens are scoped to a single org's repos; using one against the public `phantomyard/phantombot` releases endpoint returns 401 even though the endpoint is anonymously reachable. `findLatestRelease` in `src/lib/githubReleases.ts` therefore retries once *without* the auth header on 401/403 before failing, and the final error mentions org-scoping explicitly. If you add another auth'd GitHub API call (e.g. for changelog fetch, asset metadata, etc.), reuse the `buildHeaders(withAuth)` helper and replicate the unauth-retry path — otherwise users with org-scoped tokens hit a dead end on what should be a public read. See issue #115 / PR #120.
+GitHub App installation tokens are scoped to a single org's repos; using one against the public `phantomyard/phantombot` releases endpoint returns 401 even though the endpoint is anonymously reachable. `findLatestRelease` in `app/engine/src/update/releases.rs` therefore retries once *without* the auth header on 401/403 before failing, and the final error mentions org-scoping explicitly. If you add another auth'd GitHub API call (e.g. for changelog fetch, asset metadata, etc.), reuse the `buildHeaders(withAuth)` helper and replicate the unauth-retry path — otherwise users with org-scoped tokens hit a dead end on what should be a public read. See issue #115 / PR #120.
 
 <a id="inv-50"></a>
 ### 50. A progress tick must be earned. If a checklist step cannot fail, it is not a step — delete it or make it real.
 
-`install.sh` / `install.ps1` print `Inspecting System / Downloading Binary / Installing Now / Verifying`, and "Verifying" was an `if` block with an empty body followed by an unconditional green `✓` — it would have reported success for a zero-byte file, a wrong-arch asset or a broken macOS codesign, which is worse than not checking, because the user now has a receipt. Verifying executes the installed binary (`--version`) and prints a red `✗` plus the captured output on failure. The same rule retired `$PB_BIN install >/dev/null 2>&1 || true`: a service registration whose failure is discarded is indistinguishable from one that worked until the next reboot, so it is now its own reported step and the closing line degrades to "the background service is not" rather than claiming success. Tests: `tests/install-sh.test.ts` (each assertion proven against the pre-fix script).
+`install.sh` / `install.ps1` print `Inspecting System / Downloading Binary / Installing Now / Verifying`, and "Verifying" was an `if` block with an empty body followed by an unconditional green `✓` — it would have reported success for a zero-byte file, a wrong-arch asset or a broken macOS codesign, which is worse than not checking, because the user now has a receipt. Verifying executes the installed binary (`--version`) and prints a red `✗` plus the captured output on failure. The same rule retired `$PB_BIN install >/dev/null 2>&1 || true`: a service registration whose failure is discarded is indistinguishable from one that worked until the next reboot, so it is now its own reported step and the closing line degrades to "the background service is not" rather than claiming success. Tests: `app/guards/tests/install_sh.rs` (each assertion proven against the pre-fix script).
 
 <a id="inv-53"></a>
 ### 53. `install.ps1` must parse and run under Windows PowerShell 5.1 — that is the floor a fresh Windows box ships, and no Linux check can see it.
 
-Three faults shipped past a fully green CI at once (PR #539): `[switch]$DryRun` alongside `[switch]$dryrun` is a `DuplicateFormalParameter` parse error because PowerShell identifiers are case-insensitive; a BOM-less file is decoded as the ANSI codepage by 5.1, so the banner's box-drawing glyphs corrupt mid-string and take the parse with them (**install.ps1 must keep its UTF-8 BOM**); and `"$c123$boldLearns ..."` reads as a variable named `$boldLearns`, which `Set-StrictMode` turns into a hard error — interpolate as `${bold}`. 5.1 also renders host output in the console OEM codepage, so `[Console]::OutputEncoding` is set to UTF-8 before the banner or every glyph arrives as `?`. The gate is real execution: CI's `test-windows` job parses the script with the 5.1 parser and runs it `-DryRun`, and `tests/install-ps1.test.ts` mirrors the static half locally. **The BOM cuts both ways: it is required on disk and fatal through `iex`.** `iwr -useb ... | iex` hands the BOM to the parser as a leading U+FEFF, and 5.1 then loses the `<#` opener, parses the help text as code (`Unexpected token 'Clears' ...`) and rejects `[CmdletBinding()]` for not being first - a user on a fresh Windows box hit exactly this from the command on the website. No layout of the script survives it (BOM + blank line, BOM + `#` line: both still fail on `[CmdletBinding()]`, verified on 5.1.26100), so the *published command* is what has to change: every doc shows `iex ((iwr -useb ...).Content.TrimStart([char]0xFEFF))`, `tests/install-ps1.test.ts` fails if any doc pipes the raw download into `iex`, and CI parses the BOM-led string to prove it still needs stripping.
+Three faults shipped past a fully green CI at once (PR #539): `[switch]$DryRun` alongside `[switch]$dryrun` is a `DuplicateFormalParameter` parse error because PowerShell identifiers are case-insensitive; a BOM-less file is decoded as the ANSI codepage by 5.1, so the banner's box-drawing glyphs corrupt mid-string and take the parse with them (**install.ps1 must keep its UTF-8 BOM**); and `"$c123$boldLearns ..."` reads as a variable named `$boldLearns`, which `Set-StrictMode` turns into a hard error — interpolate as `${bold}`. 5.1 also renders host output in the console OEM codepage, so `[Console]::OutputEncoding` is set to UTF-8 before the banner or every glyph arrives as `?`. The gate is real execution: CI's `test-windows` job parses the script with the 5.1 parser and runs it `-DryRun`, and `app/guards/tests/install_ps1.rs` mirrors the static half locally. **The BOM cuts both ways: it is required on disk and fatal through `iex`.** `iwr -useb ... | iex` hands the BOM to the parser as a leading U+FEFF, and 5.1 then loses the `<#` opener, parses the help text as code (`Unexpected token 'Clears' ...`) and rejects `[CmdletBinding()]` for not being first - a user on a fresh Windows box hit exactly this from the command on the website. No layout of the script survives it (BOM + blank line, BOM + `#` line: both still fail on `[CmdletBinding()]`, verified on 5.1.26100), so the *published command* is what has to change: every doc shows `iex ((iwr -useb ...).Content.TrimStart([char]0xFEFF))`, `app/guards/tests/install_ps1.rs` fails if any doc pipes the raw download into `iex`, and CI parses the BOM-led string to prove it still needs stripping.
 
 <a id="inv-94"></a>
 ### 94. Fleet update resolution accepts only `vX.Y.Z` tags.
 
-Every resolver of the fleet's update target accepts ONLY a phantombot release tag, `^v\d+\.\d+\.\d+$` (`isPhantombotReleaseTag` in `src/lib/githubReleases.ts`), and treats anything else as someone else's release. Since the unification the desktop app ships inside those same `vX.Y.Z` releases, so no other tag is created; the filter stays as a guard against the retired `app-v*` / `app-feed-*` tags and anything a future workflow might add:
+Every resolver of the fleet's update target accepts ONLY a phantombot release tag, `^v\d+\.\d+\.\d+$` (`isPhantombotReleaseTag` in `app/engine/src/update/releases.rs`), and treats anything else as someone else's release. Since the unification the desktop app ships inside those same `vX.Y.Z` releases, so no other tag is created; the filter stays as a guard against the retired `app-v*` / `app-feed-*` tags and anything a future workflow might add:
 
 - a `preview` host takes the newest non-draft entry of `/releases` **with a phantombot tag**;
 - a `stable` host trusts GitHub's `latest` pointer (it may legitimately point backwards after a rollback, so it must not be replaced by a list walk), but if that pointer lands on a non-phantombot tag it **fails closed**: no install, an error naming the tag;
 - `promote.yml` picks the newest non-draft phantombot prerelease and refuses an explicit non-phantombot `tag` input;
 - the desktop app's preview lookup (`preview_feed_from_releases`) applies the same tag shape;
-- `app/host/build.ts` refuses a non-phantombot `latest` for a one-off engine build.
 
-Tests: `tests/lib-githubReleases.test.ts` ("shared feed with app-v* releases" and "a unified release"), `app/src-tauri/src/update.rs` (`preview_takes_the_newest_release_with_the_manifest`).
+Tests: `app/engine/src/update/releases.rs` ("shared feed with app-v* releases" and "a unified release"), `app/src-tauri/src/update.rs` (`preview_takes_the_newest_release_with_the_manifest`).
 
 <a id="inv-95"></a>
 ### 95. A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.

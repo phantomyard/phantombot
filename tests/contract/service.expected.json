@@ -1,0 +1,67 @@
+{
+  "service command help prints each command's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Tail service logs. Follows by default; --no-follow prints and exits. (phantombot logs v0.1.0-dev)\n\nUSAGE phantombot logs [OPTIONS] \n\nOPTIONS\n\n   --no-follow    Stream new lines as they arrive. Use --no-follow to print and exit.\n  --lines=\"50\"    How many trailing lines to show before following.                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Tail service logs. Follows by default; --no-follow prints and exits. (phantombot logs v0.1.0-dev)\n\nUSAGE phantombot logs [OPTIONS] \n\nOPTIONS\n\n   --no-follow    Stream new lines as they arrive. Use --no-follow to print and exit.\n  --lines=\"50\"    How many trailing lines to show before following.                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Start the installed background service. (phantombot start v0.1.0-dev)\n\nUSAGE phantombot start \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Stop the background service; it stays down until phantombot start. (phantombot stop v0.1.0-dev)\n\nUSAGE phantombot stop \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Restart the installed background service. (phantombot restart v0.1.0-dev)\n\nUSAGE phantombot restart \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a service command's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Tail service logs. Follows by default; --no-follow prints and exits. (phantombot logs v0.1.0-dev)\n\nUSAGE phantombot logs [OPTIONS] \n\nOPTIONS\n\n   --no-follow    Stream new lines as they arrive. Use --no-follow to print and exit.\n  --lines=\"50\"    How many trailing lines to show before following.                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Start the installed background service. (phantombot start v0.1.0-dev)\n\nUSAGE phantombot start \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "service usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Start the installed background service. (phantombot start v0.1.0-dev)\n\nUSAGE phantombot start \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Tail service logs. Follows by default; --no-follow prints and exits. (phantombot logs v0.1.0-dev)\n\nUSAGE phantombot logs [OPTIONS] \n\nOPTIONS\n\n   --no-follow    Stream new lines as they arrive. Use --no-follow to print and exit.\n  --lines=\"50\"    How many trailing lines to show before following.                  \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[log] Restart the installed background service. (phantombot restart v0.1.0-dev)\n\nUSAGE `phantombot restart `\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}

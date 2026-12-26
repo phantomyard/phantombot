@@ -1,0 +1,1134 @@
+{
+  "area": "vault",
+  "logPrefix": "vault",
+  "files": "vault",
+  "cases": [
+    {
+      "name": "set, get, list and unset on the default persona's vault",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {}
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "GITHUB_TOKEN",
+            "ghp_example value"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "API_KEY"
+          ],
+          "stdin": "from-stdin\n"
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "GITHUB_TOKEN"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "API_KEY"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "GITHUB_TOKEN",
+            "rotated"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "unset",
+            "API_KEY"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "unset",
+            "API_KEY"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "API_KEY"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "GITHUB_TOKEN"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "BOMMED"
+          ],
+          "stdin": "﻿bom-value\n"
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "BOMMED"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "values round-trip exactly: unicode, spaces, newlines, an empty value",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "SEEDED": "written by the seeder"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "set",
+            "UNICODE",
+            "pässwörd ✓ 🔑"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "UNICODE"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "SPACES"
+          ],
+          "stdin": "  padded  \n"
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "SPACES"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "CRLF"
+          ],
+          "stdin": "line\r\n"
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "TWO_LINES"
+          ],
+          "stdin": "one\ntwo\n\n"
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "TWO_LINES"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "EMPTY",
+            "--allow-empty"
+          ],
+          "stdin": "\n"
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "EMPTY"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "SEEDED"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an empty or missing stdin never overwrites a secret",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "KEEP": "original"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "set",
+            "KEEP"
+          ],
+          "stdin": ""
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "KEEP"
+          ],
+          "stdin": "\n"
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "KEEP"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "KEEP"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "names are checked before anything is written",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {}
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "set",
+            "1BAD",
+            "v"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "A-B",
+            "v"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "unset",
+            "A.B"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "not-an-env-name"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "PHANTOMBOT_PRIMARY_MODEL",
+            "x"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "PHANTOMBOT_CLAUDE_MODEL_KAI",
+            "x"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "PHANTOMBOT_PERSONA",
+            "kai"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "PHANTOMBOT_DEFAULT_PERSONA"
+          ],
+          "stdin": "kai\n"
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "_ok_lower_1",
+            "fine"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "--persona, then PHANTOMBOT_PERSONA, then the default picks the vault",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "WHO": "phantom"
+          }
+        },
+        {
+          "op": "seedVault",
+          "persona": "kai",
+          "secrets": {
+            "WHO": "kai"
+          }
+        },
+        {
+          "op": "seedVault",
+          "persona": "lena",
+          "secrets": {
+            "WHO": "lena"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": "kai"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO",
+            "--persona",
+            "lena"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": "kai"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "ONLY_LENA",
+            "x",
+            "--persona=lena"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": "lena"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "list",
+            "--persona",
+            "kai"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "unset",
+            "WHO",
+            "--persona",
+            "phantom"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONA": "kai"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "state.json, then config.toml, choose the default persona and personas dir",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "kai",
+          "secrets": {
+            "WHO": "kai"
+          }
+        },
+        {
+          "op": "seedVault",
+          "persona": "lena",
+          "secrets": {
+            "WHO": "lena"
+          }
+        },
+        {
+          "op": "write",
+          "dir": "config/phantombot",
+          "name": "config.toml",
+          "body": "default_persona = \"lena\"\n"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO"
+          ],
+          "env": {
+            "PHANTOMBOT_DEFAULT_PERSONA": "kai"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO"
+          ],
+          "setup": [
+            {
+              "op": "write",
+              "dir": "data/phantombot",
+              "name": "state.json",
+              "body": "{\"default_persona\":\"kai\"}"
+            }
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO"
+          ],
+          "setup": [
+            {
+              "op": "write",
+              "dir": "data/phantombot",
+              "name": "state.json",
+              "body": "{\"default_persona\":null}"
+            }
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "WHO"
+          ],
+          "env": {
+            "PHANTOMBOT_PERSONAS_DIR": "<HOME>/data/phantombot/personas"
+          }
+        }
+      ]
+    },
+    {
+      "name": "exec exposes only the named secrets and redacts their values",
+      "unixOnly": true,
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "ALPHA": "alpha-secret",
+            "BETA": "beta-secret",
+            "GAMMA": "g"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo \"A=$ALPHA B=${BETA-unset} G=${GAMMA-unset} O=$OTHER\"; echo \"raw alpha-secret\" >&2",
+            "--secrets",
+            "ALPHA"
+          ],
+          "env": {
+            "BETA": "ambient-beta",
+            "OTHER": "kept"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "printf \"%s|%s\" \"$ALPHA\" \"$GAMMA\"; echo; echo g-alpha-secret",
+            "--secrets= ALPHA, GAMMA,ALPHA,"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo no secrets; exit 7"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "pwd"
+          ],
+          "cwd": "ws"
+        }
+      ]
+    },
+    {
+      "name": "exec refuses bad input and reports the command's exit",
+      "unixOnly": true,
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "ALPHA": "a1"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo hi",
+            "--secrets",
+            "BAD-NAME"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo hi",
+            "--secrets",
+            "MISSING"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "   "
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "kill -TERM $$"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo out; echo err >&2; exit 3"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "exec kills the whole command tree at the timeout",
+      "unixOnly": true,
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {}
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo started; (sleep 30; echo child) & sleep 30; echo late",
+            "--timeout",
+            "1"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo started; sleep 3 &",
+            "--timeout",
+            "1"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo quick",
+            "--timeout=0"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "sleep 2",
+            "--no-timeout"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the launch persona's vault does not leak into another persona's command",
+      "unixOnly": true,
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "SHARED": "from-phantom",
+            "ONLY_PHANTOM": "p"
+          }
+        },
+        {
+          "op": "seedVault",
+          "persona": "kai",
+          "secrets": {
+            "SHARED": "from-kai"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo \"${SHARED-unset} ${ONLY_PHANTOM-unset}\"",
+            "--persona",
+            "kai",
+            "--secrets",
+            "SHARED"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo \"${SHARED-unset} ${ONLY_PHANTOM-unset}\"",
+            "--persona",
+            "kai"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "help: the command tree, every subcommand, and the usage errors",
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "list",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "unset",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "bogus"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "get"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "unset"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          }
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a fresh home: the identity and the vault are created on first use",
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "FIRST",
+            "1"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a persona whose nsec is only in phantomchat.json has it copied to identity.json",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "identityFile": "phantomchat.json",
+          "secrets": {}
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a legacy plaintext ~/.env is imported first",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {}
+        },
+        {
+          "op": "write",
+          "dir": "home",
+          "name": ".env",
+          "body": "LEGACY_KEY=legacy-value\n"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "get",
+            "LEGACY_KEY"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a retired mirror in the launch vault is evicted",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "PHANTOMBOT_PRIMARY_MODEL": "old",
+            "KEEP": "k"
+          }
+        },
+        {
+          "op": "write",
+          "dir": "config/phantombot",
+          "name": "config.toml",
+          "body": "[harnesses.pi.routing]\nprimary_model = \"new\"\n"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an undecryptable row is reported",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "GOOD": "fine"
+          }
+        },
+        {
+          "op": "poisonVaultRow",
+          "persona": "phantom",
+          "name": "BROKEN"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "get",
+            "BROKEN"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "GOOD",
+            "--persona",
+            "phantom"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a config.toml that will not parse is reported",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "GOOD": "fine"
+          }
+        },
+        {
+          "op": "write",
+          "dir": "config/phantombot",
+          "name": "config.toml",
+          "body": "default_persona = \n"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "get",
+            "GOOD"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "both legacy files reach every persona, ~/.env wins, a later rotation survives",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {}
+        },
+        {
+          "op": "seedVault",
+          "persona": "kai",
+          "secrets": {
+            "OWN": "k"
+          }
+        },
+        {
+          "op": "write",
+          "dir": "home",
+          "name": ".env",
+          "body": "SHARED=user\n"
+        },
+        {
+          "op": "write",
+          "dir": "config/phantombot",
+          "name": ".env",
+          "body": "SHARED=central\nCENTRAL='two words'\nPHANTOMBOT_PERSONA=ghost\nPHANTOMBOT_PRIMARY_MODEL=old\n"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "get",
+            "SHARED",
+            "--persona",
+            "kai"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "set",
+            "SHARED",
+            "rotated"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "SHARED"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "get",
+            "CENTRAL"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a vaulted personas dir moves the target, and exec does not see it",
+      "unixOnly": true,
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "PHANTOMBOT_PERSONAS_DIR": "elsewhere",
+            "HERE": "1"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "list"
+          ]
+        },
+        {
+          "args": [
+            "vault",
+            "exec",
+            "echo \"[$PHANTOMBOT_PERSONAS_DIR][$HERE]\""
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an identity that will not parse is reported and kept",
+      "setup": [
+        {
+          "op": "seedVault",
+          "persona": "phantom",
+          "secrets": {
+            "GOOD": "fine"
+          }
+        },
+        {
+          "op": "write",
+          "dir": "data/phantombot/personas/phantom",
+          "name": "identity.json",
+          "body": "{ cut off"
+        }
+      ],
+      "steps": [
+        {
+          "args": [
+            "vault",
+            "get",
+            "GOOD"
+          ]
+        }
+      ]
+    }
+  ]
+}

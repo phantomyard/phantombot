@@ -1,0 +1,177 @@
+{
+  "group help prints the tree and each subcommand's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session. (phantombot group v0.1.0-dev)\n\nUSAGE phantombot group add|remove|rename|post\n\nCOMMANDS\n\n     add    Add a phantom to this group (never a person). Exit 3 = app offline.                                                                                                                                              \n  remove    Remove a phantom from this group, yourself included (never a person).                                                                                                                                            \n  rename    Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename.                                                                               \n    post    Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.\n\nUse phantombot group <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add a phantom to this group (never a person). Exit 3 = app offline. (group add)\n\nUSAGE group add [OPTIONS] <MEMBER>\n\nARGUMENTS\n\n  MEMBER    Phantom contact name, npub or hex.    \n\nOPTIONS\n\n    --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).  \n     --wait    Seconds to wait for the app's answer (default 20).             \n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).\n     --json    Print the app's answer as JSON.                                \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Remove a phantom from this group, yourself included (never a person). (group remove)\n\nUSAGE group remove [OPTIONS] <MEMBER>\n\nARGUMENTS\n\n  MEMBER    Phantom contact name, npub or hex.    \n\nOPTIONS\n\n    --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).  \n     --wait    Seconds to wait for the app's answer (default 20).             \n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).\n     --json    Print the app's answer as JSON.                                \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename. (group rename)\n\nUSAGE group rename [OPTIONS] <TITLE>\n\nARGUMENTS\n\n  TITLE    The new title (short).    \n\nOPTIONS\n\n    --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                            \n     --wait    Seconds to wait for the app's answer (default 20).                                       \n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                          \n     --json    Print the app's answer as JSON.                                                          \n    --asked    Your principal asked for this rename here: renames a group, or a session a person titled.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody. (group post)\n\nUSAGE group post [OPTIONS] <MESSAGE>\n\nARGUMENTS\n\n  MESSAGE    The exact text to post.    \n\nOPTIONS\n\n    --group    Group id or conversation key (default: this turn's PhantomChat group).\n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).       \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a group command's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session. (phantombot group v0.1.0-dev)\n\nUSAGE phantombot group add|remove|rename|post\n\nCOMMANDS\n\n     add    Add a phantom to this group (never a person). Exit 3 = app offline.                                                                                                                                              \n  remove    Remove a phantom from this group, yourself included (never a person).                                                                                                                                            \n  rename    Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename.                                                                               \n    post    Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.\n\nUse phantombot group <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename. (group rename)\n\nUSAGE group rename [OPTIONS] <TITLE>\n\nARGUMENTS\n\n  TITLE    The new title (short).    \n\nOPTIONS\n\n    --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                            \n     --wait    Seconds to wait for the app's answer (default 20).                                       \n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                          \n     --json    Print the app's answer as JSON.                                                          \n    --asked    Your principal asked for this rename here: renames a group, or a session a person titled.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "a missing required positional is a usage error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Add a phantom to this group (never a person). Exit 3 = app offline. (group add)\n\nUSAGE group add [OPTIONS] <MEMBER>\n\nARGUMENTS\n\n  MEMBER    Phantom contact name, npub or hex.    \n\nOPTIONS\n\n    --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).  \n     --wait    Seconds to wait for the app's answer (default 20).             \n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).\n     --json    Print the app's answer as JSON.                                \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: MEMBER\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename. (group rename)\n\nUSAGE group rename [OPTIONS] <TITLE>\n\nARGUMENTS\n\n  TITLE    The new title (short).    \n\nOPTIONS\n\n    --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                            \n     --wait    Seconds to wait for the app's answer (default 20).                                       \n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                          \n     --json    Print the app's answer as JSON.                                                          \n    --asked    Your principal asked for this rename here: renames a group, or a session a person titled.\n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: TITLE\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody. (group post)\n\nUSAGE group post [OPTIONS] <MESSAGE>\n\nARGUMENTS\n\n  MESSAGE    The exact text to post.    \n\nOPTIONS\n\n    --group    Group id or conversation key (default: this turn's PhantomChat group).\n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).       \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: MESSAGE\n\n"
+      }
+    ],
+    "files": {}
+  },
+  "a bare group or an unknown subcommand prints the tree and an error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session. (phantombot group v0.1.0-dev)\n\nUSAGE phantombot group add|remove|rename|post\n\nCOMMANDS\n\n     add    Add a phantom to this group (never a person). Exit 3 = app offline.                                                                                                                                              \n  remove    Remove a phantom from this group, yourself included (never a person).                                                                                                                                            \n  rename    Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename.                                                                               \n    post    Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.\n\nUse phantombot group <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session. (phantombot group v0.1.0-dev)\n\nUSAGE phantombot group add|remove|rename|post\n\nCOMMANDS\n\n     add    Add a phantom to this group (never a person). Exit 3 = app offline.                                                                                                                                              \n  remove    Remove a phantom from this group, yourself included (never a person).                                                                                                                                            \n  rename    Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename.                                                                               \n    post    Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.\n\nUse phantombot group <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      }
+    ],
+    "files": {}
+  },
+  "group usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Post into a PhantomChat group, or ask your principal's app to add or remove a phantom or rename this session. (phantombot group v0.1.0-dev)\n\nUSAGE phantombot group add|remove|rename|post\n\nCOMMANDS\n\n     add    Add a phantom to this group (never a person). Exit 3 = app offline.                                                                                                                                              \n  remove    Remove a phantom from this group, yourself included (never a person).                                                                                                                                            \n  rename    Retitle this session (never once a person chose its title); with --asked, the group or session your principal asked you to rename.                                                                               \n    post    Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.\n\nUse phantombot group <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add a phantom to this group (never a person). Exit 3 = app offline. (group add)\n\nUSAGE group add [OPTIONS] <MEMBER>\n\nARGUMENTS\n\n  MEMBER    Phantom contact name, npub or hex.    \n\nOPTIONS\n\n    --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).  \n     --wait    Seconds to wait for the app's answer (default 20).             \n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).\n     --json    Print the app's answer as JSON.                                \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "an untrusted turn may not change or post into a group": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; group changes are for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; group changes are for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; group changes are for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; posting into a group is for trusted turns only\n"
+      }
+    ],
+    "files": {}
+  },
+  "a group command needs a group": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not in a PhantomChat group or session (pass --group <id>)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not in a PhantomChat group or session (pass --group <id>)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "not a PhantomChat group id: room\n"
+      }
+    ],
+    "files": {}
+  },
+  "a request is validated before it is sent": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "add_member needs a member: a name, npub or hex pubkey\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "rename needs a title\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "nothing to post — pass a message\n"
+      }
+    ],
+    "files": {}
+  },
+  "a persona without a PhantomChat channel has no group": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "persona 'ana' has no PhantomChat channel (no phantomchat.json)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "post failed: persona 'ana' has no PhantomChat channel (no phantomchat.json)\n"
+      }
+    ],
+    "files": {}
+  }
+}

@@ -247,6 +247,51 @@
       ]
     }
   },
+  "cancel: an existing id goes inactive; an unknown id exits 1": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 2 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 2 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 99 not found (or already inactive)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "task 4 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 7 cancelled\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
   "a zone at a zero offset (London in winter)": {
     "steps": [
       {
@@ -408,6 +453,505 @@
         "exit": 2,
         "stdout": "",
         "stderr": "no persona 'ghost' at <HOME>/data/phantombot/personas/ghost\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel on a database TypeScript would stamp": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel on a database not in WAL mode": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel with no database yet": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1 not found (or already inactive)\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "cancel with an id TypeScript has to coerce": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task NaN not found (or already inactive)\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 1 cancelled\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Deactivate a task by id. (task cancel)\n\nUSAGE task cancel [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "add: --trusted refused from an untrusted turn, a sandbox and a command task": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: this is a sandboxed turn.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: a command task cannot create trusted tasks.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted applies to agent tasks only; a command task already runs on the host.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: --group refused from the same callers": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group refused: only a trusted turn or the owner's own shell can bind a task to a group.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group refused: this is a sandboxed turn.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group refused: a command task cannot bind a group delivery.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group applies to agent tasks only; a command task's fire posts nothing into a group.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: --silent warns before a refusal; a blank --command is refused": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "warning: --silent is deprecated and now a no-op. Scheduled task fires are silent by default; call `phantombot notify` from inside the task prompt if you want the user notified.\n--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--command cannot be empty.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: a persona with no dir is refused before the store is touched": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "no persona 'nobody' at <HOME>/data/phantombot/personas/nobody\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"cancelled task\",\"schedule\":\"0 9 * * 1\",\"prompt\":\"prompt for cancelled task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-14T08:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"summer one-off\",\"schedule\":\"\",\"prompt\":\"prompt for summer one-off\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2027-07-01T00:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"empty command is a prompt task\",\"schedule\":\"\",\"prompt\":\"prompt for empty command is a prompt task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-22T12:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"\",\"command_secrets\":\"[\\\"X\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":7,\"persona\":\"kai\",\"description\":\"kai's task\",\"schedule\":\"\",\"prompt\":\"prompt for kai's task\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-23T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":8,\"persona\":\"phantom\",\"description\":\"corrupt claim reads as none\",\"schedule\":\"\",\"prompt\":\"prompt for corrupt claim reads as none\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-24T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":\\\"x\\\"}\",\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":9,\"persona\":\"phantom\",\"description\":\"secrets not an array\",\"schedule\":\"\",\"prompt\":\"prompt for secrets not an array\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-25T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"{\\\"A\\\":1}\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":10,\"persona\":\"phantom\",\"description\":\"owner-trusted overnight job\",\"schedule\":\"\",\"prompt\":\"prompt for owner-trusted overnight job\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-26T10:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":1,\"deliver_to\":null}",
+        "task_runs: 4"
+      ]
+    }
+  },
+  "add: a refusal on a database Rust will not open still refuses (and creates it)": {
+    "steps": [
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--trusted refused: only a trusted turn or the owner's own shell can create a trusted task.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "add: a one-off, a recurring and a command task": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 2 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  schedule:    0 */1 * * *\n  expiry:      3 runs\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 3 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  schedule:    0 */1 * * *\n  expiry:      none (runs forever — command tasks do not self-review)\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":3,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"[\\\"A\\\",\\\"B\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "add: extra and numeric positionals, unknown, empty, negated and repeated flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "task 1 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 2 scheduled\n  description: 007\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 3 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 4 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "task 5 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  type:        one-off\n",
+        "stderr": "warning: --silent is deprecated and now a no-op. Scheduled task fires are silent by default; call `phantombot notify` from inside the task prompt if you want the user notified.\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "task 6 scheduled\n  description: d\n  fires at:    <LOCAL> (<TIME>)\n  schedule:    0 */1 * * *\n  expiry:      none (runs forever — agent self-polices)\n  hygiene:     no expiry — every fire will ask if it's still needed.\n               cancel with: phantombot task cancel 6\n",
+        "stderr": ""
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--command cannot be empty.\n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "--group: not a PhantomChat group: \n"
+      },
+      {
+        "exit": 2,
+        "stdout": "",
+        "stderr": "one-off task requires --in or --at.\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"007\",\"schedule\":\"\",\"prompt\":\"123\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":4,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":5,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":1,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":6,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "selftest: plain, with an extra positional and with an empty --persona": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "selftest task 1 scheduled\n  fires at: <LOCAL> (<TIME>)\n  verify with: phantombot task log 1\n  or wait 60s and check phantombot task list\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "selftest task 2 scheduled\n  fires at: <LOCAL> (<TIME>)\n  verify with: phantombot task log 2\n  or wait 60s and check phantombot task list\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "selftest task 3 scheduled\n  fires at: <LOCAL> (<TIME>)\n  verify with: phantombot task log 3\n  or wait 60s and check phantombot task list\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "{\"id\":1,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":2,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "{\"id\":3,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "help and subcommand help": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Add, list, inspect or cancel scheduled tasks that survive restarts. (phantombot task v0.1.0-dev)\n\nUSAGE phantombot task add|list|show|cancel|log|selftest\n\nCOMMANDS\n\n       add    Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY.\n      list    List active tasks for a persona.                                                                                                                                                                                                                                                                                                                                                                                            \n      show    Show full detail of one task.                                                                                                                                                                                                                                                                                                                                                                                               \n    cancel    Deactivate a task by id.                                                                                                                                                                                                                                                                                                                                                                                                    \n       log    Show fire history for one task.                                                                                                                                                                                                                                                                                                                                                                                             \n  selftest    Create a 60s self-test task that fires and verifies the scheduler is working.                                                                                                                                                                                                                                                                                                                                               \n\nUse phantombot task <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add, list, inspect or cancel scheduled tasks that survive restarts. (phantombot task v0.1.0-dev)\n\nUSAGE phantombot task add|list|show|cancel|log|selftest\n\nCOMMANDS\n\n       add    Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY.\n      list    List active tasks for a persona.                                                                                                                                                                                                                                                                                                                                                                                            \n      show    Show full detail of one task.                                                                                                                                                                                                                                                                                                                                                                                               \n    cancel    Deactivate a task by id.                                                                                                                                                                                                                                                                                                                                                                                                    \n       log    Show fire history for one task.                                                                                                                                                                                                                                                                                                                                                                                             \n  selftest    Create a 60s self-test task that fires and verifies the scheduler is working.                                                                                                                                                                                                                                                                                                                                               \n\nUse phantombot task <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "List active tasks for a persona. (task list)\n\nUSAGE task list [OPTIONS] \n\nOPTIONS\n\n      --all    Include inactive (cancelled / stopped) tasks too.                                            \n  --persona    Persona whose tasks to list. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Deactivate a task by id. (task cancel)\n\nUSAGE task cancel [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Show fire history for one task. (task log)\n\nUSAGE task log [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Create a 60s self-test task that fires and verifies the scheduler is working. (task selftest)\n\nUSAGE task selftest [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona to run the selftest under. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "memory": [
+        "(no memory.sqlite)"
+      ]
+    }
+  },
+  "usage errors": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: PROMPT\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY. (task add)\n\nUSAGE task add [OPTIONS] <PROMPT> <DESCRIPTION>\n\nARGUMENTS\n\n       PROMPT    Prompt to fire at the scheduled time.         \n  DESCRIPTION    Human-readable label shown by task list.    \n\nOPTIONS\n\n            --schedule    5-field cron expression (legacy recurring). Prefer --every.                                                                                                                                                 \n                  --in    Fire once after this duration (e.g. 10m, 5h, 2d).                                                                                                                                                           \n                  --at    Fire once at this absolute time (ISO 8601).                                                                                                                                                                 \n               --every    Recurring interval (e.g. 1h, 30m, 2d, 1w).                                                                                                                                                                  \n               --until    Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.                                                                                      \n               --count    Optional max number of runs for recurring tasks.                                                                                                                                                            \n                 --for    Optional expiry duration for recurring tasks (e.g. 30d).                                                                                                                                                    \n              --silent    DEPRECATED — no-op. Scheduled task fires are silent by default; use phantombot notify inside the task prompt to surface anything to the user.                                                             \n             --command    Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call phantombot ask to wake the agent or phantombot notify only when something is new.\n              --secret    Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.                                                                                           \n             --trusted    Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.             \n               --group    Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.                                        \n             --replace    With --group: cancel an active task already bound to the same group.                                                                                                                                        \n  --force-long-running    Allow recurring durations beyond the 90-day default cap.                                                                                                                                                    \n             --persona    Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.                                                                                                         \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: DESCRIPTION\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Add, list, inspect or cancel scheduled tasks that survive restarts. (phantombot task v0.1.0-dev)\n\nUSAGE phantombot task add|list|show|cancel|log|selftest\n\nCOMMANDS\n\n       add    Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY.\n      list    List active tasks for a persona.                                                                                                                                                                                                                                                                                                                                                                                            \n      show    Show full detail of one task.                                                                                                                                                                                                                                                                                                                                                                                               \n    cancel    Deactivate a task by id.                                                                                                                                                                                                                                                                                                                                                                                                    \n       log    Show fire history for one task.                                                                                                                                                                                                                                                                                                                                                                                             \n  selftest    Create a 60s self-test task that fires and verifies the scheduler is working.                                                                                                                                                                                                                                                                                                                                               \n\nUse phantombot task <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Show full detail of one task. (task show)\n\nUSAGE task show [OPTIONS] <ID>\n\nARGUMENTS\n\n  ID    Task id.    \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: ID\n\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "parser corner cases: extra positionals, --all=, repeated and unknown flags": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "(no tasks for persona 'phantom')\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1 not found\n"
+      }
+    ],
+    "files": {
+      "memory": [
+        "user_version=3 journal_mode=wal",
+        "task_runs: 0"
+      ]
+    }
+  },
+  "ids read as JavaScript reads a number": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 16 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1.5 not found\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "task 1000 not found\n"
       }
     ],
     "files": {

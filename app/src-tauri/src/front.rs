@@ -1,23 +1,19 @@
 //! The `phantomyard-ai` front door (S1 in app/PLAN.md): decides from argv,
 //! before any GUI code runs, whether this run is the desktop app or a command
-//! line one. Command line runs go to the built-in phantombot CLI (the
-//! `phantombot-host` sidecar), on the normal phantombot data, until each area
-//! is ported to Rust.
+//! line one. Command line runs go to the Rust engine (app/engine) in this
+//! process, on the normal phantombot data.
 //!
 //!   phantomyard-ai               TUI in a terminal; Desktop with no terminal
 //!   phantomyard-ai --desktop     Desktop (shortcuts and autostart use this or --hidden)
 //!   phantomyard-ai -p "<prompt>" one headless answer (phantombot ask)
 //!   phantomyard-ai serve         the phantom as a service (phantombot run)
 //!   phantomyard-ai <anything>    that phantombot command
-//!
-//! A command already ported to Rust (S2+, the `phantomyard-engine` crate in
-//! app/engine) runs in this process; every other one goes to the built-in
-//! engine. `PHANTOMYARD_NATIVE=0` sends everything to the built-in engine.
+//!   phantombot <anything>        the same CLI under the permanent alias (S-last)
 //!
 //! No Tauri types and no GTK: a Linux server without a display runs every
 //! route except Desktop.
 
-use std::{io::IsTerminal, path::Path, process::Command};
+use std::io::IsTerminal;
 
 /// Flags only the desktop app understands: seeing one means Desktop. Shared
 /// with the Windows console launcher, which must not wait on a Desktop run.
@@ -35,6 +31,23 @@ pub enum Route {
     Version,
     /// Run the built-in phantombot CLI with these arguments.
     Engine(Vec<String>),
+}
+
+/// `argv0` is the name the binary was called by, `args` excludes it.
+///
+/// The permanent `phantombot` alias (S-last in app/PLAN.md) is the phantombot
+/// CLI, whatever it is handed: never the desktop app and never this front
+/// door's own help, because `phantombot --help` is the engine's, as it always
+/// was. `phantombot --version` stays the bare version string scripts parse.
+/// Every other name is the app's own front door, [`route`].
+pub fn route_named(argv0: &str, args: &[String], interactive: bool) -> Route {
+    if phantomyard_engine::call_name::is_phantombot_alias(argv0) {
+        return match (args.len(), args.first().map(String::as_str)) {
+            (1, Some("--version")) => Route::Version,
+            _ => Route::Engine(args.to_vec()),
+        };
+    }
+    route(args, interactive)
 }
 
 /// `args` excludes argv[0]. `interactive` = a terminal on stdin and stdout.
@@ -61,21 +74,13 @@ pub fn route(args: &[String], interactive: bool) -> Route {
     match (first.as_str(), args.len()) {
         ("--version" | "-V", 1) => Route::Version,
         ("--help" | "-h" | "help", 1) => Route::Help,
-        ("-p" | "--print", _) => {
-            // Passed through as typed. `ask` itself reads a piped stdin when
-            // there is no prompt, or "-" in either form (src/cli/ask.ts
-            // promptSource), so `echo hi | phantomyard-ai -p --persona kai`
-            // works without this router guessing which flags take values.
-            let mut engine = vec!["ask".to_string()];
-            engine.extend(args[1..].iter().cloned());
-            Route::Engine(engine)
-        }
-        ("serve", _) => {
-            let mut engine = vec!["run".to_string()];
-            engine.extend(args[1..].iter().cloned());
-            Route::Engine(engine)
-        }
-        _ => Route::Engine(args),
+        // `-p`/`--print` → `ask`, `serve` → `run`, everything else as typed.
+        // The shorthands live in the engine crate (item 15) so the engine-only
+        // build maps them the same way; `ask` itself reads a piped stdin when
+        // there is no prompt, or "-" in either form (src/cli/ask.ts
+        // promptSource), so `echo hi | phantomyard-ai -p --persona kai` works
+        // without this router guessing which flags take values.
+        _ => Route::Engine(phantomyard_engine::front::map_launch(&args)),
     }
 }
 
@@ -88,7 +93,7 @@ phantomyard-ai: Phantomyard Desktop and the phantombot engine, one binary.
   phantomyard-ai serve           run the phantom as a service (same as: run)
   phantomyard-ai <command>       any phantombot command below
 
-update, install and uninstall stay on the standalone phantombot for now.
+The app updates itself: Settings > Updates.
 
 ";
 
@@ -101,75 +106,21 @@ pub fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
-/// Runs a non-Desktop route and returns the exit code (Unix replaces this
-/// process with the engine instead, so the terminal, signals and exit code
-/// are the engine's own).
-pub fn launch(route: Route, engine: &Path) -> i32 {
+/// Runs a non-Desktop route in this process and returns the exit code.
+pub fn launch(route: Route) -> i32 {
     match route {
         Route::Desktop => unreachable!("Desktop is the GUI's job"),
-        Route::Version => match engine_version(engine) {
-            Some(v) => {
-                println!("{v}");
-                0
-            }
-            None => {
-                eprintln!("phantomyard-ai: the built-in phantombot did not answer --version");
-                1
-            }
-        },
+        Route::Version => {
+            println!("{}", phantomyard_engine::version::VERSION);
+            0
+        }
         Route::Help => {
             use std::io::Write;
             print!("{HELP}");
             let _ = std::io::stdout().flush();
-            run_engine(engine, &["--help".to_string()])
+            phantomyard_engine::run_cli(&["--help".to_string()])
         }
-        Route::Engine(args) => match phantomyard_engine::run_native(&args) {
-            Some(code) => code,
-            None => run_engine(engine, &args),
-        },
-    }
-}
-
-/// The engine's `{phantombot, pi, bun}` probe, reduced to the bare version
-/// scripts expect from `phantombot --version`.
-fn engine_version(engine: &Path) -> Option<String> {
-    let out = Command::new(engine).arg("--version").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_engine_version(&out.stdout)
-}
-
-pub fn parse_engine_version(stdout: &[u8]) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(stdout).ok()?;
-    value["phantombot"].as_str().map(str::to_string)
-}
-
-#[cfg(unix)]
-fn run_engine(engine: &Path, args: &[String]) -> i32 {
-    use std::os::unix::process::CommandExt;
-    let err = Command::new(engine).args(args).exec();
-    eprintln!(
-        "phantomyard-ai: the built-in phantombot ({}) could not start: {err}",
-        engine.display()
-    );
-    127
-}
-
-#[cfg(windows)]
-fn run_engine(engine: &Path, args: &[String]) -> i32 {
-    // A per-process handler, not the inherited ignore flag: the engine must
-    // still get Ctrl+C (phantomyard_ai_console::survive_ctrl_c).
-    phantomyard_ai_console::survive_ctrl_c();
-    match Command::new(engine).args(args).status() {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(err) => {
-            eprintln!(
-                "phantomyard-ai: the built-in phantombot ({}) could not start: {err}",
-                engine.display()
-            );
-            127
-        }
+        Route::Engine(args) => phantomyard_engine::run_cli(&args),
     }
 }
 
@@ -179,8 +130,7 @@ mod console {
     //! double-click), so a run from cmd or PowerShell has no stdio until it
     //! joins the parent's console. Typed in a shell, `phantomyard-ai` is the
     //! console launcher (app/console, `phantomyard-ai.com`), which the shell
-    //! waits on; this is the console the app joins. The engine child inherits whatever the
-    //! std handles are at spawn time.
+    //! waits on; this is the console the app joins.
     use std::{fs::OpenOptions, os::windows::io::IntoRawHandle};
 
     type Handle = *mut core::ffi::c_void;
@@ -333,8 +283,7 @@ mod tests {
             route(&a(&["ask", "--help"]), true),
             engine(&["ask", "--help"])
         );
-        // Blocked commands are refused by the engine itself (app/host/role.ts),
-        // so a direct phantombot-host run is covered too.
+        // What the app cannot do (`update`) is refused by the engine itself.
         assert_eq!(route(&a(&["update"]), true), engine(&["update"]));
     }
 
@@ -352,6 +301,59 @@ mod tests {
     }
 
     #[test]
+    fn the_phantombot_alias_is_always_the_cli() {
+        let alias = "/usr/local/bin/phantombot";
+        // A bare alias never opens the desktop, not even without a terminal.
+        assert_eq!(route_named(alias, &[], false), engine(&[]));
+        assert_eq!(route_named(alias, &[], true), engine(&[]));
+        // The desktop flags are the engine's to reject, not ours to act on.
+        assert_eq!(
+            route_named(alias, &a(&["--desktop"]), true),
+            engine(&["--desktop"])
+        );
+        assert_eq!(
+            route_named(alias, &a(&["--log-path"]), true),
+            engine(&["--log-path"])
+        );
+        // `phantombot --help` is the engine's help, not this front door's.
+        assert_eq!(
+            route_named(alias, &a(&["--help"]), false),
+            engine(&["--help"])
+        );
+        assert_eq!(
+            route_named(alias, &a(&["help", "task"]), false),
+            engine(&["help", "task"])
+        );
+        // `-p` and `serve` are the app's shorthand; phantombot has neither.
+        assert_eq!(
+            route_named(alias, &a(&["-p", "hi"]), false),
+            engine(&["-p", "hi"])
+        );
+        assert_eq!(
+            route_named(alias, &a(&["serve"]), false),
+            engine(&["serve"])
+        );
+        assert_eq!(route_named(alias, &a(&["--version"]), true), Route::Version);
+        // Windows: the same alias with the executable suffix.
+        assert_eq!(
+            route_named("C:\\Users\\andrew\\.local\\bin\\phantombot.exe", &[], false),
+            engine(&[])
+        );
+    }
+
+    #[test]
+    fn the_app_keeps_its_own_front_door() {
+        let app = "/opt/phantomyard/phantomyard-ai";
+        assert_eq!(route_named(app, &[], false), Route::Desktop);
+        assert_eq!(
+            route_named(app, &a(&["-p", "hi"]), false),
+            engine(&["ask", "hi"])
+        );
+        assert_eq!(route_named(app, &a(&["--help"]), false), Route::Help);
+        assert_eq!(route_named(app, &a(&["--version"]), false), Route::Version);
+    }
+
+    #[test]
     fn version_and_help() {
         assert_eq!(route(&a(&["--version"]), false), Route::Version);
         assert_eq!(route(&a(&["-V"]), false), Route::Version);
@@ -362,10 +364,5 @@ mod tests {
             route(&a(&["help", "task"]), false),
             engine(&["help", "task"])
         );
-        assert_eq!(
-            parse_engine_version(br#"{"phantombot":"1.1.547","pi":"1.10.0","bun":"1.3"}"#),
-            Some("1.1.547".into())
-        );
-        assert_eq!(parse_engine_version(b"not json"), None);
     }
 }

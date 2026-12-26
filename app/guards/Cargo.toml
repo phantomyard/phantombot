@@ -1,0 +1,22 @@
+[package]
+name = "phantomyard-guards"
+description = "Repo guards ported from the TypeScript suite: static and short-run checks on the files that outlive src/."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Only crates already in Cargo.lock: regex and tempfile come with the engine.
+# The guards read repo files as text and run the few external programs those
+# files already require (sh, bash, jq, node), so nothing new ships or compiles.
+[dependencies]
+
+[dev-dependencies]
+# Only the guard tests use these; both are already in Cargo.lock.
+regex = "1"
+tempfile = "3"
+
+[lib]
+name = "phantomyard_guards"
+path = "src/lib.rs"

@@ -1,0 +1,63 @@
+{
+  "area": "root-help",
+  "logPrefix": "rootHelp:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "root --help and -h print the grouped command surface",
+      "engineOnly": true,
+      "steps": [
+        { "args": ["--help"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["-h"], "env": { "NO_COLOR": "1" }, "color": false }
+      ]
+    },
+    {
+      "name": "root help stays plain under colour environments",
+      "engineOnly": true,
+      "steps": [
+        { "args": ["--help"], "env": { "FORCE_COLOR": "1" }, "color": false },
+        { "args": ["--help"], "env": { "CI": "1", "GITHUB_ACTIONS": "1" }, "color": false }
+      ]
+    },
+    {
+      "name": "an unknown positional with --help still shows the root surface",
+      "steps": [
+        { "args": ["bogus", "--help"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["--foo", "--help"], "env": { "NO_COLOR": "1" }, "color": false }
+      ]
+    },
+    {
+      "name": "root --version prints the bare version",
+      "engineOnly": true,
+      "steps": [
+        { "args": ["--version"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["--version"], "env": { "FORCE_COLOR": "1" }, "color": false }
+      ]
+    },
+    {
+      "name": "a bare root invocation with no terminal prints the root help and errors",
+      "engineOnly": true,
+      "steps": [
+        { "args": [], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["-v"], "env": { "NO_COLOR": "1" }, "color": false }
+      ]
+    },
+    {
+      "name": "an unknown command prints the root help and names it",
+      "steps": [
+        { "args": ["bogus"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["--foo", "bogus"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["--version", "x"], "env": { "NO_COLOR": "1" }, "color": false }
+      ]
+    },
+    {
+      "name": "a flag before the command, and a launch flag beside an unknown one",
+      "steps": [
+        { "args": ["--foo", "p2p", "--help"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["--no-tui", "p2p", "--help"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["--persona", "p", "p2p"], "env": { "NO_COLOR": "1" }, "color": false },
+        { "args": ["bogus", "--persona", "p"], "env": { "NO_COLOR": "1" }, "color": false }
+      ]
+    }
+  ]
+}

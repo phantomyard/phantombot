@@ -1,8 +1,8 @@
 # phantomyard-ai (app/)
 
 Phantomyard Desktop: PhantomChat with Electron replaced by Tauri 2.
-Same UI, same features, one native shell and the phantombot engine as a
-sidecar. The binary is `phantomyard-ai`.
+Same UI, same features, one native shell with the phantombot engine inside.
+The binary is `phantomyard-ai`.
 
 The UI is the PhantomChat PWA, loaded from https://chat.phantomyard.ai. It is
 GPL-3 and lives in the phantomchat repo; this app only loads it, so everything
@@ -11,10 +11,10 @@ the same API the Electron app exposed, so the PWA runs unchanged.
 
 | Path | What |
 |---|---|
-| `src-tauri/` | Rust shell (the Electron main process): window, tray, start at login, permission prompts, the bridge to the sidecar, diagnostics log. `src/api.js` injects `window.phantomchatDesktop`. |
-| `host/` | The phantombot sidecar (Bun, compiled from this repo's `src/`): the engine bridge plus the desktop services Electron main ran (Decision Model, Embeddings, Voice models, Local tools, Scan). Moved here from the phantomchat repo with their tests. |
+| `src-tauri/` | Rust shell (the Electron main process): window, tray, start at login, permission prompts, the bridge to the engine, diagnostics log. `src/api.js` injects `window.phantomchatDesktop`. |
+| `engine/` | The phantombot engine: every command, plus the desktop services Electron main ran (Decision Model, Embeddings, Voice models, Local tools, Scan) in `engine/src/desktop/`. |
 | `scripts/` | Release helpers: macOS DMG notarization, the fail-closed Windows signature check and its real-signature test. |
-| `console/` | `phantomyard-ai.com`, the Windows console launcher (built by `scripts/console-launcher.ts` on Windows). |
+| `console/` | `phantomyard-ai.com`, the Windows console launcher (built by `scripts/console-launcher.mjs` on Windows). |
 | `static/` | Placeholder `frontendDist` Tauri requires; never shown. |
 | `PLAN.md` | Where this goes next, as a PR train. |
 
@@ -36,18 +36,11 @@ anywhere else is data for the command (`-p -- --hidden` asks about the word
 `--hidden`); the router and the Windows launcher share one function for this
 (`console/src/lib.rs` `is_desktop_run`).
 
-Commands already ported to Rust (`engine/`, so far `workspace lock`,
-`unlock` and `status`, `vault list`, `get`, `set`, `unset` and `exec`,
-`memory search`, and `task list`, `show` and `log`)
-run inside the app; `PHANTOMYARD_NATIVE=0` sends them
-to the built-in engine instead. A port only takes over once the contract
-tests (`tests/contract/`, app/PLAN.md) give the TypeScript engine's recorded
-answers. Every other command line run goes to the built-in phantombot CLI (the `phantombot-host`
-sidecar) and uses the normal phantombot data, the same personas a standalone
-phantombot on that machine sees. The desktop app keeps its own engine root
-until the migration step. `update`, `install` and `uninstall` are refused
-(exit 2) until then: they would replace or register this app's engine as the
-system phantombot. No route but Desktop starts GTK, so a Linux server runs them
+Every command runs in the app's own process (`engine/`) on the normal
+phantombot data, the same personas a standalone phantombot on that machine
+sees. The contract tests (`tests/contract/`, app/PLAN.md) hold the answers to
+the recorded ones. The desktop app keeps its own engine
+root. `update` is refused: the app updates as a bundle. No route but Desktop starts GTK, so a Linux server runs them
 with the libraries installed and no display.
 
 On Windows the release build is a GUI program, so a double-click opens no
@@ -66,15 +59,13 @@ new terminal after installing.
 
 ## Build
 
-Needs Rust stable, [Bun](https://bun.sh), and on Linux
+Needs Rust stable, Node 22 or newer (for the Tauri command line), and on Linux
 `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf`.
 
 ```sh
-bun install && (cd app && bun install)
-bun app/host/build.ts                                # the sidecar, this tree's engine
-cd app && bun node_modules/@tauri-apps/cli/tauri.js build   # local unsigned bundle
-cargo test --workspace                               # shell tests
-bun test app/host                                    # sidecar tests (from the repo root)
+cd app && npm ci
+node node_modules/@tauri-apps/cli/tauri.js build   # local unsigned bundle
+cargo test --workspace                               # engine, shell, repo guards and manifest tests
 ```
 
 A debug build may load a local PWA: `PHANTOMYARD_FRONTEND_ORIGIN=http://localhost:8080`.
@@ -85,10 +76,9 @@ Release builds always load https://chat.phantomyard.ai.
 The app is built, signed and released together with phantombot, same version.
 
 - `PR checks` (`ci.yml`): for any PR touching `app/`, phantombot code or the
-  pipeline: sidecar typecheck, tests and a real stdin round trip; shell fmt,
-  clippy and tests; unsigned bundles for Linux x64, macOS arm64 + x64 and
+  pipeline: engine and shell fmt, clippy and tests; unsigned bundles for Linux x64, macOS arm64 + x64 and
   Windows x64 + arm64 with THIS branch's phantombot inside, each running its
-  packaged sidecar (`--phantombot-probe`). The installers are on the run's
+  packaged command line (`--phantombot-probe`). The installers are on the run's
   artifacts.
 - `Release` (`release.yml`, every runtime merge to main): one prerelease
   `v1.1.<run>` with the phantombot binaries, Developer ID signed + notarized
@@ -118,6 +108,6 @@ The app is built, signed and released together with phantombot, same version.
   by UNUserNotificationCenter (`notify_mac.rs`) under the same permission
   policy, with the lifecycle the PWA uses: `close()` removes the alert, a
   click or dismissal fires `onclick`/`onclose`, a same-tag alert replaces the
-  older one (`src/api.test.ts`).
+  older one (`app/guards/tests/js/api_notification.mjs`, run by `tests/api_js.rs`).
 - Tauri's native drag/drop handler is off for the window, so the PWA's HTML5
   attachment drops work on Windows (WebView2).

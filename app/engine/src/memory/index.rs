@@ -1,8 +1,7 @@
 //! The search index, read-only (#852 S3 memory, D; invariant 103).
 //!
-//! `memory-index/<persona>.sqlite` is written only by the TypeScript engine
-//! (src/lib/memoryIndex.ts and the 14 modules around it). Rust opens it only
-//! when TypeScript would find nothing to do before searching:
+//! `memory-index/<persona>.sqlite` is written by [`super::index_write`]. This
+//! reader opens it only when it is ready to search:
 //!
 //! - the file exists, is in WAL mode, and carries exactly the
 //!   `MEMORY_INDEX_SCHEMA_VERSION` this build was written against, with the
@@ -14,10 +13,8 @@
 //! - the drawer sync would change nothing: the active drawer rows in
 //!   memory.sqlite are exactly the virtual notes under `drawers/`.
 //!
-//! Anything else (a new or edited note, a capture since the last index, a
-//! database TypeScript would migrate, an I/O error) answers `None` and the
-//! TypeScript engine refreshes the index and searches. The next search is
-//! then Rust's.
+//! [`Index::files_fresh`] and [`Index::drawers_fresh`] check the last two.
+//! Anything else answers `None`.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
@@ -101,20 +98,22 @@ fn after_version_check() {
 }
 
 /// One file `walkMarkdown` finds.
-struct Live {
-    path: String,
-    mtime_ms: i64,
+pub(crate) struct Live {
+    pub(crate) path: String,
+    pub(crate) scope: &'static str,
+    pub(crate) mtime_ms: i64,
+    pub(crate) size: u64,
 }
 
 /// `walkMarkdown`: memory/ then kb/, `.md` regular files, dot-names skipped,
 /// `archive/` skipped at each scope root. `None` on any I/O error or a name
 /// that is not UTF-8 (TypeScript would throw, or name it differently).
-fn walk_markdown(persona_dir: &Path) -> Option<Vec<Live>> {
+pub(crate) fn walk_markdown(persona_dir: &Path) -> Option<Vec<Live>> {
     let mut out = vec![];
     for scope in ["memory", "kb"] {
         let root = persona_dir.join(scope);
         match std::fs::metadata(&root) {
-            Ok(_) => walk(&root, &root, scope, &mut out)?,
+            Ok(_) => walk(&root, &root, scope, scope, &mut out)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
         }
@@ -122,7 +121,13 @@ fn walk_markdown(persona_dir: &Path) -> Option<Vec<Live>> {
     Some(out)
 }
 
-fn walk(root: &Path, dir: &Path, rel: &str, out: &mut Vec<Live>) -> Option<()> {
+fn walk(
+    root: &Path,
+    dir: &Path,
+    scope: &'static str,
+    rel: &str,
+    out: &mut Vec<Live>,
+) -> Option<()> {
     for entry in std::fs::read_dir(dir).ok()? {
         let entry = entry.ok()?;
         let name = entry.file_name().into_string().ok()?;
@@ -137,7 +142,7 @@ fn walk(root: &Path, dir: &Path, rel: &str, out: &mut Vec<Live>) -> Option<()> {
             if dir == root && name == "archive" {
                 continue;
             }
-            walk(root, &full, &child, out)?;
+            walk(root, &full, scope, &child, out)?;
             continue;
         }
         if !ft.is_file() || !name.ends_with(".md") {
@@ -146,7 +151,9 @@ fn walk(root: &Path, dir: &Path, rel: &str, out: &mut Vec<Live>) -> Option<()> {
         let st = std::fs::metadata(&full).ok()?;
         out.push(Live {
             path: child,
+            scope,
             mtime_ms: mtime_ms(&st)?,
+            size: st.len(),
         });
     }
     Some(())
@@ -380,7 +387,7 @@ mod tests {
         // The upgrade committed after the check; the snapshot still shows v1.
         assert_eq!(version(&ix.db), MEMORY_INDEX_SCHEMA_VERSION);
         drop(ix);
-        // And the next open sees v2 and hands over to TypeScript.
+        // And the next open sees v2 and declines it.
         assert!(open(&path).is_none());
     }
 
@@ -406,6 +413,7 @@ mod tests {
         .unwrap();
         // Only the v1 snapshot's row: the v2 write is not mixed in.
         assert_eq!(got.keys().collect::<Vec<_>>(), vec!["drawers/norms/a.md"]);
-        assert!(desired_drawers(&path, "p").is_none());
+        // The newer file is read whole next time.
+        assert_eq!(desired_drawers(&path, "p").unwrap().unwrap().len(), 2);
     }
 }

@@ -1,0 +1,115 @@
+{
+  "area": "install",
+  "logPrefix": "install:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "host service command help prints each command's usage",
+      "steps": [
+        {
+          "args": [
+            "install",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "install",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "uninstall",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "uninstall",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in a host service command's argv",
+      "steps": [
+        {
+          "args": [
+            "install",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "uninstall",
+            "extra",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "host service usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "install",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "uninstall",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "install",
+            "--help"
+          ],
+          "env": {
+            "CI": "1",
+            "GITHUB_ACTIONS": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}

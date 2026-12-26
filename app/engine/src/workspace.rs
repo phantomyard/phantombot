@@ -1,102 +1,129 @@
 //! `phantombot workspace lock|unlock|status` (src/cli/workspace.ts), ported.
 //!
-//! Only the plain forms are taken here: one path, `--purpose`/`--persona`
-//! with a value (`--x v` or `--x=v`), `--force`. Anything else (`--help`, a
-//! missing or extra path, `--`, a repeated or unknown flag, a value that looks
-//! like a flag) is left to the TypeScript engine, so its usage text and parser
-//! quirks stay exactly as they are.
+//! R7: the command's tree, help, usage errors and parser corner cases are
+//! parsed in Rust by [`crate::cli`] from the same definitions the TypeScript
+//! CLI declares, so no form of `phantombot workspace` is handed back to the
+//! TypeScript engine any more.
 
-use crate::{js, workspace_lock as wl};
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed};
+use crate::{js, version, workspace_lock as wl};
 use std::io::Write;
 
-struct Args<'a> {
-    path: Option<&'a str>,
-    flags: Vec<(&'a str, Option<&'a str>)>,
+const LOCK_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "path",
+        kind: ArgKind::Positional,
+        default: None,
+        alias: None,
+        required: true,
+        description: "Working copy to claim (e.g. /tmp/phantombot-inspect)",
+    },
+    ArgDef {
+        name: "purpose",
+        kind: ArgKind::String,
+        default: None,
+        alias: None,
+        required: false,
+        description: "What you're doing in there, shown to the other turn.",
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        default: None,
+        alias: None,
+        required: false,
+        description: "Persona making the claim.",
+    },
+];
+
+const UNLOCK_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "path",
+        kind: ArgKind::Positional,
+        default: None,
+        alias: None,
+        required: true,
+        description: "Working copy to release",
+    },
+    ArgDef {
+        name: "force",
+        kind: ArgKind::Boolean,
+        default: None,
+        alias: None,
+        required: false,
+        description: "Release even if another turn holds it. For clearing a lock by hand; not for normal use.",
+    },
+];
+
+const STATUS_ARGS: &[ArgDef] = &[ArgDef {
+    name: "path",
+    kind: ArgKind::Positional,
+    default: None,
+    alias: None,
+    required: false,
+    description: "Optional working copy to query",
+}];
+
+fn lock_run(a: &Parsed) -> i32 {
+    let path = a.text("path").unwrap_or_default();
+    let purpose = a.truthy_text("purpose");
+    let persona = a.truthy_text("persona");
+    lock(&path, purpose.as_deref(), persona.as_deref())
 }
 
-/// Splits `args` into at most one positional and the allowed flags. `None`
-/// when the shape is anything the native parser does not take.
-fn parse<'a>(args: &'a [String], valued: &[&str], boolean: &[&str]) -> Option<Args<'a>> {
-    let mut out = Args {
-        path: None,
-        flags: vec![],
-    };
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if let Some(flag) = a.strip_prefix("--") {
-            let (name, inline) = match flag.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (flag, None),
-            };
-            if out.flags.iter().any(|(n, _)| *n == name) {
-                return None;
-            }
-            if valued.contains(&name) {
-                let value = match inline {
-                    Some(v) => v,
-                    None => {
-                        i += 1;
-                        args.get(i).map(String::as_str)?
-                    }
-                };
-                // Empty, flag-like or numeric-looking values are parsed
-                // differently by the engine's parser: leave them to it.
-                if value.is_empty() || value.starts_with('-') || looks_numeric(value) {
-                    return None;
-                }
-                out.flags.push((name, Some(value)));
-            } else if boolean.contains(&name) && inline.is_none() {
-                out.flags.push((name, None));
-            } else {
-                return None;
-            }
-        } else if a.starts_with('-') || a.is_empty() || looks_numeric(a) || out.path.is_some() {
-            return None;
-        } else {
-            out.path = Some(a);
-        }
-        i += 1;
-    }
-    Some(out)
+fn unlock_run(a: &Parsed) -> i32 {
+    let path = a.text("path").unwrap_or_default();
+    unlock(&path, a.truthy("force"))
 }
 
-fn looks_numeric(s: &str) -> bool {
-    let t = js::trim(s);
-    !t.is_empty() && t.parse::<f64>().is_ok()
+fn status_run(a: &Parsed) -> i32 {
+    let path = a.truthy_text("path");
+    status(path.as_deref())
 }
 
-impl<'a> Args<'a> {
-    fn value(&self, name: &str) -> Option<&'a str> {
-        self.flags
-            .iter()
-            .find(|(n, _)| *n == name)
-            .and_then(|(_, v)| *v)
-    }
-    fn has(&self, name: &str) -> bool {
-        self.flags.iter().any(|(n, _)| *n == name)
-    }
-}
+const LOCK: CommandDef = CommandDef {
+    name: "lock",
+    description: "Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.",
+    args: LOCK_ARGS,
+    subcommands: &[],
+    run: Some(lock_run),
+};
 
-/// `workspace <sub> ...` (without the leading `workspace`). `None` = not a
-/// form taken natively.
+const UNLOCK: CommandDef = CommandDef {
+    name: "unlock",
+    description: "Release a working copy this turn claimed.",
+    args: UNLOCK_ARGS,
+    subcommands: &[],
+    run: Some(unlock_run),
+};
+
+const STATUS: CommandDef = CommandDef {
+    name: "status",
+    description: "Show live workspace claims. With a path, show just that one.",
+    args: STATUS_ARGS,
+    subcommands: &[],
+    run: Some(status_run),
+};
+
+pub(crate) const WORKSPACE: CommandDef = CommandDef {
+    name: "workspace",
+    description:
+        "Advisory locks on shared checkouts so two concurrent turns never trample each other.",
+    args: &[],
+    subcommands: &[LOCK, UNLOCK, STATUS],
+    run: None,
+};
+
+/// `workspace <sub> ...` (without the leading `workspace`).
 pub fn run(args: &[String]) -> Option<i32> {
-    let (sub, rest) = args.split_first()?;
-    match sub.as_str() {
-        "lock" => {
-            let a = parse(rest, &["purpose", "persona"], &[])?;
-            Some(lock(a.path?, a.value("purpose"), a.value("persona")))
-        }
-        "unlock" => {
-            let a = parse(rest, &[], &["force"])?;
-            Some(unlock(a.path?, a.has("force")))
-        }
-        "status" => {
-            let a = parse(rest, &[], &[])?;
-            Some(status(a.path))
-        }
-        _ => None,
-    }
+    Some(cli::run_command(
+        &WORKSPACE,
+        args,
+        Some(Parent {
+            name: "phantombot",
+            version: Some(version::VERSION),
+        }),
+    ))
 }
 
 fn out(text: &str) {
@@ -246,45 +273,100 @@ fn status(path: Option<&str>) -> i32 {
 mod tests {
     use super::*;
 
+    const MAIN: Parent = Parent {
+        name: "phantombot",
+        version: Some(version::VERSION),
+    };
+    const WS_PARENT: Parent = Parent {
+        name: "workspace",
+        version: None,
+    };
+
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// Recorded from citty's `renderUsage` against the TypeScript CLI
+    /// (src/cli/workspace.ts) — the contract runner records the same output
+    /// from the TypeScript engine, through consola's `[log] ` reporter.
     #[test]
-    fn plain_forms_are_native() {
-        let args = a(&["/w", "--purpose", "fix", "--persona=kai"]);
-        let p = parse(&args, &["purpose", "persona"], &[]).unwrap();
-        assert_eq!(p.path, Some("/w"));
-        assert_eq!(p.value("purpose"), Some("fix"));
-        assert_eq!(p.value("persona"), Some("kai"));
-        let args = a(&["--force", "/w"]);
-        assert!(parse(&args, &[], &["force"]).unwrap().has("force"));
+    fn help_texts_match_typescript() {
+        assert_eq!(
+            cli::render_usage(&WORKSPACE, Some(MAIN), false),
+            "Advisory locks on shared checkouts so two concurrent turns never trample each other. (phantombot workspace v0.1.0-dev)\n\nUSAGE `phantombot workspace lock|unlock|status`\n\nCOMMANDS\n\n    `lock`    Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking.\n  `unlock`    Release a working copy this turn claimed.                                                                                                    \n  `status`    Show live workspace claims. With a path, show just that one.                                                                                 \n\nUse `phantombot workspace <command> --help` for more information about a command."
+        );
+        assert_eq!(
+            cli::render_usage(&LOCK, Some(WS_PARENT), false),
+            "Claim a working copy for this turn. Exits 1 (without waiting) if another live turn holds it — use a different directory rather than blocking. (workspace lock)\n\nUSAGE `workspace lock [OPTIONS] <PATH>`\n\nARGUMENTS\n\n  `PATH`    Working copy to claim (e.g. /tmp/phantombot-inspect)    \n\nOPTIONS\n\n  `--purpose`    What you're doing in there, shown to the other turn.\n  `--persona`    Persona making the claim.                           \n"
+        );
+        assert_eq!(
+            cli::render_usage(&UNLOCK, Some(WS_PARENT), false),
+            "Release a working copy this turn claimed. (workspace unlock)\n\nUSAGE `workspace unlock [OPTIONS] <PATH>`\n\nARGUMENTS\n\n  `PATH`    Working copy to release    \n\nOPTIONS\n\n  `--force`    Release even if another turn holds it. For clearing a lock by hand; not for normal use.\n"
+        );
+        assert_eq!(
+            cli::render_usage(&STATUS, Some(WS_PARENT), false),
+            "Show live workspace claims. With a path, show just that one. (workspace status)\n\nUSAGE `workspace status [OPTIONS] [PATH]`\n\nARGUMENTS\n\n  `PATH`    Optional working copy to query    \n"
+        );
     }
 
+    /// The parser corner cases citty/mri handles: verified against
+    /// `parseArgs` from citty in the same tree.
     #[test]
-    fn everything_else_goes_to_the_engine() {
-        for args in [
-            vec!["/w", "--help"],
-            vec!["/w", "/x"],
-            vec!["--", "/w"],
-            vec!["/w", "--purpose"],
-            vec!["/w", "--purpose", "--persona"],
-            vec!["/w", "--purpose="],
-            vec!["/w", "--purpose", "a", "--purpose", "b"],
-            vec!["/w", "--purpose", "007"],
-            vec!["007"],
-            vec!["/w", "--force=true"],
-            vec!["/w", "-f"],
-            vec![""],
-        ] {
-            assert!(
-                parse(&a(&args), &["purpose", "persona"], &["force"]).is_none(),
-                "{args:?}"
-            );
+    fn parser_matches_citty() {
+        let p =
+            cli::parse_args(&a(&["/w", "--purpose", "fix", "--persona=kai"]), LOCK_ARGS).unwrap();
+        assert_eq!(p.text("path").as_deref(), Some("/w"));
+        assert_eq!(p.truthy_text("purpose").as_deref(), Some("fix"));
+        assert_eq!(p.truthy_text("persona").as_deref(), Some("kai"));
+
+        // Missing value and empty value both read as the empty string, and
+        // the TypeScript `args.purpose ?` check treats them as absent.
+        for raw in [vec!["/w", "--purpose"], vec!["/w", "--purpose="]] {
+            let p = cli::parse_args(&a(&raw), LOCK_ARGS).unwrap();
+            assert_eq!(p.text("purpose").as_deref(), Some(""));
+            assert!(!p.truthy("purpose"));
         }
-        assert!(run(&a(&["lock"])).is_none(), "missing path");
-        assert!(run(&a(&["--help"])).is_none());
-        assert!(run(&a(&["nope", "/w"])).is_none());
-        assert!(run(&a(&[])).is_none());
+
+        // A repeated flag becomes a list; String(list) joins with commas.
+        let p =
+            cli::parse_args(&a(&["/w", "--purpose", "a", "--purpose", "b"]), LOCK_ARGS).unwrap();
+        assert_eq!(p.truthy_text("purpose").as_deref(), Some("a,b"));
+
+        // Unknown flags are accepted, and consume a following non-dash word.
+        let p = cli::parse_args(&a(&["/w", "--bogus", "x"]), LOCK_ARGS).unwrap();
+        assert_eq!(p.text("path").as_deref(), Some("/w"));
+
+        // `--` ends flags: everything after is positional.
+        let p = cli::parse_args(&a(&["--", "/w", "--purpose"]), LOCK_ARGS).unwrap();
+        assert_eq!(p.text("path").as_deref(), Some("/w"));
+        assert!(!p.truthy("purpose"));
+
+        // A numeric positional stays a string ("007" is not coerced).
+        let p = cli::parse_args(&a(&["007"]), LOCK_ARGS).unwrap();
+        assert_eq!(p.text("path").as_deref(), Some("007"));
+
+        // A boolean flag with a word value: "true"/"false" parse, any other
+        // word becomes a positional (and is number-coerced like mri).
+        let p = cli::parse_args(&a(&["/w", "--force", "false"]), UNLOCK_ARGS).unwrap();
+        assert!(!p.truthy("force"));
+        assert_eq!(p.text("path").as_deref(), Some("/w"));
+        let p = cli::parse_args(&a(&["--force", "007"]), UNLOCK_ARGS).unwrap();
+        assert!(p.truthy("force"));
+        assert_eq!(p.text("path").as_deref(), Some("7"));
+        let p = cli::parse_args(&a(&["/w", "--force=false"]), UNLOCK_ARGS).unwrap();
+        assert!(!p.truthy("force"));
+        let p = cli::parse_args(&a(&["/w", "--no-force"]), UNLOCK_ARGS).unwrap();
+        assert!(!p.truthy("force"));
+
+        // Extra positionals after the declared ones are ignored.
+        let p = cli::parse_args(&a(&["a", "b"]), STATUS_ARGS).unwrap();
+        assert_eq!(p.text("path").as_deref(), Some("a"));
+        let p = cli::parse_args(&a(&["-"]), STATUS_ARGS).unwrap();
+        assert_eq!(p.text("path"), None);
+
+        assert_eq!(
+            cli::parse_args(&a(&["--help"]), LOCK_ARGS).err().as_deref(),
+            Some("Missing required positional argument: PATH")
+        );
     }
 }

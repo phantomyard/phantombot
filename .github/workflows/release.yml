@@ -4,7 +4,7 @@ name: Release
 #
 # Every runtime merge to main builds, signs and publishes, together, as a
 # single GitHub release tagged v1.1.<RUN_NUMBER>:
-#   - phantombot  - the CLI/engine binaries (linux x64-baseline + arm64,
+#   - phantombot  - the CLI/engine binaries (linux x64 + arm64,
 #                   darwin x64 + arm64, windows x64 + arm64). `phantombot
 #                   update`, install.sh and install.ps1 pick their file by
 #                   EXACT name (phantombot-<tag>-<target>), so the desktop
@@ -13,10 +13,8 @@ name: Release
 #                   macOS .dmg (+ the .app.tar.gz the in-app updater
 #                   installs), Authenticode-signed Windows installers, and
 #                   phantomyard-update.json, the in-app update manifest.
-#                   The embedded phantombot inside the app is compiled from
-#                   THIS commit (PHANTOMBOT_HOST_ENGINE=tree), with the same
-#                   baked version, so the app always ships the engine built
-#                   beside it.
+#                   The app's engine is Rust (app/engine), compiled into the
+#                   app from THIS commit with the same baked version.
 #   - SHA256SUMS covering every file above.
 #
 # The app's update rings ARE phantombot's rings (app/src-tauri/src/update.rs):
@@ -24,9 +22,10 @@ name: Release
 # newest release that carries it. So promote.yml promotes both products at
 # once and there are no separate app releases or feed pointers.
 #
-# Job graph: changes -> phantombot (test, version, build engine binaries,
-# stamp source) -> desktop-linux / desktop-macos / desktop-windows (build the
-# app from the stamped source) -> publish (Windows signing for both products,
+# Job graph: changes -> phantombot (test, version, stamp source) ->
+# engine-files (the six phantombot files, engine-files.yml) + desktop-linux /
+# desktop-macos / desktop-windows (the app), all built from the stamped
+# source -> publish (Windows signing for both products,
 # minisign, manifest, checksums, release). The release is created ONLY in
 # publish, after every artifact exists: a failure anywhere means no release,
 # never a half one. Re-run failed jobs to retry; the version (run_number)
@@ -82,7 +81,7 @@ name: Release
 #
 # `gh release create --prerelease` below is the whole mechanism. GitHub's
 # `/releases/latest` endpoint EXCLUDES prereleases by design, and that is the
-# endpoint a stable host resolves against (src/lib/githubReleases.ts), so a
+# endpoint a stable host resolves against (app/engine/src/update/releases.rs), so a
 # merge to main now reaches only hosts that opted in with
 # `update_channel = "preview"` — they resolve the `/releases` LIST instead and
 # take its newest entry.
@@ -98,11 +97,12 @@ name: Release
 # were also the bar for stable, the two rings would be the same ring and the
 # soak would be decoration. Stable means a human watched a real host run it.
 #
-# Why bun-linux-x64-baseline (and not plain bun-linux-x64): one of the
-# deploy targets (the `kw-openclaw` supervisor box that runs kai) is older
-# silicon without AVX2. The non-baseline target SIGILLs on launch there.
-# Don't 'optimise' to plain x64 without verifying every deploy target has
-# AVX2 — see the SIGILL post-mortem from the May 2026 first deploy.
+# Why the plain x86_64 target (no `target-cpu`): one of the deploy targets is
+# older silicon without AVX2, and a build that assumes AVX2 SIGILLs on launch
+# there. Don't raise the CPU level without verifying every deploy target.
+#
+# The `phantombot-<tag>-<target>` files are the engine without the desktop
+# part; engine-files.yml builds them, for CI and for the release alike.
 
 # Why classify paths (docs/website-only merges do NOT cut a release): a README
 # or website copy change is not functional to either product, and cutting a
@@ -115,8 +115,9 @@ name: Release
 #   - README.md / AGENTS.md / LICENSE, app/{README,AGENTS,PLAN}.md - docs
 #   - docs/**  - the docs site markdown
 #   - www/**   - the website (deployed by deploy-pages.yml, "Docs site")
-#   - tests/readme-contract.test.ts - executable documentation contract only
-#   - ci.yml / release.yml / security-sandbox.yml / deploy-pages.yml -
+#   - app/guards/* - the repo guards (documentation contract, install scripts,
+#     release workflow), tests only and not shipped
+#   - ci.yml / release.yml / engine-files.yml / deploy-pages.yml -
 #     pipeline policy, not runtime code; changing one must not publish a
 #     byte-identical build
 # The classifier checks new AND previous filenames so moving runtime code
@@ -158,7 +159,7 @@ jobs:
             runtime=false
             while IFS= read -r file; do
               case "$file" in
-                README.md|AGENTS.md|LICENSE|docs/*|www/*|app/README.md|app/AGENTS.md|app/PLAN.md|tests/readme-contract.test.ts|.github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/security-sandbox.yml|.github/workflows/deploy-pages.yml)
+                README.md|AGENTS.md|LICENSE|docs/*|www/*|app/README.md|app/AGENTS.md|app/PLAN.md|app/guards/*|.github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/engine-files.yml|.github/workflows/deploy-pages.yml)
                   ;;
                 *)
                   runtime=true
@@ -171,7 +172,7 @@ jobs:
           echo "Runtime-affecting changes: $runtime"
 
   phantombot:
-    name: phantombot (test + build)
+    name: phantombot (test + stamp)
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
@@ -188,7 +189,7 @@ jobs:
       - name: Checkout pushed commit
         # Every action in this file is pinned to a reviewed commit sha, not a
         # mutable tag: later jobs hand signing credentials to their steps, and
-        # tests/release-workflow-action-pinning.test.ts enforces the rule.
+        # app/guards/tests/release_workflow.rs enforces the rule.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # github.sha on a push to main is the merge commit itself.
@@ -223,23 +224,36 @@ jobs:
           echo "behaviour_change=$BEHAVIOUR_CHANGE" >> "$GITHUB_OUTPUT"
           echo "Resolved PR number='$NUMBER' title='$TITLE' behaviour_change='$BEHAVIOUR_CHANGE'"
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # Pinned to a major to keep releases reproducible.
-          bun-version: 1.x
+          node-version: 22
 
-      - name: Install dependencies
+      - name: Test the extensions
         timeout-minutes: 10
-        run: bun install --frozen-lockfile
+        working-directory: editors/vscode
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
 
-      - name: Typecheck
-        run: bun tsc --noEmit
+      - name: Test the engine
+        # Before the version stamp: some expected answers carry the
+        # development version.
+        working-directory: app
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo test --locked -p phantomyard-engine --lib
+          cargo test --locked -p phantomyard-guards -p phantomyard-updater-manifest
+          cargo build --locked -p phantomyard-engine -p phantomyard-contract
+          target/debug/phantomyard-contract --impl target/debug/phantomyard-native \
+            ../tests/contract/*.suite.json
 
-      - name: Test
-        run: bun test
-
-      - name: Compute version + bake into src/version.ts
+      - name: Compute version + bake into the engine
         id: version
         env:
           # RUN_NUMBER is the per-workflow monotonic counter (never
@@ -249,12 +263,12 @@ jobs:
           VERSION="1.1.${RUN_NUMBER}"
           TAG="v${VERSION}"
           # Replace only the literal placeholder so the doc comment in
-          # src/version.ts survives.
-          sed -i "s/0.1.0-dev/${VERSION}/" src/version.ts
+          # app/engine/src/version.rs survives.
+          sed -i "s/0.1.0-dev/${VERSION}/" app/engine/src/version.rs
           # The binary must not lie about its own version, or phantombot
           # update would loop.
-          grep -q "VERSION = \"${VERSION}\"" src/version.ts \
-            || { echo "version injection failed"; cat src/version.ts; exit 1; }
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs \
+            || { echo "version injection failed"; cat app/engine/src/version.rs; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -262,96 +276,37 @@ jobs:
         env:
           PHANTOMBOT_EXT_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          bun run gen:vscode-vsix
+          (cd editors/vscode && npm run package:vsix)
           # The compiled binary is what users get; if it embedded the wrong
           # version the install would be skipped client-side and we'd never
           # know. Fail loudly here instead.
-          grep -q "VSCODE_EXTENSION_VERSION = \"${PHANTOMBOT_EXT_VERSION}\"" \
-            src/lib/vscodeExtensionAsset.generated.ts \
-            || { echo "vsix version stamp failed"; exit 1; }
+          grep -q "VSCODE_EXTENSION_VERSION: &str = \"${PHANTOMBOT_EXT_VERSION}\"" \
+            app/engine/src/acp_vscode_asset.rs \
+            || { echo "rust vsix version stamp failed"; exit 1; }
 
-      - name: Build x64 (baseline — no AVX2 required)
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          mkdir -p dist
-          bun build --compile --target=bun-linux-x64-baseline \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-linux-x64"
-
-      - name: Build arm64
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          bun build --compile --target=bun-linux-arm64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-linux-arm64"
-
-      - name: Build darwin-x64 (Intel Mac)
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # Cross-compiled from the Linux runner; Bun emits an unsigned
-          # Mach-O. install.sh handles the xattr / ad-hoc codesign dance.
-          bun build --compile --target=bun-darwin-x64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-darwin-x64"
-
-      - name: Build darwin-arm64 (Apple Silicon)
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # Cross-compiled from the Linux runner; Bun emits an unsigned
-          # Mach-O. First-run on macOS will be quarantined by Gatekeeper —
-          # see release notes for the `xattr -d com.apple.quarantine` step.
-          bun build --compile --target=bun-darwin-arm64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-darwin-arm64"
-
-      - name: Build windows-x64
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # Cross-compiled from the Linux runner; Bun emits an UNSIGNED PE
-          # (.exe). It is Authenticode signed in the publish job, before checksums
-          # are taken. --windows-hide-console is
-          # NOT set: phantombot is a console agent and needs its stdio.
-          bun build --compile --target=bun-windows-x64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-windows-x64.exe"
-
-      - name: Build windows-arm64
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # ARM64 Windows (e.g. Surface Pro X, Dev Kit). Bun's compile
-          # target id is bun-windows-arm64; the emitted PE is Aarch64.
-          # Signed alongside windows-x64 in publish, before checksums.
-          bun build --compile --target=bun-windows-arm64 \
-            ./src/index.ts \
-            --outfile "dist/phantombot-${TAG}-windows-arm64.exe"
-
-      # The desktop jobs compile the embedded engine from these two stamped
-      # files, so the app's phantombot reports exactly this release's version
-      # and embeds this release's VS Code extension.
+      # The desktop jobs compile the engine from these stamped files, so the
+      # app's phantombot reports exactly this release's version and embeds this
+      # release's VS Code extension.
       - name: Upload the stamped source for the desktop builds
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: stamped-source
           path: |
-            src/version.ts
-            src/lib/vscodeExtensionAsset.generated.ts
+            app/engine/src/version.rs
+            app/engine/src/acp_vscode_asset.rs
+            app/engine/src/acp_vscode_asset.b64
           if-no-files-found: error
 
-      # Unsigned here: the Windows .exe files are signed in publish, together
-      # with the desktop installers, before any checksum is taken.
-      - name: Upload the phantombot binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: phantombot-binaries
-          path: dist/phantombot-*
-          if-no-files-found: error
-
+  # The six `phantombot-<tag>-<target>` files: the engine without the desktop
+  # part, built and run on every OS and arch by the same workflow CI uses.
+  # Unsigned here: the Windows .exe files are signed in publish, together with
+  # the desktop installers, before any checksum is taken.
+  engine-files:
+    name: phantombot
+    needs: phantombot
+    uses: ./.github/workflows/engine-files.yml
+    with:
+      version: ${{ needs.phantombot.outputs.version }}
 
   desktop-linux:
     name: phantomyard (Linux x64)
@@ -369,46 +324,37 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: src
+          path: app/engine/src
+      - name: The Rust engine carries this release's version
+        shell: bash
+        run: |
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs
       - name: Tauri Linux build deps
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
+          node-version: 22
       - name: Install dependencies
         timeout-minutes: 10
         shell: bash
         run: |
-          bun install --frozen-lockfile
-          (cd app && bun install --frozen-lockfile)
-      # tree = THIS commit's src/ (stamped above), never a downloaded release.
-      - name: Compile the embedded phantombot from this commit
-        shell: bash
-        env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: x64
-          VERSION: ${{ needs.phantombot.outputs.version }}
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts | tee "$RUNNER_TEMP/host-build.log"
-          bin=$(tail -1 "$RUNNER_TEMP/host-build.log")
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -u "$bin"); fi
-          # The runner is native for its arch, so the sidecar runs here: it
-          # must report exactly this release's version.
-          # (bun, not jq: the windows-11-arm image does not ship jq.)
-          "$bin" --version | bun -e 'const j = JSON.parse(await Bun.stdin.text()); console.log(j); if (j.phantombot !== process.env.VERSION) { console.error(`sidecar reports ${j.phantombot}, expected ${process.env.VERSION}`); process.exit(1); }'
+          cd app && npm ci --no-audit --no-fund
       - name: Build deb + AppImage
         working-directory: app
         run: |
           set -euo pipefail
-          bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles deb,appimage \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
+          # The runner is native for its arch, so the built program runs here:
+          # it must report exactly this release's version.
+          got=$(target/release/phantomyard-ai --version)
+          [ "$got" = "$VERSION" ] || { echo "::error::the app reports '$got', expected $VERSION"; exit 1; }
       # Stage FLAT under the final asset names: with several upload paths
       # upload-artifact keeps the subdirectories, and publish needs plain
-      # files. phantomyard-update.json links these names (updater-manifest.ts).
+      # files. phantomyard-update.json links these names (app/manifest).
       - name: Stage Linux bundles
         run: |
           set -euo pipefail
@@ -445,7 +391,11 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: src
+          path: app/engine/src
+      - name: The Rust engine carries this release's version
+        shell: bash
+        run: |
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs
       - name: Require Apple credentials
         shell: bash
         env:
@@ -461,31 +411,14 @@ jobs:
           done
           (( ${#missing[@]} == 0 )) || { echo "::error::missing Apple secrets: ${missing[*]}"; exit 1; }
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
+          node-version: 22
       - name: Install dependencies
         timeout-minutes: 10
         shell: bash
         run: |
-          bun install --frozen-lockfile
-          (cd app && bun install --frozen-lockfile)
-      # tree = THIS commit's src/ (stamped above), never a downloaded release.
-      - name: Compile the embedded phantombot from this commit
-        shell: bash
-        env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: ${{ matrix.arch }}
-          VERSION: ${{ needs.phantombot.outputs.version }}
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts | tee "$RUNNER_TEMP/host-build.log"
-          bin=$(tail -1 "$RUNNER_TEMP/host-build.log")
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -u "$bin"); fi
-          # The runner is native for its arch, so the sidecar runs here: it
-          # must report exactly this release's version.
-          # (bun, not jq: the windows-11-arm image does not ship jq.)
-          "$bin" --version | bun -e 'const j = JSON.parse(await Bun.stdin.text()); console.log(j); if (j.phantombot !== process.env.VERSION) { console.error(`sidecar reports ${j.phantombot}, expected ${process.env.VERSION}`); process.exit(1); }'
+          cd app && npm ci --no-audit --no-fund
       - name: Build + Developer ID sign (hardened runtime)
         working-directory: app
         env:
@@ -495,10 +428,14 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CSC_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles app,dmg \
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles app,dmg \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
           app=$(ls -d target/release/bundle/macos/*.app)
           codesign --verify --deep --strict --verbose=2 "$app"
+          # The runner is native for its arch, so the built program runs here:
+          # it must report exactly this release's version.
+          got=$("$app/Contents/MacOS/phantomyard-ai" --version)
+          [ "$got" = "$VERSION" ] || { echo "::error::the app reports '$got', expected $VERSION"; exit 1; }
           codesign -dvv "$app" 2>&1 | grep -q 'Authority=Developer ID Application' \
             || { echo "::error::app is not Developer ID signed"; exit 1; }
       - name: Notarize + staple the DMG
@@ -557,41 +494,32 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stamped-source
-          path: src
+          path: app/engine/src
+      - name: The Rust engine carries this release's version
+        shell: bash
+        run: |
+          grep -q "VERSION: &str = \"${VERSION}\"" app/engine/src/version.rs
       - shell: bash
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
+          node-version: 22
       - name: Install dependencies
         timeout-minutes: 10
         shell: bash
         run: |
-          bun install --frozen-lockfile
-          (cd app && bun install --frozen-lockfile)
-      # tree = THIS commit's src/ (stamped above), never a downloaded release.
-      - name: Compile the embedded phantombot from this commit
-        shell: bash
-        env:
-          PHANTOMBOT_HOST_ENGINE: tree
-          ARCH: ${{ matrix.arch }}
-          VERSION: ${{ needs.phantombot.outputs.version }}
-        run: |
-          set -euo pipefail
-          bun app/host/build.ts | tee "$RUNNER_TEMP/host-build.log"
-          bin=$(tail -1 "$RUNNER_TEMP/host-build.log")
-          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -u "$bin"); fi
-          # The runner is native for its arch, so the sidecar runs here: it
-          # must report exactly this release's version.
-          # (bun, not jq: the windows-11-arm image does not ship jq.)
-          "$bin" --version | bun -e 'const j = JSON.parse(await Bun.stdin.text()); console.log(j); if (j.phantombot !== process.env.VERSION) { console.error(`sidecar reports ${j.phantombot}, expected ${process.env.VERSION}`); process.exit(1); }'
+          cd app && npm ci --no-audit --no-fund
       - name: Build NSIS installer (signed in publish)
         working-directory: app
         shell: bash
         run: |
           set -euo pipefail
-          bun node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis \
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis \
             --config "{\"version\":\"${VERSION}\"}" -- --locked
+          # The runner is native for its arch, so the built program runs here:
+          # it must report exactly this release's version.
+          got=$(target/release/phantomyard-ai.exe --version)
+          [ "$got" = "$VERSION" ] || { echo "::error::the app reports '$got', expected $VERSION"; exit 1; }
           src=$(ls target/release/bundle/nsis/*.exe)
           mkdir -p out
           mv "$src" "out/phantomyard-${TAG}-windows-${{ matrix.arch }}.exe"
@@ -603,7 +531,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [phantombot, desktop-linux, desktop-macos, desktop-windows]
+    needs: [phantombot, engine-files, desktop-linux, desktop-macos, desktop-windows]
     environment: release-signing
     runs-on: ubuntu-latest
     permissions:
@@ -612,16 +540,25 @@ jobs:
       TAG: ${{ needs.phantombot.outputs.tag }}
       VERSION: ${{ needs.phantombot.outputs.version }}
     steps:
-      # app/scripts (verify-authenticode.sh, updater-manifest.ts) and the
-      # pinned Tauri CLI (app/package.json + bun.lock) for minisign.
+      # app/scripts (verify-authenticode.sh), app/manifest (the manifest
+      # tool) and the pinned Tauri CLI (app/package.json + package-lock.json) for
+      # minisign.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: phantombot-binaries
+          pattern: legacy-*
+          merge-multiple: true
           path: dist
+      # The updater and the install scripts look these files up by tag.
+      - name: Put the tag in the phantombot file names
+        run: |
+          set -euo pipefail
+          for f in dist/phantombot-*; do
+            mv "$f" "dist/phantombot-${TAG}-${f#dist/phantombot-}"
+          done
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: desktop-*
@@ -807,8 +744,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantombot-${{ env.TAG }}-windows-x64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       - name: Sign phantombot windows-arm64 .exe
@@ -825,8 +762,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantombot-${{ env.TAG }}-windows-arm64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       - name: Sign Phantomyard windows-x64 installer
@@ -843,8 +780,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantomyard-${{ env.TAG }}-windows-x64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       - name: Sign Phantomyard windows-arm64 installer
@@ -861,8 +798,8 @@ jobs:
           file_path: ${{ github.workspace }}/dist/phantomyard-${{ env.TAG }}-windows-arm64.exe
           output_path: ${{ github.workspace }}/signed
           environment_name: PROD
-          # The malware pre-scan is a separate SSL.com service; Bun-compiled
-          # executables are a known false-positive shape for scanners.
+          # The malware pre-scan is a separate SSL.com service, not needed
+          # to sign.
           malware_block: false
 
       # CodeSignTool writes the signed copy into output_path. Swap each one
@@ -889,13 +826,21 @@ jobs:
       # AFTER Authenticode: a signature over the pre-signing .exe would not
       # match the bytes users download. The key's public half is
       # plugins.updater.pubkey in app/src-tauri/tauri.conf.json.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
         timeout-minutes: 10
         working-directory: app
-      - name: Sign the Phantomyard update files + write phantomyard-update.json
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Built BEFORE the signing step and outside it: that step holds the
+      # updater signing key in its env, and cargo would run third-party
+      # build scripts and proc macros with the key readable. The old script
+      # had no dependencies at all.
+      - name: Build the updater manifest tool
+        run: cargo build --locked --manifest-path app/Cargo.toml -p phantomyard-updater-manifest
+      - name: Sign the Phantomyard update files
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -907,13 +852,18 @@ jobs:
           mkdir -p "$sigs"
           for suffix in linux-x64.deb linux-x64.AppImage macos-arm64.app.tar.gz macos-x64.app.tar.gz windows-x64.exe windows-arm64.exe; do
             f="dist/phantomyard-${TAG}-${suffix}"
-            bun app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
+            node app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
             mv "$f.sig" "$sigs/"
           done
-          # Fails closed on any missing platform (updater-manifest.test.ts).
+      - name: Write phantomyard-update.json
+        run: |
+          set -euo pipefail
+          # Fails closed on any missing platform (the manifest crate's tests).
+          sigs="$RUNNER_TEMP/updater-sigs"
           out="$RUNNER_TEMP/phantomyard-update.json"
-          bun app/scripts/updater-manifest.ts "$VERSION" dist "$sigs" > "$out"
-          bun app/scripts/updater-manifest.ts --check "$VERSION" "$out"
+          manifest="app/target/debug/phantomyard-updater-manifest"
+          "$manifest" "$VERSION" dist "$sigs" > "$out"
+          "$manifest" --check "$VERSION" "$out"
           cp "$out" dist/phantomyard-update.json
           cat dist/phantomyard-update.json
 

@@ -4,19 +4,23 @@ Thanks for helping. Bug reports, docs fixes, and code are all welcome.
 
 ## Quick start
 
-You need [Bun](https://bun.sh) 1.x and git.
+You need git and a current stable [Rust](https://rustup.rs) toolchain. The
+engine needs no other libraries.
 
 ```bash
 git clone https://github.com/phantomyard/phantombot.git
-cd phantombot
-bun install
-bun tsc --noEmit   # typecheck
-bun test           # full suite
-bun run build      # compiled binary in dist/
+cd phantombot/app
+cargo test -p phantomyard-engine --lib        # the engine's unit tests
+cargo build -p phantomyard-engine             # the command line, target/debug/phantomyard-native
+cargo test -p phantomyard-guards              # docs, installer and workflow checks
 ```
 
-Run a single file with `bun test tests/<name>.test.ts`, and run the CLI from
-source with `bun src/index.ts <command>`.
+Run one module's tests with `cargo test -p phantomyard-engine --lib tasks::`,
+and run the command line from source with
+`cargo run -p phantomyard-engine -- <command>`.
+
+The desktop app ([`app/README.md`](app/README.md)) needs GUI libraries. The
+editor extensions ([`editors/vscode`](editors/vscode)) need Node 22 or newer.
 
 > [!IMPORTANT]
 > Tests must never touch your real home directory or a live Phantombot
@@ -44,8 +48,9 @@ source with `bun src/index.ts <command>`.
    the fix.
 3. Update `README.md` and the docs in the same pull request when you change
    anything a user can see: a command, a flag, a file location, or a default.
-4. Make sure `bun tsc --noEmit` and `bun test` pass. CI also runs Windows and
-   sandbox suites.
+4. Make sure `cargo fmt --all -- --check`, `cargo clippy` with `-D warnings` and
+   `cargo test` pass. After a merge, CI also tests macOS, Windows, the sandbox and
+   every installer.
 5. Write the title as `type(scope): summary`, for example
    `fix(telegram): retry on 429`. Types in use: `feat`, `fix`, `docs`,
    `test`, `refactor`, `release`.

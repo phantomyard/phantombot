@@ -4,8 +4,6 @@
  * branch (which is implemented but has no real Windows host to run on).
  */
 
-import { describe, expect, test } from "bun:test";
-
 import {
   binaryName,
   binaryNames,

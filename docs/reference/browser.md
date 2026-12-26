@@ -1,11 +1,10 @@
 # Built-in web browser
 
 Phantoms use `phantombot browser` by default to inspect rendered pages, read
-text, click, type, scroll, and take screenshots. It uses experimental
-`Bun.WebView` with an installed Chrome, Chromium, Edge, or Brave on the machine
+text, click, type, scroll, and take screenshots. It uses an
+installed Chrome, Chromium, Edge, or Brave on the machine
 running phantombot; it never bundles a browser or attaches to your personal
-browser. Running from source requires a Bun version that provides
-`Bun.WebView` (verified with 1.4.2).
+browser.
 On macOS the dedicated automation profile uses a mock keychain to avoid native
 keychain dialogs; its cookies rely on the private profile directory's permissions,
 and it never accesses your personal browser profile or keychain.
@@ -30,7 +29,7 @@ launches, in this order:
    directory such as `~/.local/share`, so a Snap Chromium that runs fine from a
    terminal can still fail here; the test catches that.
 5. If none of the known install or cache locations exist (Flatpak, NixOS, custom
-   prefixes), Bun's own discovery is used.
+   prefixes), Phantombot looks for a browser by name on the PATH.
 
 The Playwright cache is `~/.cache/ms-playwright` on Linux (or
 `$XDG_CACHE_HOME/ms-playwright` when the XDG root is absolute),
@@ -165,8 +164,8 @@ hour are removed; a live owner PID preserves even long-running turns.
 
 Each profile has its own lazy worker process, authenticated loopback endpoint,
 eight-tab limit, 30-second operation deadline and five-minute idle shutdown.
-A worker whose Chrome has died exits after reporting the error. Bun cannot
-relaunch Chrome in the same process, so the next command starts a fresh worker.
+A worker whose Chrome has died exits after reporting the error. The next
+command starts a fresh worker.
 Snapshots cap rendered text at 24,000 characters and interactive elements at
 100; screenshot history is bounded to 32 PNGs in `browser/screenshots`.
 The tool uses the installed browser's Chrome version and removes the headless

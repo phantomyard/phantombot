@@ -6,8 +6,6 @@
  * without disturbing anything already present. Pure, no fs, no `vscode`.
  */
 
-import { describe, expect, test } from "bun:test";
-
 import {
   harnessInstallDirs,
   withHarnessInstallDirsOnPath,

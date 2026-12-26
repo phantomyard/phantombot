@@ -1,0 +1,457 @@
+{
+ "area": "memory-writes",
+ "route": "memory",
+ "logPrefix": "journal",
+ "files": "memory-writes",
+ "normText": "stamp",
+ "cases": [
+  {
+   "name": "a capture files one tagged journal row, logs it, and indexes the open day",
+   "setup": [
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/phantom"
+    }
+   ],
+   "steps": [
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "Check the gateway after every deploy",
+      "--tag",
+      "lesson"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "Drafted the rust port plan",
+      "--tag",
+      "decision",
+      "--tag",
+      "lesson"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "  padded text  ",
+      "--tag",
+      "  Lesson "
+     ],
+     "env": {}
+    }
+   ]
+  },
+  {
+   "name": "conversation: --conversation, then PHANTOMBOT_CONVERSATION, then cli:default",
+   "setup": [
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/phantom"
+    }
+   ],
+   "steps": [
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "default conversation probe",
+      "--tag",
+      "norm"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "tick conversation probe",
+      "--tag",
+      "norm"
+     ],
+     "env": {
+      "PHANTOMBOT_CONVERSATION": "tick:2538"
+     }
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "explicit conversation probe",
+      "--tag",
+      "norm",
+      "--conversation",
+      "tick:9"
+     ],
+     "env": {
+      "PHANTOMBOT_CONVERSATION": "tick:2538"
+     }
+    }
+   ]
+  },
+  {
+   "name": "the same text again merges its tags into one row",
+   "setup": [
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/phantom"
+    }
+   ],
+   "steps": [
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "merge probe",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "merge probe",
+      "--tag",
+      "lesson"
+     ],
+     "env": {}
+    }
+   ]
+  },
+  {
+   "name": "--persona and PHANTOMBOT_PERSONA pick the persona captured into",
+   "setup": [
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/phantom"
+    },
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/kai"
+    }
+   ],
+   "steps": [
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {
+      "PHANTOMBOT_PERSONA": "kai"
+     }
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "kai probe via flag",
+      "--tag",
+      "person",
+      "--persona",
+      "kai"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "kai probe via env",
+      "--tag",
+      "person"
+     ],
+     "env": {
+      "PHANTOMBOT_PERSONA": "kai"
+     }
+    }
+   ]
+  },
+  {
+   "name": "refusals: unknown tag, empty text, empty tag, plural tag synonyms",
+   "setup": [
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/phantom"
+    }
+   ],
+   "steps": [
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "something",
+      "--tag",
+      "bogus"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "   ",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "something",
+      "--tag",
+      ""
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "decision and norm",
+      "--tag",
+      "decisions",
+      "--tag",
+      "norms"
+     ],
+     "env": {}
+    }
+   ]
+  },
+  {
+   "name": "a persona with no dir",
+   "steps": [
+    {
+     "args": [
+      "memory",
+      "capture",
+      "ghost persona probe",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    }
+   ]
+  },
+  {
+   "name": "forms Rust hands to TypeScript: help, a missing tag, extra or odd positionals",
+   "setup": [
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/phantom"
+    }
+   ],
+   "steps": [
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "--help"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "missing tag probe"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "a",
+      "b",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "007",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    }
+   ]
+  },
+  {
+   "name": "memory backup and restore: a snapshot, its listing, and rolling back a later capture",
+   "setup": [
+    {
+     "op": "mkdir",
+     "dir": "data/phantombot/personas/phantom"
+    }
+   ],
+   "steps": [
+    {
+     "prepare": true,
+     "args": [
+      "memory",
+      "capture",
+      "bootstrap seed row",
+      "--tag",
+      "decision"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "backup",
+      "--list"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "backup"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "backup",
+      "--list"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "capture",
+      "captured after the snapshot",
+      "--tag",
+      "norm"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "restore",
+      "--from",
+      "<BACKUP_FILE>"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "restore",
+      "--from",
+      "<BACKUP_FILE>",
+      "--yes"
+     ],
+     "env": {}
+    }
+   ]
+  },
+  {
+   "name": "memory backup: nothing to snapshot, and a missing --from",
+   "steps": [
+    {
+     "args": [
+      "memory",
+      "backup"
+     ],
+     "env": {}
+    },
+    {
+     "args": [
+      "memory",
+      "restore"
+     ],
+     "env": {}
+    }
+   ]
+  }
+ ]
+}

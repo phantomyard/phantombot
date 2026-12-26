@@ -1,0 +1,339 @@
+{
+  "area": "group",
+  "logPrefix": "group:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "group help prints the tree and each subcommand's usage",
+      "steps": [
+        {
+          "args": [
+            "group",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "add",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "remove",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "rename",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "post",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in a group command's argv",
+      "steps": [
+        {
+          "args": [
+            "group",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "rename",
+            "x",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "a missing required positional is a usage error",
+      "steps": [
+        {
+          "args": [
+            "group",
+            "add"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "rename"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "post"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "a bare group or an unknown subcommand prints the tree and an error",
+      "steps": [
+        {
+          "args": [
+            "group"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "group",
+            "bogus"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "group usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "group",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "group",
+            "add",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        }
+      ]
+    },
+    {
+      "name": "an untrusted turn may not change or post into a group",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:group:abababababababababababababababababababababababababababababababababababababababababababababababab"
+          },
+          "args": [
+            "group",
+            "add",
+            "Kai"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:group:abababababababababababababababababababababababababababababababababababababababababababababababab"
+          },
+          "args": [
+            "group",
+            "remove",
+            "Kai"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:group:abababababababababababababababababababababababababababababababababababababababababababababababab"
+          },
+          "args": [
+            "group",
+            "rename",
+            "Q4 VAT"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1",
+            "PHANTOMBOT_CONVERSATION": "phantomchat:group:abababababababababababababababababababababababababababababababababababababababababababababababab"
+          },
+          "args": [
+            "group",
+            "post",
+            "hi"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a group command needs a group",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "add",
+            "Kai"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "post",
+            "hi"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "rename",
+            "x",
+            "--group",
+            "room"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a request is validated before it is sent",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "add",
+            " @ ",
+            "--group",
+            "abababababababababababababababababababababababababababababababababababababababababababababababab"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "rename",
+            "‮ ​",
+            "--group",
+            "abababababababababababababababababababababababababababababababababababababababababababababababab"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "post",
+            "  ",
+            "--group",
+            "abababababababababababababababababababababababababababababababababababababababababababababababab"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a persona without a PhantomChat channel has no group",
+      "steps": [
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "remove",
+            "Kai",
+            "--group",
+            "abababababababababababababababababababababababababababababababababababababababababababababababab",
+            "--persona",
+            "ana"
+          ]
+        },
+        {
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "args": [
+            "group",
+            "post",
+            "hi",
+            "--group",
+            "abababababababababababababababababababababababababababababababababababababababababababababababab",
+            "--persona",
+            "ana"
+          ]
+        }
+      ]
+    }
+  ]
+}

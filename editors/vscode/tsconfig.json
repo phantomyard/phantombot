@@ -20,6 +20,6 @@
     "resolveJsonModule": true,
     "types": ["node", "vscode"]
   },
-  "//": "Tests are run + type-checked by `bun test` (they use the bun:test runner and @types/bun). `tsc` here checks the shippable extension source against the vscode + node types.",
+  "//": "Checks the shippable extension source against the vscode + node types. The tests run with vitest, which does not type-check them.",
   "include": ["src/**/*"]
 }

@@ -1,110 +1,26 @@
-//! `phantombot vault list|get|set|unset|exec` (src/cli/vault.ts), ported (S3).
+//! `phantombot vault list|get|set|unset|exec` (src/cli/vault.ts), ported
+//! (S3), with the command tree, help, usage errors and parser in Rust since
+//! R7 (`crate::cli`).
 //!
-//! Only the plain forms are taken: the positionals each subcommand needs,
-//! `--persona` with a value, `set`'s `--allow-empty`, `exec`'s `--secrets`
-//! and `--timeout`. Anything else (`--help`, a missing or extra positional,
-//! `--`, a repeated or unknown flag, a flag-like or numeric-looking value) is
-//! left to the TypeScript engine, so its usage text and parser quirks stay
-//! exactly as they are. So is every vault Rust may not open as-is (see
-//! [`resolve`]), and a row that will not decrypt. `vaultMigrate` (the legacy plaintext import)
-//! stays TypeScript.
+//! The start-up import of the legacy plaintext files is [`bootstrap`]. A
+//! vault or row that cannot be read ends the command with the error
+//! TypeScript throws (see [`resolve`]).
 
+pub(crate) mod bootstrap;
 mod exec;
 pub(crate) mod identity;
 pub(crate) mod resolve;
+pub mod spawn_env;
 pub(crate) mod store;
+pub mod tracking;
 
 #[cfg(test)]
 mod testvec;
 
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
+use crate::version;
+use std::cell::RefCell;
 use std::io::{IsTerminal, Read, Write};
-
-pub(crate) struct Args<'a> {
-    pub(crate) positionals: Vec<&'a str>,
-    flags: Vec<(&'a str, Option<&'a str>)>,
-}
-
-/// A value the engine's parser would read the same way: not empty, not
-/// flag-like, not numeric-looking (mri turns `007` into `7`).
-pub(crate) fn plain_value(v: &str) -> bool {
-    !v.is_empty() && !v.starts_with('-') && !looks_numeric(v)
-}
-
-fn looks_numeric(s: &str) -> bool {
-    let t = crate::js::trim(s);
-    !t.is_empty() && t.parse::<f64>().is_ok()
-}
-
-/// Positionals (at most `max`) and the allowed flags, or `None` for any
-/// shape the native parser does not take. `numeric` flags may carry a plain
-/// decimal integer.
-pub(crate) fn parse<'a>(
-    args: &'a [String],
-    max: usize,
-    valued: &[&str],
-    numeric: &[&str],
-    boolean: &[&str],
-) -> Option<Args<'a>> {
-    let mut out = Args {
-        positionals: vec![],
-        flags: vec![],
-    };
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if let Some(flag) = a.strip_prefix("--") {
-            let (name, inline) = match flag.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (flag, None),
-            };
-            if out.flags.iter().any(|(n, _)| *n == name) {
-                return None;
-            }
-            if valued.contains(&name) || numeric.contains(&name) {
-                let value = match inline {
-                    Some(v) => v,
-                    None => {
-                        i += 1;
-                        args.get(i).map(String::as_str)?
-                    }
-                };
-                let ok = if numeric.contains(&name) {
-                    !value.is_empty()
-                        && value.len() <= 6
-                        && value.bytes().all(|b| b.is_ascii_digit())
-                } else {
-                    plain_value(value)
-                };
-                if !ok {
-                    return None;
-                }
-                out.flags.push((name, Some(value)));
-            } else if boolean.contains(&name) && inline.is_none() {
-                out.flags.push((name, None));
-            } else {
-                return None;
-            }
-        } else if !plain_value(a) || out.positionals.len() == max {
-            return None;
-        } else {
-            out.positionals.push(a);
-        }
-        i += 1;
-    }
-    Some(out)
-}
-
-impl<'a> Args<'a> {
-    pub(crate) fn value(&self, name: &str) -> Option<&'a str> {
-        self.flags
-            .iter()
-            .find(|(n, _)| *n == name)
-            .and_then(|(_, v)| *v)
-    }
-    pub(crate) fn has(&self, name: &str) -> bool {
-        self.flags.iter().any(|(n, _)| *n == name)
-    }
-}
 
 /// `ENV_VAR_NAME`: `/^[A-Z_][A-Z0-9_]*$/i`.
 fn env_var_name(name: &str) -> bool {
@@ -114,74 +30,384 @@ fn env_var_name(name: &str) -> bool {
 }
 
 pub(crate) fn out(text: &str) {
+    if capture_push(text, Side::Out) {
+        return;
+    }
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(text.as_bytes());
     let _ = o.flush();
 }
 
 pub(crate) fn err(text: &str) {
+    if capture_push(text, Side::Err) {
+        return;
+    }
     let mut e = std::io::stderr().lock();
     let _ = e.write_all(text.as_bytes());
     let _ = e.flush();
 }
 
-/// `vault <sub> ...` (without the leading `vault`). `None` = not a form, or
-/// not a vault, taken natively.
-pub fn run(args: &[String]) -> Option<i32> {
-    let (sub, rest) = args.split_first()?;
-    match sub.as_str() {
-        "list" => {
-            let a = parse(rest, 0, &["persona"], &[], &[])?;
-            let vault = resolve::host()?.target(a.value("persona"))?;
-            Some(list(&vault))
-        }
-        "get" => {
-            let a = parse(rest, 1, &["persona"], &[], &[])?;
-            let name = *a.positionals.first()?;
-            let vault = resolve::host()?.target(a.value("persona"))?;
-            get(&vault, name)
-        }
-        "unset" => {
-            let a = parse(rest, 1, &["persona"], &[], &[])?;
-            let name = *a.positionals.first()?;
-            let host = resolve::host()?;
-            if !env_var_name(name) {
-                err(&format!("'{name}' is not a valid env var name.\n"));
-                return Some(2);
+/// Which stream an [`out`] / [`err`] write belongs to, for [`capture_output`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Out,
+    Err,
+}
+
+thread_local! {
+    /// In-process capture stack for the `pbot_*` tool runner
+    /// ([`crate::pbot_runner`]): while a capture is active on this thread,
+    /// [`out`] and [`err`] append to its buffers instead of the process
+    /// streams, so the shared action layer keeps ONE code path (the CLI prints
+    /// to stdout/stderr, the tool runner collects the same text).
+    static CAPTURE: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Append to the active capture on this thread; `false` when there is none
+/// (the write goes to the real stream).
+fn capture_push(text: &str, side: Side) -> bool {
+    CAPTURE.with(|c| {
+        let mut stack = c.borrow_mut();
+        match stack.last_mut() {
+            Some((o, e)) => {
+                if side == Side::Out {
+                    o.push_str(text);
+                } else {
+                    e.push_str(text);
+                }
+                true
             }
-            let vault = host.target(a.value("persona"))?;
-            Some(unset(&vault, name))
+            None => false,
         }
-        "set" => {
-            let a = parse(rest, 2, &["persona"], &[], &["allow-empty"])?;
-            let name = *a.positionals.first()?;
-            let host = resolve::host()?;
-            set(
-                &host,
-                name,
-                a.positionals.get(1).copied(),
-                a.has("allow-empty"),
-                a.value("persona"),
-            )
-        }
-        "exec" => {
-            if cfg!(windows) {
-                // The Job Object tree kill stays TypeScript for now.
-                return None;
-            }
-            let a = parse(rest, 1, &["persona", "secrets"], &["timeout"], &[])?;
-            let command = *a.positionals.first()?;
-            let host = resolve::host()?;
-            exec::run(
-                &host,
-                command,
-                a.value("secrets"),
-                a.value("timeout"),
-                a.value("persona"),
-            )
-        }
-        _ => None,
+    })
+}
+
+/// Run `f` with [`out`] / [`err`] captured on this thread, returning its value
+/// and the two streams' text. The previous capture state is restored on
+/// return, so a nested capture collects its own output and hands it back to
+/// its caller (an enclosing capture never sees the inner text — the bytes
+/// went to one place, as they do on a real stream).
+pub(crate) fn capture_output<T>(f: impl FnOnce() -> T) -> (T, String, String) {
+    CAPTURE.with(|c| c.borrow_mut().push((String::new(), String::new())));
+    let value = f();
+    let (captured_out, captured_err) = CAPTURE.with(|c| c.borrow_mut().pop()).unwrap_or_default();
+    (value, captured_out, captured_err)
+}
+
+/// A leaf handler's hand-over to TypeScript: never a real process exit code,
+/// caught by [`run`] and turned into `None`.
+const HAND_OVER: i32 = i32::MIN;
+
+const SET_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "name",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Secret name (e.g. GITHUB_TOKEN)",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "value",
+        kind: ArgKind::Positional,
+        required: false,
+        description: "Value to store; omit to read from stdin",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "allowEmpty",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Allow omitted-value stdin to store an empty value",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description:
+            "Persona whose vault to use. Defaults to PHANTOMBOT_PERSONA / default persona.",
+        default: None,
+        alias: None,
+    },
+];
+
+const GET_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "name",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Secret name to read",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona whose vault to use.",
+        default: None,
+        alias: None,
+    },
+];
+
+const LIST_ARGS: &[ArgDef] = &[ArgDef {
+    name: "persona",
+    kind: ArgKind::String,
+    required: false,
+    description: "Persona whose vault to use.",
+    default: None,
+    alias: None,
+}];
+
+const EXEC_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "command",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Shell command (quoted), run with bash -c",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "secrets",
+        kind: ArgKind::String,
+        required: false,
+        description: "Comma-separated secret names to expose, e.g. GITHUB_CLASSIC_TOKEN",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "timeout",
+        kind: ArgKind::String,
+        required: false,
+        description: "Seconds before the command is killed (default 120, max 600)",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona whose vault to use.",
+        default: None,
+        alias: None,
+    },
+];
+
+const UNSET_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "name",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Secret name to remove",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona whose vault to use.",
+        default: None,
+        alias: None,
+    },
+];
+
+fn set_run(a: &Parsed) -> i32 {
+    let name = a.text("name").unwrap_or_default();
+    let value = a.text("value");
+    let host = match resolve::host() {
+        Some(h) => h,
+        None => return HAND_OVER,
+    };
+    match set(
+        &host,
+        &name,
+        value.as_deref(),
+        a.is_true("allowEmpty"),
+        a.truthy_text("persona").as_deref(),
+    ) {
+        Some(c) => c,
+        None => HAND_OVER,
     }
+}
+
+fn get_run(a: &Parsed) -> i32 {
+    let name = a.text("name").unwrap_or_default();
+    let vault = match resolve::host().and_then(|h| h.target(a.truthy_text("persona").as_deref())) {
+        Some(v) => v,
+        None => return HAND_OVER,
+    };
+    match get(&vault, &name) {
+        Some(c) => c,
+        None => HAND_OVER,
+    }
+}
+
+fn list_run(a: &Parsed) -> i32 {
+    let vault = match resolve::host().and_then(|h| h.target(a.truthy_text("persona").as_deref())) {
+        Some(v) => v,
+        None => return HAND_OVER,
+    };
+    list(&vault)
+}
+
+fn unset_run(a: &Parsed) -> i32 {
+    let name = a.text("name").unwrap_or_default();
+    let host = match resolve::host() {
+        Some(h) => h,
+        None => return HAND_OVER,
+    };
+    if !env_var_name(&name) {
+        err(&format!("'{name}' is not a valid env var name.\n"));
+        return 2;
+    }
+    match host.target(a.truthy_text("persona").as_deref()) {
+        Some(vault) => unset(&vault, &name),
+        None => HAND_OVER,
+    }
+}
+
+fn exec_run(a: &Parsed) -> i32 {
+    let command = a.text("command").unwrap_or_default();
+    let host = match resolve::host() {
+        Some(h) => h,
+        None => return HAND_OVER,
+    };
+    // TypeScript: `args.timeout !== undefined ? Number(args.timeout) : undefined`.
+    // mri parses `--no-timeout` as `timeout = false` and Number(false) is 0,
+    // which the [1, MAX] clamp turns into a 1s timeout.
+    let timeout = match a.str_value("timeout") {
+        RawStr::Absent => None,
+        RawStr::Str(s) => Some(s.to_string()),
+        RawStr::Other if a.is_false_flag("timeout") => Some("0".to_string()),
+        RawStr::Other => return resolve::stopped("--timeout takes one value"),
+    };
+    match exec::run(
+        &host,
+        &command,
+        a.truthy_text("secrets").unwrap_or_default().split(','),
+        exec::timeout_seconds(timeout.as_deref()),
+        a.truthy_text("persona").as_deref(),
+        None,
+    ) {
+        Some(c) => c,
+        None => HAND_OVER,
+    }
+}
+
+/// `runVaultExec` for the `pbot_vault` tool. `env` is the TURN's env: the
+/// command must see the turn's tier, which the host process's env does not
+/// carry. `None` with the error recorded, as in [`run`].
+pub(crate) fn exec_in_env(
+    command: &str,
+    secrets: &[String],
+    timeout_s: Option<f64>,
+    persona: Option<&str>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<i32> {
+    exec::run(
+        &resolve::host()?,
+        command,
+        secrets.iter().map(String::as_str),
+        exec::clamp_timeout(timeout_s),
+        persona,
+        Some(env),
+    )
+}
+
+const SET: CommandDef = CommandDef {
+    name: "set",
+    description: "Add or update the NAME=value entry in the vault.",
+    args: SET_ARGS,
+    subcommands: &[],
+    run: Some(set_run),
+};
+
+const GET: CommandDef = CommandDef {
+    name: "get",
+    description: "Print the value of NAME from the vault.",
+    args: GET_ARGS,
+    subcommands: &[],
+    run: Some(get_run),
+};
+
+const LIST: CommandDef = CommandDef {
+    name: "list",
+    description: "List secret names in the vault (values not printed).",
+    args: LIST_ARGS,
+    subcommands: &[],
+    run: Some(list_run),
+};
+
+const EXEC: CommandDef = CommandDef {
+    name: "exec",
+    description:
+        "Run COMMAND with only the named secrets in its env; prints its output, never the values.",
+    args: EXEC_ARGS,
+    subcommands: &[],
+    run: Some(exec_run),
+};
+
+const UNSET: CommandDef = CommandDef {
+    name: "unset",
+    description: "Remove NAME from the vault.",
+    args: UNSET_ARGS,
+    subcommands: &[],
+    run: Some(unset_run),
+};
+
+pub(crate) const VAULT: CommandDef = CommandDef {
+    name: "vault",
+    description: "Manage the encrypted secrets vault. Pipe values in to keep them out of argv.",
+    args: &[],
+    subcommands: &[SET, GET, LIST, EXEC, UNSET],
+    run: None,
+};
+
+/// `vault <sub> ...` (without the leading `vault`). `None` when the
+/// command cannot go on; the reason is in [`resolve::take_failure`].
+pub fn run(args: &[String]) -> Option<i32> {
+    let code = cli::run_command(
+        &VAULT,
+        args,
+        Some(Parent {
+            name: "phantombot",
+            version: Some(version::VERSION),
+        }),
+    );
+    if code == HAND_OVER {
+        None
+    } else {
+        Some(code)
+    }
+}
+
+/// `env` alias runners (src/cli/env.ts, R7): the same vault runners with no
+/// `--persona`/`--allow-empty` and no stdin value, so `phantombot env ...`
+/// behaves exactly like `phantombot vault ...` after its deprecation notice.
+pub(crate) fn alias_list() -> Option<i32> {
+    Some(list(&resolve::host()?.target(None)?))
+}
+
+pub(crate) fn alias_get(name: &str) -> Option<i32> {
+    get(&resolve::host()?.target(None)?, name)
+}
+
+pub(crate) fn alias_unset(name: &str) -> Option<i32> {
+    let host = resolve::host()?;
+    if !env_var_name(name) {
+        err(&format!("'{name}' is not a valid env var name.\n"));
+        return Some(2);
+    }
+    Some(unset(&host.target(None)?, name))
+}
+
+pub(crate) fn alias_set(name: &str, value: Option<&str>) -> Option<i32> {
+    set(&resolve::host()?, name, value, false, None)
 }
 
 fn io_failure(e: rusqlite::Error) -> i32 {
@@ -208,8 +434,7 @@ fn list(vault: &store::Vault) -> i32 {
     }
 }
 
-/// `None` for a row that will not decrypt: TypeScript's thrown error and its
-/// exit are the contract there, so it answers.
+/// `None` for a row that will not decrypt, with the error recorded.
 fn get(vault: &store::Vault, name: &str) -> Option<i32> {
     Some(match vault.get(name) {
         Err(e) => io_failure(e),
@@ -217,10 +442,13 @@ fn get(vault: &store::Vault, name: &str) -> Option<i32> {
             err(&format!("{name} not set\n"));
             1
         }
-        Ok(Some(Err(store::Undecryptable))) => return None,
         Ok(Some(Ok(v))) => {
             out(&format!("{v}\n"));
             0
+        }
+        Ok(Some(Err(store::Undecryptable))) => {
+            resolve::fail(store::UNDECRYPTABLE.into());
+            return None;
         }
     })
 }
@@ -262,8 +490,6 @@ fn set(
         ));
         return Some(2);
     }
-    // Resolve BEFORE reading stdin: a vault Rust will not open goes to
-    // TypeScript with stdin still unread.
     let vault = host.target(persona)?;
     let value = match value {
         Some(v) => v.to_string(),
@@ -313,58 +539,147 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    const MAIN: Parent = Parent {
+        name: "phantombot",
+        version: Some(version::VERSION),
+    };
+    const VAULT_PARENT: Parent = Parent {
+        name: "vault",
+        version: None,
+    };
+
+    /// Recorded from citty's `renderUsage` against the TypeScript CLI
+    /// (src/cli/vault.ts) with NO_COLOR.
     #[test]
-    fn plain_forms_are_native() {
-        let args = a(&["NAME", "value", "--persona", "kai", "--allow-empty"]);
-        let p = parse(&args, 2, &["persona"], &[], &["allow-empty"]).unwrap();
-        assert_eq!(p.positionals, vec!["NAME", "value"]);
-        assert_eq!(p.value("persona"), Some("kai"));
-        assert!(p.has("allow-empty"));
-        let args = a(&["echo hi", "--secrets=A,B", "--timeout", "30"]);
-        let p = parse(&args, 1, &["persona", "secrets"], &["timeout"], &[]).unwrap();
-        assert_eq!(p.value("secrets"), Some("A,B"));
-        assert_eq!(p.value("timeout"), Some("30"));
+    fn capture_output_collects_out_and_err_and_restores_the_stream() {
+        let (value, out_text, err_text) = capture_output(|| {
+            out("hello\n");
+            err("oops\n");
+            7
+        });
+        assert_eq!(value, 7);
+        assert_eq!(out_text, "hello\n");
+        assert_eq!(err_text, "oops\n");
+        // Outside a capture the real streams answer again (nothing buffered).
+        let (_, out_after, err_after) = capture_output(|| ());
+        assert_eq!((out_after.as_str(), err_after.as_str()), ("", ""));
     }
 
     #[test]
-    fn everything_else_goes_to_the_engine() {
-        let spec = |args: &[&str]| {
-            parse(
-                &a(args),
-                2,
-                &["persona", "secrets"],
-                &["timeout"],
-                &["allow-empty"],
-            )
-            .is_none()
-        };
-        for args in [
-            vec!["N", "--help"],
-            vec!["N", "v", "x"],
-            vec!["--", "N"],
-            vec!["N", "--persona"],
-            vec!["N", "--persona="],
-            vec!["N", "--persona", "-x"],
-            vec!["N", "--persona", "a", "--persona", "b"],
-            vec!["N", "007"],
-            vec!["N", "-v"],
-            vec!["N", "--allow-empty=true"],
-            vec!["N", "--no-allow-empty"],
-            vec!["N", "--allowEmpty"],
-            vec!["N", "--timeout", "1.5"],
-            vec!["N", "--timeout", "-1"],
-            vec!["N", "--timeout", "abc"],
-            vec!["N", "--timeout", ""],
-            vec!["N", "--unknown"],
-            vec![""],
-        ] {
-            assert!(spec(&args), "{args:?}");
-        }
-        assert!(run(&a(&["get"])).is_none(), "missing name");
-        assert!(run(&a(&["set"])).is_none());
-        assert!(run(&a(&["--help"])).is_none());
-        assert!(run(&a(&["nope"])).is_none());
-        assert!(run(&a(&[])).is_none());
+    fn capture_output_nests_and_keeps_each_capture_separate() {
+        let (inner, outer_out, outer_err) = capture_output(|| {
+            out("before\n");
+            let inner = capture_output(|| {
+                out("inner\n");
+                err("inner-err\n");
+                1
+            });
+            out("after\n");
+            inner
+        });
+        assert_eq!(inner.0, 1);
+        assert_eq!(inner.1, "inner\n");
+        assert_eq!(inner.2, "inner-err\n");
+        assert_eq!(outer_out, "before\nafter\n");
+        assert_eq!(outer_err, "");
+    }
+
+    #[test]
+    fn help_texts_match_typescript() {
+        assert_eq!(
+            cli::render_usage(&VAULT, Some(MAIN), false),
+            "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE `phantombot vault set|get|list|exec|unset`\n\nCOMMANDS\n\n    `set`    Add or update the NAME=value entry in the vault.                                        \n    `get`    Print the value of NAME from the vault.                                                 \n   `list`    List secret names in the vault (values not printed).                                    \n   `exec`    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  `unset`    Remove NAME from the vault.                                                             \n\nUse `phantombot vault <command> --help` for more information about a command."
+        );
+        assert_eq!(cli::render_usage(&SET, Some(VAULT_PARENT), false), "Add or update the NAME=value entry in the vault. (vault set)\n\nUSAGE `vault set [OPTIONS] <NAME> [VALUE]`\n\nARGUMENTS\n\n   `NAME`    Secret name (e.g. GITHUB_TOKEN)            \n  `VALUE`    Value to store; omit to read from stdin    \n\nOPTIONS\n\n  `--allowEmpty`    Allow omitted-value stdin to store an empty value                            \n     `--persona`    Persona whose vault to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n");
+        assert_eq!(cli::render_usage(&GET, Some(VAULT_PARENT), false), "Print the value of NAME from the vault. (vault get)\n\nUSAGE `vault get [OPTIONS] <NAME>`\n\nARGUMENTS\n\n  `NAME`    Secret name to read    \n\nOPTIONS\n\n  `--persona`    Persona whose vault to use.\n");
+        assert_eq!(cli::render_usage(&LIST, Some(VAULT_PARENT), false), "List secret names in the vault (values not printed). (vault list)\n\nUSAGE `vault list [OPTIONS] `\n\nOPTIONS\n\n  `--persona`    Persona whose vault to use.\n");
+        assert_eq!(cli::render_usage(&EXEC, Some(VAULT_PARENT), false), "Run COMMAND with only the named secrets in its env; prints its output, never the values. (vault exec)\n\nUSAGE `vault exec [OPTIONS] <COMMAND>`\n\nARGUMENTS\n\n  `COMMAND`    Shell command (quoted), run with bash -c    \n\nOPTIONS\n\n  `--secrets`    Comma-separated secret names to expose, e.g. GITHUB_CLASSIC_TOKEN\n  `--timeout`    Seconds before the command is killed (default 120, max 600)      \n  `--persona`    Persona whose vault to use.                                      \n");
+        assert_eq!(cli::render_usage(&UNSET, Some(VAULT_PARENT), false), "Remove NAME from the vault. (vault unset)\n\nUSAGE `vault unset [OPTIONS] <NAME>`\n\nARGUMENTS\n\n  `NAME`    Secret name to remove    \n\nOPTIONS\n\n  `--persona`    Persona whose vault to use.\n");
+    }
+
+    /// citty/mri parser corner cases, recorded from `parseArgs` in the same
+    /// tree (the `allowEmpty` definition is addressed as `--allow-empty`).
+    #[test]
+    fn parser_matches_citty() {
+        let p = cli::parse_args(
+            &a(&["NAME", "value", "--persona", "kai", "--allow-empty"]),
+            SET_ARGS,
+        )
+        .unwrap();
+        assert_eq!(p.text("name").as_deref(), Some("NAME"));
+        assert_eq!(p.text("value").as_deref(), Some("value"));
+        assert_eq!(p.truthy_text("persona").as_deref(), Some("kai"));
+        assert!(p.is_true("allowEmpty"));
+
+        // `--allowEmpty` (the declared spelling) and `--no-allow-empty` too.
+        let p = cli::parse_args(&a(&["NAME", "--allowEmpty"]), SET_ARGS).unwrap();
+        assert!(p.is_true("allowEmpty"));
+        let p = cli::parse_args(&a(&["NAME", "--no-allow-empty"]), SET_ARGS).unwrap();
+        assert!(!p.is_true("allowEmpty"));
+        // Repeated flag is a list: truthy, not `=== true`.
+        let p = cli::parse_args(&a(&["NAME", "--allow-empty", "--allow-empty"]), SET_ARGS).unwrap();
+        assert!(p.truthy("allowEmpty"));
+        assert!(!p.is_true("allowEmpty"));
+
+        // String option followed by a non-boolean word keeps the word as a
+        // positional; missing value reads as the empty string.
+        let p = cli::parse_args(&a(&["N", "--persona"]), SET_ARGS).unwrap();
+        assert_eq!(p.text("persona").as_deref(), Some(""));
+        assert_eq!(p.truthy_text("persona"), None);
+
+        let p = cli::parse_args(
+            &a(&["echo hi", "--secrets=A,B", "--timeout", "30"]),
+            EXEC_ARGS,
+        )
+        .unwrap();
+        assert_eq!(p.truthy_text("secrets").as_deref(), Some("A,B"));
+        assert_eq!(p.text("timeout").as_deref(), Some("30"));
+
+        // Repeated string flag joins with commas (String(list)).
+        let p = cli::parse_args(
+            &a(&["echo hi", "--secrets", "A", "--secrets", "B"]),
+            EXEC_ARGS,
+        )
+        .unwrap();
+        assert_eq!(p.truthy_text("secrets").as_deref(), Some("A,B"));
+
+        // Unknown flag is accepted, `--` ends the flags, positionals keep
+        // their raw text (no numeric coercion).
+        let p = cli::parse_args(&a(&["007", "--unknown", "x"]), LIST_ARGS).unwrap();
+        assert_eq!(p.text("persona"), None);
+
+        // Missing required positional.
+        let err = cli::parse_args(&a(&[]), GET_ARGS).unwrap_err();
+        assert_eq!(err, "Missing required positional argument: NAME");
+        let err = cli::parse_args(&a(&[]), EXEC_ARGS).unwrap_err();
+        assert_eq!(err, "Missing required positional argument: COMMAND");
+    }
+
+    #[test]
+    fn help_and_errors_are_native_now() {
+        // Every form is answered natively (no hand-over) — the CLI layer
+        // prints usage and the error and exits 0 for --help, 1 otherwise.
+        assert_eq!(run(&a(&["--help"])), Some(0));
+        assert_eq!(run(&a(&["nope"])), Some(1));
+        assert_eq!(run(&a(&[])), Some(1));
+        assert_eq!(run(&a(&["get"])), Some(1));
+    }
+
+    #[test]
+    fn js_number_matches_typescript() {
+        assert_eq!(super::exec::js_number("30"), 30.0);
+        assert_eq!(super::exec::js_number(""), 0.0);
+        assert_eq!(super::exec::js_number(" 1.5 "), 1.5);
+        assert_eq!(super::exec::js_number("1e3"), 1000.0);
+        assert_eq!(super::exec::js_number("0x10"), 16.0);
+        assert_eq!(super::exec::js_number("Infinity"), f64::INFINITY);
+        assert!(super::exec::js_number("abc").is_nan());
+        assert!(super::exec::js_number("-0x10").is_nan());
+        assert!(super::exec::js_number("inf").is_nan());
+        assert_eq!(super::exec::timeout_seconds(None), 120.0);
+        assert_eq!(super::exec::timeout_seconds(Some("0")), 1.0);
+        assert_eq!(super::exec::timeout_seconds(Some("9999")), 600.0);
+        assert!(super::exec::timeout_seconds(Some("abc")).is_nan());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 While a phantom works, the PhantomChat app shows one quiet bubble that updates in place: small grey italic lines such as "⟳ Checking a PR" or "◆ Decided: hold prod". When the answer arrives the bubble collapses to a one-line summary ("4 steps · 1 decision · 12s") that expands on tap. It replaces the pre-tool narration bubbles ("Checking your calendar…") on apps that can draw it. Those bubbles were ordinary chat messages, stored forever and paid for in model tokens on every turn.
 
-This page is the contract shared by phantombot (`src/channels/phantomchat/activity.ts`) and the PhantomChat app. Change both together.
+This page is the contract shared by phantombot (`app/engine/src/channels/activity.rs`) and the PhantomChat app. Change both together.
 
 ## The capability gate
 
@@ -18,7 +18,7 @@ Only a tool step worth a reader's attention. A step becomes a tool line when BOT
 - **It has a useful description** — something naming what runs: the model's own short description, a phrasebook line ("Checking a PR"), a program name ("Running gh"), a file basename ("Editing a.ts"), or the name of an unclassified tool ("Using memory"). A bare kind or name is never shown: no "Running a command", no "Using a tool", no "Reading a file", no "Searching".
 - **It has been running for ~3 seconds** (`TOOL_STEP_MIN_MS`, 3000 ms). A shorter call never appears, no matter how many of them a turn makes; one that is still running is shown once it crosses the threshold, and the line stays in the list when it ends.
 
-The `steps` counter still counts every tool call, shown or not. Notes and decisions are unaffected. The same rule feeds the TUI's tool rows and activity line (`src/lib/toolActivity.ts`).
+The `steps` counter still counts every tool call, shown or not. Notes and decisions are unaffected. The same rule feeds the TUI's tool rows and activity line (`app/engine/src/turn/tool_activity.rs`).
 
 ## Wire format
 

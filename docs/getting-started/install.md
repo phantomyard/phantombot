@@ -1,7 +1,6 @@
 # Install Phantombot
 
-Released binaries include the native harness and do not require Bun, Node.js,
-or a separate Pi installation.
+Released binaries include the native harness and do not require Node.js or a separate Pi installation.
 
 ## Linux and macOS
 
@@ -32,19 +31,22 @@ See [Windows](../operations/windows.md) for SmartScreen and service recovery.
 
 ## Build from source
 
-Use Bun when contributing or embedding the engine:
+You need git and a current stable [Rust](https://rustup.rs) toolchain:
 
 ```bash
 git clone https://github.com/phantomyard/phantombot.git
 cd phantombot
-bun install
-bun tsc --noEmit
-bun test
-bun run build
+cd app
+cargo test -p phantomyard-engine --lib
+cargo build --release -p phantomyard-engine
 ```
 
-The Linux x64 release target is deliberately `bun-linux-x64-baseline` so it
-runs on hosts without AVX2. Contributors should read the
+The program is `app/target/release/phantomyard-native`: every Phantombot
+command, without the desktop app. [app/README.md](../../app/README.md) covers
+building the desktop app.
+
+The Linux x64 release file is deliberately built for plain `x86_64`, so it runs
+on hosts without AVX2. Contributors should read the
 [release invariants](../contributing/invariants/release-and-install.md)
 before changing build or release behavior.
 

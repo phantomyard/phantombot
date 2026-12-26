@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ new
+
+ What do you want to do?
+
+ ▸ Create a new persona
+   Import from OpenClaw (an existing OpenClaw agent directory)
+   Restore an archived persona (0 available)
+
+ A new or imported phantom opens straight into its Configure screen — the brain is what makes it
+ ready.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ⇅ ↑↓ Select ⏎ ↵ Continue ← esc Back
+

@@ -65,7 +65,6 @@ New here? Start with [Install Phantombot](getting-started/install.md), then
 
 ## Build with or contribute to Phantombot
 
-- [Engine API](reference/engine.md) — embed Phantombot in a Bun/TypeScript app.
 - [Memory drawer API](reference/memory-drawers.md) — row identity, lifecycle,
   ranking, exports, imports, and third-party filing.
 - [Add a harness](contributing/adding-a-harness.md) — implement and register a

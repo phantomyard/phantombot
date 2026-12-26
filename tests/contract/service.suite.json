@@ -1,0 +1,125 @@
+{
+  "area": "service",
+  "logPrefix": "service:",
+  "files": "none",
+  "cases": [
+    {
+      "name": "service command help prints each command's usage",
+      "steps": [
+        {
+          "args": [
+            "logs",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "logs",
+            "-h"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "start",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "stop",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "restart",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "help wins anywhere in a service command's argv",
+      "steps": [
+        {
+          "args": [
+            "logs",
+            "--bogus",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        },
+        {
+          "args": [
+            "start",
+            "extra",
+            "--help"
+          ],
+          "env": {
+            "NO_COLOR": "1"
+          },
+          "color": false
+        }
+      ]
+    },
+    {
+      "name": "service usage is coloured only when consola colours the output",
+      "steps": [
+        {
+          "args": [
+            "start",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "logs",
+            "--help"
+          ],
+          "env": {
+            "FORCE_COLOR": "1"
+          },
+          "color": true
+        },
+        {
+          "args": [
+            "restart",
+            "--help"
+          ],
+          "env": {
+            "CI": "1",
+            "GITHUB_ACTIONS": "1"
+          },
+          "color": true
+        }
+      ]
+    }
+  ]
+}

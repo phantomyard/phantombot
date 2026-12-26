@@ -1,0 +1,72 @@
+{
+  "maintain command help prints each command's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Fetch the latest release, verify its SHA256, swap the binary, optionally restart. (phantombot update v0.1.0-dev)\n\nUSAGE phantombot update [OPTIONS] \n\nOPTIONS\n\n    --check    Print whether an update is available without installing. Exit code 2 if available, 0 if up to date.\n    --force    Skip the install confirmation (use from cron).                                                     \n  --restart    Restart phantombot.service after installing. Useful with --force for unattended updates.           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Fetch the latest release, verify its SHA256, swap the binary, optionally restart. (phantombot update v0.1.0-dev)\n\nUSAGE phantombot update [OPTIONS] \n\nOPTIONS\n\n    --check    Print whether an update is available without installing. Exit code 2 if available, 0 if up to date.\n    --force    Skip the install confirmation (use from cron).                                                     \n  --restart    Restart phantombot.service after installing. Useful with --force for unattended updates.           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "macOS: install a stable signing identity so permissions stop re-prompting after updates. (phantombot fix-signing v0.1.0-dev)\n\nUSAGE phantombot fix-signing \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "macOS: install a stable signing identity so permissions stop re-prompting after updates. (phantombot fix-signing v0.1.0-dev)\n\nUSAGE phantombot fix-signing \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Fill gaps in every persona's SOUL.md and IDENTITY.md. Never overwrites; idempotent. (phantombot backfill-identity v0.1.0-dev)\n\nUSAGE phantombot backfill-identity [OPTIONS] \n\nOPTIONS\n\n  --persona    Limit to a single persona (default: all personas).\n  --dry-run    Report what would change without writing anything.\n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Fill gaps in every persona's SOUL.md and IDENTITY.md. Never overwrites; idempotent. (phantombot backfill-identity v0.1.0-dev)\n\nUSAGE phantombot backfill-identity [OPTIONS] \n\nOPTIONS\n\n  --persona    Limit to a single persona (default: all personas).\n  --dry-run    Report what would change without writing anything.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a maintain command's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Fetch the latest release, verify its SHA256, swap the binary, optionally restart. (phantombot update v0.1.0-dev)\n\nUSAGE phantombot update [OPTIONS] \n\nOPTIONS\n\n    --check    Print whether an update is available without installing. Exit code 2 if available, 0 if up to date.\n    --force    Skip the install confirmation (use from cron).                                                     \n  --restart    Restart phantombot.service after installing. Useful with --force for unattended updates.           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Fill gaps in every persona's SOUL.md and IDENTITY.md. Never overwrites; idempotent. (phantombot backfill-identity v0.1.0-dev)\n\nUSAGE phantombot backfill-identity [OPTIONS] \n\nOPTIONS\n\n  --persona    Limit to a single persona (default: all personas).\n  --dry-run    Report what would change without writing anything.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "maintain usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Fetch the latest release, verify its SHA256, swap the binary, optionally restart. (phantombot update v0.1.0-dev)\n\nUSAGE phantombot update [OPTIONS] \n\nOPTIONS\n\n    --check    Print whether an update is available without installing. Exit code 2 if available, 0 if up to date.\n    --force    Skip the install confirmation (use from cron).                                                     \n  --restart    Restart phantombot.service after installing. Useful with --force for unattended updates.           \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "macOS: install a stable signing identity so permissions stop re-prompting after updates. (phantombot fix-signing v0.1.0-dev)\n\nUSAGE phantombot fix-signing \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[log] Fill gaps in every persona's SOUL.md and IDENTITY.md. Never overwrites; idempotent. (phantombot backfill-identity v0.1.0-dev)\n\nUSAGE `phantombot backfill-identity [OPTIONS] `\n\nOPTIONS\n\n  `--persona`    Limit to a single persona (default: all personas).\n  `--dry-run`    Report what would change without writing anything.\n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  }
+}

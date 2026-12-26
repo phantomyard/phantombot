@@ -4,7 +4,7 @@
 
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::{io::Write, sync::OnceLock};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -52,9 +52,7 @@ pub fn emit(level: Level, msg: &str, fields: &[(&str, Value)]) {
         line.insert((*k).into(), v.clone());
     }
     let text = serialize_in_order(&line, &["ts", "level", "msg"], fields);
-    let mut err = std::io::stderr().lock();
-    let _ = err.write_all(redact(&text).as_bytes());
-    let _ = err.write_all(b"\n");
+    crate::log_sink::write_log_line(&format!("{}\n", redact(&text)));
 }
 
 /// serde_json's map sorts keys; the TypeScript line is in insertion order.
@@ -82,8 +80,16 @@ pub fn debug(msg: &str, fields: &[(&str, Value)]) {
     emit(Level::Debug, msg, fields);
 }
 
+pub fn info(msg: &str, fields: &[(&str, Value)]) {
+    emit(Level::Info, msg, fields);
+}
+
 pub fn warn(msg: &str, fields: &[(&str, Value)]) {
     emit(Level::Warn, msg, fields);
+}
+
+pub fn error(msg: &str, fields: &[(&str, Value)]) {
+    emit(Level::Error, msg, fields);
 }
 
 /// `redactForLog`, rule for rule. JavaScript's `\b` is ASCII-only, hence
@@ -92,25 +98,25 @@ pub fn redact(text: &str) -> String {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
         let b = r"(?-u:\b)";
+        let ws = crate::js::WS;
         [
             (format!(r"{b}(ghp|github_pat|sk|xox[baprs])[-_][-A-Za-z0-9_]{{16,}}{b}"), "${1}_[REDACTED]"),
-            (format!(r"(?i){b}(bearer)\s+[A-Za-z0-9._~+/=-]{{12,}}"), "${1} [REDACTED]"),
+            (format!(r"(?i){b}(bearer)[{ws}]+[A-Za-z0-9._~+/=-]{{12,}}"), "${1} [REDACTED]"),
             (
                 format!(r"{b}(?:A3T[A-Z0-9]|AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{{16}}{b}"),
                 "[AWS_KEY_REDACTED]",
             ),
             (
-                format!(r"(?i){b}(aws_secret_access_key|aws_secret)\s*[:=]\s*([A-Za-z0-9/+=]{{40}})"),
+                format!(r"(?i){b}(aws_secret_access_key|aws_secret)[{ws}]*[:=][{ws}]*([A-Za-z0-9/+=]{{40}})"),
                 "${1}=[REDACTED]",
             ),
             (format!(r"(?i){b}[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{{2,}}{b}"), "[EMAIL_REDACTED]"),
             (
-                format!(r#"(?i){b}([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*)\s*=\s*([^\s"'`]+)"#),
+                format!(r#"(?i){b}([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*)[{ws}]*=[{ws}]*([^{ws}"'`]+)"#),
                 "${1}=[REDACTED]",
             ),
             (
-                r#"(?i)("[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)"#
-                    .to_string(),
+                format!(r#"(?i)("[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|WEBHOOK|KEY)[A-Z0-9_]*"[{ws}]*:[{ws}]*)(?:"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)"#),
                 r#"${1}"[REDACTED]""#,
             ),
         ]
@@ -140,5 +146,56 @@ mod tests {
             r#"{"MY_TOKEN":"[REDACTED]","x":1}"#
         );
         assert_eq!(redact("/tmp/plain/path"), "/tmp/plain/path");
+        // Provider token shapes.
+        assert_eq!(
+            redact("token ghp_abcdef1234567890abcdef end"),
+            "token ghp_[REDACTED] end"
+        );
+        assert_eq!(redact("sk-proj-1234567890abcdefghij"), "sk_[REDACTED]");
+        assert_eq!(redact("xoxb-12345678901234567890"), "xoxb_[REDACTED]");
+        assert_eq!(
+            redact("github_pat_11ABCDEFG0123456789abcdef"),
+            "github_pat_[REDACTED]"
+        );
+        // Case-insensitive bearer forms.
+        assert_eq!(
+            redact("Authorization: Bearer abcdef1234567890"),
+            "Authorization: Bearer [REDACTED]"
+        );
+        assert_eq!(redact("bearer abcdef1234567890"), "bearer [REDACTED]");
+        // AWS key id + secret assignment.
+        assert_eq!(
+            redact("key AKIAIOSFODNN7EXAMPLE here"),
+            "key [AWS_KEY_REDACTED] here"
+        );
+        assert_eq!(
+            redact("aws_secret_access_key=0123456789012345678901234567890123456789"),
+            "aws_secret_access_key=[REDACTED]"
+        );
+        // JSON credential fields: string and scalar values.
+        assert_eq!(
+            redact(r#"{"TELEGRAM_BOT_TOKEN":"123:abc","x":1}"#),
+            r#"{"TELEGRAM_BOT_TOKEN":"[REDACTED]","x":1}"#
+        );
+        assert_eq!(
+            redact(r#"{"API_KEY": 12345}"#),
+            r#"{"API_KEY": "[REDACTED]"}"#
+        );
+        // `\b` is ASCII-only, so a boundary still fires next to a non-ASCII
+        // word character (matches JS).
+        assert_eq!(
+            redact("エラーGITHUB_TOKEN=abc ok"),
+            "エラーGITHUB_TOKEN=[REDACTED] ok"
+        );
+        assert_eq!(redact("ñAKIAIOSFODNN7EXAMPLE x"), "ñ[AWS_KEY_REDACTED] x");
+        assert_eq!(redact("\u{0301}TOKEN=abc"), "\u{0301}TOKEN=[REDACTED]");
+        // JS `\s` in the redaction rules: U+FEFF is whitespace, U+0085 is not.
+        assert_eq!(
+            redact("secret_key=abc\u{FEFF}def"),
+            "secret_key=[REDACTED]\u{FEFF}def"
+        );
+        assert_eq!(redact("TOKEN=abg\u{0085}def"), "TOKEN=[REDACTED]");
+        assert_eq!(redact("bearer\u{FEFF}abcdefghijkl"), "bearer [REDACTED]");
+        assert_eq!(redact("API_KEY\u{0085}=abc"), "API_KEY\u{0085}=abc");
     }
 }

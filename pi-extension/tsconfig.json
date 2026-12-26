@@ -1,0 +1,15 @@
+{
+  "extends": "../editors/vscode/tsconfig.json",
+  "compilerOptions": {
+    "types": [
+      "node"
+    ],
+    "typeRoots": [
+      "../editors/vscode/node_modules/@types"
+    ]
+  },
+  "include": [
+    "capability-routing/tools.ts",
+    "capability-routing/spawnPi.ts"
+  ]
+}

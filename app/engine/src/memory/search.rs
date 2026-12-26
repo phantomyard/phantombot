@@ -14,7 +14,7 @@ use rusqlite::{params_from_iter, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 
 /// `NOTE_FIELD_WEIGHTS.join(", ")` and `NOTES_BODY_COL`.
-const BM25_NOTES: &str = "bm25(notes, 0, 0, 4, 8, 6, 6, 3, 1)";
+pub(crate) const BM25_NOTES: &str = "bm25(notes, 0, 0, 4, 8, 6, 6, 3, 1)";
 const SNIPPET_NOTES: &str = "snippet(notes, 7, '«', '»', ' … ', 12)";
 /// `TURN_DOCS_CONTENT_COL`.
 const SNIPPET_TURNS: &str = "snippet(turn_docs, 8, '«', '»', ' … ', 16)";
@@ -34,6 +34,8 @@ pub struct Hit {
     pub origin: Option<String>,
     pub snippet: Snip,
     pub expanded: bool,
+    /// Set only by tier-2 cross-conversation selection; never written by search.
+    pub cross_conversation: Option<String>,
 }
 
 /// A snippet as a JS string: `text`, plus the lone high surrogate a UTF-16
@@ -84,7 +86,7 @@ pub fn sanitize_fts_query(q: &str) -> String {
 }
 
 /// JS `\s`, as `crate::js::trim` defines it.
-fn js_space(c: char) -> bool {
+pub(crate) fn js_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
@@ -129,8 +131,156 @@ pub fn plain_snippet(text: &str) -> Snip {
     }
 }
 
+/// `TurnFilter`: SQL-side candidate filter for conversation-turn rows.
+/// Applied before `LIMIT` so the pool contains only eligible hits.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnFilter {
+    /// Exclude this exact conversation key.
+    pub exclude_conversation: Option<String>,
+    /// Tier-2 exclude list: full key or channel prefix ("telegram" →
+    /// every "telegram:*" conversation).
+    pub exclude: Vec<String>,
+    /// Allowed audience classes; empty = no audience clause.
+    pub allowed_audiences: Vec<String>,
+}
+
+/// `TurnDecay`: time-decay for raw conversation-turn ranking.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurnDecay {
+    pub half_life_days: f64,
+    pub floor: f64,
+    pub now_ms: f64,
+}
+
+/// Options for the three searches beyond the CLI's defaults.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchOptions {
+    /// Restrict conversation-turn rows to this conversation; notes stay
+    /// global. `None` searches turns across all conversations (CLI).
+    pub conversation: Option<String>,
+    /// Decay conversation-turn scores by age; notes are immune.
+    pub decay: Option<TurnDecay>,
+    /// SQL-side turn candidate filter.
+    pub turn_filter: Option<TurnFilter>,
+}
+
+/// `DECAY_CANDIDATE_POOL`.
+const DECAY_CANDIDATE_POOL: usize = 25;
+
+/// `turnFilterSql`: the AND-clauses and bound params for a `TurnFilter`.
+fn turn_filter_sql(filter: Option<&TurnFilter>) -> (String, Vec<String>) {
+    let Some(f) = filter else {
+        return (String::new(), vec![]);
+    };
+    let mut clauses: Vec<String> = vec![];
+    let mut params: Vec<String> = vec![];
+    if let Some(c) = &f.exclude_conversation {
+        clauses.push("conversation != ?".into());
+        params.push(c.clone());
+    }
+    for e in &f.exclude {
+        clauses.push("conversation != ? AND substr(conversation, 1, ?) != ?".into());
+        params.push(e.clone());
+        params.push((e.encode_utf16().count() + 1).to_string());
+        params.push(format!("{e}:"));
+    }
+    if !f.allowed_audiences.is_empty() {
+        let ph = vec!["?"; f.allowed_audiences.len()].join(", ");
+        clauses.push(format!("audience IN ({ph})"));
+        params.extend(f.allowed_audiences.iter().cloned());
+    }
+    if clauses.is_empty() {
+        return (String::new(), vec![]);
+    }
+    (format!(" AND {}", clauses.join(" AND ")), params)
+}
+
+/// `turnDecayFactor`: `0.5^(age/half)`, clamped to `[floor, 1]`; a
+/// half-life of 0 or less disables decay.
+pub fn turn_decay_factor(age_days: f64, decay: &TurnDecay) -> f64 {
+    if decay.half_life_days <= 0.0 {
+        return 1.0;
+    }
+    let f = 0.5f64.powf(age_days.max(0.0) / decay.half_life_days);
+    decay.floor.max(f.min(1.0))
+}
+
+/// `parseTurnCreatedAtMs`: the ISO timestamp inside `[<role> <ISO>]\n…`.
+pub fn parse_turn_created_at_ms(content: &str) -> Option<f64> {
+    let mut chars = content.chars().peekable();
+    if chars.next()? != '[' {
+        return None;
+    }
+    let mut first = String::new();
+    while let Some(&c) = chars.peek() {
+        if js_space(c) {
+            break;
+        }
+        first.push(c);
+        chars.next();
+    }
+    if first.is_empty() || chars.next()? != ' ' {
+        return None;
+    }
+    let mut tok = String::new();
+    while let Some(&c) = chars.peek() {
+        if js_space(c) {
+            break;
+        }
+        tok.push(c);
+        chars.next();
+    }
+    let tok = tok.strip_suffix(']')?;
+    if tok.is_empty() {
+        return None;
+    }
+    crate::js::parse_iso(tok)
+}
+
+/// `turnDecayFactors`: path → decay multiplier for turn candidates.
+fn turn_decay_factors(
+    ix: &Index,
+    paths: &[String],
+    decay: &TurnDecay,
+) -> Option<HashMap<String, f64>> {
+    let mut factors = HashMap::new();
+    let turn_paths: Vec<&String> = paths.iter().filter(|p| p.starts_with("turns/")).collect();
+    if turn_paths.is_empty() {
+        return Some(factors);
+    }
+    let ph = vec!["?"; turn_paths.len()].join(", ");
+    let sql = format!("SELECT path, content FROM turn_docs WHERE path IN ({ph})");
+    let mut q = ix.db.prepare(&sql).ok()?;
+    let rows: Vec<(String, String)> = q
+        .query_map(params_from_iter(turn_paths.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .ok()?
+        .collect::<Result<_, _>>()
+        .ok()?;
+    for (path, content) in rows {
+        let Some(created_ms) = parse_turn_created_at_ms(&content) else {
+            continue;
+        };
+        let age_days = (decay.now_ms - created_ms) / 86_400_000.0;
+        factors.insert(path, turn_decay_factor(age_days, decay));
+    }
+    Some(factors)
+}
+
 /// `search()`: notes and turns by BM25, best first, `limit` of them.
 pub fn search(ix: &Index, query: &str, scope: &str, limit: usize) -> Option<Vec<Hit>> {
+    search_with(ix, query, scope, limit, &SearchOptions::default())
+}
+
+/// `search()` with conversation scoping, decay and turn filter.
+pub fn search_with(
+    ix: &Index,
+    query: &str,
+    scope: &str,
+    limit: usize,
+    opts: &SearchOptions,
+) -> Option<Vec<Hit>> {
     let limit = limit.clamp(1, 50);
     if crate::js::trim(query).is_empty() {
         return Some(vec![]);
@@ -167,12 +317,30 @@ pub fn search(ix: &Index, query: &str, scope: &str, limit: usize) -> Option<Vec<
         hits.extend(rows);
     }
     if scope == "all" || scope == "turns" {
-        let sql = format!(
-            "SELECT path, source, audience, origin, bm25(turn_docs) AS rank, {SNIPPET_TURNS} AS snip FROM turn_docs WHERE content MATCH ? ORDER BY rank LIMIT ?"
-        );
+        let turn_limit = if opts.decay.is_some() {
+            limit.max(DECAY_CANDIDATE_POOL)
+        } else {
+            limit
+        };
+        let (tf_where, tf_params) = turn_filter_sql(opts.turn_filter.as_ref());
+        let (sql, mut params): (String, Vec<rusqlite::types::Value>) = match &opts.conversation {
+            Some(conv) => (
+                format!("SELECT path, source, audience, origin, bm25(turn_docs) AS rank, {SNIPPET_TURNS} AS snip FROM turn_docs WHERE content MATCH ? AND conversation = ?{tf_where} ORDER BY rank LIMIT ?"),
+                vec![
+                    rusqlite::types::Value::Text(fts.clone()),
+                    rusqlite::types::Value::Text(conv.clone()),
+                ],
+            ),
+            None => (
+                format!("SELECT path, source, audience, origin, bm25(turn_docs) AS rank, {SNIPPET_TURNS} AS snip FROM turn_docs WHERE content MATCH ?{tf_where} ORDER BY rank LIMIT ?"),
+                vec![rusqlite::types::Value::Text(fts.clone())],
+            ),
+        };
+        params.extend(tf_params.into_iter().map(rusqlite::types::Value::Text));
+        params.push(rusqlite::types::Value::Integer(turn_limit as i64));
         let mut q = ix.db.prepare(&sql).ok()?;
-        let rows = q
-            .query_map(rusqlite::params![fts, limit as i64], |r| {
+        let mut turn_rows: Vec<Hit> = q
+            .query_map(params_from_iter(params.iter()), |r| {
                 Ok(Hit {
                     path: r.get(0)?,
                     scope: "turns".into(),
@@ -187,7 +355,21 @@ pub fn search(ix: &Index, query: &str, scope: &str, limit: usize) -> Option<Vec<
             .ok()?
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
-        hits.extend(rows);
+        let factors = match opts.decay {
+            Some(d) => {
+                let paths: Vec<String> = turn_rows.iter().map(|h| h.path.clone()).collect();
+                Some(turn_decay_factors(ix, &paths, &d)?)
+            }
+            None => None,
+        };
+        for h in &mut turn_rows {
+            if let Some(f) = factors.as_ref().and_then(|m| m.get(&h.path)) {
+                if let Some(s) = h.fts_score {
+                    h.fts_score = Some(s * f);
+                }
+            }
+        }
+        hits.extend(turn_rows);
     }
     let key = |h: &Hit| h.fts_score.unwrap_or(0.0);
     hits.sort_by(|a, b| desc(key(a), key(b)));
@@ -262,8 +444,7 @@ fn linked_paths(ix: &Index, src: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// `searchExpanded`: the BM25 hits, then up to `max_add` link-graph
-/// neighbours of the note hits, nearest first.
+/// `searchExpanded` on the CLI's defaults.
 pub fn search_expanded(
     ix: &Index,
     query: &str,
@@ -272,7 +453,28 @@ pub fn search_expanded(
     hops: i64,
     max_add: i64,
 ) -> Option<Vec<Hit>> {
-    let mut hits = search(ix, query, scope, limit)?;
+    search_expanded_with(
+        ix,
+        query,
+        scope,
+        limit,
+        hops,
+        max_add,
+        &SearchOptions::default(),
+    )
+}
+
+/// `searchExpanded` with conversation scoping, decay and turn filter.
+pub fn search_expanded_with(
+    ix: &Index,
+    query: &str,
+    scope: &str,
+    limit: usize,
+    hops: i64,
+    max_add: i64,
+    opts: &SearchOptions,
+) -> Option<Vec<Hit>> {
+    let mut hits = search_with(ix, query, scope, limit, opts)?;
     let max_add = max_add.max(0) as usize;
     if max_add == 0 {
         return Some(hits);
@@ -329,29 +531,48 @@ pub fn search_expanded(
 
 /// `allEmbeddings(space)` folded straight into `path → best cosine`, in
 /// first-seen order, plus the count of rows of another dimension.
-fn vector_scores(ix: &Index, query: &[f32], space: &Space) -> Option<(Vec<(String, f64)>, usize)> {
-    let pred = if space.legacy_gemini {
-        "(space_fingerprint = ? OR space_fingerprint IS NULL)"
-    } else {
-        "space_fingerprint = ?"
+fn vector_scores(
+    ix: &Index,
+    query: &[f32],
+    space: Option<&Space>,
+) -> Option<(Vec<(String, f64)>, usize)> {
+    let pred = match space {
+        Some(s) if s.legacy_gemini => {
+            Some(" WHERE (space_fingerprint = ? OR space_fingerprint IS NULL)")
+        }
+        Some(_) => Some(" WHERE space_fingerprint = ?"),
+        None => None,
     };
     let mut order: Vec<(String, f64)> = vec![];
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut incompatible = 0usize;
     // allEmbeddings' own SQL, so SQLite picks the same plan and row order.
     for sql in [
-        format!("SELECT path, chunk_idx, vec, text_sha, space_fingerprint FROM note_embeddings WHERE {pred}"),
-        format!("SELECT path, vec, text_sha, space_fingerprint FROM turn_embeddings WHERE {pred}"),
+        format!(
+            "SELECT path, chunk_idx, vec, text_sha, space_fingerprint FROM note_embeddings{}",
+            pred.unwrap_or("")
+        ),
+        format!(
+            "SELECT path, vec, text_sha, space_fingerprint FROM turn_embeddings{}",
+            pred.unwrap_or("")
+        ),
     ] {
         let note = sql.contains("chunk_idx");
         let (vec_col, fp_col) = if note { (2, 4) } else { (1, 3) };
         let mut q = ix.db.prepare(&sql).ok()?;
-        let mut rows = q.query([&space.fingerprint]).ok()?;
+        let mut rows = match space {
+            Some(s) => q.query([&s.fingerprint]).ok()?,
+            None => q.query([]).ok()?,
+        };
         while let Some(r) = rows.next().ok()? {
             let fp: Option<String> = r.get(fp_col).ok()?;
             // embeddingRowMatchesSpace, applied again in TypeScript.
-            if !(fp.as_deref() == Some(space.fingerprint.as_str()) || (fp.is_none() && space.legacy_gemini)) {
-                continue;
+            if let Some(space) = space {
+                if !(fp.as_deref() == Some(space.fingerprint.as_str())
+                    || (fp.is_none() && space.legacy_gemini))
+                {
+                    continue;
+                }
             }
             let path: String = r.get(0).ok()?;
             let blob = r.get_ref(vec_col).ok()?.as_blob().ok()?;
@@ -404,7 +625,7 @@ fn cosine(a: &[f32], b: &[u8]) -> f64 {
     }
 }
 
-/// `hybridSearch`: the BM25 pool and the cosine ranking fused by RRF (k=60).
+/// `hybridSearch` on the CLI's defaults.
 pub fn hybrid(
     ix: &Index,
     query: &str,
@@ -413,8 +634,54 @@ pub fn hybrid(
     limit: usize,
     space: &Space,
 ) -> Option<Vec<Hit>> {
+    hybrid_with(
+        ix,
+        query,
+        Some(vec),
+        scope,
+        limit,
+        Some(space),
+        &SearchOptions::default(),
+    )
+}
+
+/// `hybridSearch`: the BM25 pool and the cosine ranking fused by RRF (k=60),
+/// with conversation scoping, turn decay and turn filter support.
+pub fn hybrid_with(
+    ix: &Index,
+    query: &str,
+    query_vec: Option<&[f32]>,
+    scope: &str,
+    limit: usize,
+    space: Option<&Space>,
+    opts: &SearchOptions,
+) -> Option<Vec<Hit>> {
     let limit = limit.clamp(1, 50);
-    let fts_hits = search(ix, query, scope, POOL)?;
+    let inner = SearchOptions {
+        conversation: opts.conversation.clone(),
+        decay: None,
+        turn_filter: opts.turn_filter.clone(),
+    };
+    let fts_hits = search_with(ix, query, scope, POOL, &inner)?;
+
+    // No vector → FTS-only fallback. Still honour decay here.
+    let Some(vec) = query_vec.filter(|v| !v.is_empty()) else {
+        let Some(decay) = opts.decay else {
+            return Some(fts_hits.into_iter().take(limit).collect());
+        };
+        let paths: Vec<String> = fts_hits.iter().map(|h| h.path.clone()).collect();
+        let factors = turn_decay_factors(ix, &paths, &decay)?;
+        let key =
+            |h: &Hit| h.fts_score.unwrap_or(0.0) * factors.get(&h.path).copied().unwrap_or(1.0);
+        let mut out = fts_hits;
+        out.sort_by(|a, b| desc(key(a), key(b)));
+        out.truncate(limit);
+        for h in &mut out {
+            h.decay_factor = Some(factors.get(&h.path).copied().unwrap_or(1.0));
+        }
+        return Some(out);
+    };
+
     let (mut scores, incompatible) = vector_scores(ix, vec, space)?;
     if incompatible > 0 {
         crate::log::emit(
@@ -426,23 +693,45 @@ pub fn hybrid(
             ],
         );
     }
-    if scope != "all" {
+    if scope != "all" || opts.conversation.is_some() || opts.turn_filter.is_some() {
         let mut allowed: HashSet<String> = HashSet::new();
-        if scope == "memory" || scope == "kb" {
+        let search_scope = scope;
+        if search_scope == "all" {
+            let mut q = ix.db.prepare("SELECT path FROM files").ok()?;
+            for p in q.query_map([], |r| r.get::<_, String>(0)).ok()? {
+                allowed.insert(p.ok()?);
+            }
+        } else if search_scope == "memory" || search_scope == "kb" {
             let mut q = ix
                 .db
                 .prepare("SELECT path FROM files WHERE scope = ?")
                 .ok()?;
-            for p in q.query_map([scope], |r| r.get::<_, String>(0)).ok()? {
+            for p in q
+                .query_map([search_scope], |r| r.get::<_, String>(0))
+                .ok()?
+            {
                 allowed.insert(p.ok()?);
             }
         }
-        if scope == "turns" {
-            let mut q = ix
-                .db
-                .prepare("SELECT path FROM turn_docs WHERE 1 = 1")
-                .ok()?;
-            for p in q.query_map([], |r| r.get::<_, String>(0)).ok()? {
+        if search_scope == "all" || search_scope == "turns" {
+            let (tf_where, tf_params) = turn_filter_sql(opts.turn_filter.as_ref());
+            let (sql, mut params): (String, Vec<rusqlite::types::Value>) = match &opts.conversation
+            {
+                Some(conv) => (
+                    format!("SELECT path FROM turn_docs WHERE conversation = ?{tf_where}"),
+                    vec![rusqlite::types::Value::Text(conv.clone())],
+                ),
+                None => (
+                    format!("SELECT path FROM turn_docs WHERE 1 = 1{tf_where}"),
+                    vec![],
+                ),
+            };
+            params.extend(tf_params.into_iter().map(rusqlite::types::Value::Text));
+            let mut q = ix.db.prepare(&sql).ok()?;
+            for p in q
+                .query_map(params_from_iter(params.iter()), |r| r.get::<_, String>(0))
+                .ok()?
+            {
                 allowed.insert(p.ok()?);
             }
         }
@@ -452,7 +741,7 @@ pub fn hybrid(
     scores.sort_by(|a, b| desc(a.1, b.1));
     scores.truncate(POOL);
 
-    // rrfMerge([fts, vec]): first-insertion order, then a stable sort.
+    // rrfMerge([fts, vec]): first-insertion order.
     let mut fused: Vec<(String, f64)> = vec![];
     let mut at: HashMap<String, usize> = HashMap::new();
     let lists: [Vec<&str>; 2] = [
@@ -471,7 +760,23 @@ pub fn hybrid(
             }
         }
     }
-    fused.sort_by(|a, b| desc(a.1, b.1));
+
+    // Time-decay the fused scores of turn paths before the slice.
+    let factors = match opts.decay {
+        Some(d) => {
+            let paths: Vec<String> = fused.iter().map(|(p, _)| p.clone()).collect();
+            Some(turn_decay_factors(ix, &paths, &d)?)
+        }
+        None => None,
+    };
+    let order_key = |path: &str, rrf: f64| -> f64 {
+        rrf * factors
+            .as_ref()
+            .and_then(|m| m.get(path))
+            .copied()
+            .unwrap_or(1.0)
+    };
+    fused.sort_by(|a, b| desc(order_key(&a.0, a.1), order_key(&b.0, b.1)));
     fused.truncate(limit);
 
     let mut merged: Vec<Hit> = vec![];
@@ -495,11 +800,16 @@ pub fn hybrid(
             Some(h) => h.snippet.clone(),
             None => snippet_for_path(ix, &path)?,
         };
+        let decay_factor = factors
+            .as_ref()
+            .and_then(|m| m.get(&path))
+            .copied()
+            .unwrap_or(1.0);
         merged.push(Hit {
             fts_score: fts_hit.and_then(|h| h.fts_score),
             vec_score: vec_score.get(&path).copied(),
             rrf_score: Some(rrf),
-            decay_factor: Some(1.0),
+            decay_factor: Some(decay_factor),
             path,
             scope,
             source,
@@ -507,6 +817,7 @@ pub fn hybrid(
             origin,
             snippet,
             expanded: false,
+            cross_conversation: None,
         });
     }
     let vec_only: Vec<String> = merged
@@ -516,11 +827,14 @@ pub fn hybrid(
         .collect();
     if !vec_only.is_empty() {
         let ph = vec!["?"; vec_only.len()].join(", ");
+        let (tf_where, tf_params) = turn_filter_sql(opts.turn_filter.as_ref());
         let sql = format!(
-            "SELECT path, bm25(turn_docs) AS rank FROM turn_docs WHERE content MATCH ? AND path IN ({ph})  ORDER BY rank"
+            "SELECT path, bm25(turn_docs) AS rank FROM turn_docs WHERE content MATCH ? AND path IN ({ph}){tf_where} ORDER BY rank"
         );
-        let mut params: Vec<String> = vec![sanitize_fts_query(query)];
-        params.extend(vec_only);
+        let mut params: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Text(sanitize_fts_query(query))];
+        params.extend(vec_only.into_iter().map(rusqlite::types::Value::Text));
+        params.extend(tf_params.into_iter().map(rusqlite::types::Value::Text));
         let mut q = ix.db.prepare(&sql).ok()?;
         let rows: Vec<(String, f64)> = q
             .query_map(params_from_iter(params.iter()), |r| {
@@ -594,5 +908,296 @@ mod tests {
         assert!((cosine(&a, &b) - 1.0).abs() < 1e-12);
         let z: Vec<u8> = [0.0f32; 3].iter().flat_map(|x| x.to_ne_bytes()).collect();
         assert_eq!(cosine(&a, &z), 0.0);
+    }
+    fn test_ix() -> Index {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::memory::index_write::SCHEMA)
+            .unwrap();
+        Index { db }
+    }
+
+    fn add_note(ix: &Index, path: &str, scope: &str, title: &str, body: &str) {
+        ix.db
+            .execute(
+                "INSERT INTO notes(path, scope, type, title, tags, aliases, headings, body) VALUES (?, ?, 'concept', ?, '', '', '', ?)",
+                rusqlite::params![path, scope, title, body],
+            )
+            .unwrap();
+    }
+
+    fn add_turn(ix: &Index, path: &str, conversation: &str, content: &str, audience: &str) {
+        ix.db
+            .execute(
+                "INSERT INTO turn_docs(path, persona, conversation, role, turn_id, source, audience, origin, content) VALUES (?, 'p', ?, 'user', 1, 'user', ?, 'user', ?)",
+                rusqlite::params![path, conversation, audience, content],
+            )
+            .unwrap();
+    }
+
+    fn seal(_path: &str, iso: &str, text: &str) -> String {
+        format!("[user {iso}]\n{text}")
+    }
+
+    #[test]
+    fn turn_created_at_and_decay_match_typescript() {
+        let c = seal("turns/p/c/1", "2026-12-01T00:00:00.000Z", "hello");
+        let ms = parse_turn_created_at_ms(&c).unwrap();
+        assert_eq!(
+            ms,
+            crate::js::parse_iso("2026-12-01T00:00:00.000Z").unwrap()
+        );
+        assert_eq!(parse_turn_created_at_ms("[user]\nhi"), None);
+        assert_eq!(parse_turn_created_at_ms("no bracket"), None);
+        assert_eq!(parse_turn_created_at_ms("[user notadate]\nhi"), None);
+        let d = TurnDecay {
+            half_life_days: 30.0,
+            floor: 0.02,
+            now_ms: 0.0,
+        };
+        assert_eq!(turn_decay_factor(0.0, &d), 1.0);
+        assert!((turn_decay_factor(30.0, &d) - 0.5).abs() < 1e-12);
+        assert_eq!(turn_decay_factor(10_000.0, &d), 0.02);
+        assert_eq!(turn_decay_factor(-5.0, &d), 1.0);
+        let off = TurnDecay {
+            half_life_days: 0.0,
+            ..d
+        };
+        assert_eq!(turn_decay_factor(100.0, &off), 1.0);
+    }
+
+    #[test]
+    fn search_scopes_turns_to_conversation_and_applies_turn_filter() {
+        let ix = test_ix();
+        add_note(&ix, "kb/alpha.md", "kb", "alpha", "alpha note");
+        add_turn(
+            &ix,
+            "turns/p/phantomchat%3Aaaa/1",
+            "phantomchat:aaa",
+            &seal("a", "2026-12-20T00:00:00.000Z", "alpha aaa"),
+            "private",
+        );
+        add_turn(
+            &ix,
+            "turns/p/phantomchat%3Abbb/1",
+            "phantomchat:bbb",
+            &seal("b", "2026-12-20T00:00:00.000Z", "alpha bbb"),
+            "private",
+        );
+        add_turn(
+            &ix,
+            "turns/p/telegram%3A-100/1",
+            "telegram:-100",
+            &seal("c", "2026-12-20T00:00:00.000Z", "alpha group"),
+            "multi-party",
+        );
+
+        let all = search(&ix, "alpha", "all", 10).unwrap();
+        assert_eq!(all.len(), 4, "default searches every conversation");
+
+        let scoped = search_with(
+            &ix,
+            "alpha",
+            "all",
+            10,
+            &SearchOptions {
+                conversation: Some("phantomchat:aaa".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<&str> = scoped.iter().map(|h| h.path.as_str()).collect();
+        assert!(paths.contains(&"kb/alpha.md"));
+        assert!(paths.contains(&"turns/p/phantomchat%3Aaaa/1"));
+        assert!(!paths.contains(&"turns/p/phantomchat%3Abbb/1"));
+
+        let excl = search_with(
+            &ix,
+            "alpha",
+            "all",
+            10,
+            &SearchOptions {
+                turn_filter: Some(TurnFilter {
+                    exclude_conversation: Some("phantomchat:aaa".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<&str> = excl.iter().map(|h| h.path.as_str()).collect();
+        assert!(!paths.contains(&"turns/p/phantomchat%3Aaaa/1"));
+        assert!(paths.contains(&"turns/p/phantomchat%3Abbb/1"));
+        assert!(paths.contains(&"kb/alpha.md"));
+
+        let prefix = search_with(
+            &ix,
+            "alpha",
+            "all",
+            10,
+            &SearchOptions {
+                turn_filter: Some(TurnFilter {
+                    exclude: vec!["phantomchat".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<&str> = prefix.iter().map(|h| h.path.as_str()).collect();
+        assert!(!paths.contains(&"turns/p/phantomchat%3Aaaa/1"));
+        assert!(!paths.contains(&"turns/p/phantomchat%3Abbb/1"));
+        assert!(paths.contains(&"turns/p/telegram%3A-100/1"));
+
+        let mp = search_with(
+            &ix,
+            "alpha",
+            "turns",
+            10,
+            &SearchOptions {
+                turn_filter: Some(TurnFilter {
+                    allowed_audiences: vec!["multi-party".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<&str> = mp.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, vec!["turns/p/telegram%3A-100/1"]);
+    }
+
+    #[test]
+    fn search_and_fts_fallback_decay_age_turns() {
+        let ix = test_ix();
+        let now = crate::js::parse_iso("2026-12-21T00:00:00.000Z").unwrap();
+        let decay = TurnDecay {
+            half_life_days: 30.0,
+            floor: 0.02,
+            now_ms: now,
+        };
+        add_turn(
+            &ix,
+            "turns/p/fresh/1",
+            "fresh",
+            &seal("a", "2026-12-20T00:00:00.000Z", "alpha fresh"),
+            "private",
+        );
+        add_turn(
+            &ix,
+            "turns/p/stale/1",
+            "stale",
+            &seal("b", "2026-01-01T00:00:00.000Z", "alpha stale"),
+            "private",
+        );
+        // Give the stale turn a better raw BM25 so decay has to overcome it.
+        add_turn(
+            &ix,
+            "turns/p/stale/2",
+            "stale",
+            &seal("c", "2026-01-01T00:00:00.000Z", "alpha alpha alpha alpha"),
+            "private",
+        );
+        let raw = search(&ix, "alpha", "turns", 5).unwrap();
+        let raw_order: Vec<&str> = raw.iter().map(|h| h.path.as_str()).collect();
+        let decayed = search_with(
+            &ix,
+            "alpha",
+            "turns",
+            5,
+            &SearchOptions {
+                decay: Some(decay),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let decayed_order: Vec<&str> = decayed.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(raw_order.first(), Some(&"turns/p/stale/2"));
+        assert_eq!(decayed_order.first(), Some(&"turns/p/fresh/1"));
+
+        let hybrid = hybrid_with(
+            &ix,
+            "alpha",
+            None,
+            "turns",
+            5,
+            Some(&Space {
+                fingerprint: "fp".into(),
+                legacy_gemini: false,
+            }),
+            &SearchOptions {
+                decay: Some(decay),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(hybrid[0].path, "turns/p/fresh/1");
+        let fresh = hybrid.iter().find(|h| h.path == "turns/p/fresh/1").unwrap();
+        assert!((fresh.decay_factor.unwrap() - turn_decay_factor(1.0, &decay)).abs() < 1e-12);
+        let stale = hybrid.iter().find(|h| h.path == "turns/p/stale/2").unwrap();
+        assert!(stale.decay_factor.unwrap() < 0.05);
+    }
+
+    #[test]
+    fn hybrid_filters_vectors_by_conversation_and_turn_filter() {
+        let ix = test_ix();
+        let space = Space {
+            fingerprint: "fp".into(),
+            legacy_gemini: false,
+        };
+        let blob: Vec<u8> = [1.0f32, 0.0].iter().flat_map(|x| x.to_ne_bytes()).collect();
+        for (path, conv) in [
+            ("turns/p/phantomchat%3Aaaa/1", "phantomchat:aaa"),
+            ("turns/p/phantomchat%3Abbb/1", "phantomchat:bbb"),
+        ] {
+            add_turn(
+                &ix,
+                path,
+                conv,
+                &seal("t", "2026-12-20T00:00:00.000Z", "alpha"),
+                "private",
+            );
+            ix.db
+                .execute(
+                    "INSERT INTO turn_embeddings(path, vec, text_sha, space_fingerprint, embedded_at) VALUES (?, ?, 'sha', 'fp', '2026-12-20')",
+                    rusqlite::params![path, blob],
+                )
+                .unwrap();
+        }
+        let hits = hybrid_with(
+            &ix,
+            "alpha",
+            Some(&[1.0f32, 0.0]),
+            "turns",
+            10,
+            Some(&space),
+            &SearchOptions {
+                conversation: Some("phantomchat:aaa".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, vec!["turns/p/phantomchat%3Aaaa/1"]);
+
+        let hits = hybrid_with(
+            &ix,
+            "alpha",
+            Some(&[1.0f32, 0.0]),
+            "turns",
+            10,
+            Some(&space),
+            &SearchOptions {
+                turn_filter: Some(TurnFilter {
+                    exclude: vec!["phantomchat".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            hits.is_empty(),
+            "turn filter applies before the vector pool"
+        );
     }
 }

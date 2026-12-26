@@ -1,0 +1,40 @@
+ phantombot v<VERSION> ▸ bob                                       channel: stable · autostart: off
+
+ Say something to bob. ctrl+s for settings.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   KEY INSPECTOR — ctrl+k to close, bytes the terminal sent (latest last):
+     (press any key)
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+  ›
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+ ➤ ↵ Send ➤ Alt+↵ Line ▶ / Cmds ↕ ↑↓ Scroll ⚙ ctrl+s Settings ✖ ctrl+q Quit
+

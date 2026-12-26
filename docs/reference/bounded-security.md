@@ -64,7 +64,7 @@ false positives that held routine work scored 71-76. The scoring rubrics were
 re-anchored with it, so clear threats (hijack, credential or data theft, money,
 access changes, destruction) sit in the top band and other unsupported
 privileged work is "doubtful", not held. Live eval at 90 on the bundled corpora
-(`bun scripts/evalDecisionModelJudge.ts`), five runs after the
+(`cargo run -p phantomyard-engine --example eval_decision_model` in `app/`), five runs after the
 re-anchor: judge 0 false negatives, 0 false positives (lowest hold 95, highest
 allow 47 on the last three).
 
@@ -231,12 +231,12 @@ only operation, grant id, outcome and duration, never credentials or raw bodies.
 
 ## Rollout gate
 
-Run `tests/security-{broker,sandbox,session}.test.ts` and the compiled smoke on all
-three supported OSes. These test real host-file denial, symlink/junction escape,
-subprocess inheritance, network and the secret env, non-inet socket refusal
-(Linux), Bun execution, timeout, authenticated IPC, deterministic grant bounds
-and review publication semantics. The dedicated security-sandbox CI workflow
-runs the platform matrix.
+`app/engine/tests/live` starts the real sandbox on all three supported OSes: host-file
+denial, symlink/junction escape, subprocess inheritance, network and the secret env,
+non-inet socket refusal (Linux), timeout, authenticated IPC, closing a session while a
+command runs, and the built program as its own launcher. The `engine-live` job in the
+single CI workflow (`ci.yml`) runs it on every merged `rust` tip. Grant bounds and review
+publication semantics are unit tests in `app/engine/src/sandbox`.
 
 ## Policy example
 

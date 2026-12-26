@@ -4,7 +4,7 @@
 //! (it is GPL-3 and lives in the phantomchat repo; this app only loads it).
 //! The page talks to the desktop through `window.phantomchatDesktop`
 //! (src/api.js), the same API the Electron preload exposed. The phantombot
-//! engine runs as a sidecar (app/host), started on first use.
+//! engine runs in this process (host.rs), opened on first use.
 //!
 //! This file is the Electron main process's job: window, tray, presence,
 //! permission prompts and the command surface. Policy lives in the modules,
@@ -37,6 +37,7 @@ use std::{
     time::Duration,
 };
 
+use phantomyard_engine::{channels::hosted, engine::dispatch::HostEvent};
 use serde_json::{json, Value};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -49,7 +50,7 @@ use url::Url;
 use crate::{
     bridge::{desktop_fallback, external_link, frontend_url, is_app_url, node_platform},
     diagnostics::Logger,
-    host::{check_request, failure, HostClient, HostEvent, HostOptions},
+    host::{check_request, failure, HostClient, HostOptions},
     permissions::{Decision, PermissionSettings},
     presence::{PresenceCapability, PresenceSettings},
     prompt::PromptChoice,
@@ -61,7 +62,6 @@ use presence::APP_NAME;
 const MAIN: &str = "main";
 const API_JS: &str = include_str!("api.js");
 const NOT_AVAILABLE: &str = "not available to this page";
-const SIDECAR: &str = "phantombot-host";
 
 struct AppState {
     data_dir: PathBuf,
@@ -96,13 +96,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn sidecar_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent()
-        .map(|d| d.join(format!("{SIDECAR}{}", std::env::consts::EXE_SUFFIX)))
-        .unwrap_or_default()
-}
-
 /// The bridge, built on first use: the app key comes from the OS keystore,
 /// which can block, so never on the main thread.
 fn ensure_host(app: &AppHandle) -> HostClient {
@@ -113,11 +106,11 @@ fn ensure_host(app: &AppHandle) -> HostClient {
             let events = app.clone();
             let logger = state.logger.clone();
             HostClient::new(HostOptions {
-                binary: sidecar_path(),
                 root: state.data_dir.join("phantombot"),
                 data: state.data_dir.clone(),
                 app_key: keystore::app_key(),
-                on_event: Box::new(move |event| {
+                listen: Some(Arc::new(hosted::listen)),
+                on_event: Arc::new(move |event| {
                     let payload = match event {
                         HostEvent::Turn { turn_id, data } => {
                             json!({"turnId": turn_id, "event": data})
@@ -128,7 +121,7 @@ fn ensure_host(app: &AppHandle) -> HostClient {
                     };
                     let _ = events.emit_to(MAIN, "desktop:phantombot-event", payload);
                 }),
-                on_log: Box::new(move |line| logger.write("I", "phantombot", &line)),
+                on_log: Arc::new(move |line: &str| logger.write("I", "phantombot", line)),
             })
         })
         .clone()
@@ -576,7 +569,7 @@ async fn phantombot_call(
 }
 
 /// The other page APIs (decisionModel, embeddings, voiceModels, localPersonas,
-/// localTools): run by the sidecar with the page's positional arguments.
+/// localTools): run by the engine with the page's positional arguments.
 #[tauri::command]
 async fn desktop_call(
     app: AppHandle,
@@ -1214,16 +1207,15 @@ fn run_cli(args: &[String]) -> Option<i32> {
         return Some(0);
     }
     if args.iter().any(|a| a == "--phantombot-probe") {
-        // Packaging probe: proves the bundled engine runs on this install.
-        let out = std::process::Command::new(sidecar_path())
-            .arg("--version")
-            .output();
-        let ok = out
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-            .map(|v| v["phantombot"].is_string() && v["pi"].is_string())
-            .unwrap_or(false);
+        // Packaging probe: the installed program starts again as a command
+        // line run and its engine answers with this build's version.
+        let ok = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("--version").output())
+            .is_ok_and(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout).trim()
+                        == phantomyard_engine::version::VERSION
+            });
         println!(
             "{}",
             if ok {
@@ -1241,9 +1233,14 @@ fn run_cli(args: &[String]) -> Option<i32> {
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     // The front door: a command line run never reaches the GUI (front.rs).
-    match front::route(args.get(1..).unwrap_or_default(), front::interactive()) {
+    let argv0 = args.first().map(String::as_str).unwrap_or_default();
+    match front::route_named(
+        argv0,
+        args.get(1..).unwrap_or_default(),
+        front::interactive(),
+    ) {
         front::Route::Desktop => {}
-        route => std::process::exit(front::launch(route, &sidecar_path())),
+        route => std::process::exit(front::launch(route)),
     }
     if let Some(code) = run_cli(&args) {
         std::process::exit(code);

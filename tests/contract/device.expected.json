@@ -1,0 +1,147 @@
+{
+  "device help prints the tree and each subcommand's usage": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there). (phantombot device v0.1.0-dev)\n\nUSAGE phantombot device list|call\n\nCOMMANDS\n\n  list    List the principal's PCs that are online and lending tools.                                           \n  call    Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable.\n\nUse phantombot device <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there). (phantombot device v0.1.0-dev)\n\nUSAGE phantombot device list|call\n\nCOMMANDS\n\n  list    List the principal's PCs that are online and lending tools.                                           \n  call    Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable.\n\nUse phantombot device <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "List the principal's PCs that are online and lending tools. (device list)\n\nUSAGE device list [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).\n     --json    Machine-readable output.                                       \n     --wait    Seconds to wait for answers (default 5).                       \n\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable. (device call)\n\nUSAGE device call [OPTIONS] <DEVICE> <TOOL> --args\n\nARGUMENTS\n\n  DEVICE    Device name or id (from device list).          \n    TOOL    bash | read | write | edit | ls | find | grep    \n\nOPTIONS\n\n  --args (required)    The tool's arguments as JSON. bash {\"command\", \"timeout\"?}; read {\"path\", \"offset\"?, \"limit\"?}; write {\"path\", \"content\"}; edit {\"path\", \"edits\": [{\"oldText\", \"newText\"}]}; ls {\"path\"?, \"limit\"?}; find {\"pattern\", \"path\"?, \"limit\"?}; grep {\"pattern\", \"path\"?, \"glob\"?, \"ignoreCase\"?, \"literal\"?, \"context\"?, \"limit\"?}.\n          --timeout    Seconds the tool may run (default 120, max 600).                                                                                                                                                                                                                                                                              \n            --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                                                                                                                                                                                                                                                                 \n             --wait    Seconds to wait for the device to answer (default 8).                                                                                                                                                                                                                                                                         \n          --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                                                                                                                                                                                                                                                               \n             --json    Print the full result as JSON.                                                                                                                                                                                                                                                                                                \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "help wins anywhere in a device command's argv": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there). (phantombot device v0.1.0-dev)\n\nUSAGE phantombot device list|call\n\nCOMMANDS\n\n  list    List the principal's PCs that are online and lending tools.                                           \n  call    Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable.\n\nUse phantombot device <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable. (device call)\n\nUSAGE device call [OPTIONS] <DEVICE> <TOOL> --args\n\nARGUMENTS\n\n  DEVICE    Device name or id (from device list).          \n    TOOL    bash | read | write | edit | ls | find | grep    \n\nOPTIONS\n\n  --args (required)    The tool's arguments as JSON. bash {\"command\", \"timeout\"?}; read {\"path\", \"offset\"?, \"limit\"?}; write {\"path\", \"content\"}; edit {\"path\", \"edits\": [{\"oldText\", \"newText\"}]}; ls {\"path\"?, \"limit\"?}; find {\"pattern\", \"path\"?, \"limit\"?}; grep {\"pattern\", \"path\"?, \"glob\"?, \"ignoreCase\"?, \"literal\"?, \"context\"?, \"limit\"?}.\n          --timeout    Seconds the tool may run (default 120, max 600).                                                                                                                                                                                                                                                                              \n            --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                                                                                                                                                                                                                                                                 \n             --wait    Seconds to wait for the device to answer (default 8).                                                                                                                                                                                                                                                                         \n          --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                                                                                                                                                                                                                                                               \n             --json    Print the full result as JSON.                                                                                                                                                                                                                                                                                                \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "a missing required positional or flag is a usage error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable. (device call)\n\nUSAGE device call [OPTIONS] <DEVICE> <TOOL> --args\n\nARGUMENTS\n\n  DEVICE    Device name or id (from device list).          \n    TOOL    bash | read | write | edit | ls | find | grep    \n\nOPTIONS\n\n  --args (required)    The tool's arguments as JSON. bash {\"command\", \"timeout\"?}; read {\"path\", \"offset\"?, \"limit\"?}; write {\"path\", \"content\"}; edit {\"path\", \"edits\": [{\"oldText\", \"newText\"}]}; ls {\"path\"?, \"limit\"?}; find {\"pattern\", \"path\"?, \"limit\"?}; grep {\"pattern\", \"path\"?, \"glob\"?, \"ignoreCase\"?, \"literal\"?, \"context\"?, \"limit\"?}.\n          --timeout    Seconds the tool may run (default 120, max 600).                                                                                                                                                                                                                                                                              \n            --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                                                                                                                                                                                                                                                                 \n             --wait    Seconds to wait for the device to answer (default 8).                                                                                                                                                                                                                                                                         \n          --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                                                                                                                                                                                                                                                               \n             --json    Print the full result as JSON.                                                                                                                                                                                                                                                                                                \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: DEVICE\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable. (device call)\n\nUSAGE device call [OPTIONS] <DEVICE> <TOOL> --args\n\nARGUMENTS\n\n  DEVICE    Device name or id (from device list).          \n    TOOL    bash | read | write | edit | ls | find | grep    \n\nOPTIONS\n\n  --args (required)    The tool's arguments as JSON. bash {\"command\", \"timeout\"?}; read {\"path\", \"offset\"?, \"limit\"?}; write {\"path\", \"content\"}; edit {\"path\", \"edits\": [{\"oldText\", \"newText\"}]}; ls {\"path\"?, \"limit\"?}; find {\"pattern\", \"path\"?, \"limit\"?}; grep {\"pattern\", \"path\"?, \"glob\"?, \"ignoreCase\"?, \"literal\"?, \"context\"?, \"limit\"?}.\n          --timeout    Seconds the tool may run (default 120, max 600).                                                                                                                                                                                                                                                                              \n            --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                                                                                                                                                                                                                                                                 \n             --wait    Seconds to wait for the device to answer (default 8).                                                                                                                                                                                                                                                                         \n          --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                                                                                                                                                                                                                                                               \n             --json    Print the full result as JSON.                                                                                                                                                                                                                                                                                                \n\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: TOOL\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable. (device call)\n\nUSAGE device call [OPTIONS] <DEVICE> <TOOL> --args\n\nARGUMENTS\n\n  DEVICE    Device name or id (from device list).          \n    TOOL    bash | read | write | edit | ls | find | grep    \n\nOPTIONS\n\n  --args (required)    The tool's arguments as JSON. bash {\"command\", \"timeout\"?}; read {\"path\", \"offset\"?, \"limit\"?}; write {\"path\", \"content\"}; edit {\"path\", \"edits\": [{\"oldText\", \"newText\"}]}; ls {\"path\"?, \"limit\"?}; find {\"pattern\", \"path\"?, \"limit\"?}; grep {\"pattern\", \"path\"?, \"glob\"?, \"ignoreCase\"?, \"literal\"?, \"context\"?, \"limit\"?}.\n          --timeout    Seconds the tool may run (default 120, max 600).                                                                                                                                                                                                                                                                              \n            --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                                                                                                                                                                                                                                                                 \n             --wait    Seconds to wait for the device to answer (default 8).                                                                                                                                                                                                                                                                         \n          --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                                                                                                                                                                                                                                                               \n             --json    Print the full result as JSON.                                                                                                                                                                                                                                                                                                \n\n\n",
+        "stderr": "\n ERROR  Missing required argument: --args\n\n"
+      }
+    ],
+    "files": {}
+  },
+  "a bare device or an unknown subcommand prints the tree and an error": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there). (phantombot device v0.1.0-dev)\n\nUSAGE phantombot device list|call\n\nCOMMANDS\n\n  list    List the principal's PCs that are online and lending tools.                                           \n  call    Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable.\n\nUse phantombot device <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there). (phantombot device v0.1.0-dev)\n\nUSAGE phantombot device list|call\n\nCOMMANDS\n\n  list    List the principal's PCs that are online and lending tools.                                           \n  call    Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable.\n\nUse phantombot device <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      }
+    ],
+    "files": {}
+  },
+  "device usage is coloured only when consola colours the output": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Run tools on your principal's PC via the PhantomChat desktop app (needs Local tools ON for this persona there). (phantombot device v0.1.0-dev)\n\nUSAGE phantombot device list|call\n\nCOMMANDS\n\n  list    List the principal's PCs that are online and lending tools.                                           \n  call    Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable.\n\nUse phantombot device <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run one tool on a device. Tools: bash, read, write, edit, ls, find, grep. Exit 3 = device unavailable. (device call)\n\nUSAGE device call [OPTIONS] <DEVICE> <TOOL> --args\n\nARGUMENTS\n\n  DEVICE    Device name or id (from device list).          \n    TOOL    bash | read | write | edit | ls | find | grep    \n\nOPTIONS\n\n  --args (required)    The tool's arguments as JSON. bash {\"command\", \"timeout\"?}; read {\"path\", \"offset\"?, \"limit\"?}; write {\"path\", \"content\"}; edit {\"path\", \"edits\": [{\"oldText\", \"newText\"}]}; ls {\"path\"?, \"limit\"?}; find {\"pattern\", \"path\"?, \"limit\"?}; grep {\"pattern\", \"path\"?, \"glob\"?, \"ignoreCase\"?, \"literal\"?, \"context\"?, \"limit\"?}.\n          --timeout    Seconds the tool may run (default 120, max 600).                                                                                                                                                                                                                                                                              \n            --group    PhantomChat group id (default: from PHANTOMBOT_CONVERSATION).                                                                                                                                                                                                                                                                 \n             --wait    Seconds to wait for the device to answer (default 8).                                                                                                                                                                                                                                                                         \n          --persona    Persona (default PHANTOMBOT_PERSONA, then the default persona).                                                                                                                                                                                                                                                               \n             --json    Print the full result as JSON.                                                                                                                                                                                                                                                                                                \n\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {}
+  },
+  "an untrusted turn may not use the principal's PC": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; the principal's PC is for trusted turns only\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "refused: this is not a trusted turn; the principal's PC is for trusted turns only\n"
+      }
+    ],
+    "files": {}
+  },
+  "call checks its JSON and timeout before anything else": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--args must be JSON, e.g. '{\"command\":\"ls\"}'\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--timeout must be 1 .. 600 seconds\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--timeout must be 1 .. 600 seconds\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "--timeout must be 1 .. 600 seconds\n"
+      }
+    ],
+    "files": {}
+  },
+  "a persona without a PhantomChat channel has no device": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "persona 'ana' has no PhantomChat channel (no phantomchat.json)\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "persona 'kai' has no PhantomChat channel (no phantomchat.json)\n"
+      }
+    ],
+    "files": {}
+  }
+}

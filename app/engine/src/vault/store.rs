@@ -2,11 +2,10 @@
 //! one row per secret, AES-256-GCM under a key HKDF-derived from the persona's
 //! nsec. Either engine reads what the other wrote.
 //!
-//! The Rust side never creates a vault, an identity or a persona directory:
-//! [`super::resolve`] only hands over a vault whose `vault.sqlite` and
-//! `identity.json` already exist. Opening one runs the same `CREATE TABLE IF
-//! NOT EXISTS` and pragmas as TypeScript, so a file that has the table is
-//! left exactly as it was.
+//! [`Vault::open_existing`] never creates the file; [`Vault::open_or_create`]
+//! (`openVaultWithSecret`) does. Both run the same `CREATE TABLE IF NOT
+//! EXISTS` and pragmas as TypeScript, so a file that has the table is left
+//! exactly as it was.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
@@ -42,6 +41,9 @@ pub fn derive_key(secret_key: &[u8; 32]) -> Key<Aes256Gcm> {
 #[derive(Debug)]
 pub struct Undecryptable;
 
+/// What node:crypto throws for such a row.
+pub(crate) const UNDECRYPTABLE: &str = "Unsupported state or unable to authenticate data";
+
 pub struct Vault {
     db: Connection,
     cipher: Aes256Gcm,
@@ -51,9 +53,24 @@ impl Vault {
     /// Opens an EXISTING `vault.sqlite` (never creates the file), with the
     /// pragmas `openVaultWithSecret` sets.
     pub fn open_existing(persona_dir: &Path, secret_key: &[u8; 32]) -> rusqlite::Result<Vault> {
+        Self::open(persona_dir, secret_key, OpenFlags::empty())
+    }
+
+    /// `openVaultWithSecret`: as [`Self::open_existing`], creating
+    /// `vault.sqlite` when it is missing. The persona directory exists: it
+    /// holds the identity the key came from.
+    pub fn open_or_create(persona_dir: &Path, secret_key: &[u8; 32]) -> rusqlite::Result<Vault> {
+        Self::open(persona_dir, secret_key, OpenFlags::SQLITE_OPEN_CREATE)
+    }
+
+    fn open(
+        persona_dir: &Path,
+        secret_key: &[u8; 32],
+        create: OpenFlags,
+    ) -> rusqlite::Result<Vault> {
         let db = Connection::open_with_flags(
             vault_path(persona_dir),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | create,
         )?;
         // journal_mode returns a row; query it rather than execute.
         let _: String = db.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;

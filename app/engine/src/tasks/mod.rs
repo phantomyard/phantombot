@@ -1,95 +1,159 @@
-//! `phantombot task list|show|log` (src/cli/task.ts), ported read-only
-//! (#852 tasks, T1; invariant 104).
+//! `phantombot task` (src/cli/task.ts), with the command tree, help, usage
+//! errors and parser in `crate::cli`.
 //!
-//! The tasks and task_runs tables live in memory.sqlite, written only by the
-//! TypeScript engine (`task add|cancel|selftest` and `tick`). Rust reads them
-//! when the file carries exactly the schema version this build knows
-//! ([`crate::memdb`]) and is already in WAL mode, so opening it the way
-//! TypeScript does would change nothing.
-//!
-//! Taken: `task list` with `--all` and `--persona <name>`, `task show <id>`,
-//! `task log <id>`. Everything else goes to the TypeScript engine: other forms
-//! and `--help`; a config TypeScript would warn about; a missing database or
-//! one TypeScript would migrate; `--persona` naming no persona dir (its error
-//! text is TypeScript's); and any row Rust cannot print byte for byte the
-//! same ([`store`]): a time that is not the engine's own ISO form, a claim or
-//! secrets cell that is not plain JSON, a number past 2^53, a tie in the sort
-//! order SQLite may break differently, and every local time `formatLocal`
-//! would print in a zone Rust does not name with certainty
-//! ([`crate::localtime`]).
+//! The tasks and task_runs tables live in memory.sqlite ([`store`]). A command that cannot go on leaves its reason in
+//! [`resolve::take_failure`], which the front door prints.
 
-mod format;
-mod store;
+pub(crate) mod add;
+pub(crate) mod dispatch;
+pub(crate) mod format;
+pub(crate) mod run_tick;
+mod selftest;
+pub(crate) mod store;
+pub(crate) mod tick;
+pub(crate) mod tick_entry;
+pub(crate) mod wake;
 
+use crate::cli::{self, ArgDef, ArgKind, CommandDef, Parent, Parsed, RawStr};
 use crate::memory::config;
-use crate::vault::{err, out, parse, resolve};
+use crate::vault::{err, out, resolve};
+use crate::version;
+
+const HAND_OVER: i32 = i32::MIN;
 
 pub fn run(args: &[String]) -> Option<i32> {
-    let (sub, rest) = args.split_first()?;
-    match sub.as_str() {
-        "list" => list(rest),
-        "show" => one(rest, false),
-        "log" => one(rest, true),
-        _ => None,
+    let code = cli::run_command(
+        &TASK,
+        args,
+        Some(Parent {
+            name: "phantombot",
+            version: Some(version::VERSION),
+        }),
+    );
+    if code == HAND_OVER {
+        None
+    } else {
+        Some(code)
     }
+}
+
+/// `task cancel` as the `pbot_task` tool runner calls it, through
+/// [`crate::pbot_runner`] (`task add` is [`add::create`]).
+pub(crate) fn native_cancel(rest: &[String]) -> Option<i32> {
+    let [id] = rest else { return None };
+    cancel(parse_id(id))
 }
 
 fn open() -> Option<(resolve::Host, store::Store)> {
     let host = resolve::host()?;
-    let cfg = config::resolve(&host)?;
+    let cfg = config::resolve()?;
     let st = store::open(&cfg.memory_db)?;
     Some((host, st))
 }
 
-fn list(rest: &[String]) -> Option<i32> {
-    let a = parse(rest, 0, &["persona"], &[], &["all"])?;
+fn open_write() -> Option<(resolve::Host, store::Store)> {
+    let host = resolve::host()?;
+    let cfg = config::resolve()?;
+    let st = store::open_write(&cfg.memory_db)?;
+    Some((host, st))
+}
+
+/// `Number(args.id)`: a task id, or how JavaScript prints a number that can
+/// name no task (`1.5`, `NaN`).
+fn parse_id(s: &str) -> Result<i64, String> {
+    let n = crate::log_rotate::js_number_str(s);
+    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+        return Ok(n as i64);
+    }
+    Err(if n.is_finite() {
+        crate::memory::json::js_number(n)
+    } else {
+        n.to_string().replace("inf", "Infinity")
+    })
+}
+
+/// The `id` positional of `show`, `log` and `cancel`.
+fn id_arg(p: &Parsed) -> Result<i64, String> {
+    match p.str_value("id") {
+        RawStr::Str(s) => parse_id(s),
+        _ => Err("NaN".into()),
+    }
+}
+
+/// `task cancel <id>`: `TaskStore.cancel` — `active = 0`, 0 on a hit and 1
+/// when no row matched (already inactive counts as a hit).
+fn cancel(id: Result<i64, String>) -> Option<i32> {
+    let missing = |id: &str| {
+        err(&format!("task {id} not found (or already inactive)\n"));
+        Some(1)
+    };
+    let id = match id {
+        Ok(id) => id,
+        Err(id) => return missing(&id),
+    };
+    // A sandboxed turn's cancel goes to its broker, never run here.
+    let operation = serde_json::json!({ "kind": "task-cancel", "id": id });
+    if let Some(code) = crate::sandbox::sandbox_cli::forward_own_session(&operation) {
+        return Some(code);
+    }
+    let (_host, st) = open_write()?;
+    if !st.cancel(id)? {
+        return missing(&id.to_string());
+    }
+    out(&format!("task {id} cancelled\n"));
+    Some(0)
+}
+
+fn list(p: &Parsed) -> Option<i32> {
+    let requested = match p.str_value("persona") {
+        RawStr::Other => {
+            resolve::fail("--persona takes one name".into());
+            return None;
+        }
+        RawStr::Str(s) if !s.is_empty() => Some(s),
+        _ => None,
+    };
     let (host, st) = open()?;
-    let persona = match a.value("persona") {
-        // An explicit persona must exist; the error text is TypeScript's.
+    let persona = match requested {
         Some(p) => {
-            if !resolve::plain_name(p) || !host.personas_dir.join(p).is_dir() {
-                return None;
+            resolve::check_name(p)?;
+            let dir = host.personas_dir.join(p);
+            if !dir.is_dir() {
+                err(&format!("no persona '{p}' at {}\n", dir.display()));
+                return Some(2);
             }
             p.to_string()
         }
-        None => host
-            .env_persona
-            .clone()
-            .unwrap_or_else(|| host.default_persona.clone()),
+        None => host.env_persona.unwrap_or(host.default_persona),
     };
-    if !resolve::plain_name(&persona) {
-        return None;
-    }
-    let tasks = st.list(&persona, a.has("all"))?;
+    resolve::check_name(&persona)?;
+    let tasks = st.list(&persona, p.truthy("all"))?;
     if tasks.is_empty() {
         out(&format!("(no tasks for persona '{persona}')\n"));
         return Some(0);
     }
-    let me = format::hostname()?;
-    let mut text = String::new();
+    let me = format::hostname().unwrap_or_default();
     for t in &tasks {
-        text.push_str(&format::one_line(t, &me)?);
-        text.push('\n');
+        out(&format!("{}\n", format::one_line(t, &me)));
     }
-    out(&text);
     Some(0)
 }
 
 /// `show <id>` and `log <id>`.
-fn one(rest: &[String], with_runs: bool) -> Option<i32> {
-    let [id] = rest else { return None };
-    // `Number(args.id)`: plain decimal digits only (leading zeros read the
-    // same); anything else is TypeScript's to coerce.
-    if id.is_empty() || id.len() > 15 || !id.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let id: i64 = id.parse().ok()?;
+fn one(p: &Parsed, with_runs: bool) -> Option<i32> {
+    let missing = |id: &str| {
+        err(&format!("task {id} not found\n"));
+        Some(1)
+    };
+    let id = match id_arg(p) {
+        Ok(id) => id,
+        Err(id) => return missing(&id),
+    };
     let (_host, st) = open()?;
     let Some(t) = st.get(id)? else {
-        err(&format!("task {id} not found\n"));
-        return Some(1);
+        return missing(&id.to_string());
     };
-    let mut text = format::full(&t)?;
+    let mut text = format::full(&t);
     if with_runs {
         let runs = st.runs(id)?;
         text.push('\n');
@@ -98,14 +162,265 @@ fn one(rest: &[String], with_runs: bool) -> Option<i32> {
         } else {
             text.push_str(&format!("--- {} most recent runs ---\n", runs.len()));
             for r in &runs {
-                text.push_str(&format::run(r)?);
-                text.push('\n');
+                text.push_str(&format!("{}\n", format::run(r)));
             }
         }
     }
     out(&text);
     Some(0)
 }
+
+fn list_handler(p: &Parsed) -> i32 {
+    list(p).unwrap_or(HAND_OVER)
+}
+fn show_handler(p: &Parsed) -> i32 {
+    one(p, false).unwrap_or(HAND_OVER)
+}
+fn log_handler(p: &Parsed) -> i32 {
+    one(p, true).unwrap_or(HAND_OVER)
+}
+
+fn cancel_handler(p: &Parsed) -> i32 {
+    cancel(id_arg(p)).unwrap_or(HAND_OVER)
+}
+fn add_handler(p: &Parsed) -> i32 {
+    add::run(p).unwrap_or(HAND_OVER)
+}
+fn selftest_handler(p: &Parsed) -> i32 {
+    selftest::run(p).unwrap_or(HAND_OVER)
+}
+
+const ADD_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "prompt",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Prompt to fire at the scheduled time.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "description",
+        kind: ArgKind::Positional,
+        required: true,
+        description: "Human-readable label shown by `task list`.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "schedule",
+        kind: ArgKind::String,
+        required: false,
+        description: "5-field cron expression (legacy recurring). Prefer --every.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "in",
+        kind: ArgKind::String,
+        required: false,
+        description: "Fire once after this duration (e.g. 10m, 5h, 2d).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "at",
+        kind: ArgKind::String,
+        required: false,
+        description: "Fire once at this absolute time (ISO 8601).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "every",
+        kind: ArgKind::String,
+        required: false,
+        description: "Recurring interval (e.g. 1h, 30m, 2d, 1w).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "until",
+        kind: ArgKind::String,
+        required: false,
+        description: "Optional expiry date for recurring tasks (ISO 8601). Without one, the task runs forever and self-polices at each fire.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "count",
+        kind: ArgKind::String,
+        required: false,
+        description: "Optional max number of runs for recurring tasks.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "for",
+        kind: ArgKind::String,
+        required: false,
+        description: "Optional expiry duration for recurring tasks (e.g. 30d).",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "silent",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "DEPRECATED — no-op. Scheduled task fires are silent by default; use `phantombot notify` inside the task prompt to surface anything to the user.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "command",
+        kind: ArgKind::String,
+        required: false,
+        description: "Run this shell command directly at fire time instead of invoking the harness. Use for cheap pollers/integrations; call `phantombot ask` to wake the agent or `phantombot notify` only when something is new.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "secret",
+        kind: ArgKind::String,
+        required: false,
+        description: "Expose this env var to the command. Repeat for each secret; command tasks do not inherit the full Phantombot env.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "trusted",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Run each fire as a TRUSTED turn (no threat judge, no sandbox, full host access). Agent tasks only; accepted from a trusted turn or the owner's shell, refused from pollers and sandboxed turns.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "group",
+        kind: ArgKind::String,
+        required: false,
+        description: "Bind the task to a PhantomChat group (group id or conversation key): each fire posts its final reply into that group. One active task per group; trusted turns only.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "replace",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "With --group: cancel an active task already bound to the same group.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "force-long-running",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Allow recurring durations beyond the 90-day default cap.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona to file this task against. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
+        default: None,
+        alias: None,
+    },
+];
+
+const LIST_ARGS: &[ArgDef] = &[
+    ArgDef {
+        name: "all",
+        kind: ArgKind::Boolean,
+        required: false,
+        description: "Include inactive (cancelled / stopped) tasks too.",
+        default: None,
+        alias: None,
+    },
+    ArgDef {
+        name: "persona",
+        kind: ArgKind::String,
+        required: false,
+        description: "Persona whose tasks to list. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
+        default: None,
+        alias: None,
+    },
+];
+
+const ID_ARGS: &[ArgDef] = &[ArgDef {
+    name: "id",
+    kind: ArgKind::Positional,
+    required: true,
+    description: "Task id.",
+    default: None,
+    alias: None,
+}];
+
+const SELFTEST_ARGS: &[ArgDef] = &[ArgDef {
+    name: "persona",
+    kind: ArgKind::String,
+    required: false,
+    description: "Persona to run the selftest under. Defaults to PHANTOMBOT_PERSONA, then the host's default persona.",
+        default: None,
+        alias: None,
+    }];
+
+const ADD: CommandDef = CommandDef {
+    name: "add",
+    description: "Add a task. One-off by default (--in 10m or --at <time>). Recurring with --every (e.g. --every 1h) runs forever unless you add --until, --count, or --for. Add --command to run a local checker directly instead of waking the harness. Examples: phantombot task add \"Check mail\" \"mail check\" --every 1h; phantombot task add \"Poll Jira\" \"jira poll\" --every 1h --command /usr/local/bin/jira-poll --secret JIRA_API_KEY.",
+    args: ADD_ARGS,
+    subcommands: &[],
+    run: Some(add_handler),
+};
+
+const LIST: CommandDef = CommandDef {
+    name: "list",
+    description: "List active tasks for a persona.",
+    args: LIST_ARGS,
+    subcommands: &[],
+    run: Some(list_handler),
+};
+
+const SHOW: CommandDef = CommandDef {
+    name: "show",
+    description: "Show full detail of one task.",
+    args: ID_ARGS,
+    subcommands: &[],
+    run: Some(show_handler),
+};
+
+const CANCEL: CommandDef = CommandDef {
+    name: "cancel",
+    description: "Deactivate a task by id.",
+    args: ID_ARGS,
+    subcommands: &[],
+    run: Some(cancel_handler),
+};
+
+const LOG: CommandDef = CommandDef {
+    name: "log",
+    description: "Show fire history for one task.",
+    args: ID_ARGS,
+    subcommands: &[],
+    run: Some(log_handler),
+};
+
+const SELFTEST: CommandDef = CommandDef {
+    name: "selftest",
+    description: "Create a 60s self-test task that fires and verifies the scheduler is working.",
+    args: SELFTEST_ARGS,
+    subcommands: &[],
+    run: Some(selftest_handler),
+};
+
+pub(crate) const TASK: CommandDef = CommandDef {
+    name: "task",
+    description: "Add, list, inspect or cancel scheduled tasks that survive restarts.",
+    args: &[],
+    subcommands: &[ADD, LIST, SHOW, CANCEL, LOG, SELFTEST],
+    run: None,
+};
 
 #[cfg(test)]
 mod tests {
@@ -116,29 +431,36 @@ mod tests {
     }
 
     #[test]
-    fn other_forms_go_to_the_engine() {
+    fn help_and_usage_errors_are_answered_natively() {
         for args in [
-            vec!["list", "x"],
-            vec!["list", "--all=true"],
-            vec!["list", "--no-all"],
-            vec!["list", "--persona"],
-            vec!["list", "--persona", "007"],
+            vec!["--help"],
+            vec!["add", "--help"],
             vec!["list", "--help"],
-            vec!["show"],
-            vec!["show", "1", "2"],
-            vec!["show", "-1"],
-            vec!["show", "1.5"],
-            vec!["show", "0x10"],
-            vec!["show", "1e3"],
-            vec!["show", " 1"],
-            vec!["show", "1234567890123456"],
             vec!["show", "--help"],
-            vec!["log", "1", "--all"],
-            vec!["add", "p", "d", "--in", "10m"],
-            vec!["cancel", "1"],
-            vec!["selftest"],
+            vec!["cancel", "-h"],
+            vec!["log", "--help"],
+            vec!["selftest", "--help"],
         ] {
-            assert!(run(&a(&args)).is_none(), "{args:?}");
+            assert_eq!(run(&a(&args)), Some(0), "{args:?}");
+        }
+        for args in [vec!["show"], vec!["bogus"], vec!["add", "p"]] {
+            assert_eq!(run(&a(&args)), Some(1), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn ids_read_as_number_reads_them() {
+        for (raw, id) in [
+            ("7", 7),
+            ("0004", 4),
+            ("0x10", 16),
+            ("1e3", 1000),
+            ("1.0", 1),
+        ] {
+            assert_eq!(parse_id(raw), Ok(id), "{raw:?}");
+        }
+        for (raw, shown) in [("abc", "NaN"), ("1.5", "1.5"), ("-Infinity", "-Infinity")] {
+            assert_eq!(parse_id(raw), Err(shown.into()), "{raw:?}");
         }
     }
 }

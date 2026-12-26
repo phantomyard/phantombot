@@ -428,6 +428,11 @@
         "exit": 0,
         "stdout": "quick\n",
         "stderr": ""
+      },
+      {
+        "exit": 124,
+        "stdout": "",
+        "stderr": "vault exec: killed after 1s\n"
       }
     ],
     "files": {
@@ -464,7 +469,75 @@
       "legacy": []
     }
   },
-  "a fresh home: TypeScript creates the identity and the vault": {
+  "help: the command tree, every subcommand, and the usage errors": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "List secret names in the vault (values not printed). (vault list)\n\nUSAGE vault list [OPTIONS] \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Print the value of NAME from the vault. (vault get)\n\nUSAGE vault get [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to read    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Add or update the NAME=value entry in the vault. (vault set)\n\nUSAGE vault set [OPTIONS] <NAME> [VALUE]\n\nARGUMENTS\n\n   NAME    Secret name (e.g. GITHUB_TOKEN)            \n  VALUE    Value to store; omit to read from stdin    \n\nOPTIONS\n\n  --allowEmpty    Allow omitted-value stdin to store an empty value                            \n     --persona    Persona whose vault to use. Defaults to PHANTOMBOT_PERSONA / default persona.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Remove NAME from the vault. (vault unset)\n\nUSAGE vault unset [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to remove    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "Run COMMAND with only the named secrets in its env; prints its output, never the values. (vault exec)\n\nUSAGE vault exec [OPTIONS] <COMMAND>\n\nARGUMENTS\n\n  COMMAND    Shell command (quoted), run with bash -c    \n\nOPTIONS\n\n  --secrets    Comma-separated secret names to expose, e.g. GITHUB_CLASSIC_TOKEN\n  --timeout    Seconds before the command is killed (default 120, max 600)      \n  --persona    Persona whose vault to use.                                      \n\n",
+        "stderr": ""
+      },
+      {
+        "exit": 1,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  No command specified.\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Manage the encrypted secrets vault. Pipe values in to keep them out of argv. (phantombot vault v0.1.0-dev)\n\nUSAGE phantombot vault set|get|list|exec|unset\n\nCOMMANDS\n\n    set    Add or update the NAME=value entry in the vault.                                        \n    get    Print the value of NAME from the vault.                                                 \n   list    List secret names in the vault (values not printed).                                    \n   exec    Run COMMAND with only the named secrets in its env; prints its output, never the values.\n  unset    Remove NAME from the vault.                                                             \n\nUse phantombot vault <command> --help for more information about a command.\n\n",
+        "stderr": "\n ERROR  Unknown command bogus\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Print the value of NAME from the vault. (vault get)\n\nUSAGE vault get [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to read    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: NAME\n\n"
+      },
+      {
+        "exit": 1,
+        "stdout": "Remove NAME from the vault. (vault unset)\n\nUSAGE vault unset [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to remove    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": "\n ERROR  Missing required positional argument: NAME\n\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "Print the value of NAME from the vault. (vault get)\n\nUSAGE vault get [OPTIONS] <NAME>\n\nARGUMENTS\n\n  NAME    Secret name to read    \n\nOPTIONS\n\n  --persona    Persona whose vault to use.\n\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [],
+      "legacy": []
+    }
+  },
+  "a fresh home: the identity and the vault are created on first use": {
     "steps": [
       {
         "exit": 0,
@@ -491,7 +564,7 @@
       "legacy": []
     }
   },
-  "a persona whose nsec is only in phantomchat.json is migrated by TypeScript": {
+  "a persona whose nsec is only in phantomchat.json has it copied to identity.json": {
     "steps": [
       {
         "exit": 0,
@@ -513,7 +586,7 @@
       "legacy": []
     }
   },
-  "a legacy plaintext ~/.env is imported by TypeScript first": {
+  "a legacy plaintext ~/.env is imported first": {
     "steps": [
       {
         "exit": 0,
@@ -538,7 +611,7 @@
       ]
     }
   },
-  "a retired mirror in the launch vault is evicted by TypeScript": {
+  "a retired mirror in the launch vault is evicted": {
     "steps": [
       {
         "exit": 0,
@@ -560,7 +633,7 @@
       "legacy": []
     }
   },
-  "an undecryptable row is TypeScript's to report": {
+  "an undecryptable row is reported": {
     "steps": [
       {
         "exit": 1,
@@ -583,12 +656,12 @@
       "legacy": []
     }
   },
-  "a config.toml that will not parse is TypeScript's to report": {
+  "a config.toml that will not parse is reported": {
     "steps": [
       {
         "exit": 1,
         "stdout": "",
-        "stderr": "\n ERROR  Invalid TOML document: incomplete key-value declaration: no value specified\n\n1:  default_persona = \n                      ^\n\n ERROR  Invalid TOML document: incomplete key-value declaration: no value specified\n\n1:  default_persona = \n                      ^\n\n"
+        "stderr": "\n ERROR  Invalid TOML document: <REASON>\n\n1:  default_persona = \n                      ^\n\n ERROR  Invalid TOML document: <REASON>\n\n1:  default_persona = \n                      ^\n\n"
       }
     ],
     "files": {
@@ -596,6 +669,89 @@
         "phantom/identity.json seeded",
         "phantom/vault.sqlite",
         "  GOOD = \"fine\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "both legacy files reach every persona, ~/.env wins, a later rotation survives": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "user\n",
+        "stderr": "[log] {\"level\":\"info\",\"msg\":\"vault-migrate: fanned ~/.env into all persona vaults\",\"personaCount\":2,\"keyCount\":\"[REDACTED]\"}\n[log] {\"level\":\"warn\",\"msg\":\"vault-migrate: NOT importing non-secret names from <HOME>/config/phantombot/.env — retired config.toml mirrors would override config.toml on every startup, and routing names would let a vault choose which phantom a process is. Set a model with `phantombot /model` or in config.toml; choose a phantom with --persona or the configured default: PHANTOMBOT_PERSONA, PHANTOMBOT_PRIMARY_MODEL\"}\n[log] {\"level\":\"info\",\"msg\":\"vault-migrate: fanned central .env into all persona vaults\",\"personaCount\":2,\"keyCount\":\"[REDACTED]\"}\n"
+      },
+      {
+        "exit": 0,
+        "stdout": "saved SHARED to the vault\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "rotated\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "two words\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "kai/identity.json seeded",
+        "kai/vault.sqlite",
+        "  CENTRAL = \"two words\" (nonce 12, <TIME>)",
+        "  OWN = \"k\" (nonce 12, <TIME>)",
+        "  SHARED = \"user\" (nonce 12, <TIME>)",
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  CENTRAL = \"two words\" (nonce 12, <TIME>)",
+        "  SHARED = \"rotated\" (nonce 12, <TIME>)"
+      ],
+      "legacy": [
+        ".env",
+        ".env.migrated-to-vault",
+        "config/phantombot/.env",
+        "config/phantombot/.env.migrated-to-vault"
+      ]
+    }
+  },
+  "a vaulted personas dir moves the target, and exec does not see it": {
+    "steps": [
+      {
+        "exit": 0,
+        "stdout": "(no entries in the vault)\n",
+        "stderr": ""
+      },
+      {
+        "exit": 0,
+        "stdout": "[][]\n",
+        "stderr": ""
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json seeded",
+        "phantom/vault.sqlite",
+        "  HERE = \"1\" (nonce 12, <TIME>)",
+        "  PHANTOMBOT_PERSONAS_DIR = \"elsewhere\" (nonce 12, <TIME>)"
+      ],
+      "legacy": []
+    }
+  },
+  "an identity that will not parse is reported and kept": {
+    "steps": [
+      {
+        "exit": 1,
+        "stdout": "",
+        "stderr": "\n ERROR  identity.json exists at <HOME>/data/phantombot/personas/phantom/identity.json but its nsec is unreadable; refusing to return a transient identity that would orphan encrypted vault data\n\n ERROR  identity.json exists at <HOME>/data/phantombot/personas/phantom/identity.json but its nsec is unreadable; refusing to return a transient identity that would orphan encrypted vault data\n\n"
+      }
+    ],
+    "files": {
+      "personas": [
+        "phantom/identity.json <unreadable>",
+        "phantom/vault.sqlite",
+        "  GOOD = <undecryptable> (nonce 12, <TIME>)"
       ],
       "legacy": []
     }

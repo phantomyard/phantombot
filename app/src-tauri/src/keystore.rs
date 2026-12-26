@@ -1,4 +1,4 @@
-//! The app key the sidecar encrypts stored API keys with (app/host/cipher.ts).
+//! The app key the engine encrypts stored API keys with (`desktop/cipher.rs`).
 //!
 //! Electron's safeStorage kept a key in the OS keystore and encrypted in
 //! process. Same here: 32 random bytes live in the macOS Keychain, the Windows
