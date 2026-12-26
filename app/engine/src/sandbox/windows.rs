@@ -340,6 +340,8 @@ mod win {
         app_container_sid: *mut c_void,
         capabilities: *mut SidAndAttributes,
         capability_count: u32,
+        /// Must be zero, or Windows refuses the structure (error 87).
+        reserved: u32,
     }
 
     #[repr(C)]
@@ -1210,6 +1212,7 @@ mod win {
             app_container_sid: sid,
             capabilities: capability_list.as_ptr() as *mut SidAndAttributes,
             capability_count: 2,
+            reserved: 0,
         };
 
         let mut handles: Vec<*mut c_void> = Vec::new();

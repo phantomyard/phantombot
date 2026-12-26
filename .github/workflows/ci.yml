@@ -1,10 +1,7 @@
 name: PR checks
 
 # The repo's ONLY CI workflow (2026-12-23): every pull request gets one light
-# ubuntu pipeline, and every merged `rust` tip gets one heavy matrix. The
-# security-sandbox platform matrix used to be a second workflow firing its own
-# duplicate run on the same events; it is a job here now, so a merge produces
-# exactly ONE pipeline.
+# ubuntu pipeline, and every merged `rust` tip gets one heavy matrix.
 #
 #   pull_request -> main, rust   LIGHT SMOKE, ubuntu-latest only: changes,
 #                                typecheck, test (the two required checks on
@@ -14,8 +11,8 @@ name: PR checks
 #                                nothing on macOS or Windows, no bundling,
 #                                no sandbox legs, no contract suites.
 #   push         -> rust         HEAVY MATRIX once per merged tip: changes,
-#                                typecheck, test, test-windows, browser-live x3,
-#                                security-sandbox x4, release-guards,
+#                                typecheck, test, test-windows, engine-live x4
+#                                (real sandbox + browser), release-guards,
 #                                app-core (cargo fmt/clippy/test + contract
 #                                suites, including the repo guards and the
 #                                updater manifest), app-bundle x5 (two macOS,
@@ -177,50 +174,51 @@ jobs:
           printf 'runtime=%s\napp=%s\n' "$runtime" "$app" >> "$GITHUB_OUTPUT"
           echo "Runtime-affecting changes: $runtime; desktop app: $app"
 
-  browser-live:
+  engine-live:
+    # The Rust engine against the real operating system: its sandbox and the
+    # browser a turn drives (app/engine/tests/live, browser_live.rs). Nothing
+    # else in CI starts either one on macOS or Windows.
     needs: changes
     # Heavy matrix: only on the pushed `rust` tip, never per PR.
-    if: github.event_name == 'push' && needs.changes.outputs.runtime == 'true'
+    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            chrome: /usr/bin/google-chrome
-            binary: dist/browser-test
-            target: --target=bun-linux-x64-baseline
-          - os: macos-latest
-            chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
-            binary: dist/browser-test
-            target: ""
-          - os: windows-latest
-            chrome: C:\Program Files\Google\Chrome\Application\chrome.exe
-            binary: dist/browser-test.exe
-            target: ""
+          - { os: ubuntu-24.04, chrome: /usr/bin/google-chrome }
+          - { os: macos-15, chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome }
+          - { os: macos-26, chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome }
+          - { os: windows-2022, chrome: 'C:\Program Files\Google\Chrome\Application\chrome.exe' }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 40
+    env:
+      # Full debuginfo overflows the MSVC program database limit (LNK1140).
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-cache
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
-      - name: Compile the browser CLI for the real sandbox regression
-        run: bun build --compile ${{ matrix.target }} src/index.ts --outfile "${{ matrix.binary }}"
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: engine-live-${{ matrix.os }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: engine-live-${{ matrix.os }}-
       - name: Install test-only cached Chromium
-        run: bunx playwright@1.65.1 install --no-shell chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pb-playwright-cache
+        run: npx --yes playwright@1.65.1 install --no-shell chromium
       - name: Configure the cached Chromium Linux sandbox
         if: runner.os == 'Linux'
-        env:
-          CACHE_ROOT: ${{ runner.temp }}/pb-playwright-cache
         run: |
           set -euo pipefail
           # Operator setup for this disposable CI browser only. The runtime
           # never elevates permissions or disables Chrome's sandbox.
           # The archive spells it chrome_sandbox; Chrome looks for the hyphen.
-          mapfile -d '' helpers < <(find "$CACHE_ROOT" -type f -name chrome_sandbox -print0)
+          mapfile -d '' helpers < <(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome_sandbox -print0)
           test "${#helpers[@]}" -gt 0
           for helper in "${helpers[@]}"; do
             sudo install -o root -g root -m 4755 "$helper" "${helper%/*}/chrome-sandbox"
@@ -228,20 +226,21 @@ jobs:
       - name: Configure the cached Chromium Windows sandbox
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          CACHE_ROOT: ${{ runner.temp }}/pb-playwright-cache
         run: |
           # Downloaded binaries need AppContainer read/execute access. Apply
           # only to this disposable cache, never the runner's other files.
-          icacls $env:CACHE_ROOT /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
+          icacls $env:PLAYWRIGHT_BROWSERS_PATH /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' /T /Q
           if ($LASTEXITCODE -ne 0) { throw "Cached Chromium sandbox ACL setup failed" }
-      - name: Verify real Chrome rendering and profile isolation
-        run: bun test tests/browser-discovery.test.ts tests/browser-cache-live.test.ts tests/browser-live.test.ts tests/browser-broker-live.test.ts
+      - name: Sandbox and browser on this system
+        working-directory: app
         env:
           PHANTOMBOT_BROWSER_LIVE: "1"
-          PHANTOMBOT_BROWSER_CACHE_LIVE: ${{ runner.temp }}/pb-playwright-cache
+          PHANTOMBOT_BROWSER_CACHE_LIVE: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           BUN_CHROME_PATH: ${{ matrix.chrome }}
-          PHANTOMBOT_BROWSER_TEST_BINARY: ${{ matrix.binary }}
+        run: cargo test --locked -p phantomyard-engine --test live --test browser_live --no-fail-fast
+      - name: Read macOS sandbox denials after a failed gate
+        if: failure() && runner.os == 'macOS'
+        run: /usr/bin/log show --last 3m --style compact --predicate 'process == "sandbox-exec" OR process == "sh" OR process == "echo"' | tail -100
 
   typecheck:
     needs: changes
@@ -404,41 +403,6 @@ jobs:
             $errors | ForEach-Object { Write-Host $_.Message }
             throw "the documented one-liner would fail to parse under Windows PowerShell $($PSVersionTable.PSVersion)"
           }
-
-  # Security sandbox: the OS-sandbox platform matrix, folded in from the former
-  # security-sandbox.yml workflow (2026-12-23) so one merge = one pipeline
-  # instead of two workflows each firing on the same event.
-  security-sandbox:
-    needs: changes
-    # Heavy matrix: pushed `rust` tip only. The per-PR ubuntu leg it used to run
-    # was one more job on every PR; the full 4-OS matrix per merged tip is the
-    # gate that actually catches sandbox regressions.
-    if: github.event_name == 'push' && needs.changes.outputs.runtime == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, macos-26, windows-2022]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.x
-      - run: bun install --frozen-lockfile
-      - run: bun test tests/security-broker.test.ts tests/security-sandbox.test.ts tests/security-session.test.ts tests/security-task-cancellation.test.ts
-      - name: Compile the runtime and exercise the actual shipped launcher
-        shell: bash
-        run: |
-          bun build --compile ./src/index.ts --outfile dist/phantombot-security${{ runner.os == 'Windows' && '.exe' || '' }}
-          bun scripts/securityCompiledSmoke.ts ./dist/phantombot-security${{ runner.os == 'Windows' && '.exe' || '' }}
-      - name: Exercise compiled self-cancellation inside the OS sandbox
-        if: runner.os != 'Windows'
-        shell: bash
-        run: PHANTOMBOT_TEST_SELF_CANCEL_BINARY="$PWD/dist/phantombot-security" bun test tests/security-task-cancellation.test.ts -t "compiled CLI"
-      - name: Read macOS sandbox denials after a failed gate
-        if: failure() && runner.os == 'macOS'
-        run: /usr/bin/log show --last 3m --style compact --predicate 'process == "sandbox-exec" OR process == "sh" OR process == "echo"' | tail -100
 
   # ---- Phantomyard Desktop (app/) ----
 

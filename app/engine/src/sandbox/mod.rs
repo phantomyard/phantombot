@@ -645,6 +645,18 @@ pub fn length_join(base: &str, name: &str) -> String {
         .into_owned()
 }
 
+/// `realpathSync`: the path without links. On Windows also without the `\\?\`
+/// that `canonicalize` puts in front, which no program accepts as its working
+/// folder.
+pub fn real_path(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    if cfg!(windows) {
+        let plain = windows::strip_verbatim_prefix(&real.to_string_lossy());
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(real)
+}
+
 /// Resolved, existing, absolute paths only (a symlink grants its target).
 pub fn resolve_read_paths(paths_list: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

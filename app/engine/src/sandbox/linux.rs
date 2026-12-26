@@ -11,7 +11,7 @@
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use super::linux_notify::AlignedControl;
 
@@ -284,7 +284,18 @@ fn seccomp_nr() -> libc::c_long {
 /// CONFIG_SECURITY_LANDLOCK (#795).
 pub fn linux_landlock_missing() -> Option<String> {
     static PROBE: OnceLock<Option<String>> = OnceLock::new();
+    let forced = LANDLOCK_FOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    if forced.is_some() {
+        return forced.clone();
+    }
     PROBE.get_or_init(probe_landlock).clone()
+}
+
+static LANDLOCK_FOR_TESTS: Mutex<Option<String>> = Mutex::new(None);
+
+/// Test seam only: pretends Landlock is missing for this reason (None = real check).
+pub fn set_linux_landlock_for_tests(missing: Option<&str>) {
+    *LANDLOCK_FOR_TESTS.lock().unwrap_or_else(|e| e.into_inner()) = missing.map(str::to_string);
 }
 
 fn probe_landlock() -> Option<String> {

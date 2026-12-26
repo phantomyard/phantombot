@@ -231,12 +231,12 @@ only operation, grant id, outcome and duration, never credentials or raw bodies.
 
 ## Rollout gate
 
-Run `tests/security-{broker,sandbox,session}.test.ts` and the compiled smoke on all
-three supported OSes. These test real host-file denial, symlink/junction escape,
-subprocess inheritance, network and the secret env, non-inet socket refusal
-(Linux), Bun execution, timeout, authenticated IPC, deterministic grant bounds
-and review publication semantics. The `security-sandbox` job in the single CI
-workflow (`ci.yml`) runs that platform matrix on every merged `rust` tip.
+`app/engine/tests/live` starts the real sandbox on all three supported OSes: host-file
+denial, symlink/junction escape, subprocess inheritance, network and the secret env,
+non-inet socket refusal (Linux), timeout, authenticated IPC, closing a session while a
+command runs, and the built program as its own launcher. The `engine-live` job in the
+single CI workflow (`ci.yml`) runs it on every merged `rust` tip. Grant bounds and review
+publication semantics are unit tests in `app/engine/src/sandbox`.
 
 ## Policy example
 

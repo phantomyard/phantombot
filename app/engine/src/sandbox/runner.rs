@@ -16,10 +16,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::{
-    discard_sandbox_home, encode_read_paths, link_home_paths, neutral_sandbox_home,
+    discard_sandbox_home, encode_read_paths, link_home_paths, neutral_sandbox_home, real_path,
     resolve_read_paths, sandbox_environment, seatbelt_profile, SandboxContext, SandboxHostPaths,
     SandboxSecrets, ENV_SANDBOX_READ, SANDBOX_SUBCOMMAND,
 };
+use crate::turn::harness::AbortSignal;
 
 /// Maximum output kept per stream pair (stdout+stderr share the cap).
 pub const MAX_OUTPUT: usize = 512 * 1024;
@@ -45,6 +46,8 @@ pub struct SandboxOptions {
     pub secrets: Option<SandboxSecrets>,
     pub host_paths: Option<SandboxHostPaths>,
     pub context: Option<SandboxContext>,
+    /// Ends the command (and everything it started) when it fires.
+    pub signal: Option<AbortSignal>,
     /// Test/runtime host self-exec override; never from model input.
     pub launcher: Option<Vec<String>>,
 }
@@ -61,7 +64,10 @@ pub fn run_sandbox(
     command: &str,
     opts: &SandboxOptions,
 ) -> Result<SandboxResult, String> {
-    let workspace = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+    if opts.signal.as_ref().is_some_and(AbortSignal::is_aborted) {
+        return Err("sandbox cancelled".to_string());
+    }
+    let workspace = real_path(workspace).map_err(|e| e.to_string())?;
     let ws = workspace.to_string_lossy().into_owned();
     let empty = SandboxHostPaths::default();
     let host_paths = opts.host_paths.as_ref().unwrap_or(&empty);
@@ -300,9 +306,11 @@ pub fn run_sandbox(
     let timeout_done = Arc::new((Mutex::new(false), Condvar::new()));
     let timeout_thread = {
         let timeout_done = Arc::clone(&timeout_done);
+        let signal = opts.signal.clone();
         thread::spawn(move || {
             // Held until after the kill, so the run cannot end in between.
-            let done = wait_until_done(&timeout_done, Duration::from_millis(timeout_ms));
+            let limit = Duration::from_millis(timeout_ms);
+            let done = wait_until_done(&timeout_done, limit, signal.as_ref());
             if !*done {
                 kill_tree(pid);
             }
@@ -343,15 +351,31 @@ pub fn run_sandbox(
     })
 }
 
-/// Waits until the run is done or `limit` has passed; the guard says which.
-/// A run that ended before the wait began has already notified, and a spurious
-/// wakeup is not a timeout, so only the flag counts.
-fn wait_until_done(done: &(Mutex<bool>, Condvar), limit: Duration) -> MutexGuard<'_, bool> {
+/// How often a run looks whether it was cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+
+/// Waits until the run is done, `limit` has passed or `signal` fires; the guard
+/// says whether it is done. A run that ended before the wait began has already
+/// notified, and a spurious wakeup is not a timeout, so only the flag counts.
+fn wait_until_done<'a>(
+    done: &'a (Mutex<bool>, Condvar),
+    limit: Duration,
+    signal: Option<&AbortSignal>,
+) -> MutexGuard<'a, bool> {
     let (lock, cv) = done;
-    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    cv.wait_timeout_while(guard, limit, |done| !*done)
-        .unwrap_or_else(|e| e.into_inner())
-        .0
+    let deadline = Instant::now() + limit;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if *guard || left.is_zero() || signal.is_some_and(AbortSignal::is_aborted) {
+            return guard;
+        }
+        let step = signal.map_or(left, |_| left.min(CANCEL_POLL));
+        guard = cv
+            .wait_timeout(guard, step)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
 }
 
 /// `sandboxExecChild` (`__sandbox_exec`): validates the launch arguments and
@@ -380,7 +404,7 @@ pub fn sandbox_exec_child(args: &[String]) -> Result<(), String> {
             .filter(|p| !p.is_empty() && Path::new(p).is_absolute())
             .map(str::to_owned)
             .collect();
-        let workspace_real = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+        let workspace_real = real_path(workspace).map_err(|e| e.to_string())?;
         let executable_real = std::fs::canonicalize(executable).map_err(|e| e.to_string())?;
         std::env::set_current_dir(&workspace_real).map_err(|e| e.to_string())?;
         super::linux::linux_sandbox(
@@ -393,7 +417,7 @@ pub fn sandbox_exec_child(args: &[String]) -> Result<(), String> {
     #[cfg(windows)]
     {
         let _ = argv;
-        let workspace_real = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+        let workspace_real = real_path(workspace).map_err(|e| e.to_string())?;
         let code = super::windows::windows_sandbox(&workspace_real.to_string_lossy(), executable)?;
         std::process::exit(code);
     }
@@ -780,10 +804,14 @@ mod tests {
         let limit = Duration::from_secs(20);
         let ended = (Mutex::new(true), Condvar::new());
         let started = Instant::now();
-        assert!(*wait_until_done(&ended, limit));
+        assert!(*wait_until_done(&ended, limit, None));
         assert!(started.elapsed() < limit);
         let running = (Mutex::new(false), Condvar::new());
-        assert!(!*wait_until_done(&running, Duration::from_millis(5)));
+        assert!(!*wait_until_done(&running, Duration::from_millis(5), None));
+        let cancelled = AbortSignal::new();
+        cancelled.abort();
+        assert!(!*wait_until_done(&running, limit, Some(&cancelled)));
+        assert!(started.elapsed() < limit);
     }
 
     #[test]

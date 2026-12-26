@@ -162,7 +162,7 @@ sets a printable ASCII override (1–512 characters); omitted retains it, null r
 Custom strings suppress UA client hints (omit CDP metadata), reset restores the
 original hints. Overrides are tab-local and end on close/worker shutdown; CLI
 `--user-agent ""` maps to null. Page content remains untrusted data. Tests:
-`tests/browser.test.ts` and `tests/browser-live.test.ts`; the latter exercises
+`app/engine/src/browser_*.rs`, `app/engine/tests/live/browser.rs` and `app/engine/tests/browser_live.rs`; the last exercises
 actual Chrome and subprocess IPC and runs on all three desktop platforms.
 
 <a id="inv-29"></a>
