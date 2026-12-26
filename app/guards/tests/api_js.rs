@@ -13,6 +13,11 @@
 //!     PhantomChat's uiNotificationsManager drives it.
 //!   - `api_glue.mjs`: the in-app permission pre-flight around
 //!     getUserMedia/getDisplayMedia and the Linux paste fallback.
+//!
+//! The harnesses need `node`, which is on the GitHub runners and the Linux boxes
+//! this suite targets but is not a Windows developer prerequisite; gate to unix so
+//! `cargo test --workspace` on Windows compiles and the app-core job still runs it.
+#![cfg(unix)]
 
 use phantomyard_guards::repo_root;
 use std::process::Command;

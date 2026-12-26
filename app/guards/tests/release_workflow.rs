@@ -18,6 +18,11 @@
 //! existing scheduled tasks and the notes said nothing beyond the PR title.
 //! These tests run the workflow's real shell and jq, so deleting either half
 //! of the wiring turns them red.
+//!
+//! POSIX-only guard: the behaviour-change cases run the workflow's own `bash` and
+//! `jq`, so the target is gated to unix — `cargo test --workspace` on a Windows
+//! checkout must still compile (`jq` is not part of a Windows toolchain).
+#![cfg(unix)]
 
 use phantomyard_guards::read;
 use regex::Regex;

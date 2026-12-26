@@ -11,6 +11,11 @@
 //! Every run gets its own tempdir HOME/SHELL/ZDOTDIR so a test can never
 //! write the developer's real rc file (it did, twice: 2026-09-11 and
 //! 2026-09-17).
+//!
+//! POSIX-only guard: it writes a `#!/bin/sh` stand-in and runs `sh install.sh`, so the
+//! target is gated to unix — `cargo test --workspace` on a Windows checkout must
+//! still compile (this suite never ran on Windows before either).
+#![cfg(unix)]
 
 use phantomyard_guards::repo_root;
 use regex::Regex;
