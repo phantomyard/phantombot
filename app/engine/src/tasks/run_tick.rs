@@ -357,6 +357,9 @@ mod tests {
             }
             Ok(Some(4242))
         }
+        fn wait_detached(&mut self, _pid: u32) -> crate::tasks::dispatch::Detached {
+            crate::tasks::dispatch::Detached::Moved
+        }
     }
 
     fn setup(tag: &str) -> (std::path::PathBuf, Arc<Mutex<Store>>, std::path::PathBuf) {
