@@ -23,13 +23,69 @@
   SendMessage 0xFFFF 0x001A 0 "STR:Environment" /TIMEOUT=5000
 !macroend
 
+; A phantom that starts with Windows runs this same program from $INSTDIR in
+; Windows' own session. An installer in the user's session may not close it,
+; so the check for a running app fails the whole install, and so does writing
+; bin\phantomyard-ai.com, a hard link to that program. A running program can be
+; renamed, though: as in the engine's own update (update/binary.rs) it goes
+; aside and runs on, and its next start gets the new one. Only for an install
+; without questions: the wizard asks to close the app.
+Var PhantomyardAsideExe
+Var PhantomyardAsideCom
+
+!macro PHANTOMYARD_MOVE_ASIDE FILE ASIDE
+  ${If} ${FileExists} "${FILE}"
+    StrCpy ${ASIDE} "${FILE}.old"
+    Delete "${ASIDE}"
+    ${If} ${FileExists} "${ASIDE}"
+      ; An earlier one that still runs keeps its name.
+      System::Call 'kernel32::GetTickCount()i.r0'
+      StrCpy ${ASIDE} "${FILE}.$0.old"
+    ${EndIf}
+    ClearErrors
+    Rename "${FILE}" "${ASIDE}"
+    ${If} ${Errors}
+      StrCpy ${ASIDE} ""
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+    !insertmacro PHANTOMYARD_MOVE_ASIDE "$INSTDIR\phantomyard-ai.exe" $PhantomyardAsideExe
+    !insertmacro PHANTOMYARD_MOVE_ASIDE "$INSTDIR\bin\phantomyard-ai.com" $PhantomyardAsideCom
+  ${EndIf}
+!macroend
+
+; An install that stops half way puts back what it moved, or the phantom could
+; not start again.
+Function .onInstFailed
+  StrCmp $PhantomyardAsideExe "" com
+  Delete "$INSTDIR\phantomyard-ai.exe"
+  Rename "$PhantomyardAsideExe" "$INSTDIR\phantomyard-ai.exe"
+  com:
+  StrCmp $PhantomyardAsideCom "" done
+  Delete "$INSTDIR\bin\phantomyard-ai.com"
+  Rename "$PhantomyardAsideCom" "$INSTDIR\bin\phantomyard-ai.com"
+  done:
+FunctionEnd
+
 !macro NSIS_HOOK_POSTINSTALL
   ; Apps up to the Rust switch shipped the TypeScript engine as a second
   ; program. An update installs over the top, so that file would stay behind.
   Delete "$INSTDIR\phantombot-host.exe"
+  ; What went aside and does not run any more; a running one stays.
+  Delete "$INSTDIR\phantomyard-ai.exe*.old"
+  Delete "$INSTDIR\bin\phantomyard-ai.com*.old"
   !insertmacro PHANTOMYARD_USER_PATH add
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  Delete "$INSTDIR\phantomyard-ai.exe*.old"
+  Delete "$INSTDIR\bin\phantomyard-ai.com*.old"
+  RMDir "$INSTDIR\bin"
+  RMDir "$INSTDIR"
   !insertmacro PHANTOMYARD_USER_PATH remove
 !macroend
