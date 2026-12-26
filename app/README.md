@@ -65,8 +65,7 @@ Needs Rust stable, [Bun](https://bun.sh), and on Linux
 ```sh
 bun install && (cd app && bun install)
 cd app && bun node_modules/@tauri-apps/cli/tauri.js build   # local unsigned bundle
-cargo test --workspace                               # shell tests
-bun test app/src-tauri/src app/scripts               # api.js and manifest tests (from the repo root)
+cargo test --workspace                               # engine, shell, repo guards and manifest tests
 ```
 
 A debug build may load a local PWA: `PHANTOMYARD_FRONTEND_ORIGIN=http://localhost:8080`.
@@ -109,6 +108,6 @@ The app is built, signed and released together with phantombot, same version.
   by UNUserNotificationCenter (`notify_mac.rs`) under the same permission
   policy, with the lifecycle the PWA uses: `close()` removes the alert, a
   click or dismissal fires `onclick`/`onclose`, a same-tag alert replaces the
-  older one (`src/api.test.ts`).
+  older one (`app/guards/tests/js/api_notification.mjs`, run by `tests/api_js.rs`).
 - Tauri's native drag/drop handler is off for the window, so the PWA's HTML5
   attachment drops work on Windows (WebView2).

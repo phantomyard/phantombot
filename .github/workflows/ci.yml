@@ -13,9 +13,11 @@ name: PR checks
 #                                no sandbox legs, no contract suites.
 #   push         -> rust         HEAVY MATRIX once per merged tip: changes,
 #                                typecheck, test, test-windows, browser-live x3,
-#                                security-sandbox x4, release-guards, app-scripts,
+#                                security-sandbox x4, release-guards,
 #                                app-core (cargo fmt/clippy/test + contract
-#                                suites), app-bundle x5 (two macOS, two Windows),
+#                                suites, including the repo guards and the
+#                                updater manifest), app-bundle x5 (two macOS,
+#                                two Windows),
 #                                legacy-linux x2, legacy-darwin x2 and
 #                                legacy-windows x2 (the six engine-only legacy
 #                                files: linux, macOS and Windows, x64 + arm64).
@@ -161,7 +163,7 @@ jobs:
                 ;;
             esac
             case "$file" in
-              README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*|tests/readme-contract.test.ts)
+              README.md|AGENTS.md|LICENSE|docs/*|www/*|app/*)
                 ;;
               *)
                 runtime=true
@@ -262,10 +264,15 @@ jobs:
         with:
           bun-version: 1.x
       - run: bun install --frozen-lockfile
-      # Keep the existing required `test` check meaningful for docs-only PRs.
+      # Keep the existing required `test` check meaningful for docs-only PRs:
+      # the documentation contract is a Rust guard now (app/guards), and it
+      # needs no engine build — the guard crate has no runtime dependencies.
+      - name: Rust toolchain
+        if: needs.changes.outputs.runtime != 'true'
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Test documentation contract
         if: needs.changes.outputs.runtime != 'true'
-        run: bun test tests/readme-contract.test.ts
+        run: cargo test --locked --manifest-path app/Cargo.toml -p phantomyard-guards --test readme_contract
       - name: Run full test suite
         if: needs.changes.outputs.runtime == 'true'
         run: bun test
@@ -359,7 +366,7 @@ jobs:
       # it (the `<#` opener is lost, so the help text parses as code), which is
       # why the docs strip it. This step parses the same string iex would get;
       # whether the docs actually publish that command is asserted precisely in
-      # tests/install-ps1.test.ts (a substring check here matched its own prose).
+      # app/guards/tests/install_ps1.rs (a substring check here matched its own prose).
       - name: Smoke-test the published one-liner (BOM strip, Windows PowerShell 5.1)
         shell: powershell
         run: |
@@ -424,8 +431,8 @@ jobs:
   workflow-pins:
     # release.yml and promote.yml handle signing credentials and the fleet's
     # "latest", so every external action in them must be pinned to a full
-    # commit sha with a version comment (tests/release-workflow-action-
-    # pinning.test.ts enforces the same rule for release.yml).
+    # commit sha with a version comment (app/guards/tests/release_workflow.rs
+    # enforces the same rule for release.yml).
     # Suppressed only for the draft promotion PR (#862); see `changes`.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'rust' || github.base_ref != 'main' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -454,22 +461,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq osslsigncode
       - run: app/scripts/verify-authenticode.test.sh
-
-  app-scripts:
-    needs: changes
-    # Heavy matrix: pushed `rust` tip only, never per PR.
-    if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
-    # The app's own JavaScript (api.js, the page bridge) and the release's
-    # update-manifest builder.
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: bun install --frozen-lockfile
-      - name: macOS Notification shim lifecycle (api.js)
-        run: bun test app/src-tauri/src
-      - name: Update manifest (phantomyard-update.json) builder
-        run: bun test app/scripts
 
   app-core:
     needs: changes
@@ -534,7 +525,7 @@ jobs:
     # phantombot inside, and that the packaged command line runs. Unsigned on
     # purpose; the installers are on the run's artifacts for testing.
     # Heavy matrix (2 macOS + 2 Windows legs): only on the pushed `rust` tip.
-    needs: [app-core, app-scripts]
+    needs: [app-core]
     if: github.event_name == 'push'
     strategy:
       fail-fast: false

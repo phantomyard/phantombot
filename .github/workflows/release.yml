@@ -113,7 +113,8 @@ name: Release
 #   - README.md / AGENTS.md / LICENSE, app/{README,AGENTS,PLAN}.md - docs
 #   - docs/**  - the docs site markdown
 #   - www/**   - the website (deployed by deploy-pages.yml, "Docs site")
-#   - tests/readme-contract.test.ts - executable documentation contract only
+#   - app/guards/* - the repo guards (documentation contract, install scripts,
+#     release workflow), tests only and not shipped
 #   - ci.yml / release.yml / deploy-pages.yml -
 #     pipeline policy, not runtime code; changing one must not publish a
 #     byte-identical build
@@ -156,7 +157,7 @@ jobs:
             runtime=false
             while IFS= read -r file; do
               case "$file" in
-                README.md|AGENTS.md|LICENSE|docs/*|www/*|app/README.md|app/AGENTS.md|app/PLAN.md|tests/readme-contract.test.ts|.github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/deploy-pages.yml)
+                README.md|AGENTS.md|LICENSE|docs/*|www/*|app/README.md|app/AGENTS.md|app/PLAN.md|app/guards/*|.github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/deploy-pages.yml)
                   ;;
                 *)
                   runtime=true
@@ -186,7 +187,7 @@ jobs:
       - name: Checkout pushed commit
         # Every action in this file is pinned to a reviewed commit sha, not a
         # mutable tag: later jobs hand signing credentials to their steps, and
-        # tests/release-workflow-action-pinning.test.ts enforces the rule.
+        # app/guards/tests/release_workflow.rs enforces the rule.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # github.sha on a push to main is the merge commit itself.
@@ -406,7 +407,7 @@ jobs:
           [ "$got" = "$VERSION" ] || { echo "::error::the app reports '$got', expected $VERSION"; exit 1; }
       # Stage FLAT under the final asset names: with several upload paths
       # upload-artifact keeps the subdirectories, and publish needs plain
-      # files. phantomyard-update.json links these names (updater-manifest.ts).
+      # files. phantomyard-update.json links these names (app/manifest).
       - name: Stage Linux bundles
         run: |
           set -euo pipefail
@@ -592,8 +593,9 @@ jobs:
       TAG: ${{ needs.phantombot.outputs.tag }}
       VERSION: ${{ needs.phantombot.outputs.version }}
     steps:
-      # app/scripts (verify-authenticode.sh, updater-manifest.ts) and the
-      # pinned Tauri CLI (app/package.json + bun.lock) for minisign.
+      # app/scripts (verify-authenticode.sh), app/manifest (the manifest
+      # tool) and the pinned Tauri CLI (app/package.json + bun.lock) for
+      # minisign.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
@@ -875,6 +877,8 @@ jobs:
       - run: bun install --frozen-lockfile
         timeout-minutes: 10
         working-directory: app
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Sign the Phantomyard update files + write phantomyard-update.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -890,10 +894,11 @@ jobs:
             bun app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
             mv "$f.sig" "$sigs/"
           done
-          # Fails closed on any missing platform (updater-manifest.test.ts).
+          # Fails closed on any missing platform (the manifest crate's tests).
           out="$RUNNER_TEMP/phantomyard-update.json"
-          bun app/scripts/updater-manifest.ts "$VERSION" dist "$sigs" > "$out"
-          bun app/scripts/updater-manifest.ts --check "$VERSION" "$out"
+          manifest="cargo run --quiet --locked --manifest-path app/Cargo.toml -p phantomyard-updater-manifest --"
+          $manifest "$VERSION" dist "$sigs" > "$out"
+          $manifest --check "$VERSION" "$out"
           cp "$out" dist/phantomyard-update.json
           cat dist/phantomyard-update.json
 
