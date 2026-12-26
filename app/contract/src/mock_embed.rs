@@ -52,6 +52,9 @@ impl Drop for MockEmbed {
 }
 
 fn respond(mut socket: TcpStream) -> io::Result<()> {
+    // Windows and macOS hand the listener's non-blocking mode on to the
+    // accepted socket; a request that arrives a moment later was then dropped.
+    socket.set_nonblocking(false)?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(&mut socket).take(64 * 1024);
@@ -101,6 +104,25 @@ fn respond(mut socket: TcpStream) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_for_a_request_that_arrives_after_the_connection() {
+        let home = crate::temp_home("mock-embed-late");
+        let mock = MockEmbed::start(&home).unwrap();
+        let port = std::fs::read_to_string(home.join("mock-port")).unwrap();
+        let mut socket = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let request = "POST /fail/v1/embeddings HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        assert!(response.contains("mock embedder refused"), "{response}");
+        drop(mock);
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn serves_embeddings_and_the_recorded_failure() {
