@@ -111,16 +111,43 @@ fn code_blocks(text: &str) -> Vec<Vec<&str>> {
     blocks
 }
 
-/// How far a line is indented, in columns (a tab runs to the next multiple of
-/// four), and the text after it.
-fn indent(line: &str) -> (usize, &str) {
-    let text = line.trim_start();
-    let blank = line[..line.len() - text.len()].chars();
-    let columns = blank.fold(0, |at, c| if c == '\t' { at / 4 * 4 + 4 } else { at + 1 });
-    (columns, text)
+/// The line with every tab turned into spaces, up to the next multiple of four,
+/// so that one character is one column.
+fn expand_tabs(line: &str) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for c in line.chars() {
+        let width = if c == '\t' { 4 - at % 4 } else { 1 };
+        out.extend(std::iter::repeat_n(if c == '\t' { ' ' } else { c }, width));
+        at += width;
+    }
+    out
 }
 
-/// The width of the "- " or "1. " a list item starts with, if it is one.
+/// How many columns a line is indented, and the text after it.
+fn indent(line: &str) -> (usize, &str) {
+    let text = line.trim_start();
+    (line[..line.len() - text.len()].chars().count(), text)
+}
+
+/// How many quotes a line is in, and the line inside them. A ">" that is itself
+/// four columns in is code ("    > out.txt"), not a quote.
+fn unquote(mut line: &str) -> (usize, &str) {
+    let mut depth = 0;
+    loop {
+        let (columns, text) = indent(line);
+        match text.strip_prefix('>') {
+            Some(quoted) if columns < 4 => {
+                line = quoted.strip_prefix(' ').unwrap_or(quoted);
+                depth += 1;
+            }
+            _ => return (depth, line),
+        }
+    }
+}
+
+/// The width of the "-" or "1." a list item starts with, if it is one. A rule
+/// ("- - -") and an empty item are not.
 fn list_marker(text: &str) -> Option<usize> {
     let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let marks: &[char] = if digits > 0 {
@@ -129,34 +156,50 @@ fn list_marker(text: &str) -> Option<usize> {
         &['-', '*', '+']
     };
     let after = text[digits..].strip_prefix(marks)?;
-    after.starts_with([' ', '\t']).then_some(digits + 2)
+    let empty = after.trim_matches([' ', '-', '*', '+']).is_empty();
+    (after.starts_with(' ') && !empty).then_some(digits + 1)
 }
 
 /// Code by indentation: four columns or more. A nested list item is indented too
-/// and is prose, as long as it sits under another item. Any other doubt counts
-/// as code: the reader then gets the reply as written, and no command is lost.
+/// and is prose, as long as it is less than four columns into the item it sits
+/// in. Any other doubt counts as code: the reader then gets the reply as
+/// written, and no command is lost.
 fn has_indented_code(prose: &[&str]) -> bool {
-    // The column where the text of the list item above starts.
-    let mut item: Option<usize> = None;
+    // The columns where the text of the open list items starts, outermost first.
+    let mut items: Vec<usize> = Vec::new();
+    let mut depth = 0;
     for line in prose {
-        let mut line = *line;
-        while let Some(quoted) = line.trim_start().strip_prefix('>') {
-            line = quoted.strip_prefix(' ').unwrap_or(quoted);
+        let line = expand_tabs(line);
+        let (quotes, line) = unquote(&line);
+        // A list does not run on into or out of a quote.
+        if quotes != depth {
+            items.clear();
+            depth = quotes;
         }
-        let (columns, text) = indent(line);
+        let (mut at, mut text) = indent(line);
         if text.is_empty() {
             continue;
         }
-        let marker = list_marker(text);
-        let nested = marker.is_some() && item.is_some_and(|column| columns < column + 4);
-        if columns >= 4 && !nested {
+        items.retain(|column| *column <= at);
+        let parent = list_marker(text).and(items.last().copied());
+        if at >= parent.unwrap_or(0) + 4 {
             return true;
         }
-        // "-     ls" is a list item that holds code.
-        if marker.is_some_and(|width| indent(&text[width - 1..]).0 > 4) {
+        // One line can open several items: "- 1. one".
+        while let Some(width) = list_marker(text) {
+            let (gap, inner) = indent(&text[width..]);
+            // "-     ls" is a list item that holds code.
+            if gap > 4 {
+                return true;
+            }
+            at += width + gap;
+            text = inner;
+            items.push(at);
+        }
+        // A quote that starts inside an item is not followed.
+        if text.starts_with('>') {
             return true;
         }
-        item = marker.map(|width| columns + width);
     }
     false
 }
@@ -432,6 +475,19 @@ mod tests {
             ">     echo keep-me",
             "> > Run:\n> >\n> >     echo keep-me",
             "```bash\nls\n```\n    echo keep-me",
+            // A ">" four columns in is a redirect, not a quote.
+            "    > out.txt",
+            "\t> out.txt",
+            "\t>> log.txt 2>&1",
+            "- Run:\n\n      > out.txt",
+            "> - Run:\n>\n>       > out.txt",
+            "- >     echo keep-me",
+            // Not nested: outside the item above, or no item at all.
+            "-    one\n\n    - keep-me",
+            "- one\n\n>     - keep-me",
+            "> - one\n\n>     - keep-me",
+            "- - -\n    - keep-me",
+            "- 1.     echo keep-me",
         ] {
             let reply = long(&format!("\n{code}"));
             assert!(!needs_card(&reply), "{code}");
@@ -450,6 +506,12 @@ mod tests {
             "1. one\n\n    - two\n    - three",
             "10) one\n\t* two",
             "> - one\n>     - two",
+            "-  one\n      - two",
+            "-\tone\n      - two",
+            "10.  one\n        - two",
+            "- one\n    - two\n        - three\n    - four",
+            "- 1. one\n        - two",
+            ">\tquoted",
             "   three spaces",
             "- one\n  two",
         ] {
