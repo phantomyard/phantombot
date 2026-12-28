@@ -100,6 +100,7 @@ struct Bench {
     relay: Relay,
     servers: Arc<Servers>,
     model: Arc<Model>,
+    turns: Arc<ActiveTurns>,
     /// Whether anyone could still interrupt once the reply was out.
     interruptible: StdMutex<Option<bool>>,
     handoffs: StdMutex<u64>,
@@ -189,6 +190,7 @@ impl Bench {
                 secret: |_, _| Some("key".into()),
                 servers: Some(vec![format!("https://{}", ask.uploads)]),
             },
+            turns: self.turns.clone(),
             ..Intake::for_tests(&daemon, runner, &self.dir, &v2, &outbound, &recent)
         };
         let from_lena = ask.group == FROM_LENA;
@@ -342,6 +344,7 @@ fn bench<F: std::future::Future<Output = ()>>(
                     script: Box::new(script),
                     requests: StdMutex::default(),
                 }),
+                turns: Arc::default(),
                 interruptible: StdMutex::default(),
                 handoffs: StdMutex::default(),
                 dir: persona_dir,
@@ -605,5 +608,111 @@ fn tool_steps_go_to_the_activity_bubble_of_people_only() {
         let prompt = b.request().system_prompt;
         assert!(prompt.contains(PHANTOMCHAT_CARDS_INSTRUCTION));
         assert!(prompt.contains(crate::channels::activity::ACTIVITY_INSTRUCTION));
+    });
+}
+
+const WALL: &str = "The backup of the new server ran again last night and this time every one of \
+     the 12 checks passed, which means that nothing was lost, that the old copy can stay where it \
+     is for now, and that there is nothing you have to do today, although I would still like to \
+     try a full restore on a spare machine before we delete anything at all.";
+
+const WALL_AS_CARD: &str =
+    "The backup worked.\n```openui\nroot = Card(\"All 12 checks passed\", [t])\n\
+     t = Text(\"Nothing to do today.\")\n```";
+
+fn cards() -> Ask {
+    Ask {
+        caps: Some(&["openui:1", "activity:1"]),
+        ..ask(FROM_ANDREW)
+    }
+}
+
+/// Answers a turn with `reply` and the rewrite of it with `rewrite`.
+fn rewriter(
+    reply: &'static str,
+    rewrite: &'static str,
+) -> impl Fn(&HarnessRequest) -> Vec<HarnessChunk> {
+    move |request| {
+        let rewriting = request
+            .system_prompt
+            .contains("reformat one finished chat reply");
+        let text = if rewriting { rewrite } else { reply };
+        vec![say(text), done(text)]
+    }
+}
+
+#[test]
+fn a_wall_of_text_arrives_as_a_card() {
+    bench(rewriter(WALL, WALL_AS_CARD), |b| async move {
+        b.answer(cards()).await;
+        assert_eq!(b.texts(&b.andrew).join("\n"), WALL_AS_CARD);
+        let request = b.last_request();
+        assert_eq!(
+            request.tools_mode,
+            Some(crate::turn::harness::ToolsMode::None)
+        );
+        assert!(request.user_message.contains("every one of the 12 checks"));
+    });
+}
+
+#[test]
+fn a_reply_is_sent_as_written_when_its_rewrite_is_no_good() {
+    for rewrite in [
+        "KEEP",
+        "",
+        "It went fine.",
+        "Now @Lena knows.\n```openui\nroot = Card(\"x\", [])\n```",
+    ] {
+        bench(rewriter(WALL, rewrite), |b| async move {
+            b.answer(cards()).await;
+            assert_eq!(b.texts(&b.andrew).join(" "), WALL, "{rewrite}");
+        });
+    }
+}
+
+#[test]
+fn a_message_during_the_rewrite_gets_the_reply_as_written() {
+    let turns: Arc<std::sync::OnceLock<Arc<ActiveTurns>>> = Arc::default();
+    let seen = turns.clone();
+    let rewrite = rewriter(WALL, WALL_AS_CARD);
+    let script = move |request: &HarnessRequest| {
+        if request
+            .system_prompt
+            .contains("reformat one finished chat reply")
+        {
+            let turns = seen.get().unwrap();
+            turns.begin_message("phantomchat:group:room");
+            assert!(request.signal.as_ref().unwrap().is_aborted());
+            return Vec::new();
+        }
+        rewrite(request)
+    };
+    bench(script, |b| async move {
+        turns.set(b.turns.clone()).ok();
+        b.answer(cards()).await;
+        assert_eq!(b.model.requests.lock().unwrap().len(), 2);
+        assert_eq!(b.texts(&b.andrew).join(" "), WALL);
+    });
+}
+
+#[test]
+fn a_reply_is_not_rewritten_when_it_is_short_or_its_reader_cannot_draw_cards() {
+    bench(rewriter("All is well.", WALL_AS_CARD), |b| async move {
+        b.answer(cards()).await;
+        assert_eq!(b.texts(&b.andrew), ["All is well."]);
+    });
+    bench(rewriter(WALL, WALL_AS_CARD), |b| async move {
+        b.answer(ask(FROM_ANDREW)).await;
+        assert_eq!(b.texts(&b.andrew).join(" "), WALL);
+    });
+}
+
+#[test]
+fn a_long_request_to_a_teammate_keeps_its_words() {
+    let reply: &'static str = Box::leak(format!("{WALL} @Lena please review it.").into());
+    bench(rewriter(reply, WALL_AS_CARD), move |b| async move {
+        b.set_team(&[&b.kai, &b.andrew, &b.lena]);
+        b.answer(cards()).await;
+        assert_eq!(b.texts(&b.lena), [reply]);
     });
 }

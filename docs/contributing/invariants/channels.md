@@ -293,6 +293,21 @@ The component set ("phantom cards v1") is shared with the PhantomChat renderer a
 
 Tests: `app/engine/src/channels/openui.rs` and the `phantomchat cards (OpenUI)` cases in `app/engine/src/channels/daemon_phantomchat_live.rs`.
 
+<a id="inv-105"></a>
+### 105. A PhantomChat reply with more than 50 words outside its card is made a card before it is sent, and a rewrite that fails sends the reply as it was written.
+
+`app/engine/src/channels/card_style.rs`, called from `app/engine/src/channels/daemon_phantomchat_live.rs` through `LiveReply::rewrite`. The instruction asks for cards and models still write walls of text, so the limit is counted in code. Words in code blocks and cards do not count. Load-bearing rules:
+- **It never opens the gate of [invariant 92](#inv-92).** Only a turn that was offered cards is checked, so voice, untrusted turns, Telegram and older apps are untouched.
+- **It never loses or delays a message for long.** One 60-second budget covers every attempt. No answer, an unusable answer or a stopped rewrite sends the original. A new message or `/stop` ends only the rewrite (`ActiveTurns::start_finishing`), not the finished turn.
+- **It never cools a harness.** A slow rewrite must not bench the model that answers the next message, so every failure is a `fall_through`.
+- **It is tool-less**, and its answer is checked: a complete card, a summary, the same links, the same code blocks word for word (a reply with a fence inside a quote is never rewritten), no figure or mention the reply did not have (an email address is not a mention), and every `Button` and `Form` line unchanged. Only figures of two or more digits are compared, so "3 items" turned into "5 items" passes. The check cannot catch a changed meaning either, so keep the instruction strict.
+- **A handoff keeps its words**, and so does text the person asked for in full (the rewriter answers `KEEP`), and a reply part of which is already on screen.
+- **Memory keeps the reply the model wrote**, not the card.
+
+A scheduled group report is not checked: its instruction already asks for a card with a one- or two-line summary.
+
+Tests: `app/engine/src/channels/card_style.rs` and the "wall of text" cases in `app/engine/src/channels/daemon_phantomchat_live_tests.rs`.
+
 <a id="inv-93"></a>
 ### 93. The PhantomChat activity bubble never carries a tool's raw arguments: only the model's redacted step description, a fixed phrasebook line, the kind, the program or tool name and a file basename, and only to readers whose app said it can draw it.
 

@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod backlog;
 pub mod blossom_servers;
+pub mod card_style;
 pub mod commands;
 pub mod file_encrypt;
 pub mod group_catchup;

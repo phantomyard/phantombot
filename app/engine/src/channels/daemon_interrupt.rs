@@ -136,6 +136,17 @@ impl ActiveTurns {
         }
     }
 
+    /// The answer is written and only its form is still being worked on. From now
+    /// on a new message or `/stop` ends that work through the returned signal, no
+    /// longer the turn, so the answer itself still goes out.
+    pub fn start_finishing(&self, conversation: &str) -> AbortSignal {
+        let finishing = AbortSignal::new();
+        if let Some(entry) = self.inner().active.get_mut(conversation) {
+            entry.signal = finishing.clone();
+        }
+        finishing
+    }
+
     /// What the running turn is doing, for `/status`.
     pub fn note_progress(&self, conversation: &str, note: &str) {
         if let Some(entry) = self.inner().active.get_mut(conversation) {
@@ -224,6 +235,16 @@ mod tests {
 
         turns.finish_turn("telegram:1", token);
         assert!(turns.active_signal("telegram:1").is_none());
+    }
+
+    #[test]
+    fn a_new_message_ends_the_finishing_work_and_not_the_turn() {
+        let turns = ActiveTurns::new();
+        let (_, turn) = turns.start_turn("telegram:1");
+        let finishing = turns.start_finishing("telegram:1");
+        turns.begin_message("telegram:1");
+        assert_eq!(finishing.abort_reason().as_deref(), Some("interrupt"));
+        assert!(!turn.is_aborted());
     }
 
     #[test]

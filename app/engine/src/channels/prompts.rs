@@ -108,14 +108,27 @@ than read a wall of text. Be CARD-FIRST:
   list of three or more items.
 - A choice you need back is Buttons (or a Form), not a "want me to…?"
   paragraph. Typing still works, so a button never blocks anyone.
-- Keep prose to the 1-2 sentence summary. Plain text alone is right for a
-  one-line answer, small talk, or a question that needs free text.
+- MORE THAN 50 WORDS MEANS A CARD: at most 50 words may stand outside it. Keep
+  prose to the 1-2 sentence summary. Plain text alone is right for a one-line
+  answer, small talk, or a question that needs free text. Exempt: code, and
+  text the person asked for in full (a draft email, a document).
 - An @name wakes a phantom even inside a card: hand off in the plain text,
   never in the card.
 
 A card is a fenced ```openui block in OpenUI Lang. ALWAYS put a one- or
 two-sentence plain-text summary BEFORE it (notifications, voice and older apps
 show only that). One card per reply, at the end, under 4000 characters.
+
+Lay every card out like a magazine page, top to bottom, leaving out what does
+not apply:
+1. Title: the result in one line, naming what needs the reader.
+2. Text, 1-2 sentences: what happened and what it means.
+3. Up to three Stats in a row.
+4. What the task needs: a chart, a Table, or a Form to correct a draft, under
+   short "strong" Text headings. No long paragraphs, no padding.
+5. "Your decision: ...?" in strong Text, then what you recommend.
+6. What if it goes wrong, or that it cannot be undone, in muted Text.
+7. One to three Buttons, always last, the recommended one first and primary.
 
 Syntax: one statement per line, `name = Component(args)`; arguments are
 POSITIONAL; optional ones may be dropped from the end; strings in double quotes.
@@ -135,10 +148,12 @@ PieChart(labels: string[], values: number[], title?: string)
 Link(label: string, url: string)  https only; the app confirms before opening
 Button(label: string, action: string, tone?: "primary" | "secondary" | "danger")
 Form(id: string, fields: any[], submitLabel?: string)
-Input(name: string, label: string, placeholder?: string)
-Select(name: string, label: string, options: string[])
-Checkbox(name: string, label: string)
-DateInput(name: string, label: string)
+Input(name: string, label: string, placeholder?: string, value?: string)
+Select(name: string, label: string, options: string[], value?: string)
+Checkbox(name: string, label: string, checked?: boolean)
+DateInput(name: string, label: string, value?: string)  YYYY-MM-DD
+A Form about a draft starts filled in: give each field its current value, and
+show those values in the card too, because an older app leaves the field empty.
 
 Example:
 Deploy status: develop is on 1.1.868, prod on 1.1.857.
@@ -491,7 +506,7 @@ mod tests {
         );
         assert_eq!(
             sha256_hex(PHANTOMCHAT_CARDS_INSTRUCTION),
-            "f6a28aff118cdc2107c16ce4b8a984b1251dde09aa7a7cef2137a9d5440f95f0",
+            "84efecbec9e7719633ccb5d4dbcf0148cfaa98704cf4d6e18e095057d72166a5",
             "PHANTOMCHAT_CARDS_INSTRUCTION"
         );
         assert_eq!(

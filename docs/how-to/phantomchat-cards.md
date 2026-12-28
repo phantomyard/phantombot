@@ -35,9 +35,27 @@ Phantoms are card-first on PhantomChat: the goal is chats that are light on pros
 
 - Anything with structure is a card: status, progress, PRs, pipelines, tickets, deploys, plans, a summary of work done, numbers, comparisons, and lists of three or more items.
 - A choice the phantom needs back is buttons (or a form) instead of a "want me to…?" paragraph. Typing a reply still works.
-- Prose is limited to the 1-2 sentence summary before the card. A one-line answer, small talk, or a question that needs free text stays plain text.
+- More than 50 words means a card. Prose is limited to the 1-2 sentence summary before the card. A one-line answer, small talk, or a question that needs free text stays plain text.
 - An `@name` inside a card still wakes that phantom, so handoffs go in the plain text, never in the card.
 - Voice replies never carry cards (see the gate above), so voice notes are unchanged.
+
+### The 50-word check
+
+Phantombot counts the words outside the card before it sends a reply to an app that draws cards. Above 50, one extra model call without tools turns the reply into a card, which can take up to a minute. The original goes out unchanged if that fails, or if the result drops a link, changes a button, or adds a figure or an `@name`. Code, handoffs to another phantom, voice replies and text you asked for in full (a draft email, a document) are exempt.
+
+PhantomOps has the same rule in its instruction, without the check.
+
+### Card layout
+
+Every phantom lays a card out in the same order, leaving out what does not apply:
+
+1. the result in one line, as the title
+2. one or two sentences on what happened
+3. up to three key figures
+4. what the task needs: a chart, a table or a form
+5. the decision, as a question, with a recommendation
+6. what happens if it goes wrong
+7. one to three buttons, always last
 
 ## Components: phantom cards v1
 
@@ -51,10 +69,12 @@ Table(columns[], rows[][])                  Progress(label, 0-100)
 BarChart(labels[], values[], title?)        LineChart(labels[], values[], title?)
 PieChart(labels[], values[], title?)        Link(label, https-url)
 Button(label, action, "primary"|"secondary"|"danger"?)
-Form(id, fields[], submitLabel?)            Input(name, label, placeholder?)
-Select(name, label, options[])              Checkbox(name, label)
-DateInput(name, label)
+Form(id, fields[], submitLabel?)            Input(name, label, placeholder?, value?)
+Select(name, label, options[], value?)      Checkbox(name, label, checked?)
+DateInput(name, label, value? YYYY-MM-DD)
 ```
+
+A field with a `value` (or `checked`) starts filled in, so a draft can be corrected instead of retyped. An app from before this was added ignores the value and shows the field empty, or a `Select` on its first option, so the card should also show the current values.
 
 Arguments are positional. The prompt text lives in `PHANTOMCHAT_CARDS_INSTRUCTION` (`app/engine/src/channels/prompts.rs`).
 
