@@ -100,6 +100,7 @@ struct Bench {
     relay: Relay,
     servers: Arc<Servers>,
     model: Arc<Model>,
+    turns: Arc<ActiveTurns>,
     /// Whether anyone could still interrupt once the reply was out.
     interruptible: StdMutex<Option<bool>>,
     handoffs: StdMutex<u64>,
@@ -189,6 +190,7 @@ impl Bench {
                 secret: |_, _| Some("key".into()),
                 servers: Some(vec![format!("https://{}", ask.uploads)]),
             },
+            turns: self.turns.clone(),
             ..Intake::for_tests(&daemon, runner, &self.dir, &v2, &outbound, &recent)
         };
         let from_lena = ask.group == FROM_LENA;
@@ -342,6 +344,7 @@ fn bench<F: std::future::Future<Output = ()>>(
                     script: Box::new(script),
                     requests: StdMutex::default(),
                 }),
+                turns: Arc::default(),
                 interruptible: StdMutex::default(),
                 handoffs: StdMutex::default(),
                 dir: persona_dir,
@@ -665,6 +668,31 @@ fn a_reply_is_sent_as_written_when_its_rewrite_is_no_good() {
             assert_eq!(b.texts(&b.andrew).join(" "), WALL, "{rewrite}");
         });
     }
+}
+
+#[test]
+fn a_message_during_the_rewrite_gets_the_reply_as_written() {
+    let turns: Arc<std::sync::OnceLock<Arc<ActiveTurns>>> = Arc::default();
+    let seen = turns.clone();
+    let rewrite = rewriter(WALL, WALL_AS_CARD);
+    let script = move |request: &HarnessRequest| {
+        if request
+            .system_prompt
+            .contains("reformat one finished chat reply")
+        {
+            let turns = seen.get().unwrap();
+            turns.begin_message("phantomchat:group:room");
+            assert!(request.signal.as_ref().unwrap().is_aborted());
+            return Vec::new();
+        }
+        rewrite(request)
+    };
+    bench(script, |b| async move {
+        turns.set(b.turns.clone()).ok();
+        b.answer(cards()).await;
+        assert_eq!(b.model.requests.lock().unwrap().len(), 2);
+        assert_eq!(b.texts(&b.andrew).join(" "), WALL);
+    });
 }
 
 #[test]

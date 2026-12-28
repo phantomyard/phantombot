@@ -350,10 +350,12 @@ impl Worker {
                 live.on_chunk(chunk);
             },
         )?;
-        self.turns.set_interruptible(conversation, false);
         if let (ChannelReply::Completed(full), true) = (&outcome.reply, apps.cards) {
             if live.requested_mode().is_none() {
                 // Before `end_turn`, so the reader still sees that we are busy.
+                // A new message or `/stop` ends the rewrite, not the answer.
+                let rewriting = self.turns.start_finishing(conversation);
+                let signal = AbortSignal::any([signal.clone(), rewriting]);
                 live.rewrite(full, |text| {
                     // A handoff too long for one bubble keeps its words as well.
                     if !card_style::needs_card(text) || self.room.is_handoff(text) {
@@ -361,10 +363,12 @@ impl Worker {
                     }
                     let harnesses = self.runner.harnesses_snapshot();
                     let dir = self.runner.persona_dir();
-                    card_style::as_card(&harnesses, &dir, &turn.prompt, text, signal)
+                    let wakes = |text: &str| self.room.is_handoff(text);
+                    card_style::as_card(&harnesses, &dir, &turn.prompt, text, &wakes, &signal)
                 });
             }
         }
+        self.turns.set_interruptible(conversation, false);
         live.end_turn();
         let mut finished = Finished {
             after_delivery: outcome.after_delivery,

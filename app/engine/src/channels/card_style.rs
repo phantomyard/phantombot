@@ -50,29 +50,58 @@ summary of at most two sentences and 40 words, then ONE ```openui card.
   uncertainty and question. Add nothing: no new facts, figures or advice.
 - Offer buttons only for choices the reply itself offers.
 - When the reply already has a card, keep its Button and Form lines exactly as
-  they are and move the loose text into that card."####;
+  they are and move the loose text into that card.
+- Copy every other code block exactly as it is, between the summary and the
+  card. Never put a command only in the card, and never add a code block."####;
+
+/// A reply line by line: the prose, and the code blocks word for word. Cards are
+/// neither. A block closes as in Markdown: on a bare fence at least as long as
+/// the one that opened it.
+fn split_code(text: &str) -> (Vec<&str>, Vec<Vec<&str>>) {
+    let mut prose = Vec::new();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut open: Option<&str> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let mark = if trimmed.starts_with('~') { '~' } else { '`' };
+        let rest = trimmed.trim_start_matches(mark);
+        let fence = &trimmed[..trimmed.len() - rest.len()];
+        match open {
+            Some(opened) => {
+                if let Some(block) = blocks.last_mut() {
+                    block.push(line);
+                }
+                if rest.is_empty() && fence.starts_with(opened) {
+                    open = None;
+                }
+            }
+            // "```ls``` lists files" is a sentence, not a fence.
+            None if fence.len() >= 3 && !(mark == '`' && rest.contains('`')) => {
+                open = Some(fence);
+                blocks.push(vec![line]);
+            }
+            None => prose.push(line),
+        }
+    }
+    (prose, blocks)
+}
 
 /// The words a reader sees as prose: everything outside code blocks and cards.
 /// Code and commands are exempt, since a card cannot hold them.
 pub fn prose_words(text: &str) -> usize {
     let text = strip_open_ui_cards(text);
-    let mut fence: Option<&str> = None;
-    let mut words = 0;
-    for line in text.lines() {
-        let line = line.trim();
-        let marker = ["```", "~~~"].into_iter().find(|m| line.starts_with(m));
-        match (fence, marker) {
-            (None, Some(open)) => fence = Some(open),
-            (Some(open), Some(close)) if open == close => fence = None,
-            (None, None) => {
-                // A lone dash or table bar is layout, not a word.
-                let is_word = |w: &&str| w.chars().any(char::is_alphanumeric);
-                words += line.split_whitespace().filter(is_word).count();
-            }
-            _ => {}
-        }
-    }
-    words
+    let (prose, _) = split_code(&text);
+    // A lone dash or table bar is layout, not a word.
+    let is_word = |w: &&str| w.chars().any(char::is_alphanumeric);
+    let words = |line: &str| line.split_whitespace().filter(is_word).count();
+    prose.into_iter().map(words).sum()
+}
+
+/// The code blocks, which a rewrite must carry over unchanged.
+fn code_blocks(text: &str) -> Vec<Vec<&str>> {
+    let (_, mut blocks) = split_code(text);
+    blocks.retain(|block| !has_open_ui_card(&block.join("\n")));
+    blocks
 }
 
 /// Is this reply over the limit, and short enough to fit a card?
@@ -82,9 +111,23 @@ pub fn needs_card(text: &str) -> bool {
 
 fn links(text: &str) -> HashSet<&str> {
     let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | ')' | ']' | '`');
-    text.match_indices("https://")
+    ["https://", "http://"]
+        .into_iter()
+        .flat_map(|scheme| text.match_indices(scheme))
         .map(|(at, _)| text[at..].split(ends).next().unwrap_or(""))
         .map(|link| link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']))
+        .collect()
+}
+
+/// The names called with an @, in lower case. The @ of an email address calls
+/// nobody, by the same rule as `match_at_mentions`.
+fn mentions(text: &str) -> HashSet<String> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices('@')
+        .filter(|(at, _)| !text[..*at].ends_with(|c: char| word(c) || c == '@'))
+        .map(|(at, _)| text[at + 1..].split(|c| !word(c)).next().unwrap_or(""))
+        .filter(|name| !name.is_empty())
+        .map(str::to_lowercase)
         .collect()
 }
 
@@ -102,8 +145,9 @@ fn controls(text: &str) -> impl Iterator<Item = &str> {
         .filter(|line| line.contains("= Button(") || line.contains("= Form("))
 }
 
-/// Why `card` may not replace `reply`, if it may not.
-fn problem(reply: &str, card: &str) -> Option<&'static str> {
+/// Why `card` may not replace `reply`, if it may not. `wakes` is the group's own
+/// matcher: does this text call a teammate?
+fn problem(reply: &str, card: &str, wakes: &dyn Fn(&str) -> bool) -> Option<&'static str> {
     let closed = card.trim_end().ends_with("```");
     if !has_open_ui_card(card) || !card.contains("root = Card(") || !closed {
         return Some("no complete card");
@@ -114,8 +158,11 @@ fn problem(reply: &str, card: &str) -> Option<&'static str> {
     if prose_words(card) > MAX_PROSE_WORDS || card.chars().count() > MAX_CARD_REPLY_CHARS {
         return Some("still too long");
     }
-    if card.contains('@') && !reply.contains('@') {
+    if !mentions(card).is_subset(&mentions(reply)) || (wakes(card) && !wakes(reply)) {
         return Some("a new mention");
+    }
+    if code_blocks(card) != code_blocks(reply) {
+        return Some("code changed");
     }
     if links(card) != links(reply) {
         return Some("links changed");
@@ -140,6 +187,7 @@ pub fn as_card(
     working_dir: &Path,
     request: &str,
     reply: &str,
+    wakes: &dyn Fn(&str) -> bool,
     signal: &AbortSignal,
 ) -> Option<String> {
     let deadline = Instant::now() + REWRITE_BUDGET;
@@ -184,7 +232,7 @@ pub fn as_card(
         if answer == KEEP {
             return Ok(KEEP.to_string());
         }
-        match problem(reply, answer) {
+        match problem(reply, answer, wakes) {
             Some(why) => Err(failed("unusable", why)),
             None => Ok(answer.to_string()),
         }
@@ -232,8 +280,9 @@ mod tests {
 
     #[test]
     fn a_rewrite_may_not_lose_or_invent_anything_it_can_be_caught_at() {
-        assert_eq!(problem(&long(""), CARD), None);
-        let check = |reply: &str, card: &str| problem(reply, card).unwrap();
+        let nobody = |_: &str| false;
+        assert_eq!(problem(&long(""), CARD, &nobody), None);
+        let check = |reply: &str, card: &str| problem(reply, card, &nobody).unwrap();
         assert_eq!(check(&long(""), "Two jobs ran."), "no complete card");
         let open = CARD.trim_end_matches('`');
         assert_eq!(check(&long(""), open), "no complete card");
@@ -244,10 +293,52 @@ mod tests {
         assert_eq!(check(&long(""), &format!("@Lena {CARD}")), "a new mention");
         let link = long("See https://example.com/a.");
         assert_eq!(check(&link, CARD), "links changed");
+        let link = long("See http://example.com/a.");
+        assert_eq!(check(&link, CARD), "links changed");
         let other = CARD.replace("12", "13");
         assert_eq!(check(&long(""), &other), "a new figure");
         let button = long("\nb = Button(\"Go\", \"go\", \"primary\")");
         assert_eq!(check(&button, CARD), "a button changed");
+    }
+
+    #[test]
+    fn a_rewrite_keeps_every_code_block_word_for_word() {
+        let nobody = |_: &str| false;
+        let code = "```bash\nprintf 'a\\n'\n\n\n\nls\n```";
+        let reply = long(&format!("\n{code}"));
+        assert!(needs_card(&reply));
+        assert_eq!(problem(&reply, CARD, &nobody), Some("code changed"));
+        let with = |code: &str| CARD.replace("ran.\n", &format!("ran.\n{code}\n"));
+        assert_eq!(problem(&reply, &with(code), &nobody), None);
+        let edited = with(&code.replace("ls", "rm"));
+        assert_eq!(problem(&reply, &edited, &nobody), Some("code changed"));
+        // Nor may it bring a command of its own.
+        assert_eq!(
+            problem(&long(""), &with(code), &nobody),
+            Some("code changed")
+        );
+    }
+
+    #[test]
+    fn a_longer_fence_holds_a_shorter_one() {
+        let nested = "Copy:\n````md\n```bash\nls\n```\n````\nDone.";
+        assert_eq!(prose_words(nested), 2);
+        assert_eq!(code_blocks(nested).len(), 1);
+        assert_eq!(prose_words("```ls``` lists files"), 3);
+    }
+
+    #[test]
+    fn a_rewrite_calls_nobody_the_reply_did_not_call() {
+        let nobody = |_: &str| false;
+        let to = |name: &str| format!("{name} knows. {CARD}");
+        let email = long("Write to lena@example.com.");
+        let new = Some("a new mention");
+        assert_eq!(problem(&email, &to("@Lena"), &nobody), new);
+        assert_eq!(problem(&email, &to("lena@example.com"), &nobody), None);
+        assert_eq!(problem(&long("@lena knows."), &to("@Lena"), &nobody), None);
+        // A longer name can call someone else than the first name did.
+        let wakes = |text: &str| text.contains("@Lena Park");
+        assert_eq!(problem(&long("@Lena"), &to("@Lena Park"), &wakes), new);
     }
 
     #[test]
