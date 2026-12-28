@@ -41,7 +41,7 @@ Phantoms are card-first on PhantomChat: the goal is chats that are light on pros
 
 ### The 50-word check
 
-Phantombot counts the words outside the card before it sends a reply to an app that draws cards. Above 50, one extra model call without tools turns the reply into a card, which can take up to a minute. The original goes out unchanged if that fails, or if the result drops a link, changes a button, or adds a figure or an `@name`. Code, handoffs to another phantom, voice replies and text you asked for in full (a draft email, a document) are exempt.
+Phantombot counts the words outside the card before it sends a reply to an app that draws cards. Above 50, one extra model call without tools turns the reply into a card, which can take up to a minute. The original goes out unchanged if that fails, or if the result drops a link, changes a button, or adds a figure or an `@name`. A reply with code written as indented lines, instead of a fenced block, also goes out unchanged. Code, handoffs to another phantom, voice replies and text you asked for in full (a draft email, a document) are exempt.
 
 PhantomOps has the same rule in its instruction, without the check.
 

@@ -111,19 +111,69 @@ fn code_blocks(text: &str) -> Vec<Vec<&str>> {
     blocks
 }
 
-/// A fence `split_code` does not follow, as in a quote ("> ```"). Its code counts
-/// as prose, so a rewrite could lose it unseen.
-fn has_stray_fence(text: &str) -> bool {
+/// How far a line is indented, in columns (a tab runs to the next multiple of
+/// four), and the text after it.
+fn indent(line: &str) -> (usize, &str) {
+    let text = line.trim_start();
+    let blank = line[..line.len() - text.len()].chars();
+    let columns = blank.fold(0, |at, c| if c == '\t' { at / 4 * 4 + 4 } else { at + 1 });
+    (columns, text)
+}
+
+/// The width of the "- " or "1. " a list item starts with, if it is one.
+fn list_marker(text: &str) -> Option<usize> {
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let marks: &[char] = if digits > 0 {
+        &['.', ')']
+    } else {
+        &['-', '*', '+']
+    };
+    let after = text[digits..].strip_prefix(marks)?;
+    after.starts_with([' ', '\t']).then_some(digits + 2)
+}
+
+/// Code by indentation: four columns or more. A nested list item is indented too
+/// and is prose, as long as it sits under another item. Any other doubt counts
+/// as code: the reader then gets the reply as written, and no command is lost.
+fn has_indented_code(prose: &[&str]) -> bool {
+    // The column where the text of the list item above starts.
+    let mut item: Option<usize> = None;
+    for line in prose {
+        let mut line = *line;
+        while let Some(quoted) = line.trim_start().strip_prefix('>') {
+            line = quoted.strip_prefix(' ').unwrap_or(quoted);
+        }
+        let (columns, text) = indent(line);
+        if text.is_empty() {
+            continue;
+        }
+        let marker = list_marker(text);
+        let nested = marker.is_some() && item.is_some_and(|column| columns < column + 4);
+        if columns >= 4 && !nested {
+            return true;
+        }
+        // "-     ls" is a list item that holds code.
+        if marker.is_some_and(|width| indent(&text[width - 1..]).0 > 4) {
+            return true;
+        }
+        item = marker.map(|width| columns + width);
+    }
+    false
+}
+
+/// Code `split_code` does not follow: a fence in a quote ("> ```"), or code by
+/// indentation. It counts as prose, so a rewrite could lose it unseen.
+fn has_untracked_code(text: &str) -> bool {
     let (prose, _) = split_code(text);
-    let stray = |line: &str| line.contains("```") || line.contains("~~~");
-    prose.into_iter().any(stray)
+    let stray = |line: &&str| line.contains("```") || line.contains("~~~");
+    prose.iter().any(stray) || has_indented_code(&prose)
 }
 
 /// Is this reply over the limit, and can a card replace it?
 pub fn needs_card(text: &str) -> bool {
     prose_words(text) > MAX_PROSE_WORDS
         && text.chars().count() <= MAX_REPLY_CHARS
-        && !has_stray_fence(text)
+        && !has_untracked_code(text)
 }
 
 fn links(text: &str) -> HashSet<&str> {
@@ -182,7 +232,8 @@ fn problem(reply: &str, card: &str, wakes: &dyn Fn(&str) -> bool) -> Option<&'st
     if !mentions(card).is_subset(&mentions(reply)) || (wakes(card) && !wakes(reply)) {
         return Some("a new mention");
     }
-    if code_blocks(card) != code_blocks(reply) || has_stray_fence(reply) {
+    let untracked = has_untracked_code(reply) || has_untracked_code(card);
+    if untracked || code_blocks(card) != code_blocks(reply) {
         return Some("code changed");
     }
     if links(card) != links(reply) {
@@ -364,6 +415,50 @@ mod tests {
             assert!(!needs_card(&quoted));
             assert_eq!(problem(&quoted, CARD, &nobody), Some("code changed"));
         }
+    }
+
+    #[test]
+    fn a_reply_with_indented_code_is_sent_as_written() {
+        let nobody = |_: &str| false;
+        for code in [
+            "\n    echo keep-me\n",
+            "Run:\n\n\techo keep-me",
+            "Run:\n  \techo keep-me",
+            "## Run\n    echo keep-me",
+            "Run:\n\n    - name: keep-me\n      run: ls",
+            "1. Run:\n\n        echo keep-me",
+            "- Run:\n\n          - keep-me",
+            "-     echo keep-me",
+            ">     echo keep-me",
+            "> > Run:\n> >\n> >     echo keep-me",
+            "```bash\nls\n```\n    echo keep-me",
+        ] {
+            let reply = long(&format!("\n{code}"));
+            assert!(!needs_card(&reply), "{code}");
+            assert_eq!(problem(&reply, CARD, &nobody), Some("code changed"));
+        }
+        // Nor may a rewrite bring some of its own.
+        let added = CARD.replace("ran.\n", "ran.\n\n    echo new\n\n");
+        assert_eq!(problem(&long(""), &added, &nobody), Some("code changed"));
+    }
+
+    #[test]
+    fn a_nested_list_is_not_code() {
+        let nobody = |_: &str| false;
+        for list in [
+            "- one\n    - two\n        - three\n- four",
+            "1. one\n\n    - two\n    - three",
+            "10) one\n\t* two",
+            "> - one\n>     - two",
+            "   three spaces",
+            "- one\n  two",
+        ] {
+            let reply = long(&format!("\n{list}"));
+            assert!(needs_card(&reply), "{list}");
+            assert_eq!(problem(&reply, CARD, &nobody), None, "{list}");
+        }
+        // Code inside a fence is followed, however far it is indented.
+        assert!(needs_card(&long("\n```py\nif a:\n    b()\n```")));
     }
 
     #[test]
