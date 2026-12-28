@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pulldown_cmark::{Event, Parser, Tag};
 use serde_json::json;
 
 use super::openui::has_open_ui_card;
@@ -130,86 +131,52 @@ fn indent(line: &str) -> (usize, &str) {
     (line[..line.len() - text.len()].chars().count(), text)
 }
 
-/// How many quotes a line is in, and the line inside them. A ">" that is itself
-/// four columns in is code ("    > out.txt"), not a quote.
-fn unquote(mut line: &str) -> (usize, &str) {
-    let mut depth = 0;
+/// The line inside its quotes. A ">" that is itself four columns in is code
+/// ("    > out.txt"), not a quote.
+fn unquote(mut line: &str) -> &str {
     loop {
         let (columns, text) = indent(line);
         match text.strip_prefix('>') {
-            Some(quoted) if columns < 4 => {
-                line = quoted.strip_prefix(' ').unwrap_or(quoted);
-                depth += 1;
-            }
-            _ => return (depth, line),
+            Some(quoted) if columns < 4 => line = quoted.strip_prefix(' ').unwrap_or(quoted),
+            _ => return line,
         }
     }
-}
-
-/// The width of the "-" or "1." a list item starts with, if it is one. A rule
-/// ("- - -") and an empty item are not.
-fn list_marker(text: &str) -> Option<usize> {
-    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let marks: &[char] = if digits > 0 {
-        &['.', ')']
-    } else {
-        &['-', '*', '+']
-    };
-    let after = text[digits..].strip_prefix(marks)?;
-    let empty = after.trim_matches([' ', '-', '*', '+']).is_empty();
-    (after.starts_with(' ') && !empty).then_some(digits + 1)
-}
-
-/// Code by indentation: four columns or more. A nested list item is indented too
-/// and is prose, as long as it is less than four columns into the item it sits
-/// in. Any other doubt counts as code: the reader then gets the reply as
-/// written, and no command is lost.
-fn has_indented_code(prose: &[&str]) -> bool {
-    // The columns where the text of the open list items starts, outermost first.
-    let mut items: Vec<usize> = Vec::new();
-    let mut depth = 0;
-    for line in prose {
-        let line = expand_tabs(line);
-        let (quotes, line) = unquote(&line);
-        // A list does not run on into or out of a quote.
-        if quotes != depth {
-            items.clear();
-            depth = quotes;
-        }
-        let (mut at, mut text) = indent(line);
-        if text.is_empty() {
-            continue;
-        }
-        items.retain(|column| *column <= at);
-        let parent = list_marker(text).and(items.last().copied());
-        if at >= parent.unwrap_or(0) + 4 {
-            return true;
-        }
-        // One line can open several items: "- 1. one".
-        while let Some(width) = list_marker(text) {
-            let (gap, inner) = indent(&text[width..]);
-            // "-     ls" is a list item that holds code.
-            if gap > 4 {
-                return true;
-            }
-            at += width + gap;
-            text = inner;
-            items.push(at);
-        }
-        // A quote that starts inside an item is not followed.
-        if text.starts_with('>') {
-            return true;
-        }
-    }
-    false
 }
 
 /// Code `split_code` does not follow: a fence in a quote ("> ```"), or code by
 /// indentation. It counts as prose, so a rewrite could lose it unseen.
+///
+/// The Markdown parser says what is code and what is a list item. On top of that
+/// any line four columns in counts as code unless a list item starts on it:
+/// commands are often written right under a sentence, which Markdown reads as
+/// more of the sentence. In doubt the reader gets the reply as written.
 fn has_untracked_code(text: &str) -> bool {
+    let mut code = Vec::new();
+    let mut items = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code.push(range),
+            Event::Start(Tag::Item) => items.push(range.start),
+            _ => {}
+        }
+    }
     let (prose, _) = split_code(text);
-    let stray = |line: &&str| line.contains("```") || line.contains("~~~");
-    prose.iter().any(stray) || has_indented_code(&prose)
+    prose.into_iter().any(|line| {
+        if line.trim().is_empty() {
+            return false;
+        }
+        // `split_code` hands out slices of `text`.
+        let start = line.as_ptr() as usize - text.as_ptr() as usize;
+        let end = start + line.len();
+        let in_code = code.iter().any(|c| c.start < end && start < c.end);
+        let in_item = items.iter().any(|at| (start..end).contains(at));
+        let expanded = expand_tabs(line);
+        let (columns, inner) = indent(unquote(&expanded));
+        line.contains("```")
+            || line.contains("~~~")
+            || in_code
+            || (columns >= 4 && !inner.is_empty() && !in_item)
+    })
 }
 
 /// Is this reply over the limit, and can a card replace it?
@@ -488,6 +455,16 @@ mod tests {
             "> - one\n\n>     - keep-me",
             "- - -\n    - keep-me",
             "- 1.     echo keep-me",
+            // Only a list that starts at 1 may interrupt a paragraph.
+            "Paragraph\n2. prose\n\n    - keep-me",
+            "- one\n  2. prose\n\n      - keep-me",
+            "Run:\n    - keep-me",
+            // Something else ended the list.
+            "- one\n\nDone.\n\n    - keep-me",
+            "- one\n```\nls\n```\n    - keep-me",
+            "- one\n## Run\n    - keep-me",
+            // A fence four columns in does not close a block.
+            "```\nls\n    ```\nkeep-me\n```",
         ] {
             let reply = long(&format!("\n{code}"));
             assert!(!needs_card(&reply), "{code}");
@@ -504,16 +481,20 @@ mod tests {
         for list in [
             "- one\n    - two\n        - three\n- four",
             "1. one\n\n    - two\n    - three",
-            "10) one\n\t* two",
+            "\n10) one\n\t* two",
             "> - one\n>     - two",
             "-  one\n      - two",
             "-\tone\n      - two",
-            "10.  one\n        - two",
+            "\n10.  one\n        - two",
             "- one\n    - two\n        - three\n    - four",
             "- 1. one\n        - two",
             ">\tquoted",
             "   three spaces",
             "- one\n  two",
+            "1. one\nmore\n2. two\n    - three",
+            "Steps:\n1. one\n    - two",
+            "- > one\n  > two",
+            "- one\n\n  two\n\n    - three",
         ] {
             let reply = long(&format!("\n{list}"));
             assert!(needs_card(&reply), "{list}");
