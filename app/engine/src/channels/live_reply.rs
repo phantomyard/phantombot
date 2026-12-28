@@ -310,6 +310,8 @@ pub struct LiveReply {
     stream: RefCell<Stream>,
     keepalive: IndicatorKeepalive,
     opening: RefCell<Option<Timer>>,
+    /// The answer in the form [`LiveReply::rewrite`] gave it.
+    rewritten: RefCell<Option<String>>,
 }
 
 impl LiveReply {
@@ -361,6 +363,7 @@ impl LiveReply {
             stream: RefCell::new(Stream::new(&options.streaming)),
             keepalive,
             opening: RefCell::new(Some(opening)),
+            rewritten: RefCell::default(),
         }
     }
 
@@ -504,6 +507,20 @@ impl LiveReply {
         sent.narration > 0 || sent.finals > 0
     }
 
+    /// Lets `change` put the answer in another form before it is delivered as
+    /// text. Skipped once part of it is out, for the reader would get that part
+    /// twice, and for a handoff, which its reader needs word for word.
+    pub fn rewrite(&self, full: &str, change: impl FnOnce(&str) -> Option<String>) {
+        let stream = self.stream.borrow();
+        if full.is_empty() || stream.candidate_sent > 0 {
+            return;
+        }
+        let text = resolve_outgoing_suffix(full, &stream.streamed, stream.candidate_start);
+        if !self.out.channel.is_whole_handoff(text) {
+            *self.rewritten.borrow_mut() = change(text);
+        }
+    }
+
     /// Sends what the reader has not had yet, spoken when `speak` is given.
     pub fn deliver(&self, reply: FinalReply<'_>, speak: Option<Speak<'_>>) -> Delivered {
         let stream = self.stream.borrow();
@@ -517,8 +534,11 @@ impl LiveReply {
             };
             return self.deliver_voice(&strip_open_ui_cards(answer), recovered, speak);
         }
+        let rewritten = self.rewritten.borrow();
         let text = if recovered {
             full
+        } else if let Some(text) = rewritten.as_deref() {
+            text
         } else if full.is_empty() {
             let placeholder = self.out.options.empty_reply.unwrap_or("");
             if self.text_sent() {

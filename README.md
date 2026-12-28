@@ -52,7 +52,7 @@ Phantombot is the agent runtime of [**Phantomyard**](https://phantomyard.ai):
 Handoffs use @mentions, sent as text even from voice replies.
 `SILENT` quiets replies and scheduled group-loops; accidental empties recover.
 Queued phantom handoffs combine oldest first; each counts toward a 10,000-handoff budget.
-Phantoms lead with [cards](docs/how-to/phantomchat-cards.md), never in voice, only to apps that draw them.
+Phantoms lead with [cards](docs/how-to/phantomchat-cards.md), never in voice, only to apps that draw them. A reply over 50 words becomes a card.
 Deletes [propagate](docs/how-to/channels.md#delete-a-message-for-everyone).
 
 ## Built-in web browser
