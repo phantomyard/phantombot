@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::openui::{has_open_ui_card, strip_open_ui_cards};
+use super::openui::has_open_ui_card;
 use super::prompts::PHANTOMCHAT_CARDS_INSTRUCTION;
 use crate::log;
 use crate::turn::chain_complete::{complete_over_chain, AttemptFailure, ChainCompleteOptions};
@@ -54,8 +54,8 @@ summary of at most two sentences and 40 words, then ONE ```openui card.
 - Copy every other code block exactly as it is, between the summary and the
   card. Never put a command only in the card, and never add a code block."####;
 
-/// A reply line by line: the prose, and the code blocks word for word. Cards are
-/// neither. A block closes as in Markdown: on a bare fence at least as long as
+/// A reply line by line: the prose, and the fenced blocks word for word, cards
+/// included. A block closes as in Markdown: on a bare fence at least as long as
 /// the one that opened it.
 fn split_code(text: &str) -> (Vec<&str>, Vec<Vec<&str>>) {
     let mut prose = Vec::new();
@@ -89,18 +89,25 @@ fn split_code(text: &str) -> (Vec<&str>, Vec<Vec<&str>>) {
 /// The words a reader sees as prose: everything outside code blocks and cards.
 /// Code and commands are exempt, since a card cannot hold them.
 pub fn prose_words(text: &str) -> usize {
-    let text = strip_open_ui_cards(text);
-    let (prose, _) = split_code(&text);
+    let (prose, _) = split_code(text);
     // A lone dash or table bar is layout, not a word.
     let is_word = |w: &&str| w.chars().any(char::is_alphanumeric);
     let words = |line: &str| line.split_whitespace().filter(is_word).count();
     prose.into_iter().map(words).sum()
 }
 
+/// Is this block a card? Its opening fence decides: a card shown as an example
+/// inside a longer fence is code.
+fn is_card(block: &[&str]) -> bool {
+    block
+        .first()
+        .is_some_and(|open| has_open_ui_card(&format!("{open}\n")))
+}
+
 /// The code blocks, which a rewrite must carry over unchanged.
 fn code_blocks(text: &str) -> Vec<Vec<&str>> {
     let (_, mut blocks) = split_code(text);
-    blocks.retain(|block| !has_open_ui_card(&block.join("\n")));
+    blocks.retain(|block| !is_card(block));
     blocks
 }
 
@@ -149,10 +156,14 @@ fn controls(text: &str) -> impl Iterator<Item = &str> {
 /// matcher: does this text call a teammate?
 fn problem(reply: &str, card: &str, wakes: &dyn Fn(&str) -> bool) -> Option<&'static str> {
     let closed = card.trim_end().ends_with("```");
-    if !has_open_ui_card(card) || !card.contains("root = Card(") || !closed {
+    let (_, blocks) = split_code(card);
+    let is_drawn = |block: &Vec<&str>| {
+        is_card(block) && block.iter().any(|line| line.contains("root = Card("))
+    };
+    if !blocks.iter().any(is_drawn) || !closed {
         return Some("no complete card");
     }
-    if strip_open_ui_cards(card).is_empty() {
+    if prose_words(card) == 0 {
         return Some("no summary");
     }
     if prose_words(card) > MAX_PROSE_WORDS || card.chars().count() > MAX_CARD_REPLY_CHARS {
@@ -317,6 +328,20 @@ mod tests {
             problem(&long(""), &with(code), &nobody),
             Some("code changed")
         );
+    }
+
+    #[test]
+    fn a_card_shown_as_an_example_is_code() {
+        let nobody = |_: &str| false;
+        let example = "````md\n```openui\nroot = Card(\"x\", [])\n```\necho keep-me\n````";
+        let reply = long(&format!("\n{example}"));
+        assert_eq!(code_blocks(&reply).len(), 1);
+        assert_eq!(problem(&reply, CARD, &nobody), Some("code changed"));
+        let kept = CARD.replace("ran.\n", &format!("ran.\n{example}\n"));
+        assert_eq!(problem(&reply, &kept, &nobody), None);
+        // The example alone is not the card the reader was promised.
+        let alone = format!("Two jobs ran.\n{example}");
+        assert_eq!(problem(&reply, &alone, &nobody), Some("no complete card"));
     }
 
     #[test]
