@@ -9,11 +9,12 @@
 //! the reply exactly as it was written.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde_json::json;
 
 use super::openui::has_open_ui_card;
@@ -144,39 +145,53 @@ fn unquote(mut line: &str) -> &str {
 }
 
 /// Code `split_code` does not follow: a fence in a quote ("> ```"), or code by
-/// indentation. It counts as prose, so a rewrite could lose it unseen.
+/// indentation. A rewrite could lose it unseen.
 ///
-/// The Markdown parser says what is code and what is a list item. On top of that
-/// any line four columns in counts as code unless a list item starts on it:
-/// commands are often written right under a sentence, which Markdown reads as
-/// more of the sentence. In doubt the reader gets the reply as written.
+/// The Markdown parser says what is code and what is a list item. `split_code`
+/// must have found exactly the parser's blocks, or it took other text for a
+/// block or a card. On top of that any line four columns in counts as code
+/// unless a list item starts on it: commands are often written right under a
+/// sentence, which Markdown reads as more of the sentence. In doubt the reader
+/// gets the reply as written.
 fn has_untracked_code(text: &str) -> bool {
-    let mut code = Vec::new();
+    let mut parsed = Vec::new();
     let mut items = Vec::new();
     for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
-            Event::Start(Tag::CodeBlock(_)) => code.push(range),
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => return true,
+            Event::Start(Tag::CodeBlock(_)) => parsed.push(trimmed(text, range)),
             Event::Start(Tag::Item) => items.push(range.start),
             _ => {}
         }
     }
-    let (prose, _) = split_code(text);
-    prose.into_iter().any(|line| {
-        if line.trim().is_empty() {
-            return false;
-        }
-        // `split_code` hands out slices of `text`.
+    // `split_code` hands out slices of `text`.
+    let range_of = |line: &str| {
         let start = line.as_ptr() as usize - text.as_ptr() as usize;
-        let end = start + line.len();
-        let in_code = code.iter().any(|c| c.start < end && start < c.end);
-        let in_item = items.iter().any(|at| (start..end).contains(at));
+        start..start + line.len()
+    };
+    let (prose, blocks) = split_code(text);
+    let split = blocks.iter().filter_map(|block| {
+        let (first, last) = (block.first()?, block.last()?);
+        Some(trimmed(text, range_of(first).start..range_of(last).end))
+    });
+    if !split.eq(parsed) {
+        return true;
+    }
+    prose.into_iter().any(|line| {
+        let in_item = items.iter().any(|at| range_of(line).contains(at));
         let expanded = expand_tabs(line);
         let (columns, inner) = indent(unquote(&expanded));
         line.contains("```")
             || line.contains("~~~")
-            || in_code
             || (columns >= 4 && !inner.is_empty() && !in_item)
     })
+}
+
+/// The range without the white space around its text.
+fn trimmed(text: &str, range: Range<usize>) -> Range<usize> {
+    let part = &text[range.clone()];
+    let start = range.start + part.len() - part.trim_start().len();
+    start..start + part.trim().len()
 }
 
 /// Is this reply over the limit, and can a card replace it?
@@ -473,6 +488,39 @@ mod tests {
         // Nor may a rewrite bring some of its own.
         let added = CARD.replace("ran.\n", "ran.\n\n    echo new\n\n");
         assert_eq!(problem(&long(""), &added, &nobody), Some("code changed"));
+    }
+
+    #[test]
+    fn a_block_markdown_does_not_see_is_not_a_card() {
+        let nobody = |_: &str| false;
+        for code in [
+            "\n    ```openui\n    echo keep-me\n    ```",
+            "\n\t```openui\n\techo keep-me\n\t```",
+            "\n    ~~~openui\n    echo keep-me\n    ~~~",
+            "- one\n\n      ```openui\n      echo keep-me\n      ```",
+            // More of the sentence above, or raw HTML.
+            "Run:\n    ```openui\n    echo keep-me\n    ```",
+            "<div>\n```openui\necho keep-me\n```\n</div>",
+            // The item ends, and its open block with it.
+            "- one\n  ```openui\n  root\n\necho keep-me",
+            // The fence four columns in does not close the card.
+            "```openui\nroot\n    ```\necho keep-me\n```",
+        ] {
+            let reply = long(&format!("\n{code}"));
+            assert!(!needs_card(&reply), "{code}");
+            assert_eq!(problem(&reply, CARD, &nobody), Some("code changed"));
+        }
+        // Where both see the same blocks, the reply can still become a card.
+        for code in [
+            "```openui\nroot = Card(\"x\", [])\n```",
+            "```openui\nroot = Card(\"x\", [])\n\n",
+            "- one\n  ```bash\n  ls\n\n  ```\n- two",
+            "1. one\n\n   ```bash\n   ls\n   ```\n\n2. two",
+            "```\n```\n~~~\nls\n~~~  \nDone.",
+            "```bash\r\nls\r\n```\r\nDone.",
+        ] {
+            assert!(needs_card(&long(&format!("\n{code}"))), "{code}");
+        }
     }
 
     #[test]
