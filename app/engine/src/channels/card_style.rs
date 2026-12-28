@@ -111,9 +111,19 @@ fn code_blocks(text: &str) -> Vec<Vec<&str>> {
     blocks
 }
 
-/// Is this reply over the limit, and short enough to fit a card?
+/// A fence `split_code` does not follow, as in a quote ("> ```"). Its code counts
+/// as prose, so a rewrite could lose it unseen.
+fn has_stray_fence(text: &str) -> bool {
+    let (prose, _) = split_code(text);
+    let stray = |line: &str| line.contains("```") || line.contains("~~~");
+    prose.into_iter().any(stray)
+}
+
+/// Is this reply over the limit, and can a card replace it?
 pub fn needs_card(text: &str) -> bool {
-    prose_words(text) > MAX_PROSE_WORDS && text.chars().count() <= MAX_REPLY_CHARS
+    prose_words(text) > MAX_PROSE_WORDS
+        && text.chars().count() <= MAX_REPLY_CHARS
+        && !has_stray_fence(text)
 }
 
 fn links(text: &str) -> HashSet<&str> {
@@ -172,7 +182,7 @@ fn problem(reply: &str, card: &str, wakes: &dyn Fn(&str) -> bool) -> Option<&'st
     if !mentions(card).is_subset(&mentions(reply)) || (wakes(card) && !wakes(reply)) {
         return Some("a new mention");
     }
-    if code_blocks(card) != code_blocks(reply) {
+    if code_blocks(card) != code_blocks(reply) || has_stray_fence(reply) {
         return Some("code changed");
     }
     if links(card) != links(reply) {
@@ -342,6 +352,18 @@ mod tests {
         // The example alone is not the card the reader was promised.
         let alone = format!("Two jobs ran.\n{example}");
         assert_eq!(problem(&reply, &alone, &nobody), Some("no complete card"));
+    }
+
+    #[test]
+    fn a_reply_with_code_in_a_quote_is_sent_as_written() {
+        let nobody = |_: &str| false;
+        for fence in ["```", "~~~"] {
+            let code = format!("{fence}bash\necho keep-me\n{fence}");
+            assert!(needs_card(&long(&format!("\n{code}"))));
+            let quoted = long(&format!("\n> {}", code.replace('\n', "\n> ")));
+            assert!(!needs_card(&quoted));
+            assert_eq!(problem(&quoted, CARD, &nobody), Some("code changed"));
+        }
     }
 
     #[test]
