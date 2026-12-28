@@ -9,10 +9,12 @@
 //! the reply exactly as it was written.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde_json::json;
 
 use super::openui::has_open_ui_card;
@@ -111,19 +113,92 @@ fn code_blocks(text: &str) -> Vec<Vec<&str>> {
     blocks
 }
 
-/// A fence `split_code` does not follow, as in a quote ("> ```"). Its code counts
-/// as prose, so a rewrite could lose it unseen.
-fn has_stray_fence(text: &str) -> bool {
-    let (prose, _) = split_code(text);
-    let stray = |line: &str| line.contains("```") || line.contains("~~~");
-    prose.into_iter().any(stray)
+/// The line with every tab turned into spaces, up to the next multiple of four,
+/// so that one character is one column.
+fn expand_tabs(line: &str) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for c in line.chars() {
+        let width = if c == '\t' { 4 - at % 4 } else { 1 };
+        out.extend(std::iter::repeat_n(if c == '\t' { ' ' } else { c }, width));
+        at += width;
+    }
+    out
+}
+
+/// How many columns a line is indented, and the text after it.
+fn indent(line: &str) -> (usize, &str) {
+    let text = line.trim_start();
+    (line[..line.len() - text.len()].chars().count(), text)
+}
+
+/// The line inside its quotes. A ">" that is itself four columns in is code
+/// ("    > out.txt"), not a quote.
+fn unquote(mut line: &str) -> &str {
+    loop {
+        let (columns, text) = indent(line);
+        match text.strip_prefix('>') {
+            Some(quoted) if columns < 4 => line = quoted.strip_prefix(' ').unwrap_or(quoted),
+            _ => return line,
+        }
+    }
+}
+
+/// Code `split_code` does not follow: a fence in a quote ("> ```"), or code by
+/// indentation. A rewrite could lose it unseen.
+///
+/// The Markdown parser says what is code and what is a list item. `split_code`
+/// must have found exactly the parser's blocks, or it took other text for a
+/// block or a card. On top of that any line four columns in counts as code
+/// unless a list item starts on it: commands are often written right under a
+/// sentence, which Markdown reads as more of the sentence. In doubt the reader
+/// gets the reply as written.
+fn has_untracked_code(text: &str) -> bool {
+    let mut parsed = Vec::new();
+    let mut items = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => return true,
+            Event::Start(Tag::CodeBlock(_)) => parsed.push(trimmed(text, range)),
+            Event::Start(Tag::Item) => items.push(range.start),
+            _ => {}
+        }
+    }
+    // `split_code` hands out slices of `text`.
+    let range_of = |line: &str| {
+        let start = line.as_ptr() as usize - text.as_ptr() as usize;
+        start..start + line.len()
+    };
+    let (prose, blocks) = split_code(text);
+    let split = blocks.iter().filter_map(|block| {
+        let (first, last) = (block.first()?, block.last()?);
+        Some(trimmed(text, range_of(first).start..range_of(last).end))
+    });
+    if !split.eq(parsed) {
+        return true;
+    }
+    prose.into_iter().any(|line| {
+        let in_item = items.iter().any(|at| range_of(line).contains(at));
+        let expanded = expand_tabs(line);
+        let (columns, inner) = indent(unquote(&expanded));
+        line.contains("```")
+            || line.contains("~~~")
+            || (columns >= 4 && !inner.is_empty() && !in_item)
+    })
+}
+
+/// The range without the white space around its text.
+fn trimmed(text: &str, range: Range<usize>) -> Range<usize> {
+    let part = &text[range.clone()];
+    let start = range.start + part.len() - part.trim_start().len();
+    start..start + part.trim().len()
 }
 
 /// Is this reply over the limit, and can a card replace it?
 pub fn needs_card(text: &str) -> bool {
     prose_words(text) > MAX_PROSE_WORDS
         && text.chars().count() <= MAX_REPLY_CHARS
-        && !has_stray_fence(text)
+        && !has_untracked_code(text)
 }
 
 fn links(text: &str) -> HashSet<&str> {
@@ -182,7 +257,8 @@ fn problem(reply: &str, card: &str, wakes: &dyn Fn(&str) -> bool) -> Option<&'st
     if !mentions(card).is_subset(&mentions(reply)) || (wakes(card) && !wakes(reply)) {
         return Some("a new mention");
     }
-    if code_blocks(card) != code_blocks(reply) || has_stray_fence(reply) {
+    let untracked = has_untracked_code(reply) || has_untracked_code(card);
+    if untracked || code_blocks(card) != code_blocks(reply) {
         return Some("code changed");
     }
     if links(card) != links(reply) {
@@ -364,6 +440,116 @@ mod tests {
             assert!(!needs_card(&quoted));
             assert_eq!(problem(&quoted, CARD, &nobody), Some("code changed"));
         }
+    }
+
+    #[test]
+    fn a_reply_with_indented_code_is_sent_as_written() {
+        let nobody = |_: &str| false;
+        for code in [
+            "\n    echo keep-me\n",
+            "Run:\n\n\techo keep-me",
+            "Run:\n  \techo keep-me",
+            "## Run\n    echo keep-me",
+            "Run:\n\n    - name: keep-me\n      run: ls",
+            "1. Run:\n\n        echo keep-me",
+            "- Run:\n\n          - keep-me",
+            "-     echo keep-me",
+            ">     echo keep-me",
+            "> > Run:\n> >\n> >     echo keep-me",
+            "```bash\nls\n```\n    echo keep-me",
+            // A ">" four columns in is a redirect, not a quote.
+            "    > out.txt",
+            "\t> out.txt",
+            "\t>> log.txt 2>&1",
+            "- Run:\n\n      > out.txt",
+            "> - Run:\n>\n>       > out.txt",
+            "- >     echo keep-me",
+            // Not nested: outside the item above, or no item at all.
+            "-    one\n\n    - keep-me",
+            "- one\n\n>     - keep-me",
+            "> - one\n\n>     - keep-me",
+            "- - -\n    - keep-me",
+            "- 1.     echo keep-me",
+            // Only a list that starts at 1 may interrupt a paragraph.
+            "Paragraph\n2. prose\n\n    - keep-me",
+            "- one\n  2. prose\n\n      - keep-me",
+            "Run:\n    - keep-me",
+            // Something else ended the list.
+            "- one\n\nDone.\n\n    - keep-me",
+            "- one\n```\nls\n```\n    - keep-me",
+            "- one\n## Run\n    - keep-me",
+            // A fence four columns in does not close a block.
+            "```\nls\n    ```\nkeep-me\n```",
+        ] {
+            let reply = long(&format!("\n{code}"));
+            assert!(!needs_card(&reply), "{code}");
+            assert_eq!(problem(&reply, CARD, &nobody), Some("code changed"));
+        }
+        // Nor may a rewrite bring some of its own.
+        let added = CARD.replace("ran.\n", "ran.\n\n    echo new\n\n");
+        assert_eq!(problem(&long(""), &added, &nobody), Some("code changed"));
+    }
+
+    #[test]
+    fn a_block_markdown_does_not_see_is_not_a_card() {
+        let nobody = |_: &str| false;
+        for code in [
+            "\n    ```openui\n    echo keep-me\n    ```",
+            "\n\t```openui\n\techo keep-me\n\t```",
+            "\n    ~~~openui\n    echo keep-me\n    ~~~",
+            "- one\n\n      ```openui\n      echo keep-me\n      ```",
+            // More of the sentence above, or raw HTML.
+            "Run:\n    ```openui\n    echo keep-me\n    ```",
+            "<div>\n```openui\necho keep-me\n```\n</div>",
+            // The item ends, and its open block with it.
+            "- one\n  ```openui\n  root\n\necho keep-me",
+            // The fence four columns in does not close the card.
+            "```openui\nroot\n    ```\necho keep-me\n```",
+        ] {
+            let reply = long(&format!("\n{code}"));
+            assert!(!needs_card(&reply), "{code}");
+            assert_eq!(problem(&reply, CARD, &nobody), Some("code changed"));
+        }
+        // Where both see the same blocks, the reply can still become a card.
+        for code in [
+            "```openui\nroot = Card(\"x\", [])\n```",
+            "```openui\nroot = Card(\"x\", [])\n\n",
+            "- one\n  ```bash\n  ls\n\n  ```\n- two",
+            "1. one\n\n   ```bash\n   ls\n   ```\n\n2. two",
+            "```\n```\n~~~\nls\n~~~  \nDone.",
+            "```bash\r\nls\r\n```\r\nDone.",
+        ] {
+            assert!(needs_card(&long(&format!("\n{code}"))), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_nested_list_is_not_code() {
+        let nobody = |_: &str| false;
+        for list in [
+            "- one\n    - two\n        - three\n- four",
+            "1. one\n\n    - two\n    - three",
+            "\n10) one\n\t* two",
+            "> - one\n>     - two",
+            "-  one\n      - two",
+            "-\tone\n      - two",
+            "\n10.  one\n        - two",
+            "- one\n    - two\n        - three\n    - four",
+            "- 1. one\n        - two",
+            ">\tquoted",
+            "   three spaces",
+            "- one\n  two",
+            "1. one\nmore\n2. two\n    - three",
+            "Steps:\n1. one\n    - two",
+            "- > one\n  > two",
+            "- one\n\n  two\n\n    - three",
+        ] {
+            let reply = long(&format!("\n{list}"));
+            assert!(needs_card(&reply), "{list}");
+            assert_eq!(problem(&reply, CARD, &nobody), None, "{list}");
+        }
+        // Code inside a fence is followed, however far it is indented.
+        assert!(needs_card(&long("\n```py\nif a:\n    b()\n```")));
     }
 
     #[test]

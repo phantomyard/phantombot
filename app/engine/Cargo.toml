@@ -69,6 +69,10 @@ grep-regex = "0.1.15"
 grep-searcher = "0.1.18"
 ignore = "0.4.35"
 
+# What is code and what is a list in a reply (the 50-word card check). No default
+# features: only the parser, no HTML output.
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
 # The IANA time zone database, for hosts without one (Windows). Data only.
 jiff-tzdb = "1.0.0"
 
