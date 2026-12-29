@@ -87,6 +87,8 @@ pub struct Job {
     pub run_started_at: Option<Ms>,
     pub stalled_runs: i64,
     pub failed_runs: i64,
+    /// A line the session still has to be told; kept until it is delivered.
+    pub notice: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,18 +156,13 @@ pub enum Press {
     Unknown,
 }
 
-/// What the end of a run asks the runtime to do.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct RunEnd {
-    /// A line the runtime itself posts in the session.
-    pub line: Option<String>,
-}
-
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
     Ok,
     Failed,
+    /// It did its work, but its sign-off did not reach the session.
+    Unheard,
 }
 
 pub struct JobStore {
@@ -207,6 +204,7 @@ fn job(r: &Row) -> rusqlite::Result<Job> {
         run_started_at: at("run_started_at")?,
         stalled_runs: r.get("stalled_runs")?,
         failed_runs: r.get("failed_runs")?,
+        notice: r.get("notice")?,
     })
 }
 
@@ -228,6 +226,15 @@ fn decision(r: &Row) -> rusqlite::Result<Decision> {
 /// 10, 20, 40, then 60 minutes.
 fn backoff(failed: i64) -> Ms {
     (BACKOFF_STEP_MS << failed.clamp(1, 8)).min(MAX_BACKOFF_MS)
+}
+
+/// For a run that ended its job and was then lost before the final card.
+fn unreported(j: &Job) -> String {
+    format!(
+        "\"{}\" is {}, but my last run ended before I could report. Ask me for the details.",
+        short_goal(&j.goal),
+        j.state.as_str()
+    )
 }
 
 /// The start of a goal for a one-line notice. No "@": it wakes nobody.
@@ -643,32 +650,50 @@ impl JobStore {
         self.write(|db| end(db, &live(db, id)?, State::Stopped, &clean(why), now))
     }
 
-    /// A run starts. The line to post when the previous run was cut off
-    /// before it could sign off, once per series of failures. No job when a
-    /// job whose runs keep dying takes a break first.
-    pub fn begin_run(&self, id: i64, now: Ms) -> Result<(Option<Job>, Option<String>)> {
+    /// A run starts: the job as it was, or `None` when there is nothing to run
+    /// now. Everything is decided from the state read in this transaction, so
+    /// a pause or stop from another process is never overwritten.
+    ///
+    /// A `run_started_at` that `end_run` never cleared is a run that was cut
+    /// off. The session is told once per series of failures, and always when
+    /// that run had ended the job. The line stays in `notice` until `told`.
+    pub fn begin_run(&self, id: i64, now: Ms) -> Result<Option<Job>> {
         self.write(|db| {
             let j = must(db, id)?;
-            let mut line = None;
-            let mut failed = j.failed_runs;
-            if j.run_started_at.is_some() {
+            let cut_off = j.run_started_at.is_some();
+            let goal = short_goal(&j.goal);
+            if cut_off {
                 event(db, id, "cut-off", "the run ended without signing off", now)?;
-                if failed == 0 {
-                    line = Some(format!(
-                        "My last run on \"{}\" was cut off before I could report. I'm picking it up again now.",
-                        short_goal(&j.goal)
-                    ));
-                }
-                failed += 1;
-                if failed >= 3 {
-                    db.execute(
-                        "UPDATE jobs SET run_started_at = NULL, failed_runs = ? WHERE id = ?",
-                        params![failed, id],
-                    )
+                db.execute("UPDATE jobs SET run_started_at = NULL WHERE id = ?", [id])
                     .map_err(db_err)?;
-                    next_run(db, &j, now + backoff(failed))?;
-                    return Ok((None, line));
+            }
+            if !j.state.is_running() {
+                if cut_off {
+                    set_notice(db, id, Some(&unreported(&j)))?;
                 }
+                return rest_or_retire(db, id, now);
+            }
+            let failed = j.failed_runs + i64::from(cut_off);
+            // What that run asked for still holds: its own sleep, and a break
+            // when runs keep dying.
+            let asleep = j.wake_at.filter(|at| cut_off && !j.nudged && *at > now);
+            let rest = asleep.max((cut_off && failed >= 3).then(|| now + backoff(failed)));
+            if cut_off && j.failed_runs == 0 {
+                let next = if rest.is_some() {
+                    "I'll go on at the time I had planned."
+                } else {
+                    "I'm picking it up again now."
+                };
+                let line = format!(
+                    "My last run on \"{goal}\" was cut off before I could report. {next}"
+                );
+                set_notice(db, id, Some(&line))?;
+            }
+            if let Some(at) = rest {
+                db.execute("UPDATE jobs SET failed_runs = ? WHERE id = ?", params![failed, id])
+                    .map_err(db_err)?;
+                next_run(db, &j, at)?;
+                return Ok(None);
             }
             db.execute(
                 "UPDATE jobs SET run_started_at = ?, run_progress = progress, nudged = 0, wake_at = NULL,
@@ -677,42 +702,37 @@ impl JobStore {
             )
             .map_err(db_err)?;
             // As it was: this run is told what the job was waiting for.
-            Ok((Some(j), line))
+            Ok(Some(j))
         })
     }
 
-    /// A run ended: count it, and set when the next one starts.
-    pub fn end_run(&self, id: i64, ended: Ended, now: Ms) -> Result<RunEnd> {
+    /// A run ended, and its sign-off was posted before this: count it, and set
+    /// when the next one starts. A line for the session is left in `notice`.
+    pub fn end_run(&self, id: i64, ended: Ended, now: Ms) -> Result<()> {
         self.write(|db| {
             let j = must(db, id)?;
+            let goal = short_goal(&j.goal);
             db.execute("UPDATE jobs SET run_started_at = NULL WHERE id = ?", [id])
                 .map_err(db_err)?;
             if !j.state.is_running() {
-                // It ended the job, then failed before the final card.
-                let line = (ended == Ended::Failed).then(|| {
-                    format!(
-                        "\"{}\" is {}, but my last run failed before I could report. Ask me for the details.",
-                        short_goal(&j.goal),
-                        j.state.as_str()
-                    )
-                });
-                return Ok(RunEnd { line });
+                let line = (ended != Ended::Ok).then(|| unreported(&j));
+                set_notice(db, id, line.as_deref())?;
+                return rest_or_retire(db, id, now).map(|_| ());
             }
             if ended == Ended::Failed {
                 let failed = j.failed_runs + 1;
-                let at = now + backoff(failed);
                 db.execute("UPDATE jobs SET failed_runs = ? WHERE id = ?", params![failed, id])
                     .map_err(db_err)?;
                 event(db, id, "failed", "the run ended with an error", now)?;
+                let asleep = j.wake_at.filter(|_| !j.nudged);
+                let at = asleep.unwrap_or(now).max(now + backoff(failed));
                 next_run(db, &j, at)?;
-                return Ok(RunEnd {
-                    line: (failed == 1).then(|| {
-                        format!(
-                            "My last run on \"{}\" failed before I could report. I'll keep trying, with longer breaks if it keeps failing.",
-                            short_goal(&j.goal)
-                        )
-                    }),
-                });
+                if failed == 1 {
+                    set_notice(db, id, Some(&format!(
+                        "My last run on \"{goal}\" failed before I could report. I'll keep trying, with longer breaks if it keeps failing."
+                    )))?;
+                }
+                return Ok(());
             }
             let stalled = if j.progress > j.run_progress {
                 0
@@ -728,28 +748,43 @@ impl JobStore {
             .map_err(db_err)?;
             if stalled >= STALL_PAUSE_RUNS {
                 pause(db, &j, "stuck: too many runs without progress", now)?;
-                return Ok(RunEnd {
-                    line: Some(format!(
-                        "I've paused \"{}\": {stalled} runs in a row brought no progress. Tell me to continue, or what to change.",
-                        short_goal(&j.goal)
-                    )),
-                });
+                set_notice(db, id, Some(&format!(
+                    "I've paused \"{goal}\": {stalled} runs in a row brought no progress. Tell me to continue, or what to change."
+                )))?;
+                return rest_or_retire(db, id, now).map(|_| ());
             }
             if j.nudged {
                 next_run(db, &j, now)?;
             } else if let Some(at) = j.wake_at {
                 next_run(db, &j, at)?;
             }
-            let line = (stalled == STALL_ALERT_RUNS && j.stalled_runs < stalled).then(|| {
+            let stuck = stalled == STALL_ALERT_RUNS && j.stalled_runs < stalled;
+            let line = stuck.then(|| {
                 format!(
-                    "I seem stuck on \"{}\": {stalled} runs in a row brought no progress. I'll try another way now, and pause if that doesn't help.",
-                    short_goal(&j.goal)
+                    "I seem stuck on \"{goal}\": {stalled} runs in a row brought no progress. I'll try another way now, and pause if that doesn't help."
                 )
             });
-            if line.is_some() {
+            if stuck {
                 event(db, id, "stuck", &format!("{stalled} runs without progress"), now)?;
             }
-            Ok(RunEnd { line })
+            set_notice(db, id, line.as_deref())
+        })
+    }
+
+    /// The session has been told `line`. The row of a job that no longer runs
+    /// was only kept for that.
+    pub fn told(&self, id: i64, line: &str) -> Result<()> {
+        self.write(|db| {
+            db.execute(
+                "UPDATE jobs SET notice = '' WHERE id = ? AND notice = ?",
+                params![id, line],
+            )
+            .map_err(db_err)?;
+            let j = must(db, id)?;
+            if !j.state.is_running() && j.notice.is_empty() {
+                retire_unless_in_run(db, &j)?;
+            }
+            Ok(())
         })
     }
 
@@ -916,9 +951,12 @@ fn settle(db: &Connection, d: &Decision, answer: &str, by: &str, now: Ms) -> Res
 
 /// Give the job a live task row, due now: the one it has, or a new one.
 fn activate(db: &Connection, j: &Job, now: Ms) -> Result<()> {
+    // The row of a job that is over may live until its last run has reported.
     let other: Option<i64> = db
         .query_row(
-            "SELECT id FROM tasks WHERE persona = ? AND deliver_to = ? AND active = 1 AND id != ?",
+            "SELECT id FROM tasks WHERE persona = ? AND deliver_to = ? AND active = 1 AND id != ?
+               AND id NOT IN (SELECT task_id FROM jobs
+                              WHERE task_id IS NOT NULL AND state IN ('done','stopped'))",
             params![j.persona, j.conversation, j.task_id.unwrap_or(-1)],
             |r| r.get(0),
         )
@@ -967,7 +1005,7 @@ fn activate(db: &Connection, j: &Job, now: Ms) -> Result<()> {
     };
     db.execute(
         "UPDATE jobs SET state = 'working', task_id = ?, stalled_runs = 0, failed_runs = 0,
-           waiting_for = '', wake_at = NULL, nudged = 0 WHERE id = ?",
+           waiting_for = '', wake_at = NULL, nudged = 0, notice = '' WHERE id = ?",
         params![task_id, j.id],
     )
     .map_err(db_err)?;
@@ -994,6 +1032,18 @@ fn nudge(db: &Connection, j: &Job, now: Ms) -> Result<()> {
     next_run(db, j, now)
 }
 
+/// A job that does not run now: its row goes, or comes back later while the
+/// session still has to be told something.
+fn rest_or_retire(db: &Connection, id: i64, now: Ms) -> Result<Option<Job>> {
+    let j = must(db, id)?;
+    if j.notice.is_empty() {
+        retire_task(db, &j)?;
+    } else {
+        next_run(db, &j, now + backoff(1))?;
+    }
+    Ok(None)
+}
+
 fn retire_task(db: &Connection, j: &Job) -> Result<()> {
     if let Some(t) = j.task_id {
         db.execute("UPDATE tasks SET active = 0 WHERE id = ?", [t])
@@ -1002,10 +1052,29 @@ fn retire_task(db: &Connection, j: &Job) -> Result<()> {
     Ok(())
 }
 
+/// A run that is still going, or died, has yet to report: its row stays, so
+/// the scheduler comes back if it never does.
+fn retire_unless_in_run(db: &Connection, j: &Job) -> Result<()> {
+    if j.run_started_at.is_some() {
+        return Ok(());
+    }
+    retire_task(db, j)
+}
+
+/// Keep `line` with the job until `told`.
+fn set_notice(db: &Connection, id: i64, line: Option<&str>) -> Result<()> {
+    db.execute(
+        "UPDATE jobs SET notice = ? WHERE id = ?",
+        params![line.unwrap_or(""), id],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 fn pause(db: &Connection, j: &Job, why: &str, now: Ms) -> Result<()> {
     db.execute("UPDATE jobs SET state = 'paused' WHERE id = ?", [j.id])
         .map_err(db_err)?;
-    retire_task(db, j)?;
+    retire_unless_in_run(db, j)?;
     event(db, j.id, "paused", &clean(why), now)
 }
 
@@ -1020,7 +1089,7 @@ fn end(db: &Connection, j: &Job, state: State, why: &str, now: Ms) -> Result<()>
         [j.id],
     )
     .map_err(db_err)?;
-    retire_task(db, j)?;
+    retire_unless_in_run(db, j)?;
     event(db, j.id, state.as_str(), why, now)
 }
 

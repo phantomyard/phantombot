@@ -39,7 +39,8 @@ action: a job runs with full access, like your own turns.
 
 | What happens | What you see |
 |---|---|
-| A run is cut off (reboot, crash) | One line in the session, and the job goes on |
+| A run is cut off (reboot, crash) | One line in the session, and the job goes on, or sleeps until the time it had planned |
+| The final card never arrived | One line that the job is done, repeated until it gets through |
 | Runs keep failing | One line; the breaks between attempts grow to an hour |
 | Three runs without progress | One line, and the phantom must try another way |
 | Six runs without progress | The job pauses and tells you |

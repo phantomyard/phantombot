@@ -46,6 +46,10 @@ impl Fix {
             .unwrap()
     }
 
+    fn notice(&self, id: i64) -> String {
+        self.st.get(id).unwrap().unwrap().notice
+    }
+
     fn state(&self, id: i64) -> State {
         self.st.get(id).unwrap().unwrap().state
     }
@@ -163,11 +167,12 @@ fn sleep_sets_the_next_run_and_waiting_is_not_stalling() {
     let id = f.started();
     for n in 0..10 {
         let now = T0 + n * 60 * MIN;
-        let (job, line) = f.st.begin_run(id, now).unwrap();
-        assert!(line.is_none());
+        let job = f.st.begin_run(id, now).unwrap();
+        assert_eq!(f.notice(id), "");
         assert_eq!(job.unwrap().waiting_for, if n == 0 { "" } else { "Lena" });
         f.st.sleep(id, now + 60 * MIN, "Lena", now).unwrap();
-        assert_eq!(f.st.end_run(id, Ended::Ok, now).unwrap().line, None);
+        f.st.end_run(id, Ended::Ok, now).unwrap();
+        assert_eq!(f.notice(id), "");
         assert_eq!(f.task(id).next_run_at, now + 60 * MIN);
     }
     assert_eq!(f.state(id), State::Waiting);
@@ -198,15 +203,15 @@ fn a_job_whose_runs_keep_dying_takes_breaks() {
     f.st.begin_run(id, T0).unwrap();
     let mut lines = 0;
     for n in 1..=2 {
-        let (job, line) = f.st.begin_run(id, T0 + n * MIN).unwrap();
-        assert!(job.is_some());
-        lines += usize::from(line.is_some());
+        assert!(f.st.begin_run(id, T0 + n * MIN).unwrap().is_some());
+        let line = f.notice(id);
+        lines += usize::from(!line.is_empty());
+        f.st.told(id, &line).unwrap();
     }
     assert_eq!(lines, 1);
-    let (job, _) = f.st.begin_run(id, T0 + 3 * MIN).unwrap();
-    assert!(job.is_none());
+    assert!(f.st.begin_run(id, T0 + 3 * MIN).unwrap().is_none());
     assert_eq!(f.task(id).next_run_at, T0 + 43 * MIN);
-    assert!(f.st.begin_run(id, T0 + 43 * MIN).unwrap().0.is_some());
+    assert!(f.st.begin_run(id, T0 + 43 * MIN).unwrap().is_some());
 }
 
 #[test]
@@ -278,6 +283,67 @@ fn a_run_that_fails_after_done_still_tells_the_session() {
     let step = f.st.steps(id).unwrap()[0].id;
     f.st.close_step(id, step, "done", "ok", T0).unwrap();
     f.st.finish(id, "all filed", T0).unwrap();
-    let line = f.st.end_run(id, Ended::Failed, T0).unwrap().line.unwrap();
+    f.st.end_run(id, Ended::Failed, T0).unwrap();
+    let line = f.notice(id);
     assert!(line.contains("is done"), "{line}");
+    // The row lives until that line has arrived, and no longer.
+    assert!(f.task(id).active);
+    f.st.told(id, &line).unwrap();
+    assert!(!f.task(id).active);
+}
+
+#[test]
+fn a_sleep_outlives_the_run_that_asked_for_it() {
+    let f = fix();
+    let id = f.started();
+    let tomorrow = T0 + 24 * 60 * MIN;
+    f.st.begin_run(id, T0).unwrap();
+    f.st.sleep(id, tomorrow, "Lena", T0).unwrap();
+    // Killed before `end_run`: the row is still due, and is claimed again.
+    assert!(f.st.begin_run(id, T0 + MIN).unwrap().is_none());
+    assert!(f.notice(id).contains("at the time I had planned"));
+    assert_eq!(f.task(id).next_run_at, tomorrow);
+    assert_eq!(f.state(id), State::Waiting);
+    let job = f.st.begin_run(id, tomorrow).unwrap().unwrap();
+    assert_eq!(job.waiting_for, "Lena");
+    // A run that slept and then failed keeps its deadline too.
+    f.st.sleep(id, tomorrow + 600 * MIN, "", tomorrow).unwrap();
+    f.st.end_run(id, Ended::Failed, tomorrow).unwrap();
+    assert_eq!(f.task(id).next_run_at, tomorrow + 600 * MIN);
+}
+
+#[test]
+fn news_during_a_lost_run_wins_over_its_sleep() {
+    let f = fix();
+    let id = f.started();
+    f.st.begin_run(id, T0).unwrap();
+    f.st.sleep(id, T0 + 600 * MIN, "Lena", T0).unwrap();
+    f.st.nudge(id, "Lena replied", T0).unwrap();
+    assert!(f.st.begin_run(id, T0 + MIN).unwrap().is_some());
+}
+
+#[test]
+fn a_pause_or_stop_just_before_the_run_starts_is_kept() {
+    let f = fix();
+    let id = f.started();
+    f.st.pause(id, "he asked", T0).unwrap();
+    assert!(f.st.begin_run(id, T0).unwrap().is_none());
+    assert_eq!(f.state(id), State::Paused);
+    f.st.stop(id, "he asked", T0).unwrap();
+    assert!(f.st.begin_run(id, T0).unwrap().is_none());
+    assert_eq!((f.state(id), f.task(id).active), (State::Stopped, false));
+    assert_eq!(f.notice(id), "");
+}
+
+#[test]
+fn a_job_stopped_in_the_middle_of_a_run_makes_room_for_the_next() {
+    let f = fix();
+    let old = f.started();
+    f.st.begin_run(old, T0).unwrap();
+    f.st.stop(old, "he asked", T0).unwrap();
+    // Its run is still going; that does not block a new job.
+    assert!(f.task(old).active);
+    let new = f.started();
+    f.st.end_run(old, Ended::Ok, T0).unwrap();
+    assert!(!f.task(old).active && f.task(new).active);
 }

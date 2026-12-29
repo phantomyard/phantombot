@@ -719,95 +719,39 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
             ],
         );
         input.store.record_review(task.id, decision, now);
-    } else {
-        input.store.record_run(task.id, now, next_operator_fire);
-    }
-    let job_failed = job.is_some() && no_answer;
-    let job_line = job.and_then(|(store, id)| {
-        let ended = if status == "ok" && !no_answer {
+    } else if let Some((store, id)) = &job {
+        // The report goes out while the run is still open and the claim still
+        // held: a crash anywhere in here is a cut-off run, and the next tick
+        // finds it.
+        let answered = status == "ok" && !no_answer;
+        let ended = if !answered {
+            Ended::Failed
+        } else if deliver_report(input, &task, &final_text) == Delivery::Sent {
             Ended::Ok
         } else {
-            Ended::Failed
+            Ended::Unheard
         };
+        input.store.record_run(task.id, now, next_operator_fire);
         let at = match input.now_ms {
             Some(f) => f(),
             None => crate::js::now_ms(),
         };
-        store
-            .end_run(id, ended, at as Ms)
-            .map_err(|error| {
-                log::error(
-                    "tick: job run not recorded",
-                    &[("job", Value::from(id)), ("error", Value::from(error))],
-                )
-            })
-            .ok()?
-            .line
-    });
+        if let Err(error) = store.end_run(*id, ended, at as Ms) {
+            log::error(
+                "tick: job run not recorded",
+                &[("job", Value::from(*id)), ("error", Value::from(error))],
+            );
+        }
+        post_job_notice(input, &task, store, *id);
+    } else {
+        input.store.record_run(task.id, now, next_operator_fire);
+    }
     input.store.release_claim(task.id);
 
-    // A group-bound task posts its fire's final text into the group it is
-    // bound to — silent by construction (no "@"). A held or failed fire has
-    // nothing to say and posts nothing.
-    if !is_review && status == "ok" && !job_failed {
-        if let (Some(deliver_to), Some(post)) = (&task.deliver_to, input.post_group) {
-            if !final_text.trim().is_empty() {
-                // Membership may change while the harness runs. Recheck before
-                // passing the report to a publisher that might hold an older roster.
-                if let Some(gone) = input
-                    .group_gone
-                    .and_then(|check| check(input.agent_dir, deliver_to))
-                {
-                    input.store.deactivate_with_reason(task.id, &gone, now);
-                    let _ = writeln!(input.out, "tick: task {} stopped — {}", task.id, gone);
-                    return 0;
-                }
-                let delivery = post(input.config, &task.persona, deliver_to, &final_text);
-                if delivery.ok {
-                    log::info(
-                        "tick: group delivery posted",
-                        &[
-                            ("taskId", Value::from(task.id)),
-                            ("delivery", Value::from(delivery.conversation.clone())),
-                            ("members", Value::from(delivery.members)),
-                            ("chars", Value::from(utf16_len(&final_text))),
-                        ],
-                    );
-                } else {
-                    log::warn(
-                        "tick: group delivery failed",
-                        &[
-                            ("taskId", Value::from(task.id)),
-                            ("delivery", Value::from(deliver_to.clone())),
-                            (
-                                "reason",
-                                Value::from(delivery.reason.clone().unwrap_or_default()),
-                            ),
-                            (
-                                "error",
-                                Value::from(crate::log::redact(
-                                    delivery.error.as_deref().unwrap_or(""),
-                                )),
-                            ),
-                        ],
-                    );
-                    // The group is gone (deleted, or we were removed while the
-                    // wake ran): stop the loop rather than report into the void.
-                    if delivery.stops_loop() {
-                        let reason = format!(
-                            "group task stopped: {}",
-                            delivery.error.as_deref().unwrap_or("group gone")
-                        );
-                        input.store.deactivate_with_reason(task.id, &reason, now);
-                    }
-                }
-            }
+    if job.is_none() && !is_review && status == "ok" {
+        if let Delivery::Gone = deliver_report(input, &task, &final_text) {
+            return 0;
         }
-    }
-
-    // After the sign-off, so it is the last thing said about this run.
-    if let Some(line) = job_line {
-        post_job_line(input, &task, &line);
     }
 
     let _ = writeln!(
@@ -835,47 +779,127 @@ const JOB_CREATED_BY: &str = "job";
 
 type JobRun = (JobStore, i64);
 
+/// What became of a fire's report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// Posted, or there was nothing to post.
+    Sent,
+    Failed,
+    /// The group is gone; the task was stopped.
+    Gone,
+}
+
+/// A group-bound task posts its fire's final text into the group it is bound
+/// to — silent by construction (no "@"). A held or failed fire has nothing to
+/// say; the caller does not get here with one.
+fn deliver_report(input: &mut WakeInput<'_>, task: &Task, text: &str) -> Delivery {
+    let now = input.now;
+    let (Some(deliver_to), Some(post)) = (&task.deliver_to, input.post_group) else {
+        return Delivery::Sent;
+    };
+    if text.trim().is_empty() {
+        return Delivery::Sent;
+    }
+    // Membership may change while the harness runs. Recheck before
+    // passing the report to a publisher that might hold an older roster.
+    if let Some(gone) = input
+        .group_gone
+        .and_then(|check| check(input.agent_dir, deliver_to))
+    {
+        input.store.deactivate_with_reason(task.id, &gone, now);
+        let _ = writeln!(input.out, "tick: task {} stopped — {}", task.id, gone);
+        return Delivery::Gone;
+    }
+    let delivery = post(input.config, &task.persona, deliver_to, text);
+    if delivery.ok {
+        log::info(
+            "tick: group delivery posted",
+            &[
+                ("taskId", Value::from(task.id)),
+                ("delivery", Value::from(delivery.conversation.clone())),
+                ("members", Value::from(delivery.members)),
+                ("chars", Value::from(utf16_len(text))),
+            ],
+        );
+        return Delivery::Sent;
+    }
+    log::warn(
+        "tick: group delivery failed",
+        &[
+            ("taskId", Value::from(task.id)),
+            ("delivery", Value::from(deliver_to.clone())),
+            (
+                "reason",
+                Value::from(delivery.reason.clone().unwrap_or_default()),
+            ),
+            (
+                "error",
+                Value::from(crate::log::redact(delivery.error.as_deref().unwrap_or(""))),
+            ),
+        ],
+    );
+    // The group is gone (deleted, or we were removed while the
+    // wake ran): stop the loop rather than report into the void.
+    if delivery.stops_loop() {
+        let reason = format!(
+            "group task stopped: {}",
+            delivery.error.as_deref().unwrap_or("group gone")
+        );
+        input.store.deactivate_with_reason(task.id, &reason, now);
+    }
+    Delivery::Failed
+}
+
 /// Start the run in the job's record: the prompt, or `None` when the job is
-/// over, paused or taking a break. Says so in the session when the previous
-/// run was cut off, so silence never hides a problem.
+/// over, paused or resting. Says so in the session when the previous run was
+/// cut off, so silence never hides a problem.
 fn begin_job_run(
     input: &WakeInput<'_>,
     task: &Task,
     now: Ms,
 ) -> Result<Option<(JobRun, String)>, String> {
     let store = JobStore::open(input.store.path())?;
-    let job = store.for_task(task.id)?;
-    let Some(job) = job.filter(|j| j.state.is_running()) else {
+    let Some(job) = store.for_task(task.id)? else {
         input
             .store
-            .deactivate_with_reason(task.id, "its job is not running", now);
+            .deactivate_with_reason(task.id, "its job is gone", now);
         return Ok(None);
     };
-    let (job, line) = store.begin_run(job.id, now)?;
-    if let Some(line) = line {
-        post_job_line(input, task, &line);
-    }
+    let id = job.id;
+    let job = store.begin_run(id, now)?;
+    post_job_notice(input, task, &store, id);
     let Some(job) = job else { return Ok(None) };
     let prompt = crate::jobs::prompt::run(&store, &job)?;
-    Ok(Some(((store, job.id), prompt)))
+    Ok(Some(((store, id), prompt)))
 }
 
-/// A line the runtime itself says in the job's session.
-fn post_job_line(input: &WakeInput<'_>, task: &Task, line: &str) {
-    let (Some(post), Some(deliver_to)) = (input.post_group, &task.deliver_to) else {
-        return;
+/// Post the line the runtime owes the job's session, if any. One that does not
+/// arrive stays in the record for the next wake.
+fn post_job_notice(input: &WakeInput<'_>, task: &Task, store: &JobStore, id: i64) {
+    let line = match store.get(id) {
+        Ok(Some(job)) if !job.notice.is_empty() => job.notice,
+        _ => return,
     };
-    let delivery = post(input.config, &task.persona, deliver_to, line);
-    if !delivery.ok {
-        log::warn(
-            "tick: job notice not delivered",
-            &[
-                ("taskId", Value::from(task.id)),
-                (
-                    "error",
-                    Value::from(crate::log::redact(delivery.error.as_deref().unwrap_or(""))),
-                ),
-            ],
+    if let (Some(post), Some(deliver_to)) = (input.post_group, &task.deliver_to) {
+        let delivery = post(input.config, &task.persona, deliver_to, &line);
+        if !delivery.ok {
+            log::warn(
+                "tick: job notice not delivered",
+                &[
+                    ("taskId", Value::from(task.id)),
+                    (
+                        "error",
+                        Value::from(crate::log::redact(delivery.error.as_deref().unwrap_or(""))),
+                    ),
+                ],
+            );
+            return;
+        }
+    }
+    if let Err(error) = store.told(id, &line) {
+        log::error(
+            "tick: job notice not cleared",
+            &[("job", Value::from(id)), ("error", Value::from(error))],
         );
     }
 }
@@ -1446,6 +1470,16 @@ mod tests {
         now: Ms,
         script: impl Fn() -> Vec<HarnessChunk> + Send + Sync + 'static,
     ) -> (Vec<String>, String) {
+        job_run_with(f, now, true, script)
+    }
+
+    /// The same, with the relays reachable or not.
+    fn job_run_with(
+        f: &Fixture,
+        now: Ms,
+        online: bool,
+        script: impl Fn() -> Vec<HarnessChunk> + Send + Sync + 'static,
+    ) -> (Vec<String>, String) {
         let h = script_harness(script);
         let store = open_write(&f.db).expect("store");
         let memory = open_memory(&f.db).expect("memory");
@@ -1456,7 +1490,7 @@ mod tests {
             assert_eq!(conversation, SESSION);
             posted.lock().unwrap().push(text.to_string());
             GroupDelivery {
-                ok: true,
+                ok: online,
                 ..GroupDelivery::default()
             }
         };
@@ -1563,6 +1597,79 @@ mod tests {
         let task = open_write(&f.db).unwrap().get(1).unwrap().unwrap();
         assert!(task.active && task.claim.is_none());
         assert_eq!(task.next_run_at, T0 + 180_000 + 20 * 60_000);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// What a run does that proves its job and closes it.
+    fn finish_job(db: &Path, id: i64) {
+        let jobs = JobStore::open(db).unwrap();
+        let step = jobs.steps(id).unwrap()[0].id;
+        jobs.close_step(id, step, "done", "ok", T0).unwrap();
+        jobs.finish(id, "all filed", T0).unwrap();
+    }
+
+    fn job_task_active(f: &Fixture) -> bool {
+        open_write(&f.db).unwrap().get(1).unwrap().unwrap().active
+    }
+
+    #[test]
+    fn a_job_finished_by_a_run_that_died_is_still_reported() {
+        let (f, jobs, id) = job_fixture();
+        jobs.begin_run(id, T0).unwrap();
+        finish_job(&f.db, id);
+        // Killed here: proof saved, nothing posted. No model runs again.
+        let (posted, prompt) = job_run(&f, T0 + 60_000, || reply("must not run"));
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        assert!(posted[0].contains("is done"), "{posted:?}");
+        assert!(prompt.is_empty() && !job_task_active(&f));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_job_run_posts_before_its_record_closes() {
+        let (f, _, id) = job_fixture();
+        let db = f.db.clone();
+        let (posted, _) = job_run(&f, T0, move || {
+            finish_job(&db, id);
+            reply("all sorted")
+        });
+        assert_eq!(posted, ["all sorted"]);
+        assert!(!job_task_active(&f));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_final_card_that_does_not_arrive_is_followed_up() {
+        let (f, jobs, id) = job_fixture();
+        let db = f.db.clone();
+        job_run_with(&f, T0, false, move || {
+            finish_job(&db, id);
+            reply("all sorted")
+        });
+        assert!(job_task_active(&f), "the session has not heard it yet");
+        let (tried, _) = job_run_with(&f, T0 + 600_000, false, || reply("no"));
+        assert_eq!(tried.len(), 1);
+        assert!(job_task_active(&f));
+        let (posted, _) = job_run(&f, T0 + 1_200_000, || reply("no"));
+        assert_eq!(posted, tried);
+        assert!(posted[0].contains("is done"), "{posted:?}");
+        assert!(!job_task_active(&f));
+        assert_eq!(jobs.get(id).unwrap().unwrap().notice, "");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_job_run_lost_after_it_went_to_sleep_waits_for_its_time() {
+        let (f, jobs, id) = job_fixture();
+        let tomorrow = T0 + 24 * 60 * 60_000;
+        jobs.begin_run(id, T0).unwrap();
+        jobs.sleep(id, tomorrow, "Lena", T0).unwrap();
+        let (posted, prompt) = job_run(&f, T0 + 60_000, || reply("must not run"));
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        assert!(prompt.is_empty());
+        let task = open_write(&f.db).unwrap().get(1).unwrap().unwrap();
+        assert_eq!((task.next_run_at, task.active), (tomorrow, true));
+        assert!(task.claim.is_none());
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
