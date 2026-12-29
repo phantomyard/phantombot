@@ -273,6 +273,7 @@ struct Worker {
     turn: ChatTurn,
     outgoing: mpsc::UnboundedSender<Outgoing>,
     trusted: bool,
+    by_principal: bool,
     woken_by_phantom: bool,
     input_is_voice: bool,
 }
@@ -339,6 +340,7 @@ impl Worker {
                 detail: turn.detail.clone(),
                 audience: turn.audience,
                 trusted: *trusted,
+                by_principal: self.by_principal,
                 tool_narration: !voice && !apps.activity,
                 prompt_suffix: prompt_suffix(*woken_by_phantom, voice, *trusted, group, apps),
             },
@@ -418,6 +420,7 @@ pub(super) async fn answer(
             message.tier,
             SenderTier::Principal | SenderTier::FirstPrincipal
         ),
+        by_principal: intake.from_principal(message),
         woken_by_phantom: message.woken_by_phantom(),
         input_is_voice: matches!(
             parse_envelope(&message.rumor.content),

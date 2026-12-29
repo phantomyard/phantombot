@@ -118,7 +118,7 @@ mod tests {
         // Opening again changes nothing.
         for _ in 0..2 {
             let db = open(&path).unwrap().db;
-            assert_eq!(crate::memdb::schema_version(&db).unwrap(), 3);
+            assert_eq!(crate::memdb::schema_version(&db).unwrap(), 4);
             assert_eq!(
                 text(
                     &db,

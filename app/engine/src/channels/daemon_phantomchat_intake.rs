@@ -648,6 +648,40 @@ pub(super) struct Intake<'a> {
     pub hold: HoldNotices,
 }
 
+impl Intake<'_> {
+    /// Whether an allow-listed PERSON wrote this group message: the only one
+    /// whose words or card press can decide something for a job.
+    pub fn from_principal(&self, message: &AdmittedMessage) -> bool {
+        message.live
+            && message.allowed
+            && matches!(
+                message.tier,
+                SenderTier::Principal | SenderTier::FirstPrincipal
+            )
+            && !message.woken_by_phantom()
+            && !self.bots.is_bot(&message.rumor.pubkey)
+    }
+
+    /// Record a press on a job's card, and what to tell its turn. Runs when
+    /// the press arrives and again when its turn starts; the second time
+    /// changes nothing (invariant 108).
+    pub fn job_press(&self, message: &AdmittedMessage) -> Option<String> {
+        if !message.live || message.tier == SenderTier::Drop {
+            return None;
+        }
+        let envelope = parse_envelope(&message.rumor.content);
+        let action = crate::channels::openui::extract_card_action(raw_words(&envelope)).1?;
+        crate::jobs::press(
+            &self.runner.config().memory_db_path,
+            self.runner.persona(),
+            &message.conversation(),
+            &action,
+            self.from_principal(message),
+            &message.rumor.id,
+        )
+    }
+}
+
 #[cfg(test)]
 impl<'a> Intake<'a> {
     /// The listener of the phantom "kai", which knows nobody.

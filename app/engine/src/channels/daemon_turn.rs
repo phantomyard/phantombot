@@ -46,6 +46,8 @@ pub(super) struct DaemonTurn<'a> {
     pub detail: Option<String>,
     pub audience: ReplyAudience,
     pub trusted: bool,
+    /// The principal's own message started this turn.
+    pub by_principal: bool,
     pub tool_narration: bool,
     pub prompt_suffix: String,
 }
@@ -377,6 +379,7 @@ impl DaemonTurnRunner {
         turn.channel_detail = request.detail;
         turn.reply_audience = request.audience;
         turn.trusted = request.trusted;
+        turn.by_principal = request.by_principal;
         turn.tool_narration = request.tool_narration;
         turn.system_prompt_suffix = Some(request.prompt_suffix);
         turn.explicit_silence = matches!(
@@ -639,6 +642,7 @@ mod tests {
                         detail: None,
                         audience: ReplyAudience::Private,
                         trusted: true,
+                        by_principal: false,
                         tool_narration: false,
                         prompt_suffix: String::new(),
                     },
@@ -867,6 +871,7 @@ mod tests {
                         detail: None,
                         audience: ReplyAudience::Private,
                         trusted: true,
+                        by_principal: false,
                         tool_narration: false,
                         prompt_suffix: String::new(),
                     },

@@ -85,6 +85,10 @@ pub const PHANTOMCHAT_TEAM_INSTRUCTION: &str = r####"# PhantomChat groups
   (`replace:true` replaces a live one). Each fire does the next step and the
   runtime posts your final reply here as the card (1-2 lines + openui card,
   no "@"). Cancel when done; it stops if you are removed.
+- In a SESSION, long unattended work is a job (`pbot_job`), not a loop. Work the
+  goal out from the chat: never open a session with a goal to approve. Only when
+  a long stretch alone is clearly coming, `start` it: with `go` when your
+  principal already said so ("work on this tonight"), else ONE short goal card.
 - An @name that matches nobody wakes no one; a notice is not always given, so
   no notice does not prove it landed.
 - Messages you weren't addressed by reach you as "Recent group messages"

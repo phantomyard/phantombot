@@ -298,6 +298,30 @@ pub fn register(
     dir: Option<&Path>,
     now_ms: Option<f64>,
 ) -> TurnHandle {
+    register_turn(persona, conversation, origin, false, dir, now_ms)
+}
+
+/// Whether the running turn `id` was started by the principal's own message.
+/// Unknown (registry off, record gone, turn over) is no.
+pub fn by_principal(dir: &Path, id: &str, now: f64) -> bool {
+    if id.is_empty() || id.contains(['/', '\\', '.']) {
+        return false;
+    }
+    std::fs::read_to_string(dir.join(format!("{id}.json")))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .is_some_and(|r| r.get("by_principal") == Some(&Value::Bool(true)) && is_running(&r, now))
+}
+
+/// [`register`], saying whether the principal himself started the turn.
+pub fn register_turn(
+    persona: &str,
+    conversation: &str,
+    origin: &str,
+    by_principal: bool,
+    dir: Option<&Path>,
+    now_ms: Option<f64>,
+) -> TurnHandle {
     let id = crate::memory::store::random_uuid();
     if !enabled() {
         return TurnHandle {
@@ -313,6 +337,9 @@ pub fn register(
     obj.insert("persona".into(), Value::String(persona.into()));
     obj.insert("conversation".into(), Value::String(conversation.into()));
     obj.insert("origin".into(), Value::String(origin.into()));
+    if by_principal {
+        obj.insert("by_principal".into(), Value::Bool(true));
+    }
     obj.insert("pid".into(), Value::from(std::process::id() as i64));
     if let Some(token) = liveness::self_start_token() {
         obj.insert("pid_start".into(), Value::String(token));

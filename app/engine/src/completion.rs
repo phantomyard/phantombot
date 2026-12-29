@@ -51,6 +51,7 @@ const ROOT: CommandDef = CommandDef {
         setup::NIGHTLY,
         doctor_cli::DOCTOR,
         tasks::TASK,
+        crate::jobs::cli::JOB,
         tasks::tick_entry::TICK,
         maintain::UPDATE,
         maintain::FIX_SIGNING,

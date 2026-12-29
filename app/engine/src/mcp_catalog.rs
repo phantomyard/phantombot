@@ -116,7 +116,7 @@ pub fn pbot_tools_schema() -> CatalogToolSchema {
     CatalogToolSchema {
         name: PBOT_TOOLS_NAME.to_string(),
         description: "Discover and load the rest of your tools. Loaded from the start: pbot_memory, pbot_vault and this tool. \
-Everything else — pbot_task (scheduling), pbot_notify, pbot_browser, pbot_device (principal's PC), pbot_group (PhantomChat group/session changes), pbot_mcp (manage servers) \
+Everything else — pbot_task (scheduling), pbot_job (long work in a session), pbot_notify, pbot_browser, pbot_device (principal's PC), pbot_group (PhantomChat group/session changes), pbot_mcp (manage servers) \
 and every tool on a registered MCP server (named <server>__<tool>) — is found here. \
 search {query}: names + one-line summaries. describe {name}: full schema; the tool is then callable directly. \
 call {name, args}: run any tool by name (same validation)."

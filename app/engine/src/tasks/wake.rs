@@ -26,6 +26,7 @@ use super::tick::{
     GroupGoneCheck,
 };
 use crate::config::Config;
+use crate::jobs::store::{Ended, JobStore};
 use crate::log;
 use crate::memory::api::{Drawers, FactSource, Journal, TurnOrigin, TurnStore};
 use crate::schedule::next_operator_fire;
@@ -271,7 +272,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
 
     let claimed_at = task.claim.as_ref().map(|c| c.claimed_at).unwrap_or(now);
     let is_review = task.next_review_at <= claimed_at;
-    let prompt_text = if is_review {
+    let mut prompt_text = if is_review {
         build_review_prompt(&task)
     } else {
         append_hygiene_footer(&task)
@@ -332,6 +333,34 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         ],
     );
 
+    // A job's run works from the live record, not from the row's prompt.
+    let mut job = None;
+    if task.created_by == JOB_CREATED_BY && !is_review {
+        match begin_job_run(input, &task, now) {
+            Ok(Some((run, prompt))) => {
+                job = Some(run);
+                prompt_text = prompt;
+            }
+            Ok(None) => {
+                input.store.release_claim(task.id);
+                let _ = writeln!(input.out, "tick: task {} not run now", task.id);
+                return 0;
+            }
+            Err(error) => {
+                log::error(
+                    "tick: job could not start its run",
+                    &[
+                        ("taskId", Value::from(task.id)),
+                        ("error", Value::from(error)),
+                    ],
+                );
+                input.store.record_run(task.id, now, next_operator_fire);
+                input.store.release_claim(task.id);
+                return 1;
+            }
+        }
+    }
+
     let system_task = is_system_task(&task);
     // TS `task.trusted && !task.command`: JS truthiness — an absent or empty
     // string is no command (a whitespace-only one is still a command).
@@ -365,6 +394,9 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         input.screen
     };
     let group_suffix = match (&task.deliver_to, is_review, input.post_group) {
+        (Some(conversation), false, Some(_)) if job.is_some() => {
+            Some(crate::jobs::prompt::sign_off(conversation))
+        }
         (Some(conversation), false, Some(_)) => Some(group_loop_instruction(conversation, task.id)),
         _ => None,
     };
@@ -686,6 +718,23 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     } else {
         input.store.record_run(task.id, now, next_operator_fire);
     }
+    let job_line = job.and_then(|(store, id)| {
+        let ended = if status == "ok" { Ended::Ok } else { Ended::Failed };
+        let at = match input.now_ms {
+            Some(f) => f(),
+            None => crate::js::now_ms(),
+        };
+        store
+            .end_run(id, ended, at as Ms)
+            .map_err(|error| {
+                log::error(
+                    "tick: job run not recorded",
+                    &[("job", Value::from(id)), ("error", Value::from(error))],
+                )
+            })
+            .ok()?
+            .line
+    });
     input.store.release_claim(task.id);
 
     // A group-bound task posts its fire's final text into the group it is
@@ -747,6 +796,11 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         }
     }
 
+    // After the sign-off, so it is the last thing said about this run.
+    if let Some(line) = job_line {
+        post_job_line(input, &task, &line);
+    }
+
     let _ = writeln!(
         input.out,
         "tick: task {} done ({} chars, {})",
@@ -765,6 +819,56 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
 /// failure output (mirrors the orchestrator's wording).
 pub fn held_message(held: Option<&str>) -> &str {
     held.unwrap_or(HELD_UNSCREENED_MESSAGE)
+}
+
+/// `created_by` of the task row that wakes a job.
+const JOB_CREATED_BY: &str = "job";
+
+type JobRun = (JobStore, i64);
+
+/// Start the run in the job's record: the prompt, or `None` when the job is
+/// over, paused or taking a break. Says so in the session when the previous
+/// run was cut off, so silence never hides a problem.
+fn begin_job_run(
+    input: &WakeInput<'_>,
+    task: &Task,
+    now: Ms,
+) -> Result<Option<(JobRun, String)>, String> {
+    let store = JobStore::open(input.store.path())?;
+    let job = store.for_task(task.id)?;
+    let Some(job) = job.filter(|j| j.state.is_running()) else {
+        input
+            .store
+            .deactivate_with_reason(task.id, "its job is not running", now);
+        return Ok(None);
+    };
+    let (job, line) = store.begin_run(job.id, now)?;
+    if let Some(line) = line {
+        post_job_line(input, task, &line);
+    }
+    let Some(job) = job else { return Ok(None) };
+    let prompt = crate::jobs::prompt::run(&store, &job)?;
+    Ok(Some(((store, job.id), prompt)))
+}
+
+/// A line the runtime itself says in the job's session.
+fn post_job_line(input: &WakeInput<'_>, task: &Task, line: &str) {
+    let (Some(post), Some(deliver_to)) = (input.post_group, &task.deliver_to) else {
+        return;
+    };
+    let delivery = post(input.config, &task.persona, deliver_to, line);
+    if !delivery.ok {
+        log::warn(
+            "tick: job notice not delivered",
+            &[
+                ("taskId", Value::from(task.id)),
+                (
+                    "error",
+                    Value::from(crate::log::redact(delivery.error.as_deref().unwrap_or(""))),
+                ),
+            ],
+        );
+    }
 }
 
 fn group_loop_instruction(conversation: &str, task_id: i64) -> String {
@@ -1324,6 +1428,156 @@ mod tests {
         assert!(!active, "loop deactivated after left the group");
         assert!(claim.is_none());
         assert!(String::from_utf8(out).unwrap().contains("group deleted"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// Fire the job's task once at `now`; what was posted, and the prompt.
+    fn job_run(
+        f: &Fixture,
+        now: Ms,
+        script: impl Fn() -> Vec<HarnessChunk> + Send + Sync + 'static,
+    ) -> (Vec<String>, String) {
+        let h = script_harness(script);
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let cfg = config(f);
+        let harnesses: Vec<Arc<dyn Harness>> = vec![h.clone()];
+        let posted: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let post = |_: &Config, _: &str, conversation: &str, text: &str| {
+            assert_eq!(conversation, SESSION);
+            posted.lock().unwrap().push(text.to_string());
+            GroupDelivery {
+                ok: true,
+                ..GroupDelivery::default()
+            }
+        };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
+        let clock = move || now as f64;
+        let mut out: Vec<u8> = Vec::new();
+        run_task_wake(&mut WakeInput {
+            store: &store,
+            config: &cfg,
+            task_id: 1,
+            now,
+            pid: std::process::id() as i32,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
+            working_dir: &f.dir,
+            now_ms: Some(&clock),
+            registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
+            budget_ms: Some(600_000),
+            group_gone: None,
+            screen: Some(&pass_screen),
+            post_group: Some(&post),
+            out: &mut out,
+        });
+        let requests = h.requests.lock().unwrap();
+        let prompt = requests.first().map_or(String::new(), |r| {
+            format!("{}\n{}", r.system_prompt, r.user_message)
+        });
+        drop(requests);
+        (posted.into_inner().unwrap(), prompt)
+    }
+
+    const SESSION: &str = "phantomchat:group:abc";
+
+    fn job_fixture() -> (Fixture, JobStore, i64) {
+        let f = fixture("");
+        let jobs = JobStore::open(&f.db).unwrap();
+        let new = crate::jobs::store::NewJob {
+            persona: "omar",
+            conversation: SESSION,
+            goal: "Sort the 2026 receipts",
+            done_when: "every payment has a receipt",
+            undo: "",
+            schedule: "*/10 * * * *",
+            steps: &["January".into()],
+            go: Some("work on this tonight"),
+        };
+        let (job, asked) = jobs.create(&new, T0).unwrap();
+        assert!(asked.is_none());
+        (f, jobs, job.id)
+    }
+
+    #[test]
+    fn a_job_run_reads_the_live_goal_and_signs_off() {
+        let (f, jobs, id) = job_fixture();
+        let db = f.db.clone();
+        let (posted, prompt) = job_run(&f, T0, move || {
+            JobStore::open(&db).unwrap().note(id, "found 12", T0).unwrap();
+            reply("12 receipts sorted")
+        });
+        assert_eq!(posted, ["12 receipts sorted"]);
+        assert!(prompt.contains("Goal: Sort the 2026 receipts"), "{prompt}");
+        assert!(prompt.contains("# Sign-off"));
+        assert!(!prompt.contains("Task hygiene"));
+        // The goal changed between two runs: the next one works on that.
+        jobs.set_goal(id, "Sort only the travel receipts", None, "he said so", T0)
+            .unwrap();
+        let (_, prompt) = job_run(&f, T0 + 600_000, || reply("SILENT"));
+        assert!(prompt.contains("Goal: Sort only the travel receipts"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_job_run_that_died_or_failed_is_reported_once_and_goes_on() {
+        let (f, jobs, id) = job_fixture();
+        // A reboot in the middle of a run: started, never ended.
+        jobs.begin_run(id, T0).unwrap();
+        let (posted, _) = job_run(&f, T0 + 60_000, || reply("back at work"));
+        assert_eq!(posted.len(), 2);
+        assert!(posted[0].contains("cut off"), "{posted:?}");
+        assert_eq!(posted[1], "back at work");
+        // No usable model: one line for the whole series, and it keeps trying.
+        let fail = || {
+            vec![HarnessChunk::Error(crate::turn::harness::HarnessError {
+                error: "quota".into(),
+                recoverable: false,
+                ..Default::default()
+            })]
+        };
+        let (posted, _) = job_run(&f, T0 + 120_000, fail);
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        assert!(posted[0].contains("failed"));
+        let (posted, _) = job_run(&f, T0 + 180_000, fail);
+        assert!(posted.is_empty(), "{posted:?}");
+        let task = open_write(&f.db).unwrap().get(1).unwrap().unwrap();
+        assert!(task.active && task.claim.is_none());
+        assert_eq!(task.next_run_at, T0 + 180_000 + 20 * 60_000);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_job_that_stalls_raises_one_alert_then_pauses() {
+        let (f, jobs, id) = job_fixture();
+        let mut lines = vec![];
+        for n in 0..6 {
+            let (posted, prompt) = job_run(&f, T0 + n * 600_000, || {
+                vec![
+                    HarnessChunk::Text("SILENT".into()),
+                    HarnessChunk::Done {
+                        final_text: "SILENT".into(),
+                        final_segment: Some("SILENT".into()),
+                        meta: serde_json::Map::new(),
+                    },
+                ]
+            });
+            assert_eq!(prompt.contains("YOU ARE STUCK"), n >= 3, "run {n}");
+            lines.push(posted);
+        }
+        assert!(lines[2][0].contains("stuck"), "{lines:?}");
+        assert!(lines[5][0].contains("paused"), "{lines:?}");
+        assert_eq!(lines.concat().len(), 2);
+        let job = jobs.get(id).unwrap().unwrap();
+        assert_eq!(job.state, crate::jobs::store::State::Paused);
+        assert!(!open_write(&f.db).unwrap().get(1).unwrap().unwrap().active);
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

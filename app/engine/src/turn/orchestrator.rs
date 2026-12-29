@@ -301,6 +301,10 @@ pub struct TurnInput<'a> {
     pub signal: Option<AbortSignal>,
     /// True when an authenticated allowed principal issued this turn.
     pub trusted: bool,
+    /// True when the principal's OWN message started this turn: not a
+    /// teammate's, not a scheduled wake. Recorded in the turn registry, where
+    /// `pbot_job` checks it before it takes a decision in his name.
+    pub by_principal: bool,
     /// Threat screen for an UNTRUSTED turn (built by the caller from
     /// `makeScreener`). Only an explicit `pass` lets the turn run; a missing
     /// hook holds it, so nothing exempts itself by omission.
@@ -385,6 +389,7 @@ impl<'a> TurnInput<'a> {
             tool_narration: false,
             signal: None,
             trusted: false,
+            by_principal: false,
             screen: None,
             task_cancellation: None,
             skip_daily_recall: false,
@@ -426,10 +431,11 @@ pub fn run_turn_streaming(
     on_stream_chunk: Option<&dyn Fn(&HarnessChunk)>,
 ) -> Result<Vec<HarnessChunk>, TurnError> {
     let origin = input.origin.unwrap_or(TurnOrigin::Channel);
-    let handle = registry::register(
+    let handle = registry::register_turn(
         input.persona,
         input.conversation,
         origin.as_str(),
+        input.by_principal && input.trusted,
         input.registry_dir.as_deref(),
         Some(input.now()),
     );

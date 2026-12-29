@@ -414,6 +414,9 @@ where
                 // Every admitted message updates what its sender's app can
                 // draw, before any history/queue decision (server.ts:3045).
                 record_app_caps(intake, &message);
+                // A decision counts from its press, not from when a busy
+                // phantom gets round to the turn.
+                intake.job_press(&message);
                 // Shutdown may close the turn queue before the receiver exits.
                 let _ = sender.send(Arrival::Message(message));
                 Ok(())
@@ -1637,9 +1640,18 @@ pub(super) async fn run_live_message(
                 message.tier,
                 SenderTier::Principal | SenderTier::FirstPrincipal
             ) {
-            take_group_detail(intake, message).await
+            take_group_detail(intake, message)
+                .await
+                .map(|detail| match job_line(&config, runner.persona(), &conversation) {
+                    Some(line) => format!("{detail}\n{line}"),
+                    None => detail,
+                })
         } else {
             None
+        };
+        let text = match intake.job_press(message) {
+            Some(told) => format!("{text}\n\n{told}"),
+            None => text,
         };
         let prompt = live_prompt(
             &text,
@@ -1673,6 +1685,15 @@ pub(super) async fn run_live_message(
         reapply_runner.reapply_deletes(who, ids);
     }
     outcome
+}
+
+/// The job this phantom has in this session, for the turn's context block.
+fn job_line(config: &Config, persona: &str, conversation: &str) -> Option<String> {
+    let store = crate::jobs::store::JobStore::open(&config.memory_db_path).ok()?;
+    let job = store.live_in(persona, conversation).ok()??;
+    let decisions = store.decisions(job.id).ok()?;
+    let open = decisions.iter().filter(|d| d.state == "open").count();
+    Some(crate::jobs::prompt::here(&job, open))
 }
 
 /// Run a trusted reaction turn off the conversation queue and deliver any

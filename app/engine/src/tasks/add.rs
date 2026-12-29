@@ -354,6 +354,12 @@ fn add_to(
     let mut existing: Vec<Task> = Vec::new();
     if let Some(target) = &deliver_to {
         existing = st.active_for_delivery(persona, target)?;
+        if let Some(t) = existing.iter().find(|t| t.created_by == "job") {
+            return refuse(&format!(
+                "task {} runs the job in this session ({}). Finish or stop the job (pbot_job) first.",
+                t.id, t.description
+            ));
+        }
         if !existing.is_empty() && !input.replace {
             let bound: Vec<String> = existing
                 .iter()
