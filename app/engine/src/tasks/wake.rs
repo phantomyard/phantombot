@@ -794,8 +794,8 @@ enum Delivery {
 }
 
 /// A group-bound task posts its fire's final text into the group it is bound
-/// to — silent by construction (no "@"). A held or failed fire has nothing to
-/// say; the caller does not get here with one.
+/// to. An @name the phantom wrote in it wakes that teammate. A held or failed
+/// fire has nothing to say; the caller does not get here with one.
 fn deliver_report(input: &mut WakeInput<'_>, task: &Task, text: &str) -> Delivery {
     let now = input.now;
     let (Some(deliver_to), Some(post)) = (&task.deliver_to, input.post_group) else {
@@ -936,7 +936,10 @@ fn group_loop_instruction(conversation: &str, task_id: i64) -> String {
 This fire of scheduled task #{task_id} is bound to PhantomChat group
 `{conversation}`: your final reply is posted there verbatim, to every
 member. Write it as the group's update card — a 1-2 line plain-text summary,
-then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
+then one ```openui card. Need a teammate? Hand off with their @name in the plain
+text, as many as the work needs; one who is not here yet you add first:
+`pbot_group {{action:"add", member:"<name>", group:"{conversation}"}}`.
+No @ for thanks or status.
 Do not call `phantombot notify` for this report; the runtime delivers it.
 If this fire changed nothing worth reporting, end with exactly SILENT as your
 final text: nothing is posted.
@@ -1319,7 +1322,7 @@ mod tests {
     fn group_bound_fire_posts_final_text_and_ignores_held_or_review() {
         let conv = "group:abc";
         let f = fixture(&insert_task(", deliver_to", format!(", '{conv}'").as_str()));
-        let h = script_harness(|| reply("report body"));
+        let h = script_harness(|| reply("report body @Kai"));
         let store = open_write(&f.db).expect("store");
         let memory = open_memory(&f.db).expect("memory");
         let cfg = config(&f);
@@ -1368,9 +1371,8 @@ mod tests {
         let p = posted.lock().unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].0, conv);
-        assert_eq!(p[0].1, "report body");
-        // Group-bound fires never post an @ into the group.
-        assert!(!p[0].1.contains('@'));
+        // A handoff in the report reaches the group as written.
+        assert_eq!(p[0].1, "report body @Kai");
         let requests = h.requests.lock().unwrap();
         let request = &requests[0];
         let prompt = format!(
@@ -1380,7 +1382,8 @@ mod tests {
         );
         assert!(prompt.contains("scheduled task #1"));
         assert!(prompt.contains("`group:abc`"));
-        assert!(prompt.contains("Never put an"));
+        assert!(prompt.contains("Hand off with their @name in the plain"));
+        assert!(prompt.contains(r#"member:"<name>", group:"group:abc""#));
         assert!(prompt.contains("root = Card"));
         let _ = std::fs::remove_dir_all(&f.dir);
     }

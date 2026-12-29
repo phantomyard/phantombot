@@ -626,7 +626,7 @@ pub fn pbot_device_spec() -> PbotToolSpec {
 pub fn pbot_group_spec() -> PbotToolSpec {
     PbotToolSpec {
         name: "pbot_group",
-        description: "Change the PhantomChat group or session this turn is in, through your principal's app (it acts as the admin and checks the rules), or post one plain message into it. add / remove: a PHANTOM contact by name, npub or hex, in a group or a session — never a person; announced in the chat. Prefer this + an @mention over any background poller. rename: retitle a SESSION once its task is clear; refused once a person chose the title. post: publish one plain message into this group as you, outside a turn loop (no @, so no phantom is woken); trusted turns only. Set asked:true ONLY when your principal asked you to rename this conversation: it then renames a group too, and a title a person chose.",
+        description: "Change the PhantomChat group or session this turn is in, through your principal's app (it acts as the admin and checks the rules), or post one plain message into it. add / remove: a PHANTOM contact by name, npub or hex, in a group or a session — never a person; announced in the chat. Prefer this + an @mention over any background poller. rename: retitle a SESSION once its task is clear; refused once a person chose the title. post: publish one plain message into this group as you, outside a turn loop (an @name in it wakes that phantom); trusted turns only. Set asked:true ONLY when your principal asked you to rename this conversation: it then renames a group too, and a title a person chose.",
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -635,7 +635,7 @@ pub fn pbot_group_spec() -> PbotToolSpec {
                 "title": {"type": "string", "description": "rename: the new title (a few words)."},
                 "asked": {"type": "boolean", "description": "rename: true only when your principal asked for this rename."},
                 "message": {"type": "string", "description": "post: the exact plain text to publish in the group."},
-                "group": {"type": "string", "description": "post: group id or conversation key (default PHANTOMBOT_CONVERSATION)."},
+                "group": {"type": "string", "description": "Group id or conversation key (default: this conversation). Background runs must pass their session or group."},
             },
             "required": ["action"],
         }),
@@ -1049,11 +1049,10 @@ pub fn run_pbot_group(
             title: None,
             asked: false,
             message: None,
-            group: None,
+            group: str_arg(args, "group"),
         };
         if a == "post" {
             req.message = Some(need(args, "message", &a)?);
-            req.group = str_arg(args, "group");
         } else if a == "rename" {
             req.title = Some(need(args, "title", &a)?);
             req.asked = args.get("asked") == Some(&Value::Bool(true));
@@ -1513,13 +1512,14 @@ mod tests {
 
         let mut r = Recorder::default();
         run_pbot_group(
-            &json!({"action": "add", "member": "Kai"}),
+            &json!({"action": "add", "member": "Kai", "group": "g1"}),
             &ctx_with(&[]),
             &mut r,
         );
         assert_eq!(r.calls[0].1["member"], json!("Kai"));
         assert_eq!(r.calls[0].1["asked"], json!(false));
         assert_eq!(r.calls[0].1["action"], json!("add_member"));
+        assert_eq!(r.calls[0].1["group"], json!("g1"));
 
         let mut r = Recorder::default();
         run_pbot_group(

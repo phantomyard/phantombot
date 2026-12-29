@@ -81,7 +81,8 @@ fn request(input: &GroupInput<'_>, err: &mut dyn Write) -> Result<Answer, String
     let conversation = input.env.get("PHANTOMBOT_CONVERSATION").map(String::as_str);
     let group_id = input
         .group
-        .filter(|g| !g.is_empty())
+        // An id or a conversation key: a background run only has the key.
+        .and_then(crate::tasks::tick_entry::group_id)
         .or_else(|| control_link::group_id_for_conversation(conversation))
         .ok_or(NO_GROUP)?;
     let request = build_request(
@@ -448,7 +449,7 @@ const RENAME: CommandDef = CommandDef {
 const POST: CommandDef = CommandDef {
     name: "post",
     description:
-        "Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.",
+        "Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. An @name in it wakes that phantom, as in any reply.",
     args: POST_ARGS,
     subcommands: &[],
     run: Some(post_run),
@@ -586,6 +587,38 @@ mod tests {
             "Added Kai to this group (as a phantom, through the admin's app)."
         );
         assert_eq!(app.published(), 4, "the request, two members, ourselves");
+    }
+
+    #[test]
+    fn a_background_run_adds_a_teammate_to_its_session() {
+        let app = app(|owner, _| {
+            let members = [owner.public_key().to_hex()];
+            Some(json!({"status":"ok","message":"already a member","members":members}))
+        });
+        let config = app.config();
+        let env: BTreeMap<String, String> = [
+            ("PHANTOMBOT_CONVERSATION", "tick:7"),
+            ("PHANTOMBOT_TURN_ID", "t1"),
+            ("PHANTOMBOT_TRUSTED", "1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+        let key = format!("phantomchat:group:{}", gid());
+        let input = GroupInput {
+            action: GroupAction::AddMember,
+            member: Some("Kai"),
+            title: None,
+            asked: false,
+            group: Some(&key),
+            persona: None,
+            wait_s: Some(1.0),
+            json: false,
+            env: &env,
+            config: Some(&config),
+        };
+        let run = collect(|out, err| run_group(&input, out, err));
+        assert_eq!((run.code, run.err.as_str()), (0, ""));
+        assert_eq!(app.received()[0].1["groupId"], gid());
     }
 
     #[test]
