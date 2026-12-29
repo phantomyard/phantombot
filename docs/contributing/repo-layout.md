@@ -30,6 +30,7 @@ phantombot/
 │   │   ├── src/acp*.rs       # editors over ACP: server, sessions, installers, the embedded VS Code and OpenCode files
 │   │   ├── src/tui/          # the full-screen terminal app and its wizards
 │   │   ├── src/tasks/        # scheduled tasks: store, add, tick, wake
+│   │   ├── src/jobs/         # long jobs in PhantomChat sessions: record, actions, run prompt
 │   │   ├── src/sandbox/      # OS isolation for untrusted turns (Linux, macOS, Windows)
 │   │   ├── src/browser_*.rs  # phantombot browser: discovery, daemon, worker, Chrome protocol
 │   │   ├── src/mcp*.rs pbot_*.rs   # MCP servers and phantombot's own tool catalog

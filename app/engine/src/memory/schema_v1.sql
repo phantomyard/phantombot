@@ -230,4 +230,64 @@ CREATE INDEX idx_tasks_active_next
   ON tasks (active, next_run_at);
 CREATE INDEX idx_task_runs_task_id
   ON task_runs (task_id);
-PRAGMA user_version = 3;
+CREATE TABLE jobs (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  persona         TEXT NOT NULL,
+  conversation    TEXT NOT NULL,
+  state           TEXT NOT NULL,
+  goal            TEXT NOT NULL,
+  done_when       TEXT NOT NULL,
+  undo            TEXT NOT NULL DEFAULT '',
+  schedule        TEXT NOT NULL,
+  task_id         INTEGER,
+  waiting_for     TEXT NOT NULL DEFAULT '',
+  wake_at         TEXT,
+  nudged          INTEGER NOT NULL DEFAULT 0,
+  progress        INTEGER NOT NULL DEFAULT 0,
+  run_progress    INTEGER NOT NULL DEFAULT 0,
+  run_started_at  TEXT,
+  stalled_runs    INTEGER NOT NULL DEFAULT 0,
+  failed_runs     INTEGER NOT NULL DEFAULT 0,
+  notice          TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+CREATE TABLE job_steps (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id          INTEGER NOT NULL REFERENCES jobs(id),
+  title           TEXT NOT NULL,
+  state           TEXT NOT NULL DEFAULT 'open',
+  result          TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE job_decisions (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id          INTEGER NOT NULL REFERENCES jobs(id),
+  token           TEXT NOT NULL UNIQUE,
+  kind            TEXT NOT NULL,
+  question        TEXT NOT NULL,
+  about           TEXT NOT NULL DEFAULT '',
+  options         TEXT NOT NULL DEFAULT '[]',
+  state           TEXT NOT NULL DEFAULT 'open',
+  answer          TEXT NOT NULL DEFAULT '',
+  answered_by     TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  answered_at     TEXT
+);
+CREATE TABLE job_events (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id          INTEGER NOT NULL REFERENCES jobs(id),
+  at              TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  detail          TEXT NOT NULL
+);
+CREATE INDEX idx_jobs_persona_conversation
+  ON jobs (persona, conversation);
+CREATE INDEX idx_jobs_task
+  ON jobs (task_id);
+CREATE INDEX idx_job_steps_job
+  ON job_steps (job_id);
+CREATE INDEX idx_job_decisions_job
+  ON job_decisions (job_id);
+CREATE INDEX idx_job_events_job
+  ON job_events (job_id);
+PRAGMA user_version = 5;

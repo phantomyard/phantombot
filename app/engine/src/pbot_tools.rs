@@ -496,6 +496,52 @@ pub fn pbot_task_spec() -> PbotToolSpec {
     }
 }
 
+pub fn pbot_job_spec() -> PbotToolSpec {
+    PbotToolSpec {
+        name: "pbot_job",
+        description: "A long stretch of unattended work in a PhantomChat SESSION, on any kind of work. It keeps the goal, steps, your principal's answers and history across restarts, wakes you to go on, and notices when it is stuck. start: goal + done_when (+ steps, undo, every); with go = your principal's words when he already told you to go ahead, else you get buttons for ONE goal card. One job per session. goal: change it as you learn (why). step: step (its id) + result closes one (dropped:true drops it); title alone adds one. note: other real progress. ask: a decision that is his; returns the button ids for your card. answer / grant / resume: only in a turn his own message started. lapse: the facts behind a decision changed. sleep: in|at, and for = what outside the job you wait for. wake: something it waited for happened. done needs proof. show / list / pause / stop. The job defaults to this run's or this session's.",
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": crate::jobs::ACTIONS},
+                "id": {"type": "number", "description": "Job id, when it is not this session's."},
+                "goal": {"type": "string", "description": "start/goal: what your principal wants, in his terms."},
+                "done_when": {"type": "string", "description": "start/goal: what must be true, and how it is proven."},
+                "undo": {"type": "string", "description": "start: how to go back, or that it cannot be undone."},
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "start: the first steps."},
+                "every": {"type": "string", "description": "start: normal rhythm of the runs (default 10m)."},
+                "go": {"type": "string", "description": "start: his words that already gave the go. Leave out to propose."},
+                "why": {"type": "string", "description": "goal/lapse/wake/pause/stop: the reason."},
+                "title": {"type": "string", "description": "step: a new step."},
+                "step": {"type": "number", "description": "step: the id of the step to close."},
+                "result": {"type": "string", "description": "step: what came of it."},
+                "dropped": {"type": "boolean", "description": "step: no longer needed."},
+                "text": {"type": "string", "description": "note: the progress. answer: his answer. grant: what he allows in advance."},
+                "question": {"type": "string", "description": "ask: the decision, as a question."},
+                "about": {"type": "string", "description": "ask: the exact facts it rests on (amount, version, recipient)."},
+                "options": {"type": "array", "items": {"type": "string"}, "description": "ask: two or three button labels; none for a form."},
+                "decision": {"type": "number", "description": "answer/lapse: the decision id."},
+                "in": {"type": "string", "description": "sleep: e.g. 30m, at most 24h."},
+                "at": {"type": "string", "description": "sleep: ISO time."},
+                "for": {"type": "string", "description": "sleep: what outside this job you are waiting for."},
+                "proof": {"type": "string", "description": "done: the evidence for each part of done_when."},
+                "all": {"type": "boolean", "description": "list: include finished jobs."},
+            },
+            "required": ["action"],
+        }),
+    }
+}
+
+/// `pbot_job`: straight to the one action layer, [`crate::jobs::act`].
+fn run_pbot_job(args: &Value, ctx: &PbotContext) -> PbotResult {
+    let result = crate::jobs::Place::resolve(ctx.persona.as_deref(), &ctx.env)
+        .and_then(|place| crate::jobs::act(&place, args));
+    match result {
+        Ok(text) => PbotResult::ok(text),
+        Err(why) => PbotResult::err(why),
+    }
+}
+
 pub fn pbot_mcp_spec() -> PbotToolSpec {
     PbotToolSpec {
         name: "pbot_mcp",
@@ -602,6 +648,7 @@ pub fn pbot_tool_specs() -> Vec<PbotToolSpec> {
         pbot_memory_spec(),
         pbot_vault_spec(),
         pbot_task_spec(),
+        pbot_job_spec(),
         pbot_mcp_spec(),
         pbot_notify_spec(),
         pbot_browser_spec(),
@@ -1049,6 +1096,7 @@ pub fn run_pbot_tool(
         "pbot_memory" => run_pbot_memory(args, ctx, runner),
         "pbot_vault" => run_pbot_vault(args, ctx, runner),
         "pbot_task" => run_pbot_task(args, ctx, runner),
+        "pbot_job" => run_pbot_job(args, ctx),
         "pbot_mcp" => run_pbot_mcp(args, ctx, runner),
         "pbot_notify" => run_pbot_notify(args, ctx, runner),
         "pbot_browser" => run_pbot_browser(args, ctx, runner),
@@ -1126,6 +1174,7 @@ mod tests {
                 "pbot_memory",
                 "pbot_vault",
                 "pbot_task",
+                "pbot_job",
                 "pbot_mcp",
                 "pbot_notify",
                 "pbot_browser",

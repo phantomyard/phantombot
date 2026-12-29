@@ -127,6 +127,7 @@ impl TelegramTurns {
                     ReplyAudience::Private
                 },
                 trusted,
+                by_principal: trusted && !group,
                 tool_narration: !voice,
                 prompt_suffix: prompt.join("\n\n"),
             },

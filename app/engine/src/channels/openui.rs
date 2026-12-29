@@ -135,7 +135,7 @@ pub enum ActionValue {
 }
 
 impl ActionValue {
-    fn to_json(&self) -> String {
+    pub(crate) fn to_json(&self) -> String {
         match self {
             ActionValue::Str(s) => js_json_string(s),
             ActionValue::Bool(b) => b.to_string(),

@@ -265,10 +265,19 @@ impl Store {
     /// `TaskStore.cancel`: `UPDATE tasks SET active = 0 WHERE id = ?`; true
     /// when a row matched (SQLite counts every row the UPDATE reached).
     pub fn cancel(&self, id: i64) -> Option<bool> {
-        let n = self
-            .db
-            .execute("UPDATE tasks SET active = 0 WHERE id = ?", [id]);
-        Some(ok(n)? > 0)
+        self.immediate(|s| {
+            let n =
+                s.db.execute("UPDATE tasks SET active = 0 WHERE id = ?", [id]);
+            let n = ok(n)?;
+            let now = crate::js::now_ms() as Ms;
+            ok(crate::jobs::store::row_gone(
+                &s.db,
+                id,
+                "its schedule was cancelled",
+                now,
+            ))?;
+            Some(n > 0)
+        })
     }
 
     /// `TaskStore.list`. Two tasks due at the same instant are ordinary
@@ -458,6 +467,7 @@ impl Store {
                     rusqlite::params![id, crate::js::iso(now as f64), "error", 1, excerpt],
                 )
                 .ok()?;
+                ok(crate::jobs::store::row_gone(&s.db, id, &excerpt, now))?;
             }
             Some(changed)
         })

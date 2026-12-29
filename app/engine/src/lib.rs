@@ -86,6 +86,7 @@ pub mod heartbeat_cli;
 pub mod importer;
 pub mod init_cli;
 pub mod install;
+pub(crate) mod jobs;
 pub mod js;
 pub mod js_date;
 pub mod js_json;
@@ -281,6 +282,7 @@ fn dispatch(args: &[String]) -> Option<i32> {
         "vault" => vault::run(rest),
         "memory" => memory::run(rest),
         "task" => tasks::run(rest),
+        "job" => jobs::cli::run(rest),
         "tick" => tasks::tick_entry::run(rest),
         "reply-mode" => reply_mode::run(rest),
         "env" => env::run(rest),

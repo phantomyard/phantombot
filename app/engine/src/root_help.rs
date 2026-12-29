@@ -60,7 +60,7 @@ pub const HELP_GROUPS: &[HelpGroup] = &[
     },
     HelpGroup {
         title: "WORK",
-        commands: &["task", "tick", "workspace"],
+        commands: &["task", "job", "tick", "workspace"],
     },
     HelpGroup {
         title: "SECRETS & TOOLS",
@@ -102,6 +102,7 @@ pub const DESCRIPTIONS: &[(&str, &str)] = &[
     ("nightly", "Distil changed daily notes into the drawers, MEMORY.md and the knowledge base."),
     ("doctor", "Report memory, channel, timer and harness health. Repairs nothing; the nightly sweep does."),
     ("task", "Add, list, inspect or cancel scheduled tasks that survive restarts."),
+    ("job", "List, inspect, pause, resume or stop the long jobs phantoms work on in sessions."),
     ("tick", "Fire the scheduled tasks that are due. Runs every minute; safe to run by hand."),
     ("workspace", "Advisory locks on shared checkouts so two concurrent turns never trample each other."),
     ("vault", "Manage the encrypted secrets vault. Pipe values in to keep them out of argv."),
