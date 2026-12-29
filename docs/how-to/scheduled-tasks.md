@@ -80,6 +80,9 @@ phantombot group post "status: on track" --group <id>
   command task.
 - A held or failed fire posts nothing.
 
+In a session, long work is better kept as a job: it remembers its goal and your
+answers and notices when it is stuck. See [Long jobs in a session](jobs.md).
+
 ## What a task wake can and cannot do
 
 An agent wake (a task without `--command`) is an untrusted turn, so once the

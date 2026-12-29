@@ -420,7 +420,7 @@ pub(super) async fn answer(
             message.tier,
             SenderTier::Principal | SenderTier::FirstPrincipal
         ),
-        by_principal: intake.from_principal(message),
+        by_principal: intake.is_from_principal(message),
         woken_by_phantom: message.woken_by_phantom(),
         input_is_voice: matches!(
             parse_envelope(&message.rumor.content),

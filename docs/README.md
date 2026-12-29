@@ -20,6 +20,8 @@ New here? Start with [Install Phantombot](getting-started/install.md), then
 - [Voice](how-to/voice.md) — speech-to-text, text-to-speech, and reply behavior.
 - [Scheduled tasks](how-to/scheduled-tasks.md) — persistent one-off and recurring
   work.
+- [Long jobs](how-to/jobs.md) — unattended work in a PhantomChat session: goal,
+  decisions, and what happens when it gets stuck.
 - [Memory](how-to/memory.md) — search, capture, inspect, back up, and restore.
 - [MCP integrations](how-to/mcp.md) — connect external tools and accounts.
 - [Web browser](reference/browser.md) — rendered text, clicks, screenshots, and isolated Chrome profiles.

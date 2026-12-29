@@ -1174,6 +1174,7 @@ mod tests {
                 "pbot_memory",
                 "pbot_vault",
                 "pbot_task",
+                "pbot_job",
                 "pbot_mcp",
                 "pbot_notify",
                 "pbot_browser",

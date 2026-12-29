@@ -651,7 +651,7 @@ pub(super) struct Intake<'a> {
 impl Intake<'_> {
     /// Whether an allow-listed PERSON wrote this group message: the only one
     /// whose words or card press can decide something for a job.
-    pub fn from_principal(&self, message: &AdmittedMessage) -> bool {
+    pub fn is_from_principal(&self, message: &AdmittedMessage) -> bool {
         message.live
             && message.allowed
             && matches!(
@@ -676,7 +676,7 @@ impl Intake<'_> {
             self.runner.persona(),
             &message.conversation(),
             &action,
-            self.from_principal(message),
+            self.is_from_principal(message),
             &message.rumor.id,
         )
     }

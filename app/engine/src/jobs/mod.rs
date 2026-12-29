@@ -308,7 +308,9 @@ pub(crate) fn act(p: &Place, args: &Value) -> Result<String, String> {
         }
         "pause" => {
             st.pause(id, &str_arg(args, "why").unwrap_or_default(), p.now)?;
-            Ok(format!("job {id} paused; only your principal can resume it"))
+            Ok(format!(
+                "job {id} paused; only your principal can resume it"
+            ))
         }
         "resume" => {
             only_principal("resume a job")?;
@@ -321,7 +323,9 @@ pub(crate) fn act(p: &Place, args: &Value) -> Result<String, String> {
         }
         _ => {
             st.stop(id, &str_arg(args, "why").unwrap_or_default(), p.now)?;
-            Ok(format!("job {id} stopped. Say what was left half finished."))
+            Ok(format!(
+                "job {id} stopped. Say what was left half finished."
+            ))
         }
     }
 }

@@ -51,7 +51,10 @@ pub fn record(st: &JobStore, job: &Job) -> Result<String> {
         } else {
             format!(" -> {}", s.result)
         };
-        out.push_str(&format!("- step {} [{}] {}{result}\n", s.id, s.state, s.title));
+        out.push_str(&format!(
+            "- step {} [{}] {}{result}\n",
+            s.id, s.state, s.title
+        ));
     }
     let decisions = st.decisions(job.id)?;
     if !decisions.is_empty() {

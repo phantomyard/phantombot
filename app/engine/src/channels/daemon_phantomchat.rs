@@ -1640,12 +1640,12 @@ pub(super) async fn run_live_message(
                 message.tier,
                 SenderTier::Principal | SenderTier::FirstPrincipal
             ) {
-            take_group_detail(intake, message)
-                .await
-                .map(|detail| match job_line(&config, runner.persona(), &conversation) {
+            take_group_detail(intake, message).await.map(|detail| {
+                match job_line(&config, runner.persona(), &conversation) {
                     Some(line) => format!("{detail}\n{line}"),
                     None => detail,
-                })
+                }
+            })
         } else {
             None
         };

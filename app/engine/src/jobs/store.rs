@@ -143,9 +143,14 @@ pub enum Press {
         answer: String,
     },
     /// Answered before, by an earlier press or in words.
-    Already { job: i64, answer: String },
+    Already {
+        job: i64,
+        answer: String,
+    },
     /// The card is out of date: the facts changed or the job is over.
-    Lapsed { job: i64 },
+    Lapsed {
+        job: i64,
+    },
     Unknown,
 }
 
@@ -315,7 +320,9 @@ impl JobStore {
     pub fn events(&self, job_id: i64, limit: usize) -> Result<Vec<Event>> {
         let mut st = self
             .db
-            .prepare("SELECT at, kind, detail FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT ?")
+            .prepare(
+                "SELECT at, kind, detail FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT ?",
+            )
             .map_err(db_err)?;
         let rows = st
             .query_map(params![job_id, limit as i64], |r| {
@@ -385,7 +392,14 @@ impl JobStore {
     }
 
     /// A new goal within the job; the old one stays in the history.
-    pub fn set_goal(&self, id: i64, goal: &str, done_when: Option<&str>, why: &str, now: Ms) -> Result<Job> {
+    pub fn set_goal(
+        &self,
+        id: i64,
+        goal: &str,
+        done_when: Option<&str>,
+        why: &str,
+        now: Ms,
+    ) -> Result<Job> {
         self.write(|db| {
             let j = live(db, id)?;
             // The go on the card he has is for the old goal, not this one.
@@ -404,7 +418,11 @@ impl JobStore {
                 db,
                 id,
                 "goal",
-                &format!("{} Done when: {done} Why it changed: {}", clean(goal), clean(why)),
+                &format!(
+                    "{} Done when: {done} Why it changed: {}",
+                    clean(goal),
+                    clean(why)
+                ),
                 now,
             )?;
             moved(db, id)?;
@@ -445,7 +463,14 @@ impl JobStore {
         })
     }
 
-    pub fn ask(&self, id: i64, question: &str, about: &str, options: &[String], now: Ms) -> Result<Decision> {
+    pub fn ask(
+        &self,
+        id: i64,
+        question: &str,
+        about: &str,
+        options: &[String],
+        now: Ms,
+    ) -> Result<Decision> {
         self.write(|db| {
             let j = live(db, id)?;
             if j.state == State::Proposed {
@@ -663,7 +688,15 @@ impl JobStore {
             db.execute("UPDATE jobs SET run_started_at = NULL WHERE id = ?", [id])
                 .map_err(db_err)?;
             if !j.state.is_running() {
-                return Ok(RunEnd::default());
+                // It ended the job, then failed before the final card.
+                let line = (ended == Ended::Failed).then(|| {
+                    format!(
+                        "\"{}\" is {}, but my last run failed before I could report. Ask me for the details.",
+                        short_goal(&j.goal),
+                        j.state.as_str()
+                    )
+                });
+                return Ok(RunEnd { line });
             }
             if ended == Ended::Failed {
                 let failed = j.failed_runs + 1;

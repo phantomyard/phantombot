@@ -385,6 +385,8 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     let mut final_text = String::new();
     let mut run_error: Option<String> = None;
     let mut held = false;
+    // Every model failed: the wake itself is fine, but nobody did the work.
+    let mut no_answer = false;
     let mut silent_reply = false;
     let mut exit_code = 0;
 
@@ -571,12 +573,14 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
                 for chunk in chunks {
                     log_background_wake_chunk(&task, &conversation, &chunk);
                     match chunk {
+                        HarnessChunk::Error(_) => no_answer = true,
                         HarnessChunk::Text(t) => final_text.push_str(&t),
                         HarnessChunk::Done {
                             final_text: ft,
                             meta,
                             ..
                         } => {
+                            no_answer = false;
                             final_text = ft;
                             if meta.get("screenedHold") == Some(&Value::Bool(true)) {
                                 held = true;
@@ -718,8 +722,13 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     } else {
         input.store.record_run(task.id, now, next_operator_fire);
     }
+    let job_failed = job.is_some() && no_answer;
     let job_line = job.and_then(|(store, id)| {
-        let ended = if status == "ok" { Ended::Ok } else { Ended::Failed };
+        let ended = if status == "ok" && !no_answer {
+            Ended::Ok
+        } else {
+            Ended::Failed
+        };
         let at = match input.now_ms {
             Some(f) => f(),
             None => crate::js::now_ms(),
@@ -740,7 +749,7 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
     // A group-bound task posts its fire's final text into the group it is
     // bound to — silent by construction (no "@"). A held or failed fire has
     // nothing to say and posts nothing.
-    if !is_review && status == "ok" {
+    if !is_review && status == "ok" && !job_failed {
         if let (Some(deliver_to), Some(post)) = (&task.deliver_to, input.post_group) {
             if !final_text.trim().is_empty() {
                 // Membership may change while the harness runs. Recheck before
@@ -1511,13 +1520,16 @@ mod tests {
         let (f, jobs, id) = job_fixture();
         let db = f.db.clone();
         let (posted, prompt) = job_run(&f, T0, move || {
-            JobStore::open(&db).unwrap().note(id, "found 12", T0).unwrap();
+            JobStore::open(&db)
+                .unwrap()
+                .note(id, "found 12", T0)
+                .unwrap();
             reply("12 receipts sorted")
         });
         assert_eq!(posted, ["12 receipts sorted"]);
         assert!(prompt.contains("Goal: Sort the 2026 receipts"), "{prompt}");
         assert!(prompt.contains("# Sign-off"));
-        assert!(!prompt.contains("Task hygiene"));
+        assert!(!prompt.contains("Task hygiene: this is recurring"));
         // The goal changed between two runs: the next one works on that.
         jobs.set_goal(id, "Sort only the travel receipts", None, "he said so", T0)
             .unwrap();

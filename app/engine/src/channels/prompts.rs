@@ -505,7 +505,7 @@ mod tests {
         );
         assert_eq!(
             sha256_hex(PHANTOMCHAT_TEAM_INSTRUCTION),
-            "faae6ffb0595afed88408d78c1f6d68627e6d84e083c96f9bd2de6affbc0ca67",
+            "cebce51ce3ce170ffebed0d9ccefd9aaece00d4cf0a6a5577882d1eb1ca32c75",
             "PHANTOMCHAT_TEAM_INSTRUCTION"
         );
         assert_eq!(

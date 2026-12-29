@@ -359,3 +359,20 @@ Load-bearing rules:
 - **A note, not the value.** A note turn pair (`[secret NAME sent to the vault; …]`, `Saved NAME in the vault.`) tells later turns that the secret arrived.
 
 Tests: `app/engine/src/channels/vault_secret.rs`. User doc: `docs/how-to/secrets.md`.
+
+<a id="inv-108"></a>
+### 108. A job's record is the only truth about it: every run reads it afresh, only the principal's own message or press decides for him, and a run that dies is reported by the runtime.
+
+`app/engine/src/jobs/` (record, action layer, prompts), the job branches of `tasks/wake.rs`, `Intake::job_press` in `channels/daemon_phantomchat_intake.rs`, `by_principal` in `registry.rs`.
+
+- **One loop, not two.** A job is woken by an ordinary `tasks` row with `created_by = 'job'`; `jobs.task_id` points at it. The row's own prompt is only a fallback for an engine that knows no jobs (after a rollback). Job and row change in one transaction.
+- **Live prompt.** `jobs::prompt::run` is built from the record at the start of each run. Never copy the goal into something a run reads instead.
+- **Sessions only.** `Place::session` refuses a group or a DM. A session whose app does not say its kind counts only when it has two members.
+- **He decides, not a phantom in his name.** `start` with `go`, `answer`, `grant` and `resume` need a turn the principal's own message started. The channel sets that on the turn, and the turn registry carries it to the tool process: never read it from a prompt or an environment variable the model can set. A teammate's message, a scheduled wake and an untrusted turn are not him.
+- **A press counts once, when it arrives.** It is recorded before the turn queue, then read again by its turn; the rumor id makes the second read the same press. Token, persona and conversation must all match. An answered or lapsed decision, and a press by anyone else, change nothing. A form never starts a job.
+- **Silence never hides a problem.** `begin_run` finds a `run_started_at` that `end_run` never cleared: that run was cut off. The runtime posts one line per series of failures and backs off. Three runs without recorded progress raise one line, six pause the job. Waiting is not stalling.
+- **A lost task row pauses the job.** It never leaves a job that looks alive and is never woken.
+
+This records decisions; it does not enforce them. A job runs with full access.
+
+Tests: `app/engine/src/jobs/tests.rs`, `app/engine/src/jobs/store_tests.rs`, the `a_job_…` cases in `app/engine/src/tasks/wake.rs`. User doc: `docs/how-to/jobs.md`.

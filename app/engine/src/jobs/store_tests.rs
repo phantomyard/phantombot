@@ -97,10 +97,9 @@ fn not_now_ends_the_proposal_and_a_new_one_outdates_the_old_card() {
 fn a_press_counts_once_for_the_right_job_only() {
     let f = fix();
     let id = f.started();
-    let d = f
-        .st
-        .ask(id, "Pay 120?", "EUR 120", &labels(&["Pay", "Wait"]), T0)
-        .unwrap();
+    let d =
+        f.st.ask(id, "Pay 120?", "EUR 120", &labels(&["Pay", "Wait"]), T0)
+            .unwrap();
     let pay = action_id(&d, 0);
     let elsewhere = |persona: &str, conversation: &str| {
         f.st.press(persona, conversation, &pay, None, "m0", T0)
@@ -147,10 +146,9 @@ fn a_form_answers_a_question_but_never_starts_a_job() {
 fn an_answer_during_a_run_wakes_the_job_right_after_it() {
     let f = fix();
     let id = f.started();
-    let d = f
-        .st
-        .ask(id, "Send it?", "", &labels(&["Send", "Wait"]), T0)
-        .unwrap();
+    let d =
+        f.st.ask(id, "Send it?", "", &labels(&["Send", "Wait"]), T0)
+            .unwrap();
     f.st.begin_run(id, T0).unwrap();
     f.press(&action_id(&d, 0), "m1");
     // The run had not seen the answer when it went to sleep.
@@ -215,10 +213,16 @@ fn a_job_whose_runs_keep_dying_takes_breaks() {
 fn done_needs_every_step_and_question_closed() {
     let f = fix();
     let id = f.started();
-    assert!(f.st.finish(id, "list", T0).unwrap_err().contains("1 open step"));
+    assert!(f
+        .st
+        .finish(id, "list", T0)
+        .unwrap_err()
+        .contains("1 open step"));
     let step = f.st.steps(id).unwrap()[0].id;
     f.st.close_step(id, step, "done", "ok", T0).unwrap();
-    let d = f.st.ask(id, "Send?", "", &labels(&["Yes", "No"]), T0).unwrap();
+    let d =
+        f.st.ask(id, "Send?", "", &labels(&["Yes", "No"]), T0)
+            .unwrap();
     assert!(f.st.finish(id, "list", T0).is_err());
     f.st.answer(id, d.id, "Yes", T0).unwrap();
     f.st.finish(id, "list", T0).unwrap();
@@ -235,7 +239,9 @@ fn pause_and_resume_keep_the_record_and_the_task_row() {
     f.st.pause(id, "he asked", T0).unwrap();
     assert!(!f.task(id).active);
     // A press while paused is kept but starts nothing.
-    let d = f.st.ask(id, "Ok?", "", &labels(&["Yes", "No"]), T0).unwrap();
+    let d =
+        f.st.ask(id, "Ok?", "", &labels(&["Yes", "No"]), T0)
+            .unwrap();
     f.press(&action_id(&d, 0), "m1");
     assert!(!f.task(id).active);
     f.st.resume(id, T0 + 5 * MIN).unwrap();
@@ -262,4 +268,16 @@ fn a_notice_is_one_short_line_that_wakes_nobody() {
     let line = short_goal(&format!("Ask @Kai\nand {}", "x".repeat(200)));
     assert!(line.starts_with("Ask Kai and"));
     assert_eq!(line.chars().count(), 80);
+}
+
+#[test]
+fn a_run_that_fails_after_done_still_tells_the_session() {
+    let f = fix();
+    let id = f.started();
+    f.st.begin_run(id, T0).unwrap();
+    let step = f.st.steps(id).unwrap()[0].id;
+    f.st.close_step(id, step, "done", "ok", T0).unwrap();
+    f.st.finish(id, "all filed", T0).unwrap();
+    let line = f.st.end_run(id, Ended::Failed, T0).unwrap().line.unwrap();
+    assert!(line.contains("is done"), "{line}");
 }
