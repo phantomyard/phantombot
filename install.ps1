@@ -303,9 +303,13 @@ if (-not $DryRun) {
             [IO.File]::Exists("$dir\phantomyard-ai.com") -and
             [IO.File]::Exists("$dir\..\uninstall.exe")) {
             try {
-                # Every name of this one file; without the launcher's it is not the app's.
-                $names = @(& "$env:SystemRoot\System32\fsutil.exe" hardlink list $link)
-                if (-not ($names -match '\\phantomyard-ai\.com\s*$')) { continue }
+                # Every path of one file, for the launcher beside it and for this one: a
+                # path in both means they are the same file. Its name alone proves nothing.
+                $fsutil = "$env:SystemRoot\System32\fsutil.exe"
+                $ours = @(& $fsutil hardlink list "$dir\phantomyard-ai.com")
+                if ($LASTEXITCODE -ne 0) { continue }
+                $names = @(& $fsutil hardlink list $link)
+                if ($LASTEXITCODE -ne 0 -or -not ($names | Where-Object { $_ -and $ours -contains $_ })) { continue }
                 # One that runs can be renamed, not deleted; the app cleans it up.
                 $aside = "$link.$PID.old"
                 Move-Item -Force -LiteralPath $link -Destination $aside

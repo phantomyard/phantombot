@@ -695,14 +695,18 @@ jobs:
           }
           if (-not (Test-Path $com)) { throw 'the phantomyard-ai command went with it' }
           # A launcher of the user's own under that name is not the app's: install.ps1
-          # leaves it, even an exact copy of the app's.
+          # leaves it, even an exact copy of the app's or a link to a launcher of the
+          # same name in another folder.
+          $other = Join-Path $env:LOCALAPPDATA 'other\phantomyard-ai.com'
+          New-Item -ItemType Directory -Force (Split-Path $other) | Out-Null
+          Copy-Item $com $other
           $own = Join-Path $bin 'phantombot.com'
-          foreach ($from in $env:PHANTOMBOT_DEV_BIN, $com) {
-            Copy-Item $from $own
+          foreach ($from in $env:PHANTOMBOT_DEV_BIN, $com, $other) {
+            if ($from -eq $other) { New-Item -ItemType HardLink -Path $own -Target $other | Out-Null } else { Copy-Item $from $own }
             $hash = (Get-FileHash $own).Hash
             & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ..\install.ps1
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 next to a user's launcher: $LASTEXITCODE" }
-            if (-not (Test-Path $own) -or (Get-FileHash $own).Hash -ne $hash) { throw "install.ps1 took a phantombot.com that is not the app's (copy of $from)" }
+            if (-not (Test-Path $own) -or (Get-FileHash $own).Hash -ne $hash) { throw "install.ps1 took a phantombot.com that is not the app's (from $from)" }
             Remove-Item $own
           }
           # A migrated host has both the old program's path and our link: it keeps the link.
