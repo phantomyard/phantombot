@@ -1,6 +1,6 @@
 //! The desktop app's own services (`app/host/services.ts`, `cipher.ts` and
 //! `desktop/`): the settings, voice, scan and local-tools code behind the
-//! 14 `desktop.*` methods.
+//! 17 `desktop.*` methods.
 //!
 //! Nothing here reaches the engine directly. Every engine call goes through an
 //! injected [`EngineCall`], so the host decides how a method is answered and
@@ -8,11 +8,15 @@
 //! tokio runtime.
 
 pub mod cipher;
+#[cfg(unix)]
+pub mod command_links;
 pub mod decision_model;
 pub mod embeddings;
 pub mod host;
 pub mod local_access;
 pub mod local_tools;
+pub mod model_sources;
+pub mod phantom_settings;
 pub mod platform_models;
 pub mod scan;
 pub mod services;

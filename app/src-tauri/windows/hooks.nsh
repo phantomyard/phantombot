@@ -2,8 +2,9 @@
 ; tauri.windows.conf.json).
 ;
 ; Puts <install dir>\bin first on the user's PATH so `phantomyard-ai` works in
-; a new cmd or PowerShell window and shadows any legacy phantombot entry. That folder holds only phantomyard-ai.com, the
-; console launcher (app/console): the uninstaller and the engine next to the
+; a new cmd or PowerShell window. That folder holds only phantomyard-ai.com, the
+; console launcher (app/console), and phantombot.com, the same launcher under
+; its other name (PHANTOMYARD_PHANTOMBOT_COMMAND): the uninstaller and the engine next to the
 ; app stay off PATH.
 ;
 ; The edit runs in PowerShell on the raw registry value: NSIS strings stop at
@@ -32,6 +33,7 @@
 ; without questions: the wizard asks to close the app.
 Var PhantomyardAsideExe
 Var PhantomyardAsideCom
+Var PhantomyardAsideAlias
 
 !macro PHANTOMYARD_MOVE_ASIDE FILE ASIDE
   ${If} ${FileExists} "${FILE}"
@@ -49,6 +51,35 @@ Var PhantomyardAsideCom
     ${EndIf}
     ClearErrors
   ${EndIf}
+!macroend
+
+; The `phantombot` command: a hard link to the launcher just installed. $INSTDIR\bin
+; is first on PATH, so with a separate phantombot on this PC there is no link:
+; that name stays with it. A link already there is ours (the engine's migration
+; makes the same one) and still is the previous launcher, so it is made again.
+; A phantombot.exe elsewhere does not make it theirs: that migration leaves the old
+; program at its path. A phantombot installed after the app takes the link away
+; itself (install.ps1), and then this finds that phantombot and makes none.
+!macro PHANTOMYARD_PHANTOMBOT_COMMAND
+  ClearErrors
+  ${If} ${FileExists} "$INSTDIR\bin\phantombot.com"
+    !insertmacro PHANTOMYARD_MOVE_ASIDE "$INSTDIR\bin\phantombot.com" $PhantomyardAsideAlias
+  ${ElseIf} ${FileExists} "$LOCALAPPDATA\Programs\phantombot\phantombot.exe"
+    SetErrors
+  ${Else}
+    SearchPath $0 phantombot.exe
+    ${If} ${Errors}
+      ClearErrors
+    ${Else}
+      SetErrors
+    ${EndIf}
+  ${EndIf}
+  ${IfNot} ${Errors}
+    System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\bin\phantombot.com", w "$INSTDIR\bin\phantomyard-ai.com", p 0)i.r0'
+    DetailPrint "phantombot command: $0"
+  ${EndIf}
+  ClearErrors
+  Delete "$INSTDIR\bin\phantombot.com*.old"
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
@@ -79,12 +110,15 @@ FunctionEnd
   ; What went aside and does not run any more; a running one stays.
   Delete "$INSTDIR\phantomyard-ai.exe*.old"
   Delete "$INSTDIR\bin\phantomyard-ai.com*.old"
+  !insertmacro PHANTOMYARD_PHANTOMBOT_COMMAND
   !insertmacro PHANTOMYARD_USER_PATH add
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   Delete "$INSTDIR\phantomyard-ai.exe*.old"
   Delete "$INSTDIR\bin\phantomyard-ai.com*.old"
+  Delete "$INSTDIR\bin\phantombot.com"
+  Delete "$INSTDIR\bin\phantombot.com*.old"
   RMDir "$INSTDIR\bin"
   RMDir "$INSTDIR"
   !insertmacro PHANTOMYARD_USER_PATH remove

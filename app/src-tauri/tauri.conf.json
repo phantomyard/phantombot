@@ -44,7 +44,9 @@
         "replaces": [
           "phantomyard"
         ],
-        "desktopTemplate": "linux/phantomyard-ai.desktop"
+        "desktopTemplate": "linux/phantomyard-ai.desktop",
+        "postInstallScript": "linux/postinst.sh",
+        "preRemoveScript": "linux/prerm.sh"
       }
     },
     "windows": {

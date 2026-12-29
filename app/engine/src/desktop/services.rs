@@ -28,6 +28,7 @@ use super::{
     local_access::CallGroupInfo,
     local_tools::{LocalToolsHost, LocalToolsOptions},
     lock,
+    model_sources::{ModelSources, Slot},
     platform_models::{brain_target, AdoptFollowers, AdoptedFile, BrainFollowers, PlatformModels},
     scan::{
         allow_on_local_persona, default_runner, installed_phantombot, list_local_personas, Runner,
@@ -37,7 +38,7 @@ use super::{
     CallError, CallResult, EngineCall, KeyCipher, Log,
 };
 
-pub const DESKTOP_METHODS: [&str; 14] = [
+pub const DESKTOP_METHODS: [&str; 17] = [
     "desktop.decisionModel.get",
     "desktop.decisionModel.check",
     "desktop.decisionModel.save",
@@ -48,6 +49,9 @@ pub const DESKTOP_METHODS: [&str; 14] = [
     "desktop.voiceModels",
     "desktop.localPersonas.list",
     "desktop.localPersonas.allow",
+    "desktop.phantomSettings.get",
+    "desktop.phantomSettings.check",
+    "desktop.phantomSettings.save",
     "desktop.localTools.setOwner",
     "desktop.localTools.enabled",
     "desktop.localTools.set",
@@ -96,10 +100,10 @@ impl DesktopServicesOptions {
 }
 
 pub struct DesktopServices {
-    options: DesktopServicesOptions,
-    platform: PlatformModels,
-    decision_model: DecisionModelSettings,
-    embeddings: Arc<EmbeddingsSettings>,
+    pub(super) options: DesktopServicesOptions,
+    pub(super) platform: PlatformModels,
+    pub(super) decision_model: DecisionModelSettings,
+    pub(super) embeddings: Arc<EmbeddingsSettings>,
     voice: Mutex<Option<Arc<VoiceModels>>>,
     local_tools: LocalToolsHost,
 }
@@ -119,7 +123,9 @@ impl Drop for Background {
 impl DesktopServices {
     /// Fails only when the local-tools state cannot be written.
     pub fn new(options: DesktopServicesOptions) -> std::io::Result<Arc<Self>> {
-        let platform = PlatformModels::new(options.call.clone());
+        let platform = PlatformModels::new(options.call.clone()).with_sources(ModelSources::open(
+            options.data_dir.join("model-sources.json"),
+        ));
         let prefixed = |prefix: &'static str| -> Log {
             let log = options.log.clone();
             Arc::new(move |line| log(&format!("[{prefix}] {line}")))
@@ -151,7 +157,7 @@ impl DesktopServices {
     /// keystore, corrupt contents) must stay local to the voice methods, never
     /// stop the app from starting. A failed open is retried on the next voice
     /// call; a good one is kept.
-    fn voice_models(&self) -> Result<Arc<VoiceModels>, String> {
+    pub(super) fn voice_models(&self) -> Result<Arc<VoiceModels>, String> {
         let mut voice = lock(&self.voice);
         if let Some(voice) = &*voice {
             return Ok(voice.clone());
@@ -182,7 +188,11 @@ impl DesktopServices {
             None => None,
         };
         let result = run(method, params.clone()).await;
+        if method == "personas.delete" && result.is_ok() {
+            self.forget_sources(params["persona"].as_str().unwrap_or(""));
+        }
         if let Some(persona) = created_persona(method, &params, result.is_ok()) {
+            self.forget_sources(persona);
             self.decision_model.apply_to(persona).await;
             self.embeddings.apply_to(persona).await;
             // A new persona has no Voice ID yet: this only drops a stale one.
@@ -203,23 +213,43 @@ impl DesktopServices {
         result
     }
 
+    /// A phantom made later under the same name starts on the shared settings.
+    fn forget_sources(&self, persona: &str) {
+        if let Err(error) = self.platform.sources.forget(persona) {
+            (self.options.log)(&format!("[model-sources] {persona}: {error}"));
+        }
+    }
+
     /// Answers one `desktop.*` method. `Err` is a failure the page's call
     /// rejects with (an unknown method, or local-tools state that cannot be
     /// written).
-    pub async fn desktop(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+    pub async fn desktop(self: &Arc<Self>, method: &str, args: &[Value]) -> Result<Value, String> {
         let arg = |i: usize| args.get(i).unwrap_or(&Value::Null);
         let (a, b, c) = (arg(0), arg(1), arg(2));
         let io = |error: std::io::Error| error.to_string();
         Ok(match method {
             "desktop.decisionModel.get" => self.decision_model.state(),
             "desktop.decisionModel.check" => checked(self.decision_model.check(a, b).await),
-            "desktop.decisionModel.save" => self.decision_model.save(a).await,
+            "desktop.decisionModel.save" => {
+                let saved = self.decision_model.save(a).await;
+                self.shared_saved(Slot::DecisionModel, saved).await
+            }
             "desktop.embeddings.get" => self.embeddings.state(),
             "desktop.embeddings.providers" => self.embeddings.providers().await,
             "desktop.embeddings.check" => checked(self.embeddings.check(a).await),
-            "desktop.embeddings.save" => self.embeddings.save(a).await,
+            "desktop.embeddings.save" => {
+                let saved = self.embeddings.save(a).await;
+                self.shared_saved(Slot::Embeddings, saved).await
+            }
             "desktop.voiceModels" => match self.voice_models() {
-                Ok(voice) => voice.handle(a, b).await,
+                Ok(voice) => {
+                    let mut answer = voice.handle(a, b).await;
+                    if a == "save" && answer["ok"] == true {
+                        self.update_followers(Slot::Voice, &mut answer["value"])
+                            .await;
+                    }
+                    answer
+                }
                 Err(_) => call_result_value(Err(CallError::new(
                     "unavailable",
                     "Encrypted voice settings are unavailable",
@@ -241,6 +271,9 @@ impl DesktopServices {
                     "persona and npub must be strings",
                 ))),
             },
+            "desktop.phantomSettings.get" => call_result_value(self.settings_get(a).await),
+            "desktop.phantomSettings.check" => call_result_value(self.settings_check(a, b).await),
+            "desktop.phantomSettings.save" => call_result_value(self.settings_save(a, b).await),
             "desktop.localTools.setOwner" => match a.as_str() {
                 Some(owner) => {
                     self.local_tools.set_owner(owner).map_err(io)?;
@@ -276,6 +309,13 @@ impl DesktopServices {
             },
             _ => return Err(format!("unknown desktop method: {method}")),
         })
+    }
+
+    async fn shared_saved(&self, slot: Slot, mut answer: Value) -> Value {
+        if answer["ok"] == true {
+            self.update_followers(slot, &mut answer).await;
+        }
+        answer
     }
 
     /// The background jobs: embed changed notes after a minute and every half
@@ -383,7 +423,7 @@ mod tests {
 
     const KEY: Option<&[u8]> = Some(&[7; 32]);
 
-    async fn ask(services: &DesktopServices, method: &str, args: Value) -> Value {
+    async fn ask(services: &Arc<DesktopServices>, method: &str, args: Value) -> Value {
         let args = args.as_array().unwrap().clone();
         services.desktop(method, &args).await.unwrap()
     }

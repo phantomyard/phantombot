@@ -6,7 +6,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-use phantomyard_ai_console::{locate_app, opens_desktop, survive_ctrl_c, APP_EXE};
+use phantomyard_ai_console::{
+    is_phantombot, locate_app, opens_desktop, survive_ctrl_c, APP_EXE, CALL_NAME_ENV,
+};
 
 fn main() {
     // process::exit, not ExitCode: Windows exit codes are 32-bit.
@@ -27,7 +29,14 @@ fn run() -> i32 {
     let mut command = Command::new(&app);
     command.args(&args);
 
-    if opens_desktop(&args, interactive) {
+    let phantombot = is_phantombot(&launcher);
+    if phantombot {
+        command.env(CALL_NAME_ENV, "phantombot");
+    } else {
+        command.env_remove(CALL_NAME_ENV);
+    }
+
+    if !phantombot && opens_desktop(&args, interactive) {
         // The app detaches from the console itself; do not hold the shell.
         return match command
             .stdin(Stdio::null())

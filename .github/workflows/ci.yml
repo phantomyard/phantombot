@@ -568,6 +568,38 @@ jobs:
             # Menu shortcuts open Desktop explicitly.
             dpkg-deb --fsys-tarfile target/release/bundle/deb/*.deb | tar -xO --wildcards '*.desktop' | tee "$RUNNER_TEMP/entry.desktop"
             grep -Eq '^Exec=phantomyard-ai --desktop' "$RUNNER_TEMP/entry.desktop"
+            # Installing adds the phantombot command, removing takes it back,
+            # and one that was already there survives both.
+            deb=$(ls target/release/bundle/deb/*.deb); pkg=$(dpkg-deb -f "$deb" Package)
+            sudo apt-get install -y -qq "./$deb"
+            test "$(readlink /usr/bin/phantombot)" = phantomyard-ai
+            front_deb() { env -u DISPLAY -u WAYLAND_DISPLAY phantombot "$@"; }
+            front_deb --version | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'
+            # An upgrade in between keeps it ours.
+            sudo apt-get install -y -qq --reinstall "./$deb"
+            test "$(readlink /usr/bin/phantombot)" = phantomyard-ai
+            sudo apt-get remove -y -qq "$pkg"
+            test ! -L /usr/bin/phantombot
+            test ! -e /var/lib/phantomyard-ai
+            echo theirs | sudo tee /usr/bin/phantombot >/dev/null
+            sudo apt-get install -y -qq "./$deb"; sudo apt-get remove -y -qq "$pkg"
+            test "$(cat /usr/bin/phantombot)" = theirs
+            sudo rm /usr/bin/phantombot
+            # So does a link that was there and looks exactly like ours.
+            sudo ln -s phantomyard-ai /usr/bin/phantombot
+            theirs=$(stat -c %i /usr/bin/phantombot)
+            sudo apt-get install -y -qq "./$deb"; sudo apt-get install -y -qq --reinstall "./$deb"
+            sudo apt-get remove -y -qq "$pkg"
+            test "$(stat -c %i /usr/bin/phantombot)" = "$theirs"
+            sudo rm /usr/bin/phantombot
+            # An AppImage started through a link of that name is phantombot too.
+            image=$(ls "$PWD"/target/release/bundle/appimage/*.AppImage)
+            ln -s "$image" "$RUNNER_TEMP/phantombot"
+            env -u DISPLAY -u WAYLAND_DISPLAY APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/phantombot" --help >"$RUNNER_TEMP/alias.help"
+            grep -q phantombot "$RUNNER_TEMP/alias.help"
+            if grep -q 'phantomyard-ai --desktop' "$RUNNER_TEMP/alias.help"; then
+              echo 'phantombot through the AppImage was not the phantombot command'; exit 1
+            fi
           fi
       - name: Windows console launcher (installed)
         # Installs the NSIS build for this user and proves a shell finds the
@@ -589,7 +621,7 @@ jobs:
           Start-Process -Wait -FilePath $installer -ArgumentList '/S'
           $com = Join-Path $bin 'phantomyard-ai.com'
           if (-not (Test-Path $com)) { throw "missing $com" }
-          if ((Get-ChildItem $bin).Count -ne 1) { throw "bin must hold only the launcher: $((Get-ChildItem $bin).Name)" }
+          if ((Get-ChildItem $bin).Name -join ' ' -ne 'phantombot.com phantomyard-ai.com') { throw "bin must hold only the launcher and its phantombot name: $((Get-ChildItem $bin).Name)" }
           $after = & $userPath
           if (@($after -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 1) { throw "user PATH lacks $bin exactly once: $after" }
           # The hook prepends: a legacy phantombot folder left on PATH must not shadow it.
@@ -627,6 +659,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not ($w -match 'no workspaces locked|\t')) { throw "workspace status (Rust) via launcher: $LASTEXITCODE $w" }
           cmd /c "phantomyard-ai update"
           if ($LASTEXITCODE -ne 1) { throw "update must be refused (exit 1) via the launcher, got $LASTEXITCODE" }
+          # The same launcher by its other name: phantombot's own help, not the app's.
+          $p = cmd /c "phantombot --help"
+          if ($LASTEXITCODE -ne 0 -or ($p -match 'phantomyard-ai --desktop')) { throw "phantombot --help via launcher: $LASTEXITCODE $p" }
           Write-Host 'launcher: install, PATH, console PE, output and exit codes OK'
           Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
           if (@((& $userPath) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -ne 0) { throw 'uninstall left the PATH entry' }
@@ -634,6 +669,52 @@ jobs:
           $norm = { param($p) (@($p -split ';' | Where-Object { $_ }) -join ';') }
           if ((& $norm (& $userPath)) -ne (& $norm $before)) { throw "uninstall changed other PATH entries: '$before' -> '$(& $userPath)'" }
           Write-Host 'launcher: uninstall restored the user PATH'
+          if (Test-Path $bin) { throw "uninstall left $((Get-ChildItem $bin).Name)" }
+          # A phantombot that is already on this PC keeps its name.
+          $theirs = Join-Path $env:LOCALAPPDATA 'Programs\phantombot\phantombot.exe'
+          New-Item -ItemType Directory -Force (Split-Path $theirs) | Out-Null
+          Set-Content $theirs 'theirs'
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          if (Test-Path (Join-Path $bin 'phantombot.com')) { throw 'the install took the name of a phantombot already here' }
+          Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
+          if ((Get-Content $theirs) -ne 'theirs') { throw 'the uninstall touched another phantombot' }
+          # The other order: a phantombot installed after the app gets the name,
+          # and an update of the app does not take it back.
+          Remove-Item -Recurse -Force (Split-Path $theirs)
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          if (-not (Test-Path (Join-Path $bin 'phantombot.com'))) { throw 'the install did not add phantombot' }
+          $env:PHANTOMBOT_DEV_BIN = (Get-Command node).Source; $env:PHANTOMBOT_SKIP_TUI = '1'
+          powershell -NoProfile -ExecutionPolicy Bypass -File ..\install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1: $LASTEXITCODE" }
+          foreach ($after in 'install.ps1', 'an app update') {
+            if (Get-ChildItem $bin -Filter 'phantombot*') { throw "after ${after}: the app holds the phantombot name" }
+            $env:Path = "$(& $userPath);$env:SystemRoot\System32"
+            $found = (Get-Command phantombot).Source
+            if ($found -ine $theirs) { throw "after ${after}: phantombot starts $found" }
+            Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          }
+          if (-not (Test-Path $com)) { throw 'the phantomyard-ai command went with it' }
+          # A launcher of the user's own under that name is not the app's: install.ps1
+          # leaves it, even an exact copy of the app's or a link to a launcher of the
+          # same name in another folder.
+          $other = Join-Path $env:LOCALAPPDATA 'other\phantomyard-ai.com'
+          New-Item -ItemType Directory -Force (Split-Path $other) | Out-Null
+          Copy-Item $com $other
+          $own = Join-Path $bin 'phantombot.com'
+          foreach ($from in $env:PHANTOMBOT_DEV_BIN, $com, $other) {
+            if ($from -eq $other) { New-Item -ItemType HardLink -Path $own -Target $other | Out-Null } else { Copy-Item $from $own }
+            $hash = (Get-FileHash $own).Hash
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ..\install.ps1
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 next to a user's launcher: $LASTEXITCODE" }
+            if (-not (Test-Path $own) -or (Get-FileHash $own).Hash -ne $hash) { throw "install.ps1 took a phantombot.com that is not the app's (from $from)" }
+            Remove-Item $own
+          }
+          # A migrated host has both the old program's path and our link: it keeps the link.
+          New-Item -ItemType HardLink -Path (Join-Path $bin 'phantombot.com') -Target $com | Out-Null
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          if (-not (Test-Path (Join-Path $bin 'phantombot.com'))) { throw 'an app update took the command of a migrated phantombot' }
+          Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
+          if (-not (Test-Path $theirs)) { throw 'the uninstall removed another phantombot' }
           # The runner's pwsh wrapper exits with $LASTEXITCODE (the refused update's 1).
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

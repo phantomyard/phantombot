@@ -53,34 +53,20 @@ impl NativeBrainInfo {
     }
 }
 
-/// `Persona`: a cheap handle from [`Engine::persona`].
-pub struct Persona<'a> {
-    pub(super) engine: &'a Engine,
-    pub(super) name: String,
+/// A persona's config.toml and vault, wherever the caller's paths point: the
+/// app's own root inside an engine scope, this PC's phantombot outside one
+/// ([`super::settings`]).
+pub struct Files<'a> {
+    pub(super) name: &'a str,
 }
 
-impl<'a> Persona<'a> {
-    pub(super) fn new(engine: &'a Engine, name: &str) -> Self {
-        Persona {
-            engine,
-            name: name.to_owned(),
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub(super) fn run<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.engine.run(Some(&self.name), f)
-    }
-
+impl Files<'_> {
     /// This persona's config and its directory, which must exist.
     pub(super) fn home(&self) -> Result<(Config, PathBuf)> {
-        let config = load(Some(&self.name))?;
-        let dir = config.personas_dir.join(&self.name);
+        let config = load(Some(self.name))?;
+        let dir = config.personas_dir.join(self.name);
         if !dir.exists() {
-            return Err(not_found(&self.name));
+            return Err(not_found(self.name));
         }
         Ok((config, dir))
     }
@@ -112,23 +98,56 @@ impl<'a> Persona<'a> {
             _ => Err(write_failed(format!("vault read-back mismatch for {name}"))),
         }
     }
+}
+
+/// `Persona`: a cheap handle from [`Engine::persona`].
+pub struct Persona<'a> {
+    pub(super) engine: &'a Engine,
+    pub(super) name: String,
+}
+
+impl<'a> Persona<'a> {
+    pub(super) fn new(engine: &'a Engine, name: &str) -> Self {
+        Persona {
+            engine,
+            name: name.to_owned(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn run<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.engine.run(Some(&self.name), f)
+    }
+
+    pub(super) fn files(&self) -> Files<'_> {
+        Files { name: &self.name }
+    }
+
+    pub(super) fn home(&self) -> Result<(Config, PathBuf)> {
+        self.files().home()
+    }
 
     /// `secrets.set(name, value)`: store a credential in the persona's vault,
     /// checked by reading it back.
     pub fn set_secret(&self, name: &str, value: &str) -> Result<()> {
-        self.engine
-            .change(&self.name, || self.store_secret(name, &json!(value)))
+        self.engine.change(&self.name, || {
+            self.files().store_secret(name, &json!(value))
+        })
     }
 
     /// `secrets.has(name)`.
     pub fn has_secret(&self, name: &str) -> Result<bool> {
-        self.run(|| Ok(self.secret(name)?.is_some()))
+        self.run(|| Ok(self.files().secret(name)?.is_some()))
     }
 
     /// `secrets.delete(name)`.
     pub fn delete_secret(&self, name: &str) -> Result<()> {
-        self.engine
-            .change(&self.name, || self.vault()?.unset(name).map_err(internal))
+        self.engine.change(&self.name, || {
+            self.files().vault()?.unset(name).map_err(internal)
+        })
     }
 
     /// `brain()`: the native engine's provider and model as `configure` last
@@ -138,7 +157,7 @@ impl<'a> Persona<'a> {
     }
 
     fn brain_info(&self) -> Result<NativeBrainInfo> {
-        let (config, _) = self.home()?;
+        let (config, _) = self.files().home()?;
         let toml = read_toml(&persona_config_path(&config.personas_dir, &self.name))?;
         let provider = routing(&toml, "provider").map(js::trim);
         let base_url = routing(&toml, "base_url").map(js::trim);
@@ -149,7 +168,7 @@ impl<'a> Persona<'a> {
             base_url: base_url
                 .filter(|_| custom_provider_spec(provider).is_some())
                 .map(str::to_owned),
-            has_key: self.secret(ENV_PI_API_KEY)?.is_some(),
+            has_key: self.files().secret(ENV_PI_API_KEY)?.is_some(),
         })
     }
 
@@ -166,7 +185,7 @@ impl<'a> Persona<'a> {
                     models: Vec::new(),
                 });
             };
-            let key = self.secret(ENV_PI_API_KEY)?.unwrap_or_default();
+            let key = self.files().secret(ENV_PI_API_KEY)?.unwrap_or_default();
             check_provider(provider, &key, info.base_url.as_deref(), backends)
         })
     }
@@ -180,7 +199,7 @@ impl<'a> Persona<'a> {
             if provider != PHANTOMOPS_PLATFORM {
                 return Ok(unavailable("not a PhantomOps contact"));
             }
-            let Some(key) = self.brain_key()? else {
+            let Some(key) = self.files().brain_key()? else {
                 return Ok(unavailable("no stored PhantomOps token"));
             };
             let base_url = phantomops_base_url(info.base_url.as_deref());

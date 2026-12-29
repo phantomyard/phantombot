@@ -73,6 +73,11 @@
       list: desktop('desktop.localPersonas.list'),
       allow: desktop('desktop.localPersonas.allow')
     },
+    phantomSettings: {
+      get: desktop('desktop.phantomSettings.get'),
+      check: desktop('desktop.phantomSettings.check'),
+      save: desktop('desktop.phantomSettings.save')
+    },
     decisionModel: {
       get: desktop('desktop.decisionModel.get'),
       check: desktop('desktop.decisionModel.check'),

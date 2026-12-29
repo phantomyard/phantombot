@@ -175,6 +175,32 @@ fn publish_update(app: &AppHandle, state: &update::UpdateState) {
     let _ = app.emit_to(MAIN, "desktop:update-state", state);
 }
 
+/// The `phantombot` command of an app without an installer. Best effort: the
+/// app itself does not need it.
+#[cfg(unix)]
+fn link_commands(logger: &Logger) {
+    use phantomyard_engine::desktop::command_links;
+    use tauri::utils::{config::BundleType, platform::bundle_type};
+    let own_file = matches!(
+        bundle_type(),
+        Some(BundleType::App | BundleType::Dmg | BundleType::AppImage)
+    );
+    if cfg!(debug_assertions) || !own_file {
+        return;
+    }
+    let appimage = std::env::var("APPIMAGE").ok();
+    let exe = std::env::current_exe().unwrap_or_default();
+    let Some(program) = command_links::program(appimage.as_deref(), &exe) else {
+        return;
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    match command_links::ensure(&program, &phantomyard_engine::paths::home(), &env) {
+        Ok(made) if made.is_empty() => {}
+        Ok(made) => logger.write("I", "commands", &format!("linked {}", made.join(", "))),
+        Err(err) => logger.write("W", "commands", &format!("not linked: {err}")),
+    }
+}
+
 /// What this install can do about updates (see update::capability).
 fn update_capability() -> (&'static str, Option<&'static str>) {
     use tauri::utils::{config::BundleType, platform::bundle_type};
@@ -1309,9 +1335,9 @@ fn run_cli(args: &[String]) -> Option<i32> {
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     // The front door: a command line run never reaches the GUI (front.rs).
-    let argv0 = args.first().map(String::as_str).unwrap_or_default();
+    let called_as = front::call_name(args.first().map(String::as_str).unwrap_or_default());
     match front::route_named(
-        argv0,
+        &called_as,
         args.get(1..).unwrap_or_default(),
         front::interactive(),
     ) {
@@ -1378,6 +1404,8 @@ pub fn run() {
                 "boot",
                 &format!("phantomyard-ai {}", handle.package_info().version),
             );
+            #[cfg(unix)]
+            link_commands(&logger);
             // Before anything reads the settings files.
             let switch = Arc::new(Switch::new(Roots::from_env(), data_dir.clone()));
             if let Err(err) = switch.take_settings() {

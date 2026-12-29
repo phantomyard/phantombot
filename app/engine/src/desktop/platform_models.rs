@@ -28,7 +28,10 @@ use futures_util::{
 };
 use serde_json::{json, Value};
 
-use super::{lock, positive_integer, read_json, strings, tmp_path, CallResult, EngineCall};
+use super::{
+    lock, model_sources::ModelSources, positive_integer, read_json, strings, tmp_path, CallResult,
+    EngineCall,
+};
 use crate::js;
 
 pub const PHANTOMOPS_PROVIDER: &str = "phantomops";
@@ -122,6 +125,8 @@ struct Cache {
 pub struct PlatformModels {
     pub(super) call: EngineCall,
     cache: Arc<Mutex<Cache>>,
+    /// Which phantoms keep their own models; every settings service asks it.
+    pub(super) sources: Arc<ModelSources>,
 }
 
 impl PlatformModels {
@@ -129,6 +134,14 @@ impl PlatformModels {
         Self {
             call,
             cache: Arc::default(),
+            sources: Arc::default(),
+        }
+    }
+
+    pub fn with_sources(self, sources: ModelSources) -> Self {
+        Self {
+            sources: Arc::new(sources),
+            ..self
         }
     }
 
@@ -327,6 +340,10 @@ impl PlatformModels {
             return;
         }
         if is_platform {
+            // Its server decides from now on.
+            if let Err(error) = self.sources.forget(persona) {
+                followers.log(&format!("{persona}: {error}"));
+            }
             let line = self.inherit(persona).await;
             followers.log(&format!("{persona}: {line}"));
         } else {
@@ -395,7 +412,7 @@ impl AdoptedFile {
 
 /// The persona and brain provider a `persona.configure` call sets.
 pub fn brain_target(method: &str, params: &Value) -> Option<(String, String)> {
-    if method != "persona.configure" {
+    if !matches!(method, "persona.configure" | "persona.settingsSave") {
         return None;
     }
     let persona = params["persona"].as_str()?;

@@ -7,6 +7,7 @@
 //! phantombot phantomchat --list --json
 //! phantombot phantomchat --persona <p> --allow <npub> --json
 //! phantombot restart              (the daemon reads the list on start)
+//! phantombot __phantom_settings   (a phantom's models, >= 1.1.570)
 //! ```
 //!
 //! The app never opens a persona directory itself, so the nsec stays where
@@ -23,7 +24,7 @@ use std::{
 use futures_util::{future::BoxFuture, FutureExt};
 use regex::Regex;
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::{call_result_value, CallError};
 use crate::js;
@@ -33,6 +34,9 @@ const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
 
 /// The first phantombot with `phantomchat --list/--allow --json` (#760).
 pub const MIN_PHANTOMBOT: [u64; 3] = [1, 1, 475];
+
+/// The first phantombot with `__phantom_settings`.
+pub const MIN_SETTINGS: [u64; 3] = [1, 1, 570];
 
 static PERSONA: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$").unwrap());
@@ -49,7 +53,10 @@ pub struct RunOutput {
 }
 
 /// Runs `binary args` to the end.
-pub type Runner = Arc<dyn Fn(&Path, &[&str]) -> BoxFuture<'static, RunOutput> + Send + Sync>;
+///
+/// What it is given on stdin may hold a key, which an argument never does.
+pub type Runner =
+    Arc<dyn Fn(&Path, &[&str], Option<String>) -> BoxFuture<'static, RunOutput> + Send + Sync>;
 
 type ScanResult = Result<Value, CallError>;
 
@@ -108,21 +115,28 @@ pub fn installed_phantombot() -> Option<PathBuf> {
 /// The real [`Runner`]: 60 seconds and 1 MiB per stream, then the command
 /// counts as failed.
 pub fn default_runner() -> Runner {
-    Arc::new(|binary, args| {
+    Arc::new(|binary, args, input| {
         let mut command = tokio::process::Command::new(binary);
         command
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(match input {
+                Some(_) => Stdio::piped(),
+                None => Stdio::null(),
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        run(command, RUN_TIMEOUT).boxed()
+        run(command, input, RUN_TIMEOUT).boxed()
     })
 }
 
-async fn run(mut command: tokio::process::Command, limit: Duration) -> RunOutput {
+async fn run(
+    mut command: tokio::process::Command,
+    input: Option<String>,
+    limit: Duration,
+) -> RunOutput {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -135,9 +149,16 @@ async fn run(mut command: tokio::process::Command, limit: Duration) -> RunOutput
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let (out, err) = (child.stdout.take(), child.stderr.take());
+    let stdin = child.stdin.take();
+    let give = async {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            // A command that does not read it says why itself.
+            let _ = stdin.write_all(input.as_bytes()).await;
+        }
+    };
     let finished = tokio::time::timeout(limit, async {
-        let (out_fits, err_fits) =
-            tokio::join!(read_all(out, &mut stdout), read_all(err, &mut stderr));
+        let (out_fits, err_fits, ()) =
+            tokio::join!(read_all(out, &mut stdout), read_all(err, &mut stderr), give);
         let status = child.wait().await;
         (out_fits && err_fits)
             .then(|| status.ok()?.code())
@@ -198,17 +219,22 @@ fn dotted(version: [u64; 3]) -> String {
 
 /// An older phantombot ignores the flags it does not know and would run its
 /// interactive setup instead, so the version is checked before anything else.
-async fn check_version(binary: &Path, run: &Runner) -> Result<(), CallError> {
-    let res = run(binary, &["--version"]).await;
+async fn check_version(
+    binary: &Path,
+    run: &Runner,
+    least: [u64; 3],
+    what: &str,
+) -> Result<(), CallError> {
+    let res = run(binary, &["--version"], None).await;
     let version = parse_version(&res.stdout)
         .filter(|_| res.code == 0)
         .ok_or_else(|| failed(tail(&res.stderr, "phantombot did not report its version")))?;
-    if version < MIN_PHANTOMBOT {
+    if version < least {
         return Err(CallError::new(
             "outdated",
             format!(
-                "Update phantombot to {} or later to use Scan (this PC has {})",
-                dotted(MIN_PHANTOMBOT),
+                "Update phantombot to {} or later to {what} (this PC has {})",
+                dotted(least),
                 dotted(version)
             ),
         ));
@@ -218,8 +244,8 @@ async fn check_version(binary: &Path, run: &Runner) -> Result<(), CallError> {
 
 async fn list(binary: Option<&Path>, own_npub: &str, run: &Runner) -> ScanResult {
     let binary = installed(binary)?;
-    check_version(binary, run).await?;
-    let res = run(binary, &["phantomchat", "--list", "--json"]).await;
+    check_version(binary, run, MIN_PHANTOMBOT, "use Scan").await?;
+    let res = run(binary, &["phantomchat", "--list", "--json"], None).await;
     let rows = last_line(&res.stdout).filter(|_| res.code == 0);
     let Some(Value::Array(rows)) = rows else {
         return Err(failed(tail(
@@ -267,7 +293,7 @@ async fn allow(binary: Option<&Path>, persona: &str, own_npub: &str, run: &Runne
     if !NPUB.is_match(own_npub) {
         return Err(failed("not an npub"));
     }
-    check_version(binary, run).await?;
+    check_version(binary, run, MIN_PHANTOMBOT, "use Scan").await?;
     let args = [
         "phantomchat",
         "--persona",
@@ -276,7 +302,7 @@ async fn allow(binary: Option<&Path>, persona: &str, own_npub: &str, run: &Runne
         own_npub,
         "--json",
     ];
-    let res = run(binary, &args).await;
+    let res = run(binary, &args, None).await;
     if res.code != 0 {
         let exited = format!("phantombot exited {}", res.code);
         return Err(failed(tail(&res.stderr, &exited)));
@@ -293,15 +319,56 @@ async fn allow(binary: Option<&Path>, persona: &str, own_npub: &str, run: &Runne
         .ok_or_else(|| failed("phantombot did not report the persona's npub"))?;
     let mut value = json!({"npub": npub, "added": added, "restarted": false});
     if added {
-        let restart = run(binary, &["restart"]).await;
-        if restart.code == 0 {
-            value["restarted"] = true.into();
-        } else {
-            let exited = format!("restart exited {}", restart.code);
-            value["restartError"] = tail(&restart.stderr, &exited).into();
-        }
+        restart(binary, run, &mut value).await;
     }
     Ok(value)
+}
+
+/// Runs `__phantom_settings <action> <persona>` with `input` on stdin.
+/// A save restarts the installed phantombot, so its running channels answer on
+/// the new models: `{restarted, restartError?}`.
+pub async fn phantom_settings(
+    binary: Option<&Path>,
+    action: &str,
+    persona: &str,
+    input: Option<&Value>,
+    run: &Runner,
+) -> ScanResult {
+    let binary = installed(binary)?;
+    if !PERSONA.is_match(persona) {
+        return Err(failed("not a persona name"));
+    }
+    check_version(binary, run, MIN_SETTINGS, "change its models here").await?;
+    let args = [
+        crate::engine::settings::SETTINGS_SUBCOMMAND,
+        action,
+        persona,
+    ];
+    let res = run(binary, &args, input.map(Value::to_string)).await;
+    let exited = format!("phantombot exited {}", res.code);
+    let answer = last_line(&res.stdout)
+        .filter(|answer| res.code == 0 && answer["ok"].is_boolean())
+        .ok_or_else(|| failed(tail(&res.stderr, &exited)))?;
+    if answer["ok"] == false {
+        let text = |key: &str| answer["error"][key].as_str().unwrap_or("failed");
+        return Err(CallError::new(text("code"), text("message")));
+    }
+    if action != "save" {
+        return Ok(answer["value"].clone());
+    }
+    let mut value = json!({"restarted": false});
+    restart(binary, run, &mut value).await;
+    Ok(value)
+}
+
+async fn restart(binary: &Path, run: &Runner, value: &mut Value) {
+    let restart = run(binary, &["restart"], None).await;
+    if restart.code == 0 {
+        value["restarted"] = true.into();
+    } else {
+        let exited = format!("restart exited {}", restart.code);
+        value["restartError"] = tail(&restart.stderr, &exited).into();
+    }
 }
 
 #[cfg(test)]
@@ -322,7 +389,7 @@ mod tests {
     fn fake(version: &str, overrides: &[(String, RunOutput)]) -> (Runner, Calls) {
         let calls = Calls::default();
         let (log, version, overrides) = (calls.clone(), version.to_owned(), overrides.to_vec());
-        let runner: Runner = Arc::new(move |_, args| {
+        let runner: Runner = Arc::new(move |_, args, _| {
             let key = args.join(" ");
             log.lock().unwrap().push(key.clone());
             let ok = |stdout: String| RunOutput {
@@ -509,7 +576,8 @@ mod tests {
         assert_eq!(
             run(
                 Path::new("/bin/sh"),
-                &["-c", "echo out; echo err >&2; exit 3"]
+                &["-c", "read x; echo $x; echo err >&2; exit 3"],
+                Some("out\n".into())
             )
             .await,
             RunOutput {
@@ -518,9 +586,17 @@ mod tests {
                 stderr: "err\n".into()
             }
         );
-        assert_eq!(run(Path::new("/nonexistent/phantombot"), &[]).await.code, 1);
+        assert_eq!(
+            run(Path::new("/nonexistent/phantombot"), &[], None)
+                .await
+                .code,
+            1
+        );
         let flood = "head -c 3000000 /dev/zero";
-        assert_eq!(run(Path::new("/bin/sh"), &["-c", flood]).await.code, 1);
+        assert_eq!(
+            run(Path::new("/bin/sh"), &["-c", flood], None).await.code,
+            1
+        );
     }
 
     #[cfg(unix)]
@@ -532,7 +608,7 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = run(command, Duration::from_millis(500)).await;
+        let output = run(command, None, Duration::from_millis(500)).await;
         assert_eq!((output.code, output.stderr.as_str()), (1, "stuck\n"));
     }
 }

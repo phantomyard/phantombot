@@ -27,7 +27,9 @@ use serde_json::{json, Value};
 
 use super::{
     decision_model::{apply_everywhere, configure},
-    is_provider_id, js_len, lock, open_key, own_endpoint,
+    is_provider_id, js_len, lock,
+    model_sources::Slot,
+    open_key, own_endpoint,
     platform_models::PlatformModels,
     positive_integer, read_json, seal_key, strings, trimmed, without_trailing_slashes,
     write_settings, KeyCipher, Log,
@@ -358,13 +360,21 @@ impl EmbeddingsSettings {
         write_settings(&self.file, &next).map_err(|error| format!("Could not save: {error}"))?;
         let config = configure_payload(&next, key.as_deref());
         *lock(&self.stored) = Some(next);
-        let result = apply_everywhere(&self.platform, &config).await?;
+        let result = apply_everywhere(&self.platform, Slot::Embeddings, &config).await?;
         // Embed the notes now, in the background: a large memory takes a
         // while, and the save itself is done.
         if enabled {
             drop(self.refresh_all());
         }
         Ok(result)
+    }
+
+    /// The saved setting for a phantom of the installed phantombot. `None`
+    /// when nothing is set up here, or its key is not kept.
+    pub fn payload(&self) -> Option<Value> {
+        let (stored, key) = (self.stored()?, self.key());
+        let usable = !stored.enabled || own_endpoint(&stored.provider) || key.is_some();
+        usable.then(|| configure_payload(&stored, key.as_deref()))
     }
 
     /// Gives a newly created persona the saved setting. A failure is logged
@@ -374,7 +384,9 @@ impl EmbeddingsSettings {
         let Some(stored) = self.stored() else {
             return;
         };
-        if self.platform.is_platform_persona(persona).await {
+        if self.platform.sources.owns(persona, Slot::Embeddings)
+            || self.platform.is_platform_persona(persona).await
+        {
             return;
         }
         let key = self.key();
@@ -394,7 +406,8 @@ impl EmbeddingsSettings {
     /// The returned future only waits for it. A refresh already running is
     /// joined, not doubled. Off: nothing.
     pub fn refresh_all(self: &Arc<Self>) -> Shared<BoxFuture<'static, ()>> {
-        if !self.stored().is_some_and(|stored| stored.enabled) {
+        let shared = self.stored().is_some_and(|stored| stored.enabled);
+        if !shared && !self.platform.sources.any_own(Slot::Embeddings) {
             return std::future::ready(()).boxed().shared();
         }
         let mut refreshing = lock(&self.refreshing);
@@ -411,9 +424,21 @@ impl EmbeddingsSettings {
         done
     }
 
+    /// Embeds one phantom's notes now, on its own task.
+    pub fn refresh_one(self: &Arc<Self>, persona: &str) {
+        let (settings, persona) = (Arc::clone(self), persona.to_owned());
+        tokio::spawn(async move { settings.refresh_persona(&persona).await });
+    }
+
     async fn refresh_now(&self) {
         let personas = (self.platform.call)("personas.list", json!({})).await;
         for persona in strings(&personas.unwrap_or_default()) {
+            self.refresh_persona(&persona).await;
+        }
+    }
+
+    async fn refresh_persona(&self, persona: &str) {
+        {
             let params = json!({"persona": persona});
             match (self.platform.call)("persona.memory.refresh", params).await {
                 Err(error) => (self.log)(&format!(

@@ -85,7 +85,7 @@ background service. You only need a model-provider API key.
 Each `v1.1.N` release ships phantombot and signed Desktop installers, built
 from one commit; Stable and Preview update both. Desktop's `phantomyard-ai`
 binary is also a command line on the same personas
-([details](app/README.md#running-it)):
+([details](app/README.md#running-it)), also as `phantombot`:
 
 ```bash
 phantomyard-ai                # terminal app (Desktop when there is no terminal)

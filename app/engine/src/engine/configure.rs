@@ -11,12 +11,12 @@ use toml::{Table, Value as Toml};
 
 use super::{
     about, internal, invalid,
-    persona::{check_secret, is_secret_name, read_toml, routing, text},
+    persona::{check_secret, is_secret_name, read_toml, routing, text, Files},
     write_failed, Persona, Result,
 };
 use crate::{
     config::{
-        persona_config::{get_in, get_in_mut, persona_config_path},
+        persona_config::{get_in, get_in_mut, merge_toml, persona_config_path},
         pi_routing::ENV_PI_API_KEY,
         specialized_providers::VoiceModality,
     },
@@ -46,17 +46,76 @@ impl Persona<'_> {
     /// `fetch` measures the PhantomOps embedding width when none is given.
     pub fn configure(&self, settings: &Settings, fetch: &mut dyn PlatformFetch) -> Result<()> {
         self.engine
-            .change(&self.name, || self.write_settings(settings, fetch))?;
+            .change(&self.name, || self.files().write_settings(settings, fetch))?;
         // Turns read the config each time. A running channel does not; if its
         // restart fails, its status says so and the settings are still saved.
         self.restart_channel();
         Ok(())
     }
+}
 
-    fn write_settings(&self, settings: &Settings, fetch: &mut dyn PlatformFetch) -> Result<()> {
+/// The config sections `configure` writes.
+pub(super) const SECTIONS: [&str; 4] = ["harnesses", "voice", "jev", "embeddings"];
+
+/// `config.toml` as a persona reads it: its own file over this host's, for the
+/// sections `configure` writes. In the app's own root the host file says
+/// nothing about them.
+pub(super) fn effective(host: &Table, own: &Table) -> Table {
+    let mut out = own.clone();
+    for section in SECTIONS {
+        if let Some(Toml::Table(host)) = host.get(section) {
+            let empty = Table::new();
+            let own = own.get(section).and_then(Toml::as_table).unwrap_or(&empty);
+            out.insert(section.into(), Toml::Table(merge_toml(host, own)));
+        }
+    }
+    out
+}
+
+/// What the persona's own file must say so that reading it over `host` gives
+/// `wanted`: only what differs, plus what the file already said. A setting
+/// `wanted` dropped cannot be left out, or the host's would shine through, so
+/// it is written empty, which every reader takes as not set.
+fn over_host(host: &Table, own: &Table, wanted: &Table) -> Table {
+    let mut out = Table::new();
+    for (key, value) in wanted {
+        let (host, own) = (host.get(key), own.get(key));
+        match (host, value) {
+            (Some(Toml::Table(host)), Toml::Table(value)) => {
+                let empty = Table::new();
+                let said = own.and_then(Toml::as_table).unwrap_or(&empty);
+                let part = over_host(host, said, value);
+                if !part.is_empty() || own.is_some() {
+                    out.insert(key.clone(), Toml::Table(part));
+                }
+            }
+            (Some(host), value) if host == value && own.is_none() => {}
+            _ => drop(out.insert(key.clone(), value.clone())),
+        }
+    }
+    for (key, value) in host.iter().filter(|(key, _)| !wanted.contains_key(*key)) {
+        let empty = match value {
+            Toml::String(_) => Toml::String(String::new()),
+            Toml::Boolean(_) => Toml::Boolean(false),
+            Toml::Table(host) => Toml::Table(over_host(host, &Table::new(), &Table::new())),
+            _ => continue,
+        };
+        out.insert(key.clone(), empty);
+    }
+    out
+}
+
+impl Files<'_> {
+    pub(super) fn write_settings(
+        &self,
+        settings: &Settings,
+        fetch: &mut dyn PlatformFetch,
+    ) -> Result<()> {
         let (config, _) = self.home()?;
-        let path = persona_config_path(&config.personas_dir, &self.name);
-        let mut draft = Draft::new(read_toml(&path)?);
+        let path = persona_config_path(&config.personas_dir, self.name);
+        let own = read_toml(&path)?;
+        let host = read_toml(&config.config_path)?;
+        let mut draft = Draft::new(effective(&host, &own));
 
         let brain = section(settings, "brain")?;
         let native = match brain {
@@ -119,7 +178,19 @@ impl Persona<'_> {
             self.store_secret(name, key)?;
         }
         let failed = |e: String| write_failed(format!("cannot write {}: {e}", path.display()));
-        let text = toml::to_string(&draft.toml).map_err(|e| failed(e.to_string()))?;
+        let mut file = own.clone();
+        for section in SECTIONS {
+            let table = |toml: &Table| toml.get(section).and_then(Toml::as_table).cloned();
+            let Some(wanted) = table(&draft.toml) else {
+                continue;
+            };
+            let host = table(&host).unwrap_or_default();
+            let part = over_host(&host, &table(&own).unwrap_or_default(), &wanted);
+            if !part.is_empty() || own.contains_key(section) {
+                file.insert(section.into(), Toml::Table(part));
+            }
+        }
+        let text = toml::to_string(&file).map_err(|e| failed(e.to_string()))?;
         test_guard::assert_test_writable(&path.to_string_lossy(), "config.toml").map_err(failed)?;
         write_file_atomic(&path, &format!("{text}\n")).map_err(|e| failed(e.to_string()))
     }
