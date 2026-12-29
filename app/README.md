@@ -79,7 +79,7 @@ From then on the app's update and `phantombot update` replace that one file
 (`phantomyard-<tag>-linux-x64`) without a password, and the app and the phantom
 both restart on it. The code is `engine/src/desktop/home_copy.rs` (the rules)
 and `src-tauri/src/home_copy.rs` (window, menu entry, restart); see
-[rule 108](../docs/contributing/invariants/release-and-install.md#inv-108).
+[rule 109](../docs/contributing/invariants/release-and-install.md#inv-109).
 
 To remove the app from such a PC: `phantombot uninstall`, then delete
 `~/.local/bin/phantomyard-ai`, `~/.local/bin/phantombot`,

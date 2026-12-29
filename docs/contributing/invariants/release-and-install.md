@@ -213,8 +213,8 @@ The `phantomyard-ai` link in `~/.local/bin` is not an installed engine. The firs
 
 A program started by the Windows launcher or an AppImage cannot see the name it was called by, so that name travels in `ARGV0` (`front::call_name`), which is trusted only in those two cases and taken out of the environment at once. An AppImage cannot be a background service, because its folder is gone when it stops: `phantombot install` says so.
 
-<a id="inv-108"></a>
-### 108. A Linux PC with the desktop app has ONE copy of the program, in the user's folder, and it is only ever replaced by the full program.
+<a id="inv-109"></a>
+### 109. A Linux PC with the desktop app has ONE copy of the program, in the user's folder, and it is only ever replaced by the full program.
 
 Two copies drift apart: the .deb updates with a password, the phantom's own copy without, so the app and the phantom end up on different versions. The app therefore moves itself from `/usr/bin` to `~/.local/bin/phantomyard-ai` (`app/engine/src/desktop/home_copy.rs`), and `phantombot` there is a link to it.
 
