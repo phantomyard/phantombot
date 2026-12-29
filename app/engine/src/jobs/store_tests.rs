@@ -347,3 +347,29 @@ fn a_job_stopped_in_the_middle_of_a_run_makes_room_for_the_next() {
     f.st.end_run(old, Ended::Ok, T0).unwrap();
     assert!(!f.task(old).active && f.task(new).active);
 }
+
+#[test]
+fn a_cancelled_task_row_pauses_its_job_at_once() {
+    let f = fix();
+    let id = f.started();
+    f.st.begin_run(id, T0).unwrap();
+    let path = f.dir.path().join("memory.sqlite");
+    let tasks = crate::tasks::store::open_write(&path).unwrap();
+    assert_eq!(tasks.cancel(f.task(id).id), Some(true));
+    assert_eq!(f.state(id), State::Paused);
+    f.st.end_run(id, Ended::Ok, T0).unwrap();
+    assert_eq!((f.state(id), f.task(id).active), (State::Paused, false));
+}
+
+#[test]
+fn a_job_paused_or_stopped_with_an_untold_line_keeps_its_row_until_told() {
+    let f = fix();
+    let id = f.started();
+    f.st.begin_run(id, T0).unwrap();
+    f.st.end_run(id, Ended::Failed, T0).unwrap();
+    f.st.stop(id, "he asked", T0).unwrap();
+    assert!(f.task(id).active);
+    assert!(f.st.begin_run(id, T0 + MIN).unwrap().is_none());
+    f.st.told(id, &f.notice(id)).unwrap();
+    assert!(!f.task(id).active);
+}

@@ -163,6 +163,8 @@ pub enum Ended {
     Failed,
     /// It did its work, but its sign-off did not reach the session.
     Unheard,
+    /// The session itself is gone: nobody to tell, and nowhere to go on.
+    Gone,
 }
 
 pub struct JobStore {
@@ -669,7 +671,7 @@ impl JobStore {
             }
             if !j.state.is_running() {
                 if cut_off {
-                    set_notice(db, id, Some(&unreported(&j)))?;
+                    set_notice(db, id, &unreported(&j))?;
                 }
                 return rest_or_retire(db, id, now);
             }
@@ -680,14 +682,12 @@ impl JobStore {
             let rest = asleep.max((cut_off && failed >= 3).then(|| now + backoff(failed)));
             if cut_off && j.failed_runs == 0 {
                 let next = if rest.is_some() {
-                    "I'll go on at the time I had planned."
+                    "The next one starts at the time I had planned."
                 } else {
-                    "I'm picking it up again now."
+                    "The next one picks it up from there."
                 };
-                let line = format!(
-                    "My last run on \"{goal}\" was cut off before I could report. {next}"
-                );
-                set_notice(db, id, Some(&line))?;
+                let line = format!("A run on \"{goal}\" was cut off before I could report. {next}");
+                set_notice(db, id, &line)?;
             }
             if let Some(at) = rest {
                 db.execute("UPDATE jobs SET failed_runs = ? WHERE id = ?", params![failed, id])
@@ -707,7 +707,8 @@ impl JobStore {
     }
 
     /// A run ended, and its sign-off was posted before this: count it, and set
-    /// when the next one starts. A line for the session is left in `notice`.
+    /// when the next one starts. A line for the session is left in `notice`;
+    /// one that is already there and was not delivered stays.
     pub fn end_run(&self, id: i64, ended: Ended, now: Ms) -> Result<()> {
         self.write(|db| {
             let j = must(db, id)?;
@@ -715,9 +716,13 @@ impl JobStore {
             db.execute("UPDATE jobs SET run_started_at = NULL WHERE id = ?", [id])
                 .map_err(db_err)?;
             if !j.state.is_running() {
-                let line = (ended != Ended::Ok).then(|| unreported(&j));
-                set_notice(db, id, line.as_deref())?;
+                if matches!(ended, Ended::Failed | Ended::Unheard) {
+                    set_notice(db, id, &unreported(&j))?;
+                }
                 return rest_or_retire(db, id, now).map(|_| ());
+            }
+            if ended == Ended::Gone {
+                return pause(db, &j, "its session is gone", now);
             }
             if ended == Ended::Failed {
                 let failed = j.failed_runs + 1;
@@ -728,9 +733,9 @@ impl JobStore {
                 let at = asleep.unwrap_or(now).max(now + backoff(failed));
                 next_run(db, &j, at)?;
                 if failed == 1 {
-                    set_notice(db, id, Some(&format!(
-                        "My last run on \"{goal}\" failed before I could report. I'll keep trying, with longer breaks if it keeps failing."
-                    )))?;
+                    set_notice(db, id, &format!(
+                        "A run on \"{goal}\" failed before I could report. If runs keep failing, I take longer breaks between them."
+                    ))?;
                 }
                 return Ok(());
             }
@@ -748,9 +753,9 @@ impl JobStore {
             .map_err(db_err)?;
             if stalled >= STALL_PAUSE_RUNS {
                 pause(db, &j, "stuck: too many runs without progress", now)?;
-                set_notice(db, id, Some(&format!(
+                set_notice(db, id, &format!(
                     "I've paused \"{goal}\": {stalled} runs in a row brought no progress. Tell me to continue, or what to change."
-                )))?;
+                ))?;
                 return rest_or_retire(db, id, now).map(|_| ());
             }
             if j.nudged {
@@ -759,15 +764,13 @@ impl JobStore {
                 next_run(db, &j, at)?;
             }
             let stuck = stalled == STALL_ALERT_RUNS && j.stalled_runs < stalled;
-            let line = stuck.then(|| {
-                format!(
-                    "I seem stuck on \"{goal}\": {stalled} runs in a row brought no progress. I'll try another way now, and pause if that doesn't help."
-                )
-            });
             if stuck {
                 event(db, id, "stuck", &format!("{stalled} runs without progress"), now)?;
+                set_notice(db, id, &format!(
+                    "I got stuck on \"{goal}\": {stalled} runs in a row brought no progress. I'm trying another way, and pause if that doesn't help."
+                ))?;
             }
-            set_notice(db, id, line.as_deref())
+            Ok(())
         })
     }
 
@@ -788,8 +791,8 @@ impl JobStore {
         })
     }
 
-    /// The task behind a running job is gone (cancelled, or the session was
-    /// deleted): the job is paused, never silently dead.
+    /// The task behind a running job was found gone: see [`row_gone`], which
+    /// an engine without jobs (after a rollback) does not call.
     pub fn task_gone(&self, id: i64, now: Ms) -> Result<()> {
         self.write(|db| {
             let j = must(db, id)?;
@@ -798,6 +801,24 @@ impl JobStore {
             }
             Ok(())
         })
+    }
+}
+
+/// Task row `task_id` was switched off from outside the job (cancelled, its
+/// session deleted, this phantom removed from it). The job is paused in the
+/// caller's transaction, so it never looks alive while nothing wakes it.
+pub fn row_gone(db: &Connection, task_id: i64, why: &str, now: Ms) -> Result<()> {
+    let j = db
+        .query_row(
+            "SELECT * FROM jobs WHERE task_id = ? AND state IN ('working','waiting')",
+            [task_id],
+            job,
+        )
+        .optional()
+        .map_err(db_err)?;
+    match j {
+        Some(j) => pause(db, &j, why, now),
+        None => Ok(()),
     }
 }
 
@@ -1052,22 +1073,21 @@ fn retire_task(db: &Connection, j: &Job) -> Result<()> {
     Ok(())
 }
 
-/// A run that is still going, or died, has yet to report: its row stays, so
-/// the scheduler comes back if it never does.
+/// A run that is still going, or died, has yet to report, and so has a line
+/// that was not delivered: the row stays, so the scheduler comes back for it.
 fn retire_unless_in_run(db: &Connection, j: &Job) -> Result<()> {
-    if j.run_started_at.is_some() {
+    if j.run_started_at.is_some() || !j.notice.is_empty() {
         return Ok(());
     }
     retire_task(db, j)
 }
 
-/// Keep `line` with the job until `told`.
-fn set_notice(db: &Connection, id: i64, line: Option<&str>) -> Result<()> {
-    db.execute(
-        "UPDATE jobs SET notice = ? WHERE id = ?",
-        params![line.unwrap_or(""), id],
-    )
-    .map_err(db_err)?;
+/// Keep `line` with the job until `told`. Only a newer line replaces it, or
+/// the principal who starts the job again; a run without news never does. It
+/// can arrive late, so it must still be true then.
+fn set_notice(db: &Connection, id: i64, line: &str) -> Result<()> {
+    db.execute("UPDATE jobs SET notice = ? WHERE id = ?", params![line, id])
+        .map_err(db_err)?;
     Ok(())
 }
 
