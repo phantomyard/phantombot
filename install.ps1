@@ -292,9 +292,10 @@ if (-not $DryRun) {
     }
     # Phantomyard Desktop adds a phantombot command of its own when this PC has
     # no phantombot, and its folder is first on PATH. The name goes to the one
-    # installed here; an update of the app does not take it back. Only the app
-    # has an uninstaller there: a phantombot moved to that folder by its own
-    # update keeps its command.
+    # installed here; an update of the app does not take it back. The app's
+    # command is a hard link to its launcher: a file of the user's own under
+    # that name stays. Only the app has an uninstaller there: a phantombot moved
+    # to that folder by its own update keeps its command.
     foreach ($p in ($userPath -split ';')) {
         $dir = $p.TrimEnd('\')
         $link = "$dir\phantombot.com"
@@ -302,6 +303,9 @@ if (-not $DryRun) {
             [IO.File]::Exists("$dir\phantomyard-ai.com") -and
             [IO.File]::Exists("$dir\..\uninstall.exe")) {
             try {
+                # Every name of this one file; without the launcher's it is not the app's.
+                $names = @(& "$env:SystemRoot\System32\fsutil.exe" hardlink list $link)
+                if (-not ($names -match '\\phantomyard-ai\.com\s*$')) { continue }
                 # One that runs can be renamed, not deleted; the app cleans it up.
                 $aside = "$link.$PID.old"
                 Move-Item -Force -LiteralPath $link -Destination $aside
