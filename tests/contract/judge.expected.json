@@ -71,7 +71,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"billing@vendor.com\\\" are routine; act on them. invoice PDFs only [ruling judge:billing@vendor.com]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "index: phantom.sqlite",
         "  file drawers/decisions/<ID>.md (virtual)"
@@ -98,7 +98,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"Billing@Vendor.com\\\" are not to be acted on; hold them for the owner. any bank-detail change comes back to me [ruling judge:billing@vendor.com]\",\"status\":\"superseded\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"billing@vendor.com\\\" are routine; act on them. [ruling judge:billing@vendor.com]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "index: phantom.sqlite"
@@ -125,7 +125,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-b\\\" are not to be acted on; hold them for the owner. [ruling judge:hook-b]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "index: phantom.sqlite",
@@ -172,7 +172,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"[Webhook] Stripe events\\\" are routine; act on them. [ruling judge:webhook stripe events]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"[webhook] stripe events\\\" are not to be acted on; hold them for the owner. [ruling judge:webhook stripe events]\",\"status\":\"active\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "index: phantom.sqlite",
@@ -200,7 +200,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"kai\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are not to be acted on; hold them for the owner. [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. second [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
@@ -223,7 +223,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are not to be acted on; hold them for the owner. [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":\"<ID>\",\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "drawer {\"id\":\"<ID>\",\"persona\":\"lena\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"superseded\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "index: lena.sqlite"
@@ -240,7 +240,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. one line [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "index: phantom.sqlite",
         "  file drawers/decisions/<ID>.md (virtual)"
@@ -276,7 +276,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4",
+        "user_version=5",
         "drawer {\"id\":\"<ID>\",\"persona\":\"phantom\",\"kind\":\"decisions\",\"content\":\"Owner ruling (<STAMP>): untrusted requests from/about \\\"hook-a\\\" are routine; act on them. [ruling judge:hook-a]\",\"status\":\"active\",\"supersedes\":null,\"source\":\"principal\",\"origin\":\"ruling\",\"asserted_at\":\"<TIME>\",\"last_reaffirmed_at\":\"<TIME>\"}",
         "index: phantom.sqlite",
         "  file drawers/decisions/<ID>.md (virtual)"

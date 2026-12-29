@@ -522,7 +522,18 @@ impl JobStore {
                 .optional()
                 .map_err(db_err)?
                 .ok_or(format!("job {id} has no such decision {decision}"))?;
-            settle(db, &d, answer, "words", now)
+            if d.kind != "go" || d.state != "open" {
+                return settle(db, &d, answer, "words", now);
+            }
+            // Starting or ending a job is never guessed from free text.
+            let said = answer.trim();
+            match d.options.iter().find(|o| o.eq_ignore_ascii_case(said)) {
+                Some(label) => settle(db, &d, label, "words", now),
+                None => Err(format!(
+                    "job {id}: nothing recorded. This decision starts the job or drops it, so pass exactly \"{}\", whichever your principal meant; ask him if that is not clear.",
+                    d.options.join("\" or \"")
+                )),
+            }
         })
     }
 

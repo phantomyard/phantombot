@@ -46,6 +46,8 @@ const COLUMNS: &[(&str, &str, &str, &str)] = &[
     ("tasks", "claim", "TEXT", ""),
     ("tasks", "trusted", "INTEGER NOT NULL DEFAULT 0", ""),
     ("tasks", "deliver_to", "TEXT", ""),
+    // Version 4 existed only in builds that were never released.
+    ("jobs", "notice", "TEXT NOT NULL DEFAULT ''", ""),
 ];
 
 /// Facts were once unique per conversation; now per persona. SQLite cannot
@@ -118,7 +120,7 @@ mod tests {
         // Opening again changes nothing.
         for _ in 0..2 {
             let db = open(&path).unwrap().db;
-            assert_eq!(crate::memdb::schema_version(&db).unwrap(), 4);
+            assert_eq!(crate::memdb::schema_version(&db).unwrap(), 5);
             assert_eq!(
                 text(
                     &db,
@@ -157,5 +159,25 @@ mod tests {
             let left = "SELECT name FROM sqlite_master WHERE name LIKE '%_old'";
             assert!(text(&db, left).is_empty());
         }
+    }
+
+    #[test]
+    fn a_file_stamped_4_without_the_notice_column_is_healed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite");
+        {
+            let db = open(&path).unwrap().db;
+            db.execute_batch(
+                "ALTER TABLE jobs DROP COLUMN notice;
+                 INSERT INTO jobs (persona, conversation, state, goal, done_when, schedule,
+                   created_at, updated_at) VALUES ('omar', 'c', 'paused', 'g', 'd',
+                   '*/10 * * * *', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let jobs = crate::jobs::store::JobStore::open(&path).unwrap();
+        let all = jobs.list("omar", true).unwrap();
+        assert_eq!((all.len(), all[0].notice.as_str()), (1, ""));
     }
 }

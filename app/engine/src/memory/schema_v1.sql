@@ -290,4 +290,4 @@ CREATE INDEX idx_job_decisions_job
   ON job_decisions (job_id);
 CREATE INDEX idx_job_events_job
   ON job_events (job_id);
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;

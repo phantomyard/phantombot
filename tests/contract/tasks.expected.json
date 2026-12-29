@@ -29,7 +29,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -59,7 +59,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -129,7 +129,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -164,7 +164,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -199,7 +199,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -239,7 +239,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"running now\",\"schedule\":\"\",\"prompt\":\"prompt for running now\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:00:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"<HOST>\\\",\\\"pid\\\":\\\"<PID>\\\"}\",\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"runner died\",\"schedule\":\"\",\"prompt\":\"prompt for runner died\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:01:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"<HOST>\\\",\\\"pid\\\":\\\"<PID>\\\"}\",\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"other host\",\"schedule\":\"\",\"prompt\":\"prompt for other host\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:02:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000,\\\"host\\\":\\\"some-other-host\\\",\\\"pid\\\":\\\"<PID>\\\"}\",\"trusted\":0,\"deliver_to\":null}",
@@ -277,7 +277,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":0,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -307,7 +307,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -337,7 +337,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -367,7 +367,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"short iso\",\"schedule\":\"\",\"prompt\":\"prompt for short iso\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "task_runs: 0"
       ]
@@ -383,7 +383,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"first\",\"schedule\":\"\",\"prompt\":\"prompt for first\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"second\",\"schedule\":\"\",\"prompt\":\"prompt for second\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "task_runs: 0"
@@ -405,7 +405,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"bad secrets\",\"schedule\":\"\",\"prompt\":\"prompt for bad secrets\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"[oops\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"odd claim\",\"schedule\":\"\",\"prompt\":\"prompt for odd claim\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:06:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":\"{\\\"claimed_at\\\":1797782370000.5,\\\"host\\\":\\\"x\\\",\\\"pid\\\":\\\"<PID>\\\"}\",\"trusted\":0,\"deliver_to\":null}",
         "task_runs: 0"
@@ -427,7 +427,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -442,7 +442,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -457,7 +457,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -472,7 +472,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "task_runs: 0"
       ]
@@ -488,7 +488,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "task_runs: 0"
       ]
@@ -504,7 +504,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -534,7 +534,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"later\",\"schedule\":\"\",\"prompt\":\"prompt for later\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":0,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "task_runs: 0"
       ]
@@ -565,7 +565,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -605,7 +605,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -635,7 +635,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -660,7 +660,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"one-off reminder\",\"schedule\":\"\",\"prompt\":\"prompt for one-off reminder\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-20T16:05:00.000Z\",\"run_count\":0,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"hourly mail check\",\"schedule\":\"0 * * * *\",\"prompt\":\"prompt for hourly mail check\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":\"2026-12-20T16:00:00.000Z\",\"next_run_at\":\"2026-12-20T17:00:00.000Z\",\"run_count\":41,\"next_review_at\":\"2027-01-03T09:00:00.000Z\",\"review_count\":2,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"jira poller\",\"schedule\":\"*/15 * * * *\",\"prompt\":\"prompt for jira poller\",\"created_at\":\"2026-12-01T09:00:00.000Z\",\"last_run_at\":null,\"next_run_at\":\"2026-12-21T07:30:00.000Z\",\"run_count\":12,\"next_review_at\":\"2026-12-08T09:00:00.000Z\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"max_runs\":500,\"silent\":0,\"created_by\":\"cli\",\"command\":\"/usr/local/bin/jira-poll --quiet\",\"command_secrets\":\"[\\\"JIRA_API_KEY\\\",7,\\\"JIRA_USER\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -685,7 +685,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -710,7 +710,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":3,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"0 */1 * * *\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<NEXT WHOLE HOUR>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 20160m>\",\"review_count\":0,\"active\":1,\"one_off\":0,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":\"true\",\"command_secrets\":\"[\\\"A\\\",\\\"B\\\"]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -768,7 +768,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"007\",\"schedule\":\"\",\"prompt\":\"123\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"d\",\"schedule\":\"\",\"prompt\":\"p\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 10m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 43200m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"cli\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -799,7 +799,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "{\"id\":1,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":2,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
         "{\"id\":3,\"persona\":\"phantom\",\"description\":\"selftest\",\"schedule\":\"\",\"prompt\":\"This is a phantombot scheduler selftest. Reply with only: 'SELFTEST OK — ' followed by the current time. Then exit.\",\"created_at\":\"<TIME>\",\"last_run_at\":null,\"next_run_at\":\"<CREATED + 1m>\",\"run_count\":0,\"next_review_at\":\"<CREATED + 10080m>\",\"review_count\":0,\"active\":1,\"one_off\":1,\"expires_at\":null,\"max_runs\":null,\"silent\":0,\"created_by\":\"selftest\",\"command\":null,\"command_secrets\":\"[]\",\"claim\":null,\"trusted\":0,\"deliver_to\":null}",
@@ -896,7 +896,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -931,7 +931,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }
@@ -956,7 +956,7 @@
     ],
     "files": {
       "memory": [
-        "user_version=4 journal_mode=wal",
+        "user_version=5 journal_mode=wal",
         "task_runs: 0"
       ]
     }

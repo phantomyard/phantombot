@@ -178,3 +178,33 @@ fn closing_a_step_without_its_id_adds_nothing() {
     assert!(f.act(args).unwrap_err().contains("pass its id"));
     assert!(f.store().steps(1).unwrap().is_empty());
 }
+
+#[test]
+fn the_goal_card_answered_in_words_starts_only_on_a_clear_choice() {
+    let mut f = fix();
+    let _turn = f.turn(SESSION, true);
+    f.act(start(None)).unwrap();
+    let state = || f.store().get(1).unwrap().unwrap().state;
+    let answer = |text: &str| f.act(json!({"action": "answer", "decision": 1, "text": text}));
+    let refused = answer("Yes, go ahead").unwrap_err();
+    assert!(refused.contains("\"Start\" or \"Not now\""), "{refused}");
+    assert_eq!(state(), State::Proposed);
+    let shown = f.act(json!({"action": "show"})).unwrap();
+    assert!(shown.contains("answers: Start | Not now"), "{shown}");
+    answer(" start ").unwrap();
+    assert_eq!(state(), State::Working);
+    assert!(answer("Not now")
+        .unwrap_err()
+        .contains("already answered (Start)"));
+    assert_eq!(state(), State::Working);
+}
+
+#[test]
+fn not_now_in_words_drops_the_proposal() {
+    let mut f = fix();
+    let _turn = f.turn(SESSION, true);
+    f.act(start(None)).unwrap();
+    f.act(json!({"action": "answer", "decision": 1, "text": "Not now"}))
+        .unwrap();
+    assert_eq!(f.store().get(1).unwrap().unwrap().state, State::Stopped);
+}

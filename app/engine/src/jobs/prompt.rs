@@ -15,7 +15,11 @@ fn decision_line(d: &Decision) -> String {
     let state = match d.state.as_str() {
         "answered" => format!("ANSWERED: {}", d.answer),
         "lapsed" => "lapsed, no longer counts".to_string(),
-        _ => "NOT ANSWERED YET (that is not a yes)".to_string(),
+        _ if d.options.is_empty() => "NOT ANSWERED YET (that is not a yes)".to_string(),
+        _ => format!(
+            "NOT ANSWERED YET (that is not a yes); answers: {}",
+            d.options.join(" | ")
+        ),
     };
     format!("- decision {}: {}{about} -> {state}", d.id, d.question)
 }
