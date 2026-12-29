@@ -290,6 +290,28 @@ if (-not $DryRun) {
     if (($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -notcontains $InstallDir.TrimEnd('\')) {
         $env:Path = "$($env:Path);$InstallDir"
     }
+    # Phantomyard Desktop adds a phantombot command of its own when this PC has
+    # no phantombot, and its folder is first on PATH. The name goes to the one
+    # installed here; an update of the app does not take it back. Only the app
+    # has an uninstaller there: a phantombot moved to that folder by its own
+    # update keeps its command.
+    foreach ($p in ($userPath -split ';')) {
+        $dir = $p.TrimEnd('\')
+        $link = "$dir\phantombot.com"
+        if ($dir -and [IO.File]::Exists($link) -and
+            [IO.File]::Exists("$dir\phantomyard-ai.com") -and
+            [IO.File]::Exists("$dir\..\uninstall.exe")) {
+            try {
+                # One that runs can be renamed, not deleted; the app cleans it up.
+                $aside = "$link.$PID.old"
+                Move-Item -Force -LiteralPath $link -Destination $aside
+                Remove-Item -Force -LiteralPath $aside -ErrorAction SilentlyContinue
+            } catch {
+                Write-Host ""
+                Write-Host "phantombot: could not remove $link, so ``phantombot`` still starts Phantomyard Desktop's: $($_.Exception.Message)"
+            }
+        }
+    }
 }
 
 Write-Host "$([char]0x2713)" -ForegroundColor Green

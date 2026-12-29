@@ -678,6 +678,28 @@ jobs:
           if (Test-Path (Join-Path $bin 'phantombot.com')) { throw 'the install took the name of a phantombot already here' }
           Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
           if ((Get-Content $theirs) -ne 'theirs') { throw 'the uninstall touched another phantombot' }
+          # The other order: a phantombot installed after the app gets the name,
+          # and an update of the app does not take it back.
+          Remove-Item -Recurse -Force (Split-Path $theirs)
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          if (-not (Test-Path (Join-Path $bin 'phantombot.com'))) { throw 'the install did not add phantombot' }
+          $env:PHANTOMBOT_DEV_BIN = (Get-Command node).Source; $env:PHANTOMBOT_SKIP_TUI = '1'
+          powershell -NoProfile -ExecutionPolicy Bypass -File ..\install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1: $LASTEXITCODE" }
+          foreach ($after in 'install.ps1', 'an app update') {
+            if (Get-ChildItem $bin -Filter 'phantombot*') { throw "after ${after}: the app holds the phantombot name" }
+            $env:Path = "$(& $userPath);$env:SystemRoot\System32"
+            $found = (Get-Command phantombot).Source
+            if ($found -ine $theirs) { throw "after ${after}: phantombot starts $found" }
+            Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          }
+          if (-not (Test-Path $com)) { throw 'the phantomyard-ai command went with it' }
+          # A migrated host has both the old program's path and our link: it keeps the link.
+          New-Item -ItemType HardLink -Path (Join-Path $bin 'phantombot.com') -Target $com | Out-Null
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          if (-not (Test-Path (Join-Path $bin 'phantombot.com'))) { throw 'an app update took the command of a migrated phantombot' }
+          Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
+          if (-not (Test-Path $theirs)) { throw 'the uninstall removed another phantombot' }
           # The runner's pwsh wrapper exits with $LASTEXITCODE (the refused update's 1).
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

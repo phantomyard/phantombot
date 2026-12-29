@@ -57,6 +57,9 @@ Var PhantomyardAsideAlias
 ; is first on PATH, so with a separate phantombot on this PC there is no link:
 ; that name stays with it. A link already there is ours (the engine's migration
 ; makes the same one) and still is the previous launcher, so it is made again.
+; A phantombot.exe elsewhere does not make it theirs: that migration leaves the old
+; program at its path. A phantombot installed after the app takes the link away
+; itself (install.ps1), and then this finds that phantombot and makes none.
 !macro PHANTOMYARD_PHANTOMBOT_COMMAND
   ClearErrors
   ${If} ${FileExists} "$INSTDIR\bin\phantombot.com"
