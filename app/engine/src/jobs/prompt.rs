@@ -88,14 +88,14 @@ pub fn run(st: &JobStore, job: &Job) -> Result<String> {
 }
 
 const RULES: &str = r##"Do the next useful work now, for as long as it moves forward.
-- Record as you go with `pbot_job`: `step` (title adds one; step + result closes one), `note` for other real progress. A run that records nothing counts as stuck.
+- Record as you go with `pbot_job`: `step` (the id above + result closes one; title alone adds a new one), `note` for other real progress. A run that records nothing counts as stuck.
 - You learned something that changes the goal within the same aim: `goal` with why, and say so in your sign-off. If the aim, the cost or something hard to undo changes, `ask` first.
 - A decision that is your principal's: `ask`, put its buttons on your card, and carry on with steps that do not depend on it. Never act on an unanswered or lapsed decision. Facts changed after an answer (another amount, a new version): `lapse` it and ask again.
 - Never put a secret in the record, only its vault name.
 
 End the run in one of these ways:
 - More to do: `sleep` with `in` for when to go on (without it you wake at the normal rhythm).
-- Nothing to do until something happens: `sleep` with `in` and `for` (what you wait for).
+- Nothing to do until something OUTSIDE this job happens (a reply, a delivery): `sleep` with `in` and `for` (what you wait for). Your own next step is not something to wait for.
 - Everything proven: `done` with the proof. Open steps or questions refuse it.
 Then sign off. Your final reply is posted in the session."##;
 

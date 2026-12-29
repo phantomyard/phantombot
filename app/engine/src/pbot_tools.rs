@@ -499,7 +499,7 @@ pub fn pbot_task_spec() -> PbotToolSpec {
 pub fn pbot_job_spec() -> PbotToolSpec {
     PbotToolSpec {
         name: "pbot_job",
-        description: "A long stretch of unattended work in a PhantomChat SESSION, on any kind of work. It keeps the goal, steps, your principal's answers and history across restarts, wakes you to go on, and notices when it is stuck. start: goal + done_when (+ steps, undo, every); with go = your principal's words when he already told you to go ahead, else you get buttons for ONE goal card. One job per session. goal: change it as you learn (why). step: title adds one; step + result closes one (dropped:true drops it). note: other real progress. ask: a decision that is his; returns the button ids for your card. answer / grant / resume: only in a turn his own message started. lapse: the facts behind a decision changed. sleep: in|at, and for = what you wait for. wake: something it waited for happened. done needs proof. show / list / pause / stop. The job defaults to this run's or this session's.",
+        description: "A long stretch of unattended work in a PhantomChat SESSION, on any kind of work. It keeps the goal, steps, your principal's answers and history across restarts, wakes you to go on, and notices when it is stuck. start: goal + done_when (+ steps, undo, every); with go = your principal's words when he already told you to go ahead, else you get buttons for ONE goal card. One job per session. goal: change it as you learn (why). step: step (its id) + result closes one (dropped:true drops it); title alone adds one. note: other real progress. ask: a decision that is his; returns the button ids for your card. answer / grant / resume: only in a turn his own message started. lapse: the facts behind a decision changed. sleep: in|at, and for = what outside the job you wait for. wake: something it waited for happened. done needs proof. show / list / pause / stop. The job defaults to this run's or this session's.",
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -523,7 +523,7 @@ pub fn pbot_job_spec() -> PbotToolSpec {
                 "decision": {"type": "number", "description": "answer/lapse: the decision id."},
                 "in": {"type": "string", "description": "sleep: e.g. 30m, at most 24h."},
                 "at": {"type": "string", "description": "sleep: ISO time."},
-                "for": {"type": "string", "description": "sleep: what you are waiting for."},
+                "for": {"type": "string", "description": "sleep: what outside this job you are waiting for."},
                 "proof": {"type": "string", "description": "done: the evidence for each part of done_when."},
                 "all": {"type": "boolean", "description": "list: include finished jobs."},
             },

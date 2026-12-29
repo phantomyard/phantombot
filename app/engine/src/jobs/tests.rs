@@ -168,3 +168,13 @@ fn a_secret_never_reaches_the_record() {
         .unwrap();
     assert!(!f.act(json!({"action": "show"})).unwrap().contains(&key));
 }
+
+#[test]
+fn closing_a_step_without_its_id_adds_nothing() {
+    let mut f = fix();
+    let _turn = f.turn(SESSION, true);
+    f.act(start(Some("go"))).unwrap();
+    let args = json!({"action": "step", "title": "January", "result": "filed"});
+    assert!(f.act(args).unwrap_err().contains("pass its id"));
+    assert!(f.store().steps(1).unwrap().is_empty());
+}

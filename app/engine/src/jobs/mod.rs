@@ -238,6 +238,9 @@ pub(crate) fn act(p: &Place, args: &Value) -> Result<String, String> {
             Ok(format!("job {id}: goal is now: {}", j.goal))
         }
         "step" => match id_arg(args, "step")? {
+            None if str_arg(args, "result").is_some() => Err(format!(
+                "to close a step pass its id as 'step'; action \"show\" on job {id} lists them"
+            )),
             None => {
                 let step = st.add_step(id, &need(args, "title", a)?)?;
                 Ok(format!("job {id}: step {step} added"))
