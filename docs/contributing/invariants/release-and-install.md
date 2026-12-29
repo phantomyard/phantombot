@@ -206,7 +206,7 @@ Tests: `app/engine/src/update/releases.rs` ("shared feed with app-v* releases" a
 
 One rule, three places, because each kind of install can act at another moment:
 - **Windows:** `src-tauri/windows/hooks.nsh` hard-links `bin\phantombot.com` to the console launcher. `bin` goes first on the user's PATH, so the link is made only when no other phantombot is installed or on PATH. A link already there is always ours, and is made again on every install: a hard link does not follow a replaced file.
-- **.deb:** `src-tauri/linux/postinst.sh` links `/usr/bin/phantombot` only when nothing is there, and `prerm.sh` removes only that link. Never put it in the package as a file: dpkg would overwrite one it does not own.
+- **.deb:** `src-tauri/linux/postinst.sh` links `/usr/bin/phantombot` only when nothing is there and leaves a marker in `/var/lib/phantomyard-ai`; `prerm.sh` removes the link only with that marker. The link's target proves nothing: someone else may have made the same link. Never put it in the package as a file: dpkg would overwrite one it does not own.
 - **Mac app and AppImage:** no installer runs, so `app/engine/src/desktop/command_links.rs` links both commands into `~/.local/bin` at start. The link is to the AppImage file, never to the folder it is mounted on. A Mac app on its disk image or in quarantine links nothing.
 
 The `phantomyard-ai` link in `~/.local/bin` is not an installed engine. The first run of a phantombot installed there later replaces it (`migrate/first_run.rs`) and migrates as usual.

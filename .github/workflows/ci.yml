@@ -575,11 +575,22 @@ jobs:
             test "$(readlink /usr/bin/phantombot)" = phantomyard-ai
             front_deb() { env -u DISPLAY -u WAYLAND_DISPLAY phantombot "$@"; }
             front_deb --version | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'
+            # An upgrade in between keeps it ours.
+            sudo apt-get install -y -qq --reinstall "./$deb"
+            test "$(readlink /usr/bin/phantombot)" = phantomyard-ai
             sudo apt-get remove -y -qq "$pkg"
             test ! -L /usr/bin/phantombot
+            test ! -e /var/lib/phantomyard-ai
             echo theirs | sudo tee /usr/bin/phantombot >/dev/null
             sudo apt-get install -y -qq "./$deb"; sudo apt-get remove -y -qq "$pkg"
             test "$(cat /usr/bin/phantombot)" = theirs
+            sudo rm /usr/bin/phantombot
+            # So does a link that was there and looks exactly like ours.
+            sudo ln -s phantomyard-ai /usr/bin/phantombot
+            theirs=$(stat -c %i /usr/bin/phantombot)
+            sudo apt-get install -y -qq "./$deb"; sudo apt-get install -y -qq --reinstall "./$deb"
+            sudo apt-get remove -y -qq "$pkg"
+            test "$(stat -c %i /usr/bin/phantombot)" = "$theirs"
             sudo rm /usr/bin/phantombot
             # An AppImage started through a link of that name is phantombot too.
             image=$(ls "$PWD"/target/release/bundle/appimage/*.AppImage)
