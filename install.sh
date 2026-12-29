@@ -216,6 +216,16 @@ fi
 
 printf '%s\n' "$CHECK"
 
+# Phantomyard Desktop's own copy already is this phantombot, with the app in it.
+# The file below would take its place and leave the PC without the app.
+if [ -z "${PHANTOMBOT_DEV_BIN:-}" ] && [ "$DRYRUN" -eq 0 ] && [ "$platform" = "linux" ] &&
+  [ -x "$INSTALL_DIR/phantomyard-ai" ] &&
+  "$INSTALL_DIR/phantomyard-ai" --phantombot-probe </dev/null 2>/dev/null | grep -q 'phantombot probe: ok'; then
+  printf '\nPhantombot is already here, as part of Phantomyard Desktop.\n'
+  printf 'Update it with: phantombot update\n'
+  exit 0
+fi
+
 # --- 4. Downloading Binary -----------------------------------------------
 
 printf 'Downloading Binary....'

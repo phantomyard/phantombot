@@ -212,3 +212,16 @@ One rule, three places, because each kind of install can act at another moment:
 The `phantomyard-ai` link in `~/.local/bin` is not an installed engine. The first run of a phantombot installed there later replaces it (`migrate/first_run.rs`) and migrates as usual.
 
 A program started by the Windows launcher or an AppImage cannot see the name it was called by, so that name travels in `ARGV0` (`front::call_name`), which is trusted only in those two cases and taken out of the environment at once. An AppImage cannot be a background service, because its folder is gone when it stops: `phantombot install` says so.
+
+<a id="inv-108"></a>
+### 108. A Linux PC with the desktop app has ONE copy of the program, in the user's folder, and it is only ever replaced by the full program.
+
+Two copies drift apart: the .deb updates with a password, the phantom's own copy without, so the app and the phantom end up on different versions. The app therefore moves itself from `/usr/bin` to `~/.local/bin/phantomyard-ai` (`app/engine/src/desktop/home_copy.rs`), and `phantombot` there is a link to it.
+
+- **Nothing is replaced before the new file has run from that folder**, and what it replaced is kept until the phantom has stayed up on it, as one process, for 20 seconds. Otherwise the old files, the service files and the old program come back, and that version is not tried again. The app's own update goes the same way.
+- **The two builds never take each other's file.** The full copy asks only for `phantomyard-<tag>-linux-x64` (`DESKTOP_LINUX_TARGET`), the engine-only build only for `phantombot-<tag>-<target>`. An engine-only file over the full copy would leave a PC without the app, so `install.sh` stops when the full copy is there. The published file is taken out of the .deb, because the bundler's package mark in it is what makes it move and update itself.
+- **No move past another phantombot.** One that runs from elsewhere (a package manager, `/usr/local/bin`) or is newer than the app means everything stays as it is: a newer phantom's data may be in a format the older app cannot read.
+- **The system package goes last, with consent.** Only after the phantom is proven, asked in the app at most once a week, and refused by the root script itself while another user on the PC still runs the app from `/usr/bin`. The window libraries are marked as wanted BEFORE the package goes, or the next `apt autoremove` would take them.
+- The menu entry carries the package's own file name, so there is one entry and a pinned app stays pinned.
+- `current_exe()` names a replaced file `... (deleted)`: the shell asks for its own path once, at the start (`own_program`).
+- `phantomyard-updater-manifest --check` accepts a manifest without `linux-x86_64-program`, so older releases stay promotable; `promote.yml` insists that the file and its entry come together.

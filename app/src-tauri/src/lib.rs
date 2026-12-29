@@ -15,6 +15,8 @@ mod bridge;
 mod clipboard;
 mod diagnostics;
 mod front;
+#[cfg(target_os = "linux")]
+mod home_copy;
 mod host;
 mod keystore;
 mod methods;
@@ -29,7 +31,7 @@ mod update;
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
@@ -96,6 +98,13 @@ struct AppState {
 
 type AppUpdater = Updater<tauri_plugin_updater::Update, Vec<u8>>;
 
+/// The file this program was started from, asked once at the start: after an
+/// update has replaced the file Linux answers with another name.
+fn own_program() -> &'static Path {
+    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+    PROGRAM.get_or_init(|| std::env::current_exe().unwrap_or_default())
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -121,6 +130,8 @@ fn ensure_host(app: &AppHandle) -> HostClient {
                 on_event: Arc::new(move |event| {
                     let payload = match event {
                         HostEvent::Turn { turn_id, data } => {
+                            #[cfg(target_os = "linux")]
+                            home_copy::turn_seen();
                             json!({"turnId": turn_id, "event": data})
                         }
                         HostEvent::Channel { persona, data } => {
@@ -209,6 +220,8 @@ fn update_capability() -> (&'static str, Option<&'static str>) {
         Some(BundleType::Nsis) => update::Install::Nsis,
         Some(BundleType::App) | Some(BundleType::Dmg) => update::Install::App,
         Some(BundleType::AppImage) => update::Install::AppImage,
+        #[cfg(target_os = "linux")]
+        Some(BundleType::Deb) if home_copy::running() => update::Install::HomeCopy,
         Some(BundleType::Deb) => update::Install::Deb,
         Some(_) => update::Install::Other,
     };
@@ -283,6 +296,10 @@ fn updater_for(
         if let Some(target) = update::probe_target(std::env::consts::OS, std::env::consts::ARCH) {
             builder = builder.target(target);
         }
+    }
+    #[cfg(target_os = "linux")]
+    if home_copy::running() {
+        builder = builder.target(home_copy::UPDATE_TARGET);
     }
     builder.build().map_err(|e| e.to_string())
 }
@@ -384,12 +401,21 @@ async fn install_update(app: AppHandle, update: tauri_plugin_updater::Update, by
     state
         .logger
         .write("I", "update", &format!("installing {}", update.version));
-    // Blocking: dpkg under pkexec waits for the password prompt.
-    let result = tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| e.to_string()));
+    // Blocking: dpkg under pkexec waits for the password prompt, the copy in
+    // the user's folder for the phantom to run on the new program.
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        if home_copy::running() {
+            return home_copy::install(&bytes, &update.version);
+        }
+        update.install(bytes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
     match result {
+        #[cfg(target_os = "linux")]
+        Ok(()) if home_copy::running() => home_copy::restart(&app),
         Ok(()) => app.restart(),
         Err(err) => {
             state
@@ -458,6 +484,11 @@ fn update_install_now(app: AppHandle, state: tauri::State<AppState>) -> bool {
         InstallAction::OpenPage(url) => {
             use tauri_plugin_opener::OpenerExt;
             app.opener().open_url(url, None::<&str>).is_ok()
+        }
+        InstallAction::Restart => {
+            #[cfg(target_os = "linux")]
+            home_copy::restart(&app);
+            true
         }
         InstallAction::InstallAndRestart((update, bytes)) => {
             tauri::async_runtime::spawn(install_update(app.clone(), update, bytes));
@@ -846,15 +877,24 @@ fn random_id() -> String {
 /// Allow / Always allow / Deny, drawn by api.js in the app's own popup style.
 /// Never on the main thread: it waits for the page.
 async fn ask_in_app(app: &AppHandle, what: &str) -> PromptChoice {
+    ask_page(app, json!({"what": what, "text": prompt_text(what)})).await
+}
+
+/// A yes or no question of the app itself, in the same popup.
+#[cfg(target_os = "linux")]
+async fn ask_question(app: &AppHandle, question: &str, yes: &str, no: &str) -> bool {
+    let request = json!({"question": question, "yes": yes, "no": no});
+    ask_page(app, request).await == PromptChoice::Allow
+}
+
+async fn ask_page(app: &AppHandle, mut request: Value) -> PromptChoice {
     let state = app.state::<AppState>();
     let id = random_id();
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.prompts.lock().unwrap().insert(id.clone(), tx);
-    let shown = app.emit_to(
-        MAIN,
-        "desktop:prompt",
-        json!({"id": id, "app": APP_NAME, "what": what, "text": prompt_text(what)}),
-    );
+    request["id"] = json!(id);
+    request["app"] = json!(APP_NAME);
+    let shown = app.emit_to(MAIN, "desktop:prompt", request);
     let choice = if shown.is_ok() {
         tokio::time::timeout(prompt::ANSWER_TIMEOUT, rx)
             .await
@@ -1153,8 +1193,8 @@ fn apply_start_at_login(app: &AppHandle) {
             return;
         };
         let file = presence::autostart_path(&home);
-        let exe = std::env::current_exe().unwrap_or_default();
-        let target = presence::autostart_target(std::env::var("APPIMAGE").ok().as_deref(), &exe);
+        let appimage = std::env::var("APPIMAGE").ok();
+        let target = presence::autostart_target(appimage.as_deref(), own_program());
         let result = if on {
             file.parent()
                 .map(std::fs::create_dir_all)
@@ -1333,6 +1373,7 @@ fn run_cli(args: &[String]) -> Option<i32> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    own_program();
     let args: Vec<String> = std::env::args().collect();
     // The front door: a command line run never reaches the GUI (front.rs).
     let called_as = front::call_name(args.first().map(String::as_str).unwrap_or_default());
@@ -1349,6 +1390,8 @@ pub fn run() {
     }
     // Windows: the GUI must not hold the console it was started from.
     front::detach_console();
+    #[cfg(target_os = "linux")]
+    home_copy::enter(&args);
 
     let app = tauri::Builder::default()
         // Single instance: a second launch brings the window back, even from the tray.
@@ -1469,6 +1512,8 @@ pub fn run() {
             apply_start_at_login(&handle);
             schedule_update_checks(handle.clone());
             create_window(&handle, start_hidden)?;
+            #[cfg(target_os = "linux")]
+            home_copy::start(&handle);
             #[cfg(target_os = "macos")]
             {
                 let events = handle.clone();
@@ -1533,6 +1578,8 @@ pub fn run() {
                 handle.exit(code.unwrap_or(0));
             });
         }
+        #[cfg(target_os = "linux")]
+        RunEvent::Exit => home_copy::relaunch(),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main_window(app),
         _ => {}

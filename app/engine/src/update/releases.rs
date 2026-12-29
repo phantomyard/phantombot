@@ -1230,4 +1230,15 @@ mod tests {
             vault_loaded_persona_dir: false,
         }));
     }
+
+    #[test]
+    fn the_app_and_the_small_build_never_take_each_others_file() {
+        let app = release_asset_name("v1.1.600", DESKTOP_LINUX_TARGET);
+        assert_eq!(app, "phantomyard-v1.1.600-linux-x64");
+        // No PC detects as the app's target; only the app's own copy asks.
+        assert!(!SUPPORTED_TARGETS.contains(&DESKTOP_LINUX_TARGET));
+        for target in SUPPORTED_TARGETS {
+            assert!(release_asset_name("v1.1.600", target).starts_with("phantombot-"));
+        }
+    }
 }

@@ -27,11 +27,17 @@ pub const MANIFEST_ASSET: &str = "phantomyard-update.json";
 pub const PLATFORMS: &[(&str, &str)] = &[
     ("linux-x86_64-deb", "linux-x64.deb"),
     ("linux-x86_64-appimage", "linux-x64.AppImage"),
+    ("linux-x86_64-program", "linux-x64"),
     ("darwin-aarch64-app", "macos-arm64.app.tar.gz"),
     ("darwin-x86_64-app", "macos-x64.app.tar.gz"),
     ("windows-x86_64-nsis", "windows-x64.exe"),
     ("windows-aarch64-nsis", "windows-arm64.exe"),
 ];
+
+/// Not in releases from before the app could live in the user's own folder.
+/// Those must stay promotable; promote.yml asks for this entry whenever the
+/// release has the file.
+const LATER: &str = "linux-x86_64-program";
 
 /// One platform's entry: this release's own asset URL and its minisign
 /// signature (base64 of the .sig file).
@@ -181,6 +187,9 @@ pub fn check_manifest(version: &str, manifest: &serde_json::Value) -> Vec<String
     };
     for (key, suffix) in PLATFORMS {
         let Some(p) = platforms.get(*key) else {
+            if *key == LATER {
+                continue;
+            }
             errors.push(format!("no {key}"));
             continue;
         };
@@ -253,6 +262,20 @@ mod tests {
         assert_eq!(m.pub_date, "2026-12-18T12:00:00Z");
         let value = serde_json::to_value(&m).unwrap();
         assert_eq!(check_manifest(V, &value), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_release_from_before_the_one_file_program_stays_promotable() {
+        let m = build_manifest(V, |_| Some(sig()), |_| true, now()).unwrap();
+        assert!(m.platforms[LATER]
+            .url
+            .ends_with("/phantomyard-v1.1.557-linux-x64"));
+        let mut value = serde_json::to_value(&m).unwrap();
+        value["platforms"].as_object_mut().unwrap().remove(LATER);
+        assert_eq!(check_manifest(V, &value), Vec::<String>::new());
+        // A new release cannot be written without it.
+        let one_file = asset_name(V, "linux-x64");
+        assert!(build_manifest(V, |_| Some(sig()), |n| n != one_file, now()).is_err());
     }
 
     #[test]
@@ -338,7 +361,7 @@ mod tests {
             assert!(matches!(parts[0], "linux" | "darwin" | "windows"), "{key}");
             assert!(matches!(parts[1], "x86_64" | "aarch64"), "{key}");
             assert!(
-                matches!(parts[2], "deb" | "appimage" | "app" | "nsis"),
+                matches!(parts[2], "deb" | "appimage" | "program" | "app" | "nsis"),
                 "{key}"
             );
         }
