@@ -33,6 +33,18 @@ pub enum Route {
     Engine(Vec<String>),
 }
 
+/// The name this program was called by, for [`route_named`]. What the Windows
+/// launcher or the AppImage runtime passed on wins over argv[0]; it is taken
+/// out of the environment, so a program started from here never sees it.
+pub fn call_name(argv0: &str) -> String {
+    let passed_on = std::env::var(phantomyard_ai_console::CALL_NAME_ENV).ok();
+    std::env::remove_var(phantomyard_ai_console::CALL_NAME_ENV);
+    let trusted = cfg!(windows) || std::env::var_os("APPIMAGE").is_some();
+    passed_on
+        .filter(|_| trusted)
+        .unwrap_or_else(|| argv0.to_owned())
+}
+
 /// `argv0` is the name the binary was called by, `args` excludes it.
 ///
 /// The permanent `phantombot` alias (S-last in app/PLAN.md) is the phantombot

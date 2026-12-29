@@ -27,7 +27,9 @@ use serde_json::{json, Map, Value};
 use super::{
     call_result_value, is_provider_id, js_len,
     local_access::is_hex_pubkey,
-    lock, own_endpoint,
+    lock,
+    model_sources::Slot,
+    own_endpoint,
     platform_models::{provider_name, PlatformModels, PHANTOMOPS_PROVIDER},
     strings, without_trailing_slashes, write_private, CallError, KeyCipher,
 };
@@ -499,32 +501,60 @@ impl VoiceModels {
     }
 
     async fn apply_persona(&self, persona: &str) -> VoiceResult<()> {
-        let defaults = self.defaults();
-        let picked = self.picked(persona).filter(|_| defaults.enabled());
-        let voice = match picked.filter(|voice| !voice.is_empty()) {
-            None => voice_off(),
-            Some(picked) => {
-                let on = |direction: Direction| {
-                    let choice = defaults.get(direction);
-                    let mut slot = json!({
-                        "enabled": true,
-                        "provider": choice.provider,
-                        "model": choice.model,
-                        "apiKey": choice.api_key,
-                        "keyEnv": format!("PHANTOMBOT_VOICE_{}_API_KEY", direction.upper()),
-                    });
-                    if !choice.base_url.is_empty() {
-                        slot["baseUrl"] = choice.base_url.as_str().into();
-                    }
-                    slot
-                };
-                let mut tts = on(Direction::Tts);
-                tts["voice"] = picked.into();
-                json!({"tts": tts, "stt": on(Direction::Stt)})
-            }
-        };
-        self.configure(persona, voice).await?;
+        let picked = self.picked(persona).unwrap_or_default();
+        self.configure(persona, self.payload(&picked)).await?;
         self.channel_came_back(persona).await
+    }
+
+    /// The setting with Voice ID `picked`; off without one, or when it is off.
+    pub fn payload(&self, picked: &str) -> Value {
+        let defaults = self.defaults();
+        if !defaults.enabled() || picked.is_empty() {
+            return voice_off();
+        }
+        let on = |direction: Direction| {
+            let choice = defaults.get(direction);
+            let mut slot = json!({
+                "enabled": true,
+                "provider": choice.provider,
+                "model": choice.model,
+                "apiKey": choice.api_key,
+                "keyEnv": format!("PHANTOMBOT_VOICE_{}_API_KEY", direction.upper()),
+            });
+            if !choice.base_url.is_empty() {
+                slot["baseUrl"] = choice.base_url.as_str().into();
+            }
+            slot
+        };
+        let mut tts = on(Direction::Tts);
+        tts["voice"] = picked.into();
+        json!({"tts": tts, "stt": on(Direction::Stt)})
+    }
+
+    /// Refuses a Voice ID the setting cannot give. `""` is no voice.
+    pub fn offers(&self, voice: &str) -> VoiceResult<()> {
+        if voice.is_empty() {
+            return Ok(());
+        }
+        let defaults = self.defaults();
+        if !defaults.enabled() {
+            return Err("Turn on Voice Models in Settings first".into());
+        }
+        if !defaults.tts.voices.iter().any(|offered| offered == voice) {
+            return Err("This model does not offer that voice".into());
+        }
+        Ok(())
+    }
+
+    /// The phantom has its own voice now: the shared Voice ID is dropped, so
+    /// saving the shared setting leaves it alone.
+    pub async fn drop_pick(&self, persona: &str) {
+        self.apply_new_persona(persona).await;
+    }
+
+    /// The Voice ID picked for one of this app's phantoms, `""` for none.
+    pub fn voice_of(&self, persona: &str) -> String {
+        self.picked(persona).unwrap_or_default()
     }
 
     async fn configure(&self, persona: &str, voice: Value) -> VoiceResult<()> {
@@ -668,31 +698,45 @@ impl VoiceModels {
             self.set_platform_voice(&persona, picked).await?;
             return self.contact(pubkey, false).await;
         }
-        if let Some(voice) = picked {
-            let defaults = self.defaults();
-            if !defaults.enabled() {
-                return Err("Turn on Voice Models in Settings first".into());
+        self.use_shared(&persona, voice).await?;
+        self.contact(pubkey, false).await
+    }
+
+    /// Puts one of this app's phantoms on the shared setting with `voice`.
+    pub async fn set_shared(&self, persona: &str, voice: &str) -> VoiceResult<()> {
+        let _turn = self.changing.lock().await;
+        self.use_shared(persona, voice).await
+    }
+
+    async fn use_shared(&self, persona: &str, voice: &str) -> VoiceResult<()> {
+        self.offers(voice)?;
+        let previous = self.picked(persona);
+        self.pick(persona, Some(voice).filter(|voice| !voice.is_empty()));
+        let own = |own| {
+            let sources = &self.platform.sources;
+            sources
+                .set_own(persona, Slot::Voice, own)
+                .map_err(|error| VoiceError::Failed(error.to_string()))
+        };
+        match self.apply_persona(persona).await {
+            Ok(()) => {
+                self.persist()?;
+                own(false)
             }
-            if !defaults.tts.voices.iter().any(|offered| offered == voice) {
-                return Err("This model does not offer that voice".into());
-            }
-        }
-        let previous = self.picked(&persona);
-        self.pick(&persona, picked);
-        match self.apply_persona(&persona).await {
-            Ok(()) => self.persist()?,
             // A failed channel restart still applied the config: keep it, say so.
             Err(VoiceError::ChannelRestart) => {
                 self.persist()?;
-                return Err(VoiceError::ChannelRestart);
+                own(false)?;
+                Err(VoiceError::ChannelRestart)
             }
             Err(error) => {
-                self.pick(&persona, previous.as_deref());
-                let _ = self.apply_persona(&persona).await;
-                return Err(error);
+                self.pick(persona, previous.as_deref());
+                if !self.platform.sources.owns(persona, Slot::Voice) {
+                    let _ = self.apply_persona(persona).await;
+                }
+                Err(error)
             }
         }
-        self.contact(pubkey, false).await
     }
 
     /// A PhantomOps contact's Voice ID: the server's voices, both directions
@@ -729,6 +773,9 @@ impl VoiceModels {
         if self.picked(persona).is_some() {
             self.pick(persona, None);
             let _ = self.persist();
+        }
+        if self.platform.sources.owns(persona, Slot::Voice) {
+            return;
         }
         let _ = self.configure(persona, voice_off()).await;
     }

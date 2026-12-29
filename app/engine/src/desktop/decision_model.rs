@@ -20,8 +20,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{
-    js_len, lock, open_key, platform_models::PlatformModels, read_json, seal_key, strings, trimmed,
-    write_settings, KeyCipher, Log,
+    js_len, lock, model_sources::Slot, open_key, platform_models::PlatformModels, read_json,
+    seal_key, strings, trimmed, write_settings, KeyCipher, Log,
 };
 use crate::js;
 
@@ -226,7 +226,22 @@ impl DecisionModelSettings {
         write_settings(&self.file, &next).map_err(|error| format!("Could not save: {error}"))?;
         *lock(&self.stored) = Some(next);
         let config = configure_payload(enabled, provider, model, key.as_deref());
-        apply_everywhere(&self.platform, &config).await
+        apply_everywhere(&self.platform, Slot::DecisionModel, &config).await
+    }
+
+    /// The saved setting for a phantom of the installed phantombot. `None`
+    /// when nothing is set up here, or its key is not kept.
+    pub fn payload(&self) -> Option<Value> {
+        let (stored, key) = (self.stored()?, self.key());
+        let usable = !stored.enabled || key.is_some();
+        usable.then(|| {
+            configure_payload(
+                stored.enabled,
+                &stored.provider,
+                &stored.model,
+                key.as_deref(),
+            )
+        })
     }
 
     /// Gives a newly created persona the saved setting. A failure is logged
@@ -236,7 +251,9 @@ impl DecisionModelSettings {
         let Some(stored) = self.stored() else {
             return;
         };
-        if self.platform.is_platform_persona(persona).await {
+        if self.platform.sources.owns(persona, Slot::DecisionModel)
+            || self.platform.is_platform_persona(persona).await
+        {
             return;
         }
         let key = self.key();
@@ -271,10 +288,11 @@ pub(super) async fn configure(
 }
 
 /// Writes an app-wide setting into every persona except the PhantomOps ones,
-/// which take their models from their server. Returns how many took it, and
+/// which take their models from their server, and those with their own. Returns how many took it, and
 /// `{persona, error}` for each that did not.
 pub(super) async fn apply_everywhere(
     platform: &PlatformModels,
+    slot: Slot,
     config: &Value,
 ) -> Result<(usize, Vec<Value>), String> {
     let names = (platform.call)("personas.list", json!({}))
@@ -282,8 +300,12 @@ pub(super) async fn apply_everywhere(
         .map_err(|error| format!("Saved, but could not list personas: {}", error.message))?;
     let names = strings(&names);
     let skip = platform.personas(&names).await;
+    let keeps_own = |name: &str| platform.sources.owns(name, slot);
     let (mut applied, mut failed) = (0, Vec::new());
-    for persona in names.iter().filter(|name| !skip.contains(*name)) {
+    for persona in names
+        .iter()
+        .filter(|name| !skip.contains(*name) && !keeps_own(name))
+    {
         match configure(platform, persona, config).await {
             Ok(()) => applied += 1,
             Err(error) => failed.push(json!({"persona": persona, "error": error})),

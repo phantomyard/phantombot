@@ -8,7 +8,7 @@
 //! host's own phantombot install.
 //!
 //! Here so far: opening a root, `personas.*`, and per persona `configure`,
-//! `brain`, `brainCheck`, `platformModels`, `secrets.*`, `memory.*`, `turn`,
+//! `settings*`, `brain`, `brainCheck`, `platformModels`, `secrets.*`, `memory.*`, `turn`,
 //! `askJson`, `decide` and `phantomchat.*`.
 
 mod configure;
@@ -16,6 +16,7 @@ pub mod dispatch;
 mod memory;
 mod persona;
 pub mod phantomchat;
+pub mod settings;
 mod turn;
 
 use std::{

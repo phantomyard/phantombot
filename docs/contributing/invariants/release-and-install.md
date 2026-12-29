@@ -136,7 +136,7 @@ phantombot**: one pipeline, one version, one release.
 - **The app is also a command line.** `phantomyard-ai` routes argv before any
   GUI code (invariant 99) to the engine in its own process
   (invariant 101). On Windows the NSIS installer adds
-  `<install dir>\bin` (holding only the `phantomyard-ai.com` console launcher)
+  `<install dir>\bin` (holding only the `phantomyard-ai.com` console launcher and its `phantombot.com` link)
   to the front of the user PATH and uninstall removes it (`src-tauri/windows/hooks.nsh`);
   the bundle job installs, reinstalls and uninstalls it and checks PATH, the
   launcher's PE subsystem and exit codes. Ctrl+C rules: invariant 100.
@@ -200,3 +200,15 @@ Tests: `app/engine/src/update/releases.rs` ("shared feed with app-v* releases" a
 ### 95. A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
 
 `osslsigncode verify … || true` followed by `grep "CN=<signer>"` accepts a file whose PKCS#7 signature is corrupt: the certificate, and so its CN, is still printed (PR #843 review reproduced it with a one-byte flip of the RSA signature). `app/scripts/verify-authenticode.sh` fails on any non-zero `osslsigncode` exit (verified against the system roots for the signer and the timestamp authority), requires `Signature verification: ok`, and matches the LEAF signer's CN exactly. `app/scripts/verify-authenticode.test.sh` (run by `PR checks`, job `release-guards`) signs a real PE with a throwaway CA and proves it accepts the good file and rejects unsigned, corrupt-signature, tampered-body, wrong-signer, lookalike-CN and untrusted-root files. `release.yml` runs it on all four signed `.exe` files, phantombot and Phantomyard alike.
+
+<a id="inv-107"></a>
+### 107. Every Desktop install adds the `phantombot` command, and never takes the name from a phantombot that is already there.
+
+One rule, three places, because each kind of install can act at another moment:
+- **Windows:** `src-tauri/windows/hooks.nsh` hard-links `bin\phantombot.com` to the console launcher. `bin` goes first on the user's PATH, so the link is made only when no other phantombot is installed or on PATH. A link already there is always ours, and is made again on every install: a hard link does not follow a replaced file.
+- **.deb:** `src-tauri/linux/postinst.sh` links `/usr/bin/phantombot` only when nothing is there, and `prerm.sh` removes only that link. Never put it in the package as a file: dpkg would overwrite one it does not own.
+- **Mac app and AppImage:** no installer runs, so `app/engine/src/desktop/command_links.rs` links both commands into `~/.local/bin` at start. The link is to the AppImage file, never to the folder it is mounted on. A Mac app on its disk image or in quarantine links nothing.
+
+The `phantomyard-ai` link in `~/.local/bin` is not an installed engine. The first run of a phantombot installed there later replaces it (`migrate/first_run.rs`) and migrates as usual.
+
+A program started by the Windows launcher or an AppImage cannot see the name it was called by, so that name travels in `ARGV0` (`front::call_name`), which is trusted only in those two cases and taken out of the environment at once. An AppImage cannot be a background service, because its folder is gone when it stops: `phantombot install` says so.

@@ -174,6 +174,7 @@ One line per rule: its stable number, then its title. Click through for the full
 - [38](docs/contributing/invariants/personas-and-config.md#inv-38) A persona-scoped job must CARRY its persona, and the host default must be observable (issue #505).
 - [40](docs/contributing/invariants/personas-and-config.md#inv-40) Persona names are case-sensitive keys even where paths are not (PR #475).
 - [55](docs/contributing/invariants/personas-and-config.md#inv-55) An import writes for the persona it IMPORTED, never for `config.defaultPersona`.
+- [106](docs/contributing/invariants/personas-and-config.md#inv-106) The desktop app's shared models are a DEFAULT: a phantom's own settings win, and a save changes that phantom only.
 
 ### Harnesses — [harnesses.md](docs/contributing/invariants/harnesses.md)
 
@@ -238,6 +239,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [53](docs/contributing/invariants/release-and-install.md#inv-53) `install.ps1` must parse and run under Windows PowerShell 5.1 — that is the floor a fresh Windows box ships, and no Linux check can see it.
 - [94](docs/contributing/invariants/release-and-install.md#inv-94) Fleet update resolution accepts only `vX.Y.Z` tags.
 - [95](docs/contributing/invariants/release-and-install.md#inv-95) A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
+- [107](docs/contributing/invariants/release-and-install.md#inv-107) Every Desktop install adds the `phantombot` command, and never takes the name from a phantombot that is already there.
 
 ### CLI, TUI and wizards — [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md)
 

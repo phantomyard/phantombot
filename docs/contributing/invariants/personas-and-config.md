@@ -86,3 +86,14 @@ Resolve a configured default through `canonicalPersonaName`, using the exact spe
 ### 55. An import writes for the persona it IMPORTED, never for `config.defaultPersona`.
 
 `runImportPersona` loads `config` before `adoptAsDefaultIfMissing` runs, so on a fresh host `config.defaultPersona` names a persona that does not exist — and because opening a vault provisions on demand, the OpenClaw voice key minted a stray `personas/<default>/` with its own `identity.json` and vault while the imported phantom never got its key. Anything per-persona the importer writes takes `result.name` explicitly. Import is OpenClaw-only in the TUI (first-run wizard's opening pick, Configure → New persona): a phantombot persona's identity, vault and `memory.sqlite` rows are not markdown, so the menu does not promise it. Tests: `app/engine/src/persona_cli.rs` (proven by mutation).
+
+<a id="inv-106"></a>
+### 106. The desktop app's shared models are a DEFAULT: a phantom's own settings win, and a save changes that phantom only.
+
+`desktop.phantomSettings.get/check/save` (`app/engine/src/desktop/phantom_settings.rs`) is one door to the models of every phantom on the computer. Behind it, a phantom of the app is a call to the app's engine, and a phantom of an installed phantombot is that program's hidden command `__phantom_settings` (`app/engine/src/engine/settings.rs`). Load-bearing rules:
+- **Who follows the shared models is written down, never guessed from equal values** (`model-sources.json`, `model_sources.rs`). Saving a shared Decision Model, Embeddings or Voice skips every phantom that has its own. An installed phantom is touched only after the person picked "App default" for that model.
+- **A save writes the persona's own `config.toml`, and only what differs from the host's.** The host's file belongs to every persona on it, so it is read and never written.
+- **A model is tested before it is saved.** A refused save changes nothing, including who follows what. A stored key is reused only for the same provider and address, so it never goes to an address the person just typed.
+- **Keys travel on stdin.** No key is in an argument, an answer or a log; an answer says only `hasKey`.
+- **A phantom's name must match a persona name before it is an argument**, and an older phantombot answers `outdated`, never half a save.
+- **A brain from PhantomOps brings its own models**, so moving a phantom there drops its own choices.

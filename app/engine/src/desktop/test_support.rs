@@ -199,7 +199,9 @@ impl FakeEngine {
             "embeddings.check" => json!({
                 "status": "verified", "detail": "embedded (768 dims)", "models": ["bge-m3"], "dims": 768,
             }),
-            "persona.configure" | "persona.memory.refresh" => Value::Null,
+            "persona.settings" => json!({"chain": ["native"]}),
+            "persona.settingsCheck" => json!({"ok": true, "models": ["m"]}),
+            "persona.configure" | "persona.settingsSave" | "persona.memory.refresh" => Value::Null,
             other => {
                 return Err(CallError::new(
                     "invalid_argument",

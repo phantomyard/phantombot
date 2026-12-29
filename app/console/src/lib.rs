@@ -25,6 +25,19 @@ pub const DESKTOP_FLAGS: &[&str] = &["--desktop", "--hidden"];
 /// The GUI program this launcher fronts.
 pub const APP_EXE: &str = "phantomyard-ai.exe";
 
+/// Tells the app which name it was called by. Its own argv[0] cannot: a Windows
+/// program does not choose that for the one it starts, and an AppImage's runtime
+/// starts the app by its real path and sets this same variable.
+pub const CALL_NAME_ENV: &str = "ARGV0";
+
+/// `phantombot.com`: this launcher under its other name. That is always the
+/// command line, as in front.rs, never Desktop.
+pub fn is_phantombot(launcher: &Path) -> bool {
+    launcher
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("phantombot"))
+}
+
 /// Whether these (non-empty) arguments ask for Desktop: every one of them is
 /// a desktop flag. That is exactly what shortcuts and autostart pass
 /// (`--desktop`, `--hidden`). Anything else is a command line run, so a
@@ -140,6 +153,13 @@ mod tests {
             assert!(!opens_desktop(&args, true), "{args:?}");
             assert!(!opens_desktop(&args, false), "{args:?}");
         }
+    }
+
+    #[test]
+    fn the_launcher_knows_its_other_name() {
+        assert!(is_phantombot(Path::new("bin/phantombot.com")));
+        assert!(is_phantombot(Path::new("bin/PHANTOMBOT.COM")));
+        assert!(!is_phantombot(Path::new("bin/phantomyard-ai.com")));
     }
 
     #[test]

@@ -204,7 +204,10 @@ fn check_trigger(argv0: &str, exe: &Path, roots: &Roots) -> Result<(), NotRequir
     if !crate::call_name::is_phantombot_alias(argv0) || !exe_is_legacy_phantombot(exe) {
         return Err(NotRequired::NotTheLegacyName);
     }
-    if roots.new_binary_path().exists() && !(cfg!(target_os = "macos") && was_put_back(exe, roots))
+    let new_binary = roots.new_binary_path();
+    if new_binary.exists()
+        && !new_binary.is_symlink()
+        && !(cfg!(target_os = "macos") && was_put_back(exe, roots))
     {
         return Err(NotRequired::NewBinaryPresent);
     }
@@ -284,6 +287,11 @@ impl Placed {
 
 /// Put the running program at `dest`, never losing one already there.
 fn place_binary(exe: &Path, dest: &Path) -> std::io::Result<Placed> {
+    if dest.is_symlink() {
+        // The desktop app's command (desktop/command_links.rs), not a program:
+        // this folder is about to hold the real one.
+        std::fs::remove_file(dest)?;
+    }
     if !dest.exists() {
         return install_self(exe, dest).map(|()| Placed::New);
     }
@@ -1292,6 +1300,24 @@ mod tests {
             LaunchHook::Continue
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The desktop app was here first and linked its command into this folder.
+    #[cfg(unix)]
+    #[test]
+    fn the_desktop_apps_command_does_not_stop_the_first_run() {
+        let (home, roots, old) = legacy_host("app-link");
+        let app = home.join("app-phantomyard-ai");
+        write_bin(&app, "THE APP");
+        let link = roots.new_binary_path();
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        let outcome = run_first_run(&args(&roots, &old));
+        assert!(
+            matches!(outcome, FirstRunOutcome::Migrated { .. }),
+            "{outcome:?}"
+        );
+        assert!(!link.is_symlink());
+        assert_eq!(fs::read_to_string(&app).unwrap(), "THE APP");
     }
 
     #[cfg(unix)]

@@ -228,6 +228,13 @@ fn current_exe_path() -> String {
         .unwrap_or_default()
 }
 
+/// The AppImage runtime names the folder it mounted in `APPDIR`; a program
+/// started FROM an AppImage inherits that name but does not live there.
+fn runs_from_appimage(exe: &str, env: &dyn Fn(&str) -> Result<String, std::env::VarError>) -> bool {
+    env("APPIMAGE").is_ok()
+        && env("APPDIR").is_ok_and(|dir| !dir.is_empty() && Path::new(exe).starts_with(dir))
+}
+
 fn sandbox_env_set() -> bool {
     matches!(std::env::var("PHANTOMBOT_SANDBOX"), Ok(v) if !v.is_empty() && v != "0")
 }
@@ -297,6 +304,11 @@ pub fn run_install(
     if input.dry_run || sandbox_env_set() {
         out("phantombot: [dryrun] skipping background service installation\n");
         return 0;
+    }
+    // An AppImage runs from a folder that is gone when it stops.
+    if input.bin_path.is_none() && runs_from_appimage(&current_exe_path(), &|n| std::env::var(n)) {
+        err("phantombot: a background service cannot run from an AppImage. Install the .deb or the phantombot command line first: https://github.com/phantomyard/phantombot\n");
+        return 1;
     }
     let bin_path = input.bin_path.clone().unwrap_or_else(current_exe_path);
     if !accepted_binary_name(&bin_path) {
@@ -1143,6 +1155,25 @@ pub fn run(command: &str, args: &[String]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_program_inside_an_appimage_is_refused() {
+        let env = |name: &str| match name {
+            "APPIMAGE" => Ok("/home/x/P.AppImage".to_string()),
+            "APPDIR" => Ok("/tmp/.mount_P".to_string()),
+            _ => Err(std::env::VarError::NotPresent),
+        };
+        assert!(runs_from_appimage(
+            "/tmp/.mount_P/usr/bin/phantomyard-ai",
+            &env
+        ));
+        assert!(!runs_from_appimage("/home/x/.local/bin/phantombot", &env));
+        let none = |_: &str| Err(std::env::VarError::NotPresent);
+        assert!(!runs_from_appimage(
+            "/tmp/.mount_P/usr/bin/phantomyard-ai",
+            &none
+        ));
+    }
 
     #[test]
     fn the_host_service_commands_are_install_and_uninstall() {

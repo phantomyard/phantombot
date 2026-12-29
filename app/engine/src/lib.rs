@@ -270,6 +270,7 @@ fn dispatch(args: &[String]) -> Option<i32> {
     match command.as_str() {
         sandbox::SANDBOX_SUBCOMMAND => Some(sandbox::runner::sandbox_exec_main(rest)),
         native::cli::NATIVE_SUBCOMMAND => Some(native::cli::native_main(rest)),
+        engine::settings::SETTINGS_SUBCOMMAND => Some(engine::settings::settings_main(rest)),
         "__sandbox_run" => Some(sandbox::runner::sandbox_run_main(rest)),
         // Spawned by the native browser itself.
         browser_daemon::BROWSER_SUBCOMMAND => Some(browser_worker::browser_main(rest)),

@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 use super::{
     load, lock,
     phantomchat::{ChannelListener, ChannelOptions},
+    settings::Probes,
     Engine, TurnOptions,
 };
 use crate::{
@@ -497,6 +498,20 @@ impl Dispatcher {
                 let config = record(p, "config")?;
                 let config = config.ok_or_else(|| invalid("config must be an object"))?;
                 persona()?.configure(config, &mut LivePlatformFetch)?;
+                Value::Null
+            }
+            "persona.settings" => persona()?.settings()?,
+            "persona.settingsCheck" => {
+                let slot = record(p, "slot")?;
+                let slot = slot.ok_or_else(|| invalid("slot must be an object"))?;
+                persona()?.settings_check(slot, &mut Probes::live(&mut DeadlineVoiceHttp::new()))?
+            }
+            "persona.settingsSave" => {
+                let config = record(p, "config")?;
+                let config = config.ok_or_else(|| invalid("config must be an object"))?;
+                let http = &mut DeadlineVoiceHttp::new();
+                let mut probes = Probes::live(http);
+                persona()?.settings_save(config, &mut probes, &mut LivePlatformFetch)?;
                 Value::Null
             }
             "persona.brain" => persona()?.brain()?.to_value(),

@@ -30,6 +30,13 @@ One binary, a desktop app or a command line (`src-tauri/src/front.rs`):
 | `phantomyard-ai serve` | the phantom as a service (`phantombot run`) |
 | `phantomyard-ai <command>` | that phantombot command (`task`, `notify`, `memory`, ...) |
 
+Every install also adds the command `phantombot`: the same program, always the
+command line and never Desktop. The Windows and .deb installers make it. A Mac
+app and an AppImage link both commands into `~/.local/bin` on their first start
+(`engine/src/desktop/command_links.rs`). A phantombot that is already on the
+computer keeps the name; see
+[rule 107](../docs/contributing/invariants/release-and-install.md#inv-107).
+
 Desktop is chosen only when EVERY argument is a desktop flag (`--desktop`,
 `--hidden`), which is what shortcuts and start-at-login pass. A desktop flag
 anywhere else is data for the command (`-p -- --hidden` asks about the word
@@ -53,9 +60,20 @@ get Ctrl+C (never `SetConsoleCtrlHandler(NULL, TRUE)`, whose ignore flag the
 children inherit; `console/tests/ctrl_c.rs` proves it in a private console).
 Desktop runs
 (`--desktop`, `--hidden`) are started and not waited on. The installer puts it
-alone in `<install dir>\bin` and adds that folder to the user's PATH
+in `<install dir>\bin`, with a second name `phantombot.com`, and adds that folder to the user's PATH
 (`src-tauri/windows/hooks.nsh`); uninstall takes the entry out again. Open a
 new terminal after installing.
+
+## Models of a phantom
+
+Every phantom on the computer has one Edit screen in PhantomChat, through
+`desktop.phantomSettings.get/check/save`: its harness chain in order, its
+Decision Model, Embeddings and Voice. The app's shared models are the default a
+phantom can follow or replace with its own. A phantom of the app starts on the
+shared ones. A phantom of an installed phantombot keeps what it has, and
+follows the app only when that is picked. The app talks to that phantombot
+through its own command, so it needs v1.1.570 or later
+([rule 106](../docs/contributing/invariants/personas-and-config.md#inv-106)).
 
 ## Build
 
