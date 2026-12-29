@@ -126,10 +126,10 @@ phantombot update installs the engine-only build, not the Desktop app.\n";
 /// completionInstall / macSigning / systemd / platform); tests substitute a
 /// recording fake.
 pub trait UpdateHost {
-    /// True when this process is the desktop app (Phantomyard Desktop), which
-    /// updates as a whole bundle and never swaps one engine file; false in the
-    /// engine-only build, whose `main` marks itself at launch
-    /// ([`crate::build_kind`]). A host that does not say is the desktop one.
+    /// True when this process is the desktop app (Phantomyard Desktop) as a
+    /// bundle or package, which never swaps one file; false in the engine-only
+    /// build, whose `main` marks itself at launch, and in the app's own copy
+    /// in the user's folder ([`crate::build_kind`]). A host that does not say is the desktop one.
     fn is_desktop_build(&self) -> bool {
         true
     }

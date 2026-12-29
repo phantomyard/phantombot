@@ -12,6 +12,8 @@ pub mod cipher;
 pub mod command_links;
 pub mod decision_model;
 pub mod embeddings;
+#[cfg(target_os = "linux")]
+pub mod home_copy;
 pub mod host;
 pub mod local_access;
 pub mod local_tools;

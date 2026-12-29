@@ -182,7 +182,7 @@ fn default_confirm(prompt: &str) -> bool {
 
 impl UpdateHost for SystemUpdateHost {
     fn is_desktop_build(&self) -> bool {
-        !crate::build_kind::is_engine_only()
+        crate::build_kind::updates_as_bundle()
     }
 
     fn proc_arch(&self) -> String {
@@ -224,7 +224,8 @@ impl UpdateHost for SystemUpdateHost {
     }
 
     fn detect_target(&self, platform: &str, arch: &str) -> Option<String> {
-        releases::detect_supported_target(platform, arch).map(str::to_string)
+        let target = releases::detect_supported_target(platform, arch)?;
+        crate::build_kind::update_target(target).map(str::to_string)
     }
 
     fn find_release(

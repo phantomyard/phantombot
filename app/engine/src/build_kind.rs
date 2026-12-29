@@ -30,6 +30,38 @@ pub fn is_engine_only() -> bool {
     ENGINE_ONLY.load(Ordering::Relaxed)
 }
 
+/// True for the desktop app where only its own updater can replace it: a
+/// bundle or a system package. The app's copy in the user's own folder
+/// (Linux, `desktop::home_copy`) is one file and replaces itself like the
+/// engine-only build does, but only ever with the full program.
+pub fn updates_as_bundle() -> bool {
+    !is_engine_only() && !is_home_copy()
+}
+
+/// Whether this is the full program in the user's own folder.
+pub fn is_home_copy() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !is_engine_only()
+            && std::env::current_exe().is_ok_and(|exe| {
+                crate::desktop::home_copy::is_home_program(&exe, &crate::paths::home())
+            })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// The release file this build replaces itself with, for its platform's
+/// `target` (`None`: there is none, e.g. the app on Linux ARM).
+pub fn update_target(target: &str) -> Option<&str> {
+    if !is_home_copy() {
+        return Some(target);
+    }
+    (target == "linux-x64").then_some(crate::update::releases::DESKTOP_LINUX_TARGET)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
