@@ -163,7 +163,8 @@ pub enum Ended {
     Failed,
     /// It did its work, but its sign-off did not reach the session.
     Unheard,
-    /// The session itself is gone: nobody to tell, and nowhere to go on.
+    /// The session itself is gone: nobody to tell. The job was paused when its
+    /// row was switched off; this only closes the run.
     Gone,
 }
 
@@ -722,7 +723,9 @@ impl JobStore {
                 return rest_or_retire(db, id, now).map(|_| ());
             }
             if ended == Ended::Gone {
-                return pause(db, &j, "its session is gone", now);
+                // Switching the row off paused the job (`row_gone`). Running
+                // again means it was resumed since: that newer word stands.
+                return next_run(db, &j, now);
             }
             if ended == Ended::Failed {
                 let failed = j.failed_runs + 1;

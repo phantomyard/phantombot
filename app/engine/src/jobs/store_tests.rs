@@ -373,3 +373,40 @@ fn a_job_paused_or_stopped_with_an_untold_line_keeps_its_row_until_told() {
     f.st.told(id, &f.notice(id)).unwrap();
     assert!(!f.task(id).active);
 }
+
+#[test]
+fn a_resume_after_the_session_came_back_outlives_the_old_wake() {
+    let f = fix();
+    let id = f.started();
+    let path = f.dir.path().join("memory.sqlite");
+    let tasks = crate::tasks::store::open_write(&path).unwrap();
+    for (n, resumed) in [true, false].into_iter().enumerate() {
+        let now = T0 + n as Ms * 60 * MIN;
+        f.st.begin_run(id, now).unwrap();
+        // The wake finds the session gone and switches the row off ...
+        let row = f.task(id).id;
+        assert_eq!(tasks.deactivate_with_reason(row, "gone", now), Some(true));
+        assert_eq!(f.state(id), State::Paused);
+        // ... it comes back and the job is resumed before that wake closes.
+        if resumed {
+            f.st.resume(id, now + MIN).unwrap();
+        }
+        tasks
+            .record_run(row, now, |_, _| Some(now + 10 * MIN))
+            .unwrap();
+        f.st.end_run(id, Ended::Gone, now + 2 * MIN).unwrap();
+        let (job, task) = (f.st.get(id).unwrap().unwrap(), f.task(id));
+        assert!(job.run_started_at.is_none());
+        assert_eq!(
+            (job.state == State::Working, task.active),
+            (resumed, resumed)
+        );
+        if resumed {
+            // It goes on at once, and as a fresh run, not a cut-off one.
+            assert_eq!(task.next_run_at, now + 2 * MIN);
+            assert!(f.st.begin_run(id, now + 3 * MIN).unwrap().is_some());
+            assert_eq!(f.notice(id), "");
+            f.st.end_run(id, Ended::Ok, now + 3 * MIN).unwrap();
+        }
+    }
+}
