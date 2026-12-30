@@ -82,7 +82,8 @@ and `src-tauri/src/home_copy.rs` (window, menu entry, restart); see
 [rule 109](../docs/contributing/invariants/release-and-install.md#inv-109).
 
 To remove the app from such a PC: `phantombot uninstall`, then delete
-`~/.local/bin/phantomyard-ai`, `~/.local/bin/phantombot`,
+`~/.local/bin/phantomyard-ai`, `~/.local/bin/.phantomyard-ai.lock`,
+`~/.local/bin/phantombot`,
 `~/.local/share/applications/Phantomyard Desktop.desktop` and
 `~/.config/autostart/phantomyard-ai.desktop`.
 

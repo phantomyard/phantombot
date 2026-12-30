@@ -30,6 +30,9 @@ pub struct SystemUpdateHost {
     proc_arch_override: Option<String>,
     /// `currentVersion` the caller named (`None` = this build's version).
     version_override: Option<String>,
+    /// The program file this update was chosen for.
+    #[cfg(target_os = "linux")]
+    replaces: Option<(u64, u64)>,
 }
 
 impl SystemUpdateHost {
@@ -41,6 +44,10 @@ impl SystemUpdateHost {
             proc_platform_override: None,
             proc_arch_override: None,
             version_override: None,
+            #[cfg(target_os = "linux")]
+            replaces: std::env::current_exe()
+                .ok()
+                .and_then(|exe| crate::desktop::home_copy::file_id(&exe)),
         }
     }
 
@@ -273,7 +280,12 @@ impl UpdateHost for SystemUpdateHost {
     }
 
     fn swap(&mut self, opts: &ApplyUpdateOpts) -> Result<(), String> {
-        let outcome = binary::apply_update(opts)?;
+        let swap = || binary::apply_update(opts);
+        // The desktop app may be moving or proving this very file.
+        #[cfg(target_os = "linux")]
+        let outcome = crate::desktop::home_copy::replace(&opts.target_path, self.replaces, swap)?;
+        #[cfg(not(target_os = "linux"))]
+        let outcome = swap()?;
         // Not fatal (the new binary is in place), but never silent: the typed
         // `phantombot` may still start the old build.
         if let Some(Err(e)) = outcome.alias {

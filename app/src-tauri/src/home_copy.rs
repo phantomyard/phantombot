@@ -414,7 +414,8 @@ fn opens(data: &Path, program: &Path) -> bool {
                 starts = rest.is_some_and(|r| r.is_empty() || r.starts_with(' '));
             }
             "TryExec" => shows &= Path::new(value) == program,
-            "Hidden" | "NoDisplay" => shows &= value != "true",
+            "Hidden" | "NoDisplay" => shows &= value == "false",
+            "OnlyShowIn" | "NotShowIn" => shows = false,
             _ => {}
         }
     }
@@ -509,6 +510,7 @@ mod tests {
             &format!("{ours}\nHidden=true"),
             &format!("{ours}\nNoDisplay=true"),
             &format!("{ours}\nTryExec=/usr/bin/phantomyard-ai"),
+            &format!("{ours}\nOnlyShowIn=KDE;"),
             &format!("[Desktop Action new]\n{ours}"),
         ] {
             assert!(!works(not), "{not}");

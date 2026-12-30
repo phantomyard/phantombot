@@ -32,7 +32,9 @@ const PROBE_FLAG: &str = "--phantombot-probe";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 const STATE_FILE: &str = "home-copy.json";
-const LOCK_FILE: &str = "home-copy.lock";
+/// Next to the program, where the app and a phantom that updates itself both
+/// find it whatever their environment says about data folders.
+const LOCK_FILE: &str = ".phantomyard-ai.lock";
 const BACKUP_DIR: &str = "before-home-copy";
 /// A copy that never got as far as [`HomeCopy::settle`] this often is undone.
 const MAX_TRIES: u32 = 3;
@@ -327,8 +329,9 @@ impl HomeCopy {
             return Settled::Nothing;
         }
         let was = phantom.unit_program();
-        // `/update` does not take the lock. A proof counts only for the file
-        // it started with, so a file swapped meanwhile gets its own.
+        // [`replace`] waits its turn, but a phantombot from before the lock
+        // does not. A proof counts only for the file it started with, so a
+        // file swapped meanwhile gets its own.
         let proven = loop {
             let file = file_id(&self.program());
             let proven = self.prove(phantom, sleep);
@@ -472,23 +475,9 @@ impl HomeCopy {
     /// Held for every change to the copy, its proof and its state. `None`:
     /// someone else has it, and this caller does not `wait`.
     fn lock(&self, wait: bool) -> io::Result<Option<fs::File>> {
-        use std::os::fd::AsRawFd;
+        fs::create_dir_all(self.bin())?;
         fs::create_dir_all(&self.data_dir)?;
-        let file = fs::File::create(self.data_dir.join(LOCK_FILE))?;
-        let how = libc::LOCK_EX | if wait { 0 } else { libc::LOCK_NB };
-        loop {
-            // SAFETY: flock on a descriptor this function owns; dropping the
-            // file releases it.
-            if unsafe { libc::flock(file.as_raw_fd(), how) } == 0 {
-                return Ok(Some(file));
-            }
-            let error = io::Error::last_os_error();
-            match error.kind() {
-                io::ErrorKind::Interrupted => {}
-                io::ErrorKind::WouldBlock => return Ok(None),
-                _ => return Err(error),
-            }
-        }
+        flock(fs::File::create(self.bin().join(LOCK_FILE))?, wait)
     }
 
     /// Whether to ask about the system package now.
@@ -507,6 +496,53 @@ impl HomeCopy {
         state.cleanup_asked_at = Some(now_ms);
         self.save(&state)
     }
+}
+
+fn flock(file: fs::File, wait: bool) -> io::Result<Option<fs::File>> {
+    use std::os::fd::AsRawFd;
+    let how = libc::LOCK_EX | if wait { 0 } else { libc::LOCK_NB };
+    loop {
+        // SAFETY: flock on a descriptor this function owns; dropping the file
+        // releases it.
+        if unsafe { libc::flock(file.as_raw_fd(), how) } == 0 {
+            return Ok(Some(file));
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => {}
+            io::ErrorKind::WouldBlock => return Ok(None),
+            _ => return Err(error),
+        }
+    }
+}
+
+/// `phantombot update` and `/update` put their download in place of `target`
+/// through here, under the same lock as the app's move, proof and way back.
+/// `was` is the file that was there when the update began. Refused rather than
+/// waited for: the download was chosen for the file the app is just replacing.
+pub fn replace<T>(
+    target: &Path,
+    was: Option<(u64, u64)>,
+    swap: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let lock = target.with_file_name(LOCK_FILE);
+    // The app makes it on its first start; a server never has one.
+    if !lock.exists() {
+        return swap();
+    }
+    let lock = fs::File::options().write(true).open(&lock);
+    let Some(_lock) = lock
+        .and_then(|file| flock(file, false))
+        .map_err(|e| format!("the program is not free to be replaced: {e}"))?
+    else {
+        return Err(
+            "the desktop app is checking a new version right now; try again in two minutes".into(),
+        );
+    };
+    if file_id(target) != was {
+        return Err("the program was replaced since this update began; run it again".into());
+    }
+    swap()
 }
 
 /// The path the running program was started from. Linux adds ` (deleted)` once
@@ -749,9 +785,37 @@ shift 2
 moved() {
   state=$1/.local/share/ai.phantomyard.desktop/home-copy.json
   entry="$1/.local/share/applications/Phantomyard Desktop.desktop"
-  [ -f "$1/.local/bin/phantomyard-ai" ] && [ -x "$1/.local/bin/phantomyard-ai" ] &&
+  program=$1/.local/bin/phantomyard-ai
+  [ -f "$program" ] && [ -x "$program" ] &&
     [ -f "$state" ] && grep -q '"phase": *"done"' "$state" &&
-    [ -f "$entry" ] && grep -q '^Exec=.*/\.local/bin/phantomyard-ai' "$entry"
+    [ -f "$entry" ] && opens "$program" "$(readlink -f "$1/.local/bin")/phantomyard-ai" <"$entry"
+}
+# Whether the menu entry shows and starts one of two paths of the same program.
+# Anything it cannot tell of counts as no.
+opens() {
+  A=$1 B=$2 awk '
+    function ours(v) { return v == ENVIRON["A"] || v == ENVIRON["B"] }
+    { gsub(/^[ \t]+|[ \t\r]+$/, "") }
+    /^\[/ { main = $0 == "[Desktop Entry]"; next }
+    !main || !(eq = index($0, "=")) { next }
+    {
+      key = substr($0, 1, eq - 1); value = substr($0, eq + 1)
+      sub(/[ \t]+$/, "", key); sub(/^[ \t]+/, "", value)
+    }
+    key == "Exec" {
+      if (value ~ /^"/) {
+        value = substr(value, 2); end = index(value, "\"")
+        rest = substr(value, end + 1)
+        if (!end || rest !~ /^([ \t]|$)/) value = ""
+        else value = substr(value, 1, end - 1)
+      } else sub(/[ \t].*/, "", value)
+      if (ours(value)) starts = 1; else hides = 1
+    }
+    key == "TryExec" && !ours(value) { hides = 1 }
+    (key == "Hidden" || key == "NoDisplay") && value != "false" { hides = 1 }
+    key == "OnlyShowIn" || key == "NotShowIn" { hides = 1 }
+    END { exit !(starts && !hides) }
+  '
 }
 getent passwd | while IFS=: read -r _ _ uid _ _ home _; do
   if [ "$uid" != "$caller" ] && [ "$uid" -ge 1000 ] &&
@@ -916,7 +980,7 @@ mod tests {
         assert_eq!(pc.copy.state().phase, Phase::Done);
         assert!(!pc.copy.backup().exists());
         let left: Vec<_> = fs::read_dir(pc.copy.bin()).unwrap().collect();
-        assert_eq!(left.len(), 2, "no copies left behind: {left:?}");
+        assert_eq!(left.len(), 3, "the two names and the lock: {left:?}");
 
         // The next start goes straight on, and nothing is restarted again.
         assert_eq!(pc.enter(), Enter::Run(program));
@@ -1047,7 +1111,8 @@ mod tests {
             .enter(&system, "1.1.20", &mut pc.phantom, &|_| None, &refuses);
         assert!(matches!(entered, Enter::Stay(Some(_))));
         assert_eq!(pc.at(&pc.copy.program()), "engine 1.1.10");
-        assert_eq!(fs::read_dir(pc.copy.bin()).unwrap().count(), 2);
+        let left = fs::read_dir(pc.copy.bin()).unwrap().count();
+        assert_eq!(left, 3, "the two names and the lock");
     }
 
     #[test]
@@ -1172,6 +1237,93 @@ mod tests {
         assert_eq!(pc.at(&pc.copy.program()), "engine 1.1.10");
     }
 
+    /// Tries something at every step of a proof and of the way back.
+    struct Meddled<'a> {
+        phantom: Fake,
+        meddle: &'a dyn Fn(&str),
+    }
+
+    impl Phantom for Meddled<'_> {
+        fn installed(&self) -> bool {
+            self.phantom.installed()
+        }
+        fn unit_program(&self) -> Option<PathBuf> {
+            self.phantom.unit_program()
+        }
+        fn repoint(&mut self, program: &Path) -> Result<(), String> {
+            (self.meddle)("repoint");
+            self.phantom.repoint(program)
+        }
+        fn active(&mut self) -> bool {
+            self.phantom.active()
+        }
+        fn restart(&mut self) -> Result<(), String> {
+            (self.meddle)("restart");
+            self.phantom.restart()
+        }
+        fn running(&mut self) -> Option<(u32, PathBuf)> {
+            (self.meddle)("running");
+            self.phantom.running()
+        }
+    }
+
+    /// The real updater, started while a proof runs: never between a proof's
+    /// last look at the file and what is done about it.
+    #[test]
+    fn an_update_from_the_chat_never_lands_in_a_proof_or_its_way_back() {
+        use crate::update::{action::UpdateHost, binary::ApplyUpdateOpts, host::SystemUpdateHost};
+        for breaks in [false, true] {
+            let mut pc = pc().with_phantombot("1.1.10");
+            pc.enter();
+            pc.phantom.breaks_on = breaks.then_some("full 1.1.20");
+            let program = pc.copy.program();
+            let download = pc.root.join("download");
+            write(&download, "full 1.1.30");
+            let opts = ApplyUpdateOpts {
+                temp_path: download.clone(),
+                target_path: program.clone(),
+                proc_platform: Some("linux".into()),
+            };
+            let tried = std::cell::RefCell::new(Vec::new());
+            let swap = |at: &str| {
+                let said = SystemUpdateHost::new().swap(&opts).unwrap_err();
+                assert!(said.contains("right now"), "{at}: {said}");
+                tried.borrow_mut().push(at.to_owned());
+            };
+            let mut phantom = Meddled {
+                phantom: std::mem::take(&mut pc.phantom),
+                meddle: &swap,
+            };
+            let settled = pc.copy.settle(&mut phantom, &mut |_| swap("sleep"));
+            assert_eq!(matches!(settled, Settled::Undone(_)), breaks);
+            let steps = tried.borrow();
+            let last = steps.last().unwrap();
+            // After an undo the last step is the restart on the old program.
+            assert_eq!(last, if breaks { "restart" } else { "running" });
+            let now = if breaks {
+                "engine 1.1.10"
+            } else {
+                "full 1.1.20"
+            };
+            assert_eq!(pc.at(&program), now);
+
+            // Its turn now, but not over another file than it was chosen for.
+            let to_other = replace(&program, Some((0, 0)), || Ok(()));
+            assert!(to_other.unwrap_err().contains("run it again"));
+            let swapped = replace(&program, file_id(&program), || {
+                assert!(pc.copy.lock(false).unwrap().is_none(), "it has the lock");
+                fs::rename(&download, &program).map_err(|e| e.to_string())
+            });
+            assert_eq!(swapped, Ok(()));
+            assert_eq!(pc.at(&program), "full 1.1.30");
+        }
+        // A server has no lock, and gets none.
+        let dir = tempfile::tempdir().unwrap();
+        let server = dir.path().join(TARGET_NAME);
+        assert_eq!(replace(&server, None, || Ok(1)), Ok(1));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn the_cleanup_is_asked_once_a_week_and_only_while_there_is_one() {
         const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -1268,7 +1420,10 @@ mod tests {
         assert_eq!(run(), Some(cleanup::SHARED));
         let entry = other.join(".local/share/applications/Phantomyard Desktop.desktop");
         let exec = |program: &Path| format!("Exec=\"{}\" --desktop\n", program.display());
-        write(&entry, &exec(&theirs.program()));
+        write(
+            &entry,
+            &format!("[Desktop Entry]\n{}", exec(&theirs.program())),
+        );
         for phase in [Phase::None, Phase::Trying, Phase::Failed] {
             let state = State {
                 phase,
@@ -1282,11 +1437,48 @@ mod tests {
             ..State::default()
         };
         theirs.save(&state).unwrap();
-        write(&entry, &exec(Path::new(SYSTEM_PROGRAM)));
-        assert_eq!(run(), Some(cleanup::SHARED));
+        let at = theirs.program().display().to_string();
+        let ours = format!("Exec=\"{at}\" --desktop");
+        for not in [
+            format!("Exec={SYSTEM_PROGRAM} --desktop"),
+            format!("Exec={at}-old"),
+            format!("Exec=\"{at}-old\" --desktop"),
+            format!("Exec=\"{at}\"-old"),
+            format!("Exec=\"{at}"),
+            format!("Exec=/x{at}"),
+            format!("Exec=env {at}"),
+            format!("Hidden=true\n{ours}"),
+            format!("{ours}\nHidden = true"),
+            format!("{ours}\nNoDisplay=true"),
+            format!("{ours}\nTryExec={SYSTEM_PROGRAM}"),
+            format!("{ours}\nOnlyShowIn=KDE;"),
+            format!("{ours}\nExec={SYSTEM_PROGRAM}"),
+            format!("[Desktop Action new]\n{ours}"),
+            format!("#{ours}"),
+        ] {
+            write(&entry, &format!("[Desktop Entry]\nName=x\n{not}\n"));
+            assert_eq!(run(), Some(cleanup::SHARED), "{not}");
+        }
+        write(&entry, &format!("{ours}\n"));
+        assert_eq!(run(), Some(cleanup::SHARED), "no desktop entry at all");
         assert!(!log.exists(), "still nothing touched");
         // Moved, proven and in their menu.
-        write(&entry, &exec(&theirs.program()));
+        for yes in [
+            ours.clone(),
+            format!("Exec={at}"),
+            format!("{ours}\nNoDisplay=false\nTryExec={at}\n[Desktop Action x]\nExec=/x"),
+        ] {
+            write(&entry, &format!("[Desktop Entry]\nName=x\n{yes}\n"));
+            assert_eq!(run(), Some(0), "{yes}");
+            assert!(fs::read_to_string(&log).unwrap().contains("--remove"));
+            fs::remove_file(&log).unwrap();
+        }
+        // Their home is behind a link: the entry has the real path.
+        let disk = dir.path().join("disk");
+        fs::rename(&other, &disk).unwrap();
+        symlink(&disk, &other).unwrap();
+        let real = disk.join(".local/bin/phantomyard-ai");
+        write(&entry, &format!("[Desktop Entry]\n{}", exec(&real)));
         assert_eq!(run(), Some(0));
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
