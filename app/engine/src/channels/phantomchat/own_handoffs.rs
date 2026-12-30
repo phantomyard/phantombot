@@ -6,9 +6,14 @@
 //! be judged without it. Files, because a background run and `group post` are
 //! other processes than the listener; the relays' copy of our own message can
 //! arrive after the answer to it.
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
 
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use crate::log;
 
@@ -18,8 +23,56 @@ const DIR: &str = "phantomchat-handoffs";
 pub struct OwnHandoff {
     path: PathBuf,
     pub text: String,
-    /// When it was noted, in ms: just before it went out.
-    pub sent_ms: u64,
+    /// When it was noted: just before it went out.
+    pub sent: Instant,
+}
+
+/// Nanoseconds on the clock behind `Instant`. Unlike an `Instant` it can be
+/// written down for another process, and unlike the wall clock nobody can set
+/// it, so a note never changes places with the messages around it.
+#[cfg(unix)]
+pub(super) fn clock() -> u64 {
+    #[cfg(target_vendor = "apple")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_vendor = "apple"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it only fills in the struct it is given.
+    unsafe { libc::clock_gettime(CLOCK, &mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+#[cfg(windows)]
+pub(super) fn clock() -> u64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(per_second: *mut i64) -> i32;
+    }
+    let (mut count, mut per_second) = (0, 0);
+    // SAFETY: each only fills in the integer it is given.
+    unsafe {
+        QueryPerformanceCounter(&mut count);
+        QueryPerformanceFrequency(&mut per_second);
+    }
+    (count as u128 * 1_000_000_000 / per_second.max(1) as u128) as u64
+}
+
+/// The `Instant` of a `clock` reading. Both are read once, so the same note is
+/// always the same moment; the `Instant` first, so if anything a note is early
+/// and never falls behind the answer to it.
+fn instant(clock_ns: u64) -> Instant {
+    static BOTH: LazyLock<(Instant, u64)> = LazyLock::new(|| (Instant::now(), clock()));
+    let (at, read) = *BOTH;
+    match clock_ns.checked_sub(read) {
+        Some(later) => at + Duration::from_nanos(later),
+        None => at
+            .checked_sub(Duration::from_nanos(read - clock_ns))
+            .unwrap_or(at),
+    }
 }
 
 /// Note a group message we are about to publish. Best effort: a note that
@@ -34,7 +87,7 @@ pub fn note(persona_dir: &Path, group_id: &str, text: &str) {
     let written = private_dir(&dir).and_then(|()| {
         crate::turn::cooldown_persist::write_file_atomic(
             &dir.join(format!("{:032x}.json", rand::random::<u128>())),
-            &json!({"group": group_id, "text": text, "at": crate::js::now_ms() as u64}).to_string(),
+            &json!({"group": group_id, "text": text, "at": clock()}).to_string(),
         )
     });
     if let Err(error) = written {
@@ -52,7 +105,7 @@ pub fn pending(persona_dir: &Path, group_id: &str) -> Vec<OwnHandoff> {
         .filter_map(|path| {
             let note: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
             (note["group"] == group_id).then(|| OwnHandoff {
-                sent_ms: note["at"].as_u64().unwrap_or_default(),
+                sent: instant(note["at"].as_u64().unwrap_or_default()),
                 text: note["text"].as_str().unwrap_or_default().to_owned(),
                 path,
             })
@@ -115,5 +168,23 @@ mod tests {
         assert_eq!(pending(dir.path(), "other").len(), 1);
         forget_all(dir.path());
         assert!(pending(dir.path(), "other").is_empty());
+    }
+
+    /// Notes and arrivals are one sequence, whatever the wall clock does.
+    #[test]
+    fn a_note_keeps_its_place_among_arrivals() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut last = Instant::now();
+        for _ in 0..3 {
+            // The two clocks are read a moment apart, see `instant`.
+            std::thread::sleep(Duration::from_millis(100));
+            note(dir.path(), "room", "@Lena review");
+            let answered = Instant::now();
+            let noted = pending(dir.path(), "room");
+            assert!(last < noted[0].sent && noted[0].sent <= answered);
+            assert_eq!(noted[0].sent, pending(dir.path(), "room")[0].sent);
+            settle(noted);
+            last = answered;
+        }
     }
 }

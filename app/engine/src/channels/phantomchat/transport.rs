@@ -15,7 +15,7 @@ use super::{
 };
 use crate::channels::{
     daemon_phantomchat_intake::BotProfiles,
-    routing::{Arrival, GroupAddressing, HandoffDecision, Undelivered},
+    routing::{GroupAddressing, HandoffDecision, Undelivered},
     vault_secret::parse_secret_command,
 };
 use nostr::{nips::nip19::FromBech32, Event, Keys, PublicKey, Timestamp};
@@ -148,7 +148,7 @@ impl GroupRoster {
         &self,
         state: &mut GroupAddressing,
         text: &str,
-        arrival: Arrival,
+        arrival: Instant,
         self_name: &str,
         phantom_sender_name: Option<&str>,
     ) -> HandoffDecision {
@@ -214,41 +214,23 @@ fn live_addressing_keeps_human_thread_across_phantom_handoff() {
     };
     let mut state = GroupAddressing::default();
     assert!(
-        solo.address_live_message(
-            &mut state,
-            "hello",
-            Arrival::new(Instant::now()),
-            "Kai",
-            None
-        )
-        .wake
+        solo.address_live_message(&mut state, "hello", Instant::now(), "Kai", None)
+            .wake
     );
     assert!(
-        team.address_live_message(
-            &mut state,
-            "and this?",
-            Arrival::new(Instant::now()),
-            "Kai",
-            None
-        )
-        .wake
+        team.address_live_message(&mut state, "and this?", Instant::now(), "Kai", None)
+            .wake
     );
     assert!(
         !team
-            .address_live_message(
-                &mut state,
-                "Lena, hello",
-                Arrival::new(Instant::now()),
-                "Kai",
-                None
-            )
+            .address_live_message(&mut state, "Lena, hello", Instant::now(), "Kai", None)
             .wake
     );
     assert!(
         team.address_live_message(
             &mut state,
             "@Kai take a look",
-            Arrival::new(Instant::now()),
+            Instant::now(),
             "Kai",
             Some("Lena")
         )
@@ -256,13 +238,7 @@ fn live_addressing_keeps_human_thread_across_phantom_handoff() {
     );
     assert!(
         !team
-            .address_live_message(
-                &mut state,
-                "and this?",
-                Arrival::new(Instant::now()),
-                "Kai",
-                None
-            )
+            .address_live_message(&mut state, "and this?", Instant::now(), "Kai", None)
             .wake
     );
 }
@@ -542,7 +518,7 @@ impl RelayTransport {
         siblings: &HashSet<PublicKey>,
         rumor: &super::crypto::Rumor,
         live: bool,
-        arrival: Arrival,
+        arrival: Instant,
         own_handoffs: &[OwnHandoff],
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
@@ -615,7 +591,7 @@ impl RelayTransport {
         // Teammates count nothing from someone off the roster, so nor do we.
         if on_team(&own_key.to_hex()) {
             for sent in own_handoffs {
-                state.own_message(&sent.text, sent.sent_ms, &roster.names, self_name);
+                state.own_message(&sent.text, sent.sent, &roster.names, self_name);
             }
         }
         // A phantom may only wake a phantom of the team its principal put
@@ -1035,7 +1011,7 @@ mod tests {
                 let decision = roster.address_live_message(
                     &mut state,
                     "@Kai",
-                    Arrival::new(Instant::now()),
+                    Instant::now(),
                     "Kai",
                     Some("Lena"),
                 );
@@ -1049,7 +1025,7 @@ mod tests {
             let decision = roster.address_live_message(
                 &mut state,
                 "@Kai",
-                Arrival::new(Instant::now()),
+                Instant::now(),
                 "Kai",
                 Some("Lena"),
             );
@@ -1061,7 +1037,7 @@ mod tests {
             let decision = roster.address_live_message(
                 &mut state,
                 "@Kai",
-                Arrival::new(Instant::now()),
+                Instant::now(),
                 "Kai",
                 Some("Lena"),
             );
@@ -1072,7 +1048,7 @@ mod tests {
             let decision = roster.address_live_message(
                 &mut state,
                 "@Kai continue",
-                Arrival::new(Instant::now()),
+                Instant::now(),
                 "Kai",
                 None,
             );
@@ -1161,6 +1137,7 @@ mod tests {
                     go_on,
                     said(&lena, "@Kai and this", start + 4),
                 ];
+                let started = own_handoffs::clock();
                 // `n` handoffs of ours, sent at `at`.
                 let spend = |root: &Path, n: u64, at: u64| {
                     let sent = json!({"group": "room", "text": "@Lena please review", "at": at});
@@ -1178,7 +1155,7 @@ mod tests {
                     assert!(inbox.next().await.unwrap().unwrap().is_text());
                     // The listener runs: we spend the whole budget now.
                     own_handoffs::note(&notes, "room", "@Lena please review");
-                    spend(&notes, PHANTOM_HANDOFF_BUDGET - 1, start);
+                    spend(&notes, PHANTOM_HANDOFF_BUDGET - 1, started);
                     tokio::spawn(async move {
                         // Nobody has a profile here.
                         loop {
@@ -1237,7 +1214,7 @@ mod tests {
                             // messages already wait behind this delivery.
                             5 => {
                                 tokio::time::sleep(Duration::from_millis(200)).await;
-                                spend(&root, PHANTOM_HANDOFF_BUDGET - 1, now());
+                                spend(&root, PHANTOM_HANDOFF_BUDGET - 1, own_handoffs::clock());
                             }
                             // Lena spends the last before the relay repeats
                             // this refill, which came before all of those.

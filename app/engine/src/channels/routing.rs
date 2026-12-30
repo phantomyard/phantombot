@@ -145,46 +145,24 @@ pub fn format_group_context(entries: &[(String, String)]) -> String {
     )
 }
 
-/// When a message reached this host. A repeat after a failed delivery keeps the
-/// first arrival. The sender's timestamp is not used: its clock can be hours
-/// off, and teammates count by arrival too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Arrival {
-    /// Orders messages among themselves, exactly.
-    pub at: Instant,
-    /// The same moment on the wall clock (ms), which our own handoffs are
-    /// stamped with because other processes send them.
-    pub ms: u64,
-}
-
-impl Arrival {
-    pub fn new(at: Instant) -> Self {
-        let waited = at.elapsed().as_millis() as u64;
-        Self {
-            at,
-            ms: (js::now_ms() as u64).saturating_sub(waited),
-        }
-    }
-}
-
-/// Messages of all groups that have arrived and are not delivered yet, by id.
+/// Messages of all groups that are not delivered yet, by id, and when each
+/// reached this host. The budget counts by that moment. A sender's timestamp is
+/// not used: its clock can be hours off, and teammates count by arrival too.
+/// Nor is this host's wall clock, which can be set in the middle of a session.
 #[derive(Default)]
-pub struct Undelivered(BTreeMap<String, Arrival>);
+pub struct Undelivered(BTreeMap<String, Instant>);
 
 impl Undelivered {
     /// One whose delivery failed comes again; it keeps its place.
-    pub fn arrived(&mut self, id: &str, at: Instant) -> Arrival {
-        *self
-            .0
-            .entry(id.to_owned())
-            .or_insert_with(|| Arrival::new(at))
+    pub fn arrived(&mut self, id: &str, at: Instant) -> Instant {
+        *self.0.entry(id.to_owned()).or_insert(at)
     }
 
     pub fn delivered(&mut self, id: &str) {
         self.0.remove(id);
     }
 
-    fn waiting(&self) -> Vec<Arrival> {
+    fn waiting(&self) -> Vec<Instant> {
         self.0.values().copied().collect()
     }
 }
@@ -199,15 +177,14 @@ const OVERTAKEN: Duration = Duration::from_secs(60 * 60);
 #[derive(Clone, Debug)]
 pub struct HandoffBudget {
     limit: u64,
-    /// When people refilled it, when teammates' handoffs arrived, and when we
-    /// sent ours (ms), each oldest first. Handoffs carry how many they stand
-    /// for, see `compact`. Messages can be judged out of order,
-    /// because one whose delivery failed comes again. So each is judged as of
-    /// its arrival, from the refill before it: a refill deletes nothing, or a
-    /// repeat from before it would find its spent budget gone.
-    refills: Vec<Arrival>,
-    theirs: Vec<(Instant, u64)>,
-    own: Vec<(u64, u64)>,
+    /// When people refilled it, and when each handoff arrived, or left if it is
+    /// ours, oldest first. An entry carries how many handoffs it stands for,
+    /// see `compact`. Messages can be judged out of order, because one whose
+    /// delivery failed comes again. So each is judged as of its arrival, from
+    /// the refill before it: a refill deletes nothing, or a repeat from before
+    /// it would find its spent budget gone.
+    refills: Vec<Instant>,
+    handoffs: Vec<(Instant, u64)>,
     paused_notified: bool,
 }
 
@@ -232,8 +209,7 @@ impl HandoffBudget {
         Self {
             limit,
             refills: Vec::new(),
-            theirs: Vec::new(),
-            own: Vec::new(),
+            handoffs: Vec::new(),
             paused_notified: false,
         }
     }
@@ -248,28 +224,17 @@ impl HandoffBudget {
     /// more, so a long session without a refill stays small. Messages still to
     /// be judged arrived after `settled` or are `waiting`: between two of those
     /// moments only the last refill matters, and of handoffs only how many.
-    fn compact(&mut self, settled: Arrival, waiting: &[Arrival]) {
+    fn compact(&mut self, settled: Instant, waiting: &[Instant]) {
         self.refills.dedup_by(|next, kept| {
-            let merge =
-                next.at <= settled.at && !waiting.iter().any(|w| kept.at <= w.at && w.at < next.at);
+            let merge = *next <= settled && !waiting.iter().any(|at| *kept <= *at && *at < *next);
             if merge {
                 *kept = *next;
             }
             merge
         });
         let told_apart = || waiting.iter().chain(&self.refills);
-        Self::merge(&mut self.theirs, settled.at, told_apart().map(|a| a.at));
-        Self::merge(&mut self.own, settled.ms, told_apart().map(|a| a.ms));
-    }
-
-    fn merge<T: Copy + Ord>(
-        handoffs: &mut Vec<(T, u64)>,
-        settled: T,
-        told_apart: impl Iterator<Item = T> + Clone,
-    ) {
-        handoffs.dedup_by(|next, kept| {
-            let merge =
-                next.0 <= settled && !told_apart.clone().any(|at| kept.0 <= at && at < next.0);
+        self.handoffs.dedup_by(|next, kept| {
+            let merge = next.0 <= settled && !told_apart().any(|at| kept.0 <= *at && *at < next.0);
             if merge {
                 *kept = (next.0, kept.1 + next.1);
             }
@@ -278,7 +243,7 @@ impl HandoffBudget {
     }
 
     /// A person spoke: every handoff from before that is refilled.
-    pub fn human_message(&mut self, arrival: Arrival) {
+    pub fn human_message(&mut self, arrival: Instant) {
         if !self.refilled_since(arrival) {
             self.paused_notified = false;
         }
@@ -286,24 +251,17 @@ impl HandoffBudget {
     }
 
     /// Whether a person refilled it after this message arrived.
-    fn refilled_since(&self, arrival: Arrival) -> bool {
-        self.refills.last().is_some_and(|last| last.at > arrival.at)
-    }
-
-    fn count<T: Copy + Ord>(handoffs: &[(T, u64)], until: T) -> u64 {
-        let up_to = handoffs.partition_point(|(at, _)| *at <= until);
-        handoffs[..up_to].iter().map(|(_, count)| count).sum()
+    fn refilled_since(&self, arrival: Instant) -> bool {
+        self.refills.last().is_some_and(|last| *last > arrival)
     }
 
     /// Handoffs up to this arrival, from the last refill before it.
-    fn spent(&self, arrival: Arrival) -> u64 {
-        let refill = self.refills.iter().rfind(|refill| refill.at <= arrival.at);
-        let theirs = |until| Self::count(&self.theirs, until);
-        let own = |until| Self::count(&self.own, until);
-        let (their_start, own_start) =
-            refill.map_or((0, 0), |refill| (theirs(refill.at), own(refill.ms)));
-        // The wall clock can be set back between the two.
-        theirs(arrival.at) - their_start + own(arrival.ms).saturating_sub(own_start)
+    fn spent(&self, arrival: Instant) -> u64 {
+        let refill = self.refills.iter().rfind(|refill| **refill <= arrival);
+        let place = |until| self.handoffs.partition_point(|(at, _)| *at <= until);
+        let start = refill.map_or(0, |refill| place(*refill));
+        let since = &self.handoffs[start..place(arrival)];
+        since.iter().map(|(_, count)| count).sum()
     }
 
     /// Whether a message hands off to anyone but its sender. It counts once,
@@ -321,7 +279,7 @@ impl HandoffBudget {
     pub fn phantom_message(
         &mut self,
         text: &str,
-        arrival: Arrival,
+        arrival: Instant,
         sender_name: &str,
         roster: &[String],
         self_name: &str,
@@ -333,7 +291,7 @@ impl HandoffBudget {
                 woken_by_phantom: false,
             };
         }
-        Self::log(&mut self.theirs, (arrival.at, 1));
+        Self::log(&mut self.handoffs, (arrival, 1));
         let for_us = !match_at_mentions(text, &[self_name.to_owned()]).is_empty();
         let wake = for_us && self.spent(arrival) <= self.limit;
         // A repeat from before the last refill stays asleep, but nobody has to
@@ -367,23 +325,21 @@ pub struct GroupAddressing {
 impl GroupAddressing {
     /// A message we sent ourselves, from a turn or a background run. It wakes
     /// nobody here, but teammates count its handoff, so we do too.
-    pub fn own_message(&mut self, text: &str, sent_ms: u64, roster: &[String], self_name: &str) {
+    pub fn own_message(&mut self, text: &str, sent: Instant, roster: &[String], self_name: &str) {
         if HandoffBudget::is_handoff(text, self_name, roster) {
-            HandoffBudget::log(&mut self.handoffs.own, (sent_ms, 1));
+            HandoffBudget::log(&mut self.handoffs.handoffs, (sent, 1));
         }
     }
 
     /// Call after each delivery, with the arrival of what was delivered. The
     /// budget still judges every message to come as if it had kept it all.
-    pub fn compact(&mut self, delivered: Arrival, undelivered: &Undelivered) {
-        if let Some(at) = delivered.at.checked_sub(OVERTAKEN) {
-            let ms = delivered.ms.saturating_sub(OVERTAKEN.as_millis() as u64);
-            self.handoffs
-                .compact(Arrival { at, ms }, &undelivered.waiting());
+    pub fn compact(&mut self, delivered: Instant, undelivered: &Undelivered) {
+        if let Some(settled) = delivered.checked_sub(OVERTAKEN) {
+            self.handoffs.compact(settled, &undelivered.waiting());
         }
     }
 
-    pub fn solo_human_message(&mut self, arrival: Arrival, self_name: &str) {
+    pub fn solo_human_message(&mut self, arrival: Instant, self_name: &str) {
         self.handoffs.human_message(arrival);
         self.last_addressed = vec![self_name.to_owned()];
     }
@@ -418,7 +374,7 @@ impl GroupAddressing {
     pub fn human_message(
         &mut self,
         text: &str,
-        arrival: Arrival,
+        arrival: Instant,
         roster: &[String],
         self_name: &str,
     ) -> bool {
@@ -433,7 +389,7 @@ impl GroupAddressing {
     pub fn phantom_message(
         &mut self,
         text: &str,
-        arrival: Arrival,
+        arrival: Instant,
         sender_name: &str,
         roster: &[String],
         self_name: &str,
@@ -467,29 +423,17 @@ mod tests {
         };
         assert!(
             group
-                .phantom_message(
-                    "@Kai check this",
-                    Arrival::new(Instant::now()),
-                    "Lena",
-                    &roster,
-                    "Kai"
-                )
+                .phantom_message("@Kai check this", Instant::now(), "Lena", &roster, "Kai")
                 .wake
         );
         group.replay_human_message("first message", &roster[..1], "Kai", false);
         group.replay_human_message("another message", &roster, "Kai", true);
-        let exhausted = group.phantom_message(
-            "@Kai again",
-            Arrival::new(Instant::now()),
-            "Lena",
-            &roster,
-            "Kai",
-        );
+        let exhausted = group.phantom_message("@Kai again", Instant::now(), "Lena", &roster, "Kai");
         assert!(!exhausted.wake);
         assert!(exhausted.pause_notice.is_some());
-        assert!(group.human_message("and this", Arrival::new(Instant::now()), &roster, "Kai"));
+        assert!(group.human_message("and this", Instant::now(), &roster, "Kai"));
         group.replay_human_message("Lena, check this", &roster, "Kai", true);
-        assert!(!group.human_message("and this", Arrival::new(Instant::now()), &roster, "Kai"));
+        assert!(!group.human_message("and this", Instant::now(), &roster, "Kai"));
     }
 
     #[test]
@@ -500,15 +444,12 @@ mod tests {
             ..GroupAddressing::default()
         };
         let start = Instant::now();
-        let at = |ms: u64| Arrival {
-            at: start + Duration::from_millis(ms),
-            ms,
-        };
+        let at = |ms: u64| start + Duration::from_millis(ms);
         let (mut kai, mut lena) = (budget(), budget());
         // Kai's report names two teammates: one handoff on both sides. His
         // status line and his own name are none.
         for text in ["@Lena @Robbie please review", "All green", "@Kai"] {
-            kai.own_message(text, 1, &roster, "Kai");
+            kai.own_message(text, at(1), &roster, "Kai");
             lena.phantom_message(text, at(1), "Kai", &roster, "Lena");
             assert_eq!(
                 kai.handoffs.spent(at(1)),
@@ -527,7 +468,7 @@ mod tests {
         // What we sent later is not held against a teammate who waited.
         kai.human_message("continue", at(9), &roster, "Kai");
         for _ in 0..3 {
-            kai.own_message("@Lena one more", 20, &roster, "Kai");
+            kai.own_message("@Lena one more", at(20), &roster, "Kai");
         }
         assert!(to_kai(&mut kai, 19).wake);
         assert!(!to_kai(&mut kai, 20).wake);
@@ -543,10 +484,7 @@ mod tests {
     fn a_repeated_message_counts_as_of_its_first_arrival() {
         let roster = ["Kai", "Lena"].map(str::to_owned);
         let start = Instant::now();
-        let at = |ms: u64| Arrival {
-            at: start + Duration::from_millis(ms),
-            ms,
-        };
+        let at = |ms: u64| start + Duration::from_millis(ms);
         // A budget of one: 2 and 5 are over it, 5 because of our own at 4.
         let expected = [true, false, true, true, false, true, true];
         for repeated in [1, 2, 3, 5, 6, 7] {
@@ -560,7 +498,7 @@ mod tests {
                     None,
                 ),
                 4 => {
-                    kai.own_message("@Lena", ms, &roster, "Kai");
+                    kai.own_message("@Lena", at(ms), &roster, "Kai");
                     (true, None)
                 }
                 _ => {
@@ -634,7 +572,7 @@ mod tests {
                 // Nobody waits any more: one refill and one count are left.
                 hear(&mut kai, 100, true, false);
                 let kept = &kai.handoffs;
-                assert_eq!((kept.refills.len(), kept.theirs.len()), (1, 1));
+                assert_eq!((kept.refills.len(), kept.handoffs.len()), (1, 1));
                 assert!(hear(&mut kai, 101, false, false));
                 assert!(!hear(&mut kai, 102, false, false));
             }
@@ -647,10 +585,7 @@ mod tests {
         let roster = ["Kai", "Lena"].map(str::to_owned);
         // Far enough ahead that a freshly started computer can subtract.
         let start = Instant::now() + Duration::from_secs(36_000);
-        let at = |minute: u64| Arrival {
-            at: start + Duration::from_secs(60 * minute),
-            ms: 36_000_000 + 60_000 * minute,
-        };
+        let at = |minute: u64| start + Duration::from_secs(60 * minute);
         for limit in [100, PHANTOM_HANDOFF_BUDGET] {
             let mut undelivered = Undelivered::default();
             let mut kai = GroupAddressing {
@@ -662,13 +597,12 @@ mod tests {
                 if minute == 50 {
                     undelivered.0.insert("stuck".to_owned(), at(minute));
                 }
-                kai.own_message("@Lena", at(minute).ms, &roster, "Kai");
+                kai.own_message("@Lena", at(minute), &roster, "Kai");
                 let heard = kai.phantom_message("@Kai", at(minute), "Lena", &roster, "Kai");
                 assert_eq!(heard.wake, 2 * minute <= limit, "minute {minute}");
                 kai.compact(at(minute), &undelivered);
                 // The last hour, and a count on either side of the stuck one.
-                assert!(kai.handoffs.theirs.len() <= 62, "minute {minute}");
-                assert!(kai.handoffs.own.len() <= 62, "minute {minute}");
+                assert!(kai.handoffs.handoffs.len() <= 122, "minute {minute}");
             }
             assert_eq!(kai.handoffs.spent(at(12_000)), 24_000);
             assert_eq!(kai.handoffs.spent(at(50)), 100);
@@ -690,6 +624,7 @@ mod tests {
     fn a_compacted_budget_answers_like_one_that_keeps_everything() {
         let roster = ["Kai", "Lena"].map(str::to_owned);
         let start = Instant::now() + Duration::from_secs(36_000);
+        let at = |minute: u64| start + Duration::from_secs(60 * minute);
         let mut seed = 1_u64;
         let mut random = |below: u64| {
             seed ^= seed << 13;
@@ -713,7 +648,7 @@ mod tests {
                 let person = random(8) == 0;
                 queue.push((minute, person));
                 if random(3) == 0 {
-                    let sent = 36_000_000 + 60_000 * minute;
+                    let sent = at(minute);
                     small.own_message("@Lena", sent, &roster, "Kai");
                     whole.own_message("@Lena", sent, &roster, "Kai");
                 }
@@ -723,10 +658,7 @@ mod tests {
                 let next = overdue.unwrap_or(random(queue.len() as u64) as usize);
                 let (came, person) = queue[next];
                 let id = came.to_string();
-                let arrival = Arrival {
-                    at: start + Duration::from_secs(60 * came),
-                    ms: 36_000_000 + 60_000 * came,
-                };
+                let arrival = at(came);
                 undelivered.0.insert(id.clone(), arrival);
                 let hear = |group: &GroupAddressing| {
                     let mut group = group.clone();
@@ -751,7 +683,7 @@ mod tests {
                 heard_small.compact(arrival, &undelivered);
                 (small, whole) = (heard_small, heard_whole);
             }
-            merged += whole.handoffs.theirs.len() - small.handoffs.theirs.len();
+            merged += whole.handoffs.handoffs.len() - small.handoffs.handoffs.len();
         }
         assert!(merged > 10_000, "{merged}");
     }
@@ -762,27 +694,17 @@ mod tests {
         let roster = ["Kai".to_owned(), "Lena".to_owned(), "Robbie".to_owned()];
         group.replay_human_message("Kai, check this", &roster, "Kai", true);
         group.replay_human_message("and this", &roster[1..], "Kai", true);
-        assert!(!group.human_message("one more", Arrival::new(Instant::now()), &roster, "Kai"));
+        assert!(!group.human_message("one more", Instant::now(), &roster, "Kai"));
     }
 
     #[test]
     fn human_follow_up_cannot_reuse_addressing_after_roster_removal() {
         let mut group = GroupAddressing::default();
         let roster = ["Kai".to_owned(), "Lena".to_owned()];
-        assert!(group.human_message(
-            "Kai, check this",
-            Arrival::new(Instant::now()),
-            &roster,
-            "Kai"
-        ));
-        assert!(group.human_message("and this", Arrival::new(Instant::now()), &roster, "Kai"));
-        assert!(!group.human_message(
-            "and this",
-            Arrival::new(Instant::now()),
-            &roster[1..],
-            "Kai"
-        ));
-        assert!(!group.human_message("and this", Arrival::new(Instant::now()), &roster, "Kai"));
+        assert!(group.human_message("Kai, check this", Instant::now(), &roster, "Kai"));
+        assert!(group.human_message("and this", Instant::now(), &roster, "Kai"));
+        assert!(!group.human_message("and this", Instant::now(), &roster[1..], "Kai"));
+        assert!(!group.human_message("and this", Instant::now(), &roster, "Kai"));
     }
 
     #[test]
@@ -853,7 +775,7 @@ mod tests {
             !budget
                 .phantom_message(
                     "@Omar / Kai approved",
-                    Arrival::new(Instant::now()),
+                    Instant::now(),
                     "Omar",
                     &roster,
                     "Kai"
@@ -862,33 +784,15 @@ mod tests {
         );
         assert!(
             budget
-                .phantom_message(
-                    "@Kai review",
-                    Arrival::new(Instant::now()),
-                    "Omar",
-                    &roster,
-                    "Kai"
-                )
+                .phantom_message("@Kai review", Instant::now(), "Omar", &roster, "Kai")
                 .wake
         );
         assert!(
             !budget
-                .phantom_message(
-                    "@Lena review",
-                    Arrival::new(Instant::now()),
-                    "Omar",
-                    &roster,
-                    "Kai"
-                )
+                .phantom_message("@Lena review", Instant::now(), "Omar", &roster, "Kai")
                 .wake
         );
-        let paused = budget.phantom_message(
-            "@Kai review",
-            Arrival::new(Instant::now()),
-            "Lena",
-            &roster,
-            "Kai",
-        );
+        let paused = budget.phantom_message("@Kai review", Instant::now(), "Lena", &roster, "Kai");
         assert!(!paused.wake);
         assert_eq!(
             paused.pause_notice.as_deref(),
@@ -896,47 +800,23 @@ mod tests {
         );
         assert_eq!(
             budget
-                .phantom_message(
-                    "@Kai again",
-                    Arrival::new(Instant::now()),
-                    "Lena",
-                    &roster,
-                    "Kai"
-                )
+                .phantom_message("@Kai again", Instant::now(), "Lena", &roster, "Kai")
                 .pause_notice,
             None
         );
-        budget.human_message(Arrival::new(Instant::now()));
+        budget.human_message(Instant::now());
         assert!(
             budget
-                .phantom_message(
-                    "@Kai continue",
-                    Arrival::new(Instant::now()),
-                    "Lena",
-                    &roster,
-                    "Kai"
-                )
+                .phantom_message("@Kai continue", Instant::now(), "Lena", &roster, "Kai")
                 .wake
         );
         assert!(
             budget
-                .phantom_message(
-                    "@Kai next",
-                    Arrival::new(Instant::now()),
-                    "Lena",
-                    &roster,
-                    "Kai"
-                )
+                .phantom_message("@Kai next", Instant::now(), "Lena", &roster, "Kai")
                 .wake
         );
         assert!(budget
-            .phantom_message(
-                "@Kai cap",
-                Arrival::new(Instant::now()),
-                "Lena",
-                &roster,
-                "Kai"
-            )
+            .phantom_message("@Kai cap", Instant::now(), "Lena", &roster, "Kai")
             .pause_notice
             .is_some());
     }
@@ -947,25 +827,13 @@ mod tests {
         for _ in 0..10_000 {
             assert!(
                 budget
-                    .phantom_message(
-                        "@Kai ship",
-                        Arrival::new(Instant::now()),
-                        "Lena",
-                        &["Kai".into()],
-                        "Kai"
-                    )
+                    .phantom_message("@Kai ship", Instant::now(), "Lena", &["Kai".into()], "Kai")
                     .wake
             );
         }
         assert!(
             !budget
-                .phantom_message(
-                    "@Kai stop",
-                    Arrival::new(Instant::now()),
-                    "Lena",
-                    &["Kai".into()],
-                    "Kai"
-                )
+                .phantom_message("@Kai stop", Instant::now(), "Lena", &["Kai".into()], "Kai")
                 .wake
         );
     }
