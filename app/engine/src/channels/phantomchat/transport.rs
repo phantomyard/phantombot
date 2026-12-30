@@ -15,7 +15,7 @@ use super::{
 };
 use crate::channels::{
     daemon_phantomchat_intake::BotProfiles,
-    routing::{Arrival, GroupAddressing, HandoffDecision},
+    routing::{Arrival, GroupAddressing, HandoffDecision, Undelivered},
     vault_secret::parse_secret_command,
 };
 use nostr::{nips::nip19::FromBech32, Event, Keys, PublicKey, Timestamp};
@@ -664,8 +664,7 @@ impl RelayTransport {
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
         own_handoffs::forget_all(persona_dir);
         let mut live_groups = HashSet::new();
-        // A message whose delivery failed comes again; it keeps its place.
-        let mut arrivals = BTreeMap::<String, Arrival>::new();
+        let mut undelivered = Undelivered::default();
         transport
             .run_channel(
                 shutdown,
@@ -698,11 +697,9 @@ impl RelayTransport {
                                 return sink(inbound, None).await;
                             }
                             let message_id = rumor.id.clone();
-                            let arrival = *arrivals
-                                .entry(message_id.clone())
-                                .or_insert_with(|| Arrival::new(*received_at));
+                            let arrival = undelivered.arrived(&message_id, *received_at);
                             if !admit_group(group_id, rumor).await? {
-                                arrivals.remove(&message_id);
+                                undelivered.delivered(&message_id);
                                 // A group member neither allow-listed nor on
                                 // the roster is not answered, but is still
                                 // overheard in a group already open (TS
@@ -751,10 +748,12 @@ impl RelayTransport {
                                 if live {
                                     live_groups.insert(group_id.clone());
                                 }
+                                undelivered.delivered(&message_id);
+                                state.forget_settled(&undelivered);
                                 group_states.insert(group_id, state);
                                 own_handoffs::settle(own);
                             }
-                            arrivals.remove(&message_id);
+                            undelivered.delivered(&message_id);
                             return Ok(());
                         }
                     }

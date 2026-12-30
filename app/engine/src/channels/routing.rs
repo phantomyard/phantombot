@@ -1,5 +1,7 @@
 //! Channel-neutral group addressing and prompt-envelope formatting.
 //! These pure helpers do not authenticate a sender or start a turn.
+use std::{collections::BTreeMap, time::Duration};
+
 use tokio::time::Instant;
 
 use crate::js;
@@ -165,6 +167,32 @@ impl Arrival {
     }
 }
 
+/// Messages of all groups that have arrived and are not delivered yet, by id.
+#[derive(Default)]
+pub struct Undelivered(BTreeMap<String, Arrival>);
+
+impl Undelivered {
+    /// One whose delivery failed comes again; it keeps its place.
+    pub fn arrived(&mut self, id: &str, at: Instant) -> Arrival {
+        *self
+            .0
+            .entry(id.to_owned())
+            .or_insert_with(|| Arrival::new(at))
+    }
+
+    pub fn delivered(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    fn oldest(&self) -> Option<Instant> {
+        self.0.values().map(|arrival| arrival.at).min()
+    }
+}
+
+/// How long a message may wait unseen, in the reader's queue, while a catch-up
+/// pull delivers a newer one.
+const OVERTAKEN: Duration = Duration::from_secs(60 * 60);
+
 /// One instance per group. The caller must authenticate membership, establish
 /// bot identity, and exclude own echoes before recording a phantom handoff.
 /// Count handoffs to *all* teammates, including ones not addressed to this bot.
@@ -209,13 +237,21 @@ impl HandoffBudget {
         }
     }
 
-    /// Add to a log, oldest first. Twice the budget is enough to judge any
-    /// repeat that fewer than a whole budget of handoffs has overtaken.
-    fn log<T: Ord>(entries: &mut Vec<T>, entry: T, limit: u64) {
+    /// Add to a log, oldest first.
+    fn log<T: Ord>(entries: &mut Vec<T>, entry: T) {
         let place = entries.partition_point(|other| *other <= entry);
         entries.insert(place, entry);
-        if entries.len() as u64 > limit.saturating_mul(2).max(16) {
-            entries.remove(0);
+    }
+
+    /// Drop what no message from `since` on can need: everything up to the last
+    /// refill before it. Never by size, or a repeat could be judged wrongly.
+    fn forget_before(&mut self, since: Instant) {
+        let before = self.refills.partition_point(|refill| refill.at <= since);
+        if before > 0 {
+            self.refills.drain(..before - 1);
+            let refill = self.refills[0];
+            self.theirs.retain(|at| *at > refill.at);
+            self.own.retain(|sent| *sent > refill.ms);
         }
     }
 
@@ -224,7 +260,7 @@ impl HandoffBudget {
         if !self.refilled_since(arrival) {
             self.paused_notified = false;
         }
-        Self::log(&mut self.refills, arrival, self.limit);
+        Self::log(&mut self.refills, arrival);
     }
 
     /// Whether a person refilled it after this message arrived.
@@ -270,7 +306,7 @@ impl HandoffBudget {
                 woken_by_phantom: false,
             };
         }
-        Self::log(&mut self.theirs, arrival.at, self.limit);
+        Self::log(&mut self.theirs, arrival.at);
         let for_us = !match_at_mentions(text, &[self_name.to_owned()]).is_empty();
         let wake = for_us && self.spent(arrival) <= self.limit;
         // A repeat from before the last refill stays asleep, but nobody has to
@@ -306,7 +342,16 @@ impl GroupAddressing {
     /// nobody here, but teammates count its handoff, so we do too.
     pub fn own_message(&mut self, text: &str, sent_ms: u64, roster: &[String], self_name: &str) {
         if HandoffBudget::is_handoff(text, self_name, roster) {
-            HandoffBudget::log(&mut self.handoffs.own, sent_ms, self.handoffs.limit);
+            HandoffBudget::log(&mut self.handoffs.own, sent_ms);
+        }
+    }
+
+    /// Call after each delivery. The budget keeps the history that a message
+    /// still to be delivered, in whatever group, is judged by.
+    pub fn forget_settled(&mut self, undelivered: &Undelivered) {
+        let oldest = undelivered.oldest().unwrap_or_else(Instant::now);
+        if let Some(since) = oldest.checked_sub(OVERTAKEN) {
+            self.handoffs.forget_before(since);
         }
     }
 
@@ -515,32 +560,85 @@ mod tests {
         }
     }
 
+    /// People alone can speak any number of times before a repeat, and so can
+    /// phantoms. Neither may change what the repeat was told at first.
     #[test]
-    fn a_long_history_is_trimmed_without_reopening_the_budget() {
+    fn an_undelivered_message_keeps_the_history_it_is_judged_by() {
         let roster = ["Kai", "Lena"].map(str::to_owned);
+        let hour = Duration::from_secs(3600);
         let start = Instant::now();
-        let at = |ms: u64| Arrival {
-            at: start + Duration::from_millis(ms),
-            ms,
+        for over_budget in [false, true] {
+            for people in [true, false] {
+                let mut undelivered = Undelivered::default();
+                let mut kai = GroupAddressing {
+                    handoffs: HandoffBudget::new(1),
+                    ..GroupAddressing::default()
+                };
+                let mut hear = |kai: &mut GroupAddressing, n: u32, person: bool, fails: bool| {
+                    let id = n.to_string();
+                    let arrival = undelivered.arrived(&id, start + hour * n);
+                    let mut heard = kai.clone();
+                    let wake = if person {
+                        heard.human_message("Kai, continue", arrival, &roster, "Kai")
+                    } else {
+                        heard
+                            .phantom_message("@Kai", arrival, "Lena", &roster, "Kai")
+                            .wake
+                    };
+                    if !fails {
+                        undelivered.delivered(&id);
+                        let oldest = undelivered.oldest().unwrap_or(arrival.at);
+                        heard.handoffs.forget_before(oldest);
+                        *kai = heard;
+                    }
+                    wake
+                };
+                // Spent, refilled, and spent again if this one is to be over.
+                assert!(hear(&mut kai, 1, false, false));
+                hear(&mut kai, 2, true, false);
+                if over_budget {
+                    assert!(hear(&mut kai, 3, false, false));
+                }
+                assert_eq!(hear(&mut kai, 4, false, true), !over_budget);
+                for n in 5..100 {
+                    hear(&mut kai, n, people || n == 5, false);
+                }
+                assert_eq!(hear(&mut kai, 4, false, false), !over_budget);
+                // Nobody waits any more: only the last refill still matters.
+                hear(&mut kai, 100, true, false);
+                let kept = &kai.handoffs;
+                assert_eq!((kept.refills.len(), kept.theirs.len()), (1, 0));
+                assert!(hear(&mut kai, 101, false, false));
+                assert!(!hear(&mut kai, 102, false, false));
+            }
+        }
+    }
+
+    #[test]
+    fn settled_history_goes_unless_a_message_still_waits_for_it() {
+        let hour = Duration::from_secs(3600);
+        // Far enough ahead that a freshly started computer can subtract.
+        let start = Instant::now() + hour * 10;
+        let at = |n: u32| Arrival {
+            at: start + hour * n,
+            ms: 3_600_000 * u64::from(n),
         };
-        let mut budget = HandoffBudget::new(3);
-        for ms in 1..=50 {
-            let heard = budget.phantom_message("@Kai", at(ms), "Lena", &roster, "Kai");
-            assert_eq!(heard.wake, ms <= 3);
+        let mut undelivered = Undelivered::default();
+        undelivered.arrived("waiting", at(4).at);
+        undelivered.arrived("newer", at(9).at);
+        let mut kai = GroupAddressing::default();
+        for n in [0, 1, 4, 5] {
+            kai.handoffs.human_message(at(n));
+            kai.handoffs.own.push(at(n).ms + 1);
         }
-        for ms in 51..=100 {
-            budget.human_message(at(ms));
-        }
-        assert_eq!((budget.theirs.len(), budget.refills.len()), (16, 16));
-        assert!(
-            !budget
-                .phantom_message("@Kai", at(50), "Lena", &roster, "Kai")
-                .wake
-        );
-        for ms in 101..=104 {
-            let heard = budget.phantom_message("@Kai", at(ms), "Lena", &roster, "Kai");
-            assert_eq!(heard.wake, ms <= 103);
-        }
+        // It waits since 4, and an overtaken one may be an hour older.
+        kai.forget_settled(&undelivered);
+        assert_eq!(kai.handoffs.refills, [at(1), at(4), at(5)]);
+        assert_eq!(kai.handoffs.own.len(), 3);
+        undelivered.delivered("waiting");
+        kai.forget_settled(&undelivered);
+        assert_eq!(kai.handoffs.refills, [at(5)]);
+        assert_eq!(kai.handoffs.own.len(), 1);
     }
 
     #[test]
