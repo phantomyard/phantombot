@@ -149,8 +149,9 @@ pub struct HandoffBudget {
     limit: u64,
     /// Teammates' handoffs since a person last spoke.
     count: u64,
-    /// When we sent ours (ms). A person's message can be judged after a handoff
-    /// that followed it, so it must be able to tell which ones it refills.
+    /// When we sent ours (ms). Every message is judged as of its arrival, on the
+    /// same clock: what we sent while it waited is neither held against it nor
+    /// refilled by it.
     own: Vec<u64>,
     paused_notified: bool,
 }
@@ -181,15 +182,17 @@ impl HandoffBudget {
         }
     }
 
-    /// A person spoke at `at_ms`: what we sent after that is still spent.
+    /// A person's message arrived at `at_ms`: what we sent after that is still
+    /// spent.
     pub fn human_message(&mut self, at_ms: u64) {
         self.count = 0;
-        self.own.retain(|sent| *sent >= at_ms);
+        self.own.retain(|sent| *sent > at_ms);
         self.paused_notified = false;
     }
 
-    fn spent(&self) -> u64 {
-        self.count.saturating_add(self.own.len() as u64)
+    fn spent(&self, at_ms: u64) -> u64 {
+        let own = self.own.iter().filter(|sent| **sent <= at_ms).count();
+        self.count.saturating_add(own as u64)
     }
 
     /// Whether a message hands off to anyone but its sender. It counts once,
@@ -207,6 +210,7 @@ impl HandoffBudget {
     pub fn phantom_message(
         &mut self,
         text: &str,
+        at_ms: u64,
         sender_name: &str,
         roster: &[String],
         self_name: &str,
@@ -220,7 +224,7 @@ impl HandoffBudget {
         }
         self.count = self.count.saturating_add(1);
         let for_us = !match_at_mentions(text, &[self_name.to_owned()]).is_empty();
-        let wake = for_us && self.spent() <= self.limit;
+        let wake = for_us && self.spent(at_ms) <= self.limit;
         let pause_notice = if for_us && !wake && !self.paused_notified {
             self.paused_notified = true;
             Some(format!(
@@ -305,12 +309,13 @@ impl GroupAddressing {
     pub fn phantom_message(
         &mut self,
         text: &str,
+        at_ms: u64,
         sender_name: &str,
         roster: &[String],
         self_name: &str,
     ) -> HandoffDecision {
         self.handoffs
-            .phantom_message(text, sender_name, roster, self_name)
+            .phantom_message(text, at_ms, sender_name, roster, self_name)
     }
 }
 
@@ -337,12 +342,12 @@ mod tests {
         };
         assert!(
             group
-                .phantom_message("@Kai check this", "Lena", &roster, "Kai")
+                .phantom_message("@Kai check this", 9, "Lena", &roster, "Kai")
                 .wake
         );
         group.replay_human_message("first message", &roster[..1], "Kai", false);
         group.replay_human_message("another message", &roster, "Kai", true);
-        let exhausted = group.phantom_message("@Kai again", "Lena", &roster, "Kai");
+        let exhausted = group.phantom_message("@Kai again", 9, "Lena", &roster, "Kai");
         assert!(!exhausted.wake);
         assert!(exhausted.pause_notice.is_some());
         assert!(group.human_message("and this", 0, &roster, "Kai"));
@@ -363,22 +368,28 @@ mod tests {
         // status line and his own name are none.
         for text in ["@Lena @Robbie please review", "All green", "@Kai"] {
             kai.own_message(text, 1, &roster, "Kai");
-            lena.phantom_message(text, "Kai", &roster, "Lena");
-            assert_eq!(kai.handoffs.spent(), lena.handoffs.spent(), "{text}");
+            lena.phantom_message(text, 9, "Kai", &roster, "Lena");
+            assert_eq!(kai.handoffs.spent(9), lena.handoffs.spent(9), "{text}");
         }
-        assert_eq!(kai.handoffs.spent(), 1);
+        assert_eq!(kai.handoffs.spent(9), 1);
         for _ in 0..2 {
-            assert!(kai.phantom_message("@Kai", "Lena", &roster, "Kai").wake);
+            assert!(kai.phantom_message("@Kai", 9, "Lena", &roster, "Kai").wake);
         }
-        let spent = kai.phantom_message("@Kai", "Lena", &roster, "Kai");
+        let spent = kai.phantom_message("@Kai", 9, "Lena", &roster, "Kai");
         assert!(!spent.wake && spent.pause_notice.is_some());
-        // A person's message clears what was sent before it, and only that,
-        // however late it is judged.
-        kai.own_message("@Lena one more", 5, &roster, "Kai");
-        kai.human_message("continue", 4, &roster, "Kai");
-        assert_eq!(kai.handoffs.spent(), 1);
-        kai.human_message("continue", 6, &roster, "Kai");
-        assert_eq!(kai.handoffs.spent(), 0);
+        // A message is judged as of its arrival, however late that happens: what
+        // we sent since is not held against a teammate, nor refilled by a person.
+        kai.human_message("continue", 9, &roster, "Kai");
+        for sent in [20, 20, 20] {
+            kai.own_message("@Lena one more", sent, &roster, "Kai");
+        }
+        let waited = kai.phantom_message("@Kai", 19, "Lena", &roster, "Kai");
+        assert!(waited.wake);
+        assert!(!kai.phantom_message("@Kai", 20, "Lena", &roster, "Kai").wake);
+        kai.human_message("continue", 19, &roster, "Kai");
+        assert_eq!(kai.handoffs.spent(20), 3);
+        kai.human_message("continue", 20, &roster, "Kai");
+        assert_eq!(kai.handoffs.spent(20), 0);
     }
 
     #[test]
@@ -466,20 +477,20 @@ mod tests {
         // Self-mentions and name-only chatter consume no budget.
         assert!(
             !budget
-                .phantom_message("@Omar / Kai approved", "Omar", &roster, "Kai")
+                .phantom_message("@Omar / Kai approved", 9, "Omar", &roster, "Kai")
                 .wake
         );
         assert!(
             budget
-                .phantom_message("@Kai review", "Omar", &roster, "Kai")
+                .phantom_message("@Kai review", 9, "Omar", &roster, "Kai")
                 .wake
         );
         assert!(
             !budget
-                .phantom_message("@Lena review", "Omar", &roster, "Kai")
+                .phantom_message("@Lena review", 9, "Omar", &roster, "Kai")
                 .wake
         );
-        let paused = budget.phantom_message("@Kai review", "Lena", &roster, "Kai");
+        let paused = budget.phantom_message("@Kai review", 9, "Lena", &roster, "Kai");
         assert!(!paused.wake);
         assert_eq!(
             paused.pause_notice.as_deref(),
@@ -487,23 +498,23 @@ mod tests {
         );
         assert_eq!(
             budget
-                .phantom_message("@Kai again", "Lena", &roster, "Kai")
+                .phantom_message("@Kai again", 9, "Lena", &roster, "Kai")
                 .pause_notice,
             None
         );
         budget.human_message(0);
         assert!(
             budget
-                .phantom_message("@Kai continue", "Lena", &roster, "Kai")
+                .phantom_message("@Kai continue", 9, "Lena", &roster, "Kai")
                 .wake
         );
         assert!(
             budget
-                .phantom_message("@Kai next", "Lena", &roster, "Kai")
+                .phantom_message("@Kai next", 9, "Lena", &roster, "Kai")
                 .wake
         );
         assert!(budget
-            .phantom_message("@Kai cap", "Lena", &roster, "Kai")
+            .phantom_message("@Kai cap", 9, "Lena", &roster, "Kai")
             .pause_notice
             .is_some());
     }
@@ -514,13 +525,13 @@ mod tests {
         for _ in 0..10_000 {
             assert!(
                 budget
-                    .phantom_message("@Kai ship", "Lena", &["Kai".into()], "Kai")
+                    .phantom_message("@Kai ship", 9, "Lena", &["Kai".into()], "Kai")
                     .wake
             );
         }
         assert!(
             !budget
-                .phantom_message("@Kai stop", "Lena", &["Kai".into()], "Kai")
+                .phantom_message("@Kai stop", 9, "Lena", &["Kai".into()], "Kai")
                 .wake
         );
     }

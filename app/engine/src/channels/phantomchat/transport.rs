@@ -4,7 +4,6 @@ use super::{
     envelope::{parse_envelope, Envelope},
     group_control::{
         addressed_members, classify, group_name, load_membership, note_roster, persist_control,
-        rumor_instant,
     },
     inbox_filter,
     ingress::{Inbound, Ingress},
@@ -114,13 +113,11 @@ fn is_chat_message(rumor: &super::crypto::Rumor) -> bool {
     }
 }
 
-/// When a message was sent, on our clock as far as we can tell (ms). Its own
-/// time is right however late it reaches us; it cannot be later than its
-/// arrival, which corrects a sender whose clock runs ahead.
-fn spoken_at(rumor: &super::crypto::Rumor, received_at: Instant) -> u64 {
-    let received =
-        (crate::js::now_ms() as u64).saturating_sub(received_at.elapsed().as_millis() as u64);
-    rumor_instant(rumor).min(received)
+/// When a message reached this host, on the clock our own handoffs are stamped
+/// with (ms). The sender's timestamp is not used: its clock can be hours off,
+/// and teammates count by arrival too.
+fn arrived_at(received_at: Instant) -> u64 {
+    (crate::js::now_ms() as u64).saturating_sub(received_at.elapsed().as_millis() as u64)
 }
 
 /// The persona store holds both trust tiers. A relay identity stays ineligible
@@ -163,7 +160,7 @@ impl GroupRoster {
         phantom_sender_name: Option<&str>,
     ) -> HandoffDecision {
         if let Some(sender_name) = phantom_sender_name {
-            return state.phantom_message(text, sender_name, &self.names, self_name);
+            return state.phantom_message(text, at_ms, sender_name, &self.names, self_name);
         }
         let wake = if self.other_bot {
             state.human_message(text, at_ms, &self.names, self_name)
@@ -590,8 +587,8 @@ impl RelayTransport {
         }
         let team = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
         let on_team = |key: &str| team.as_ref().is_some_and(|team| team.on_roster(key));
-        // What we sent comes first: this may be the answer to it. If it is a
-        // person's message, it refills only what was sent before it.
+        // What we sent comes first: this may be the answer to it. The budget
+        // sets aside what we sent after this message arrived.
         // Teammates count nothing from someone off the roster, so nor do we.
         if on_team(&own_key.to_hex()) {
             for sent in own_handoffs {
@@ -644,6 +641,8 @@ impl RelayTransport {
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
         own_handoffs::forget_all(persona_dir);
         let mut live_groups = HashSet::new();
+        // A message whose delivery failed comes again; it keeps its place.
+        let mut arrivals = BTreeMap::<String, u64>::new();
         transport
             .run_channel(
                 shutdown,
@@ -675,7 +674,12 @@ impl RelayTransport {
                             {
                                 return sink(inbound, None).await;
                             }
+                            let message_id = rumor.id.clone();
+                            let at_ms = *arrivals
+                                .entry(message_id.clone())
+                                .or_insert_with(|| arrived_at(*received_at));
                             if !admit_group(group_id, rumor).await? {
+                                arrivals.remove(&message_id);
                                 // A group member neither allow-listed nor on
                                 // the roster is not answered, but is still
                                 // overheard in a group already open (TS
@@ -714,7 +718,7 @@ impl RelayTransport {
                                 siblings,
                                 rumor,
                                 live,
-                                spoken_at(rumor, *received_at),
+                                at_ms,
                                 &own,
                                 &mut state,
                             )
@@ -727,6 +731,7 @@ impl RelayTransport {
                                 group_states.insert(group_id, state);
                                 own_handoffs::settle(own);
                             }
+                            arrivals.remove(&message_id);
                             return Ok(());
                         }
                     }
@@ -1035,21 +1040,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_message_is_never_later_than_its_arrival() {
-        let sender = Keys::generate();
-        let now = crate::js::now_ms() as u64;
-        let sent = |at| super::super::crypto::create_rumor(&sender, "hi", Vec::new(), at).unwrap();
-        let received_at = Instant::now();
-        // Late to reach us: its own time. A clock running ahead: the arrival.
-        assert_eq!(spoken_at(&sent(now - 60_123), received_at), now - 60_123);
-        let ahead = spoken_at(&sent(now + 3_600_000), received_at);
-        assert!((now - 1_000..now + 60_000).contains(&ahead));
-    }
-
     /// The answer to our handoff can arrive before the relays return our own
-    /// copy, and that copy can arrive after a person refilled the budget. A
-    /// refill that waited behind a slow delivery clears only what preceded it.
+    /// copy, and that copy can arrive after a person refilled the budget. What
+    /// we send while messages wait behind a slow delivery is not held against
+    /// them, nor refilled by them, whatever their senders' clocks say.
     #[test]
     fn our_handoff_is_spent_before_its_answer_whenever_our_copy_arrives() {
         use super::super::{crypto::wrap_group, own_handoffs};
@@ -1097,20 +1091,24 @@ mod tests {
                     };
                     json!(["EVENT", "inbox", wrap.unwrap()])
                 };
-                let start = crate::js::now_ms() as u64;
+                let now = || crate::js::now_ms() as u64;
+                let start = now();
                 let answer = said(&lena, "@Kai approved", start);
+                let go_on = said(&andrew, "@Kai go on", start + 3_600_000);
                 let frames = [
                     json!(["EOSE", "inbox"]),
                     answer.clone(),
                     // The first delivery fails, so the relay's repeat runs.
                     answer,
-                    // His clock runs an hour ahead; its arrival is what counts.
-                    said(&andrew, "@Kai continue", start + 3_600_000),
+                    // Clocks an hour behind and ahead: the arrival counts.
+                    said(&andrew, "@Kai continue", start - 3_600_000),
                     said(&kai, "@Lena please review", start),
                     said(&lena, "@Kai one more", start + 1),
-                    said(&andrew, "@Kai go on", start + 2),
-                    said(&lena, "@Kai and this", start + 3),
+                    said(&lena, "@Kai and also", start + 2),
+                    go_on.clone(),
                 ];
+                // Only once Kai has spent again.
+                let later = [go_on, said(&lena, "@Kai and this", start + 3)];
                 // `n` handoffs of ours, sent at `at`.
                 let spend = |root: &Path, n: u64, at: u64| {
                     let sent = json!({"group": "room", "text": "@Lena please review", "at": at});
@@ -1119,6 +1117,8 @@ mod tests {
                         std::fs::write(file, sent.to_string()).unwrap();
                     }
                 };
+                let (spent_again, has_spent_again) = tokio::sync::oneshot::channel();
+                let mut spent_again = Some(spent_again);
                 let notes = root.clone();
                 let relay_side = tokio::spawn(async move {
                     let (socket, _) = listener.accept().await.unwrap();
@@ -1141,6 +1141,10 @@ mod tests {
                         }
                     });
                     for frame in frames {
+                        inbox.send(frame.to_string().into()).await.unwrap();
+                    }
+                    has_spent_again.await.unwrap();
+                    for frame in later {
                         inbox.send(frame.to_string().into()).await.unwrap();
                     }
                     while inbox.next().await.is_some_and(|message| message.is_ok()) {}
@@ -1177,10 +1181,21 @@ mod tests {
                         seen.push((message_text(&rumor.content).unwrap().to_string(), what));
                         match seen.len() {
                             1 => return Err(Error::Io),
-                            // A background run spends the budget while Andrew's
-                            // "go on" already waits behind this delivery.
-                            4 => spend(&root, PHANTOM_HANDOFF_BUDGET, start + 1_000),
-                            6 => stop.take().unwrap().send(()).unwrap(),
+                            // A background run spends the budget while two more
+                            // messages already wait behind this delivery.
+                            4 => {
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                spend(&root, PHANTOM_HANDOFF_BUDGET, now());
+                            }
+                            // Again before the relay repeats a failed delivery.
+                            6 => {
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                                spend(&root, PHANTOM_HANDOFF_BUDGET, now());
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                                spent_again.take().unwrap().send(()).unwrap();
+                                return Err(Error::Io);
+                            }
+                            8 => stop.take().unwrap().send(()).unwrap(),
                             _ => {}
                         }
                         Ok(())
@@ -1203,6 +1218,8 @@ mod tests {
                         ("@Kai approved", "paused"),
                         ("@Kai continue", "wake"),
                         ("@Kai one more", "wake"),
+                        ("@Kai and also", "wake"),
+                        ("@Kai go on", "wake"),
                         ("@Kai go on", "wake"),
                         ("@Kai and this", "paused"),
                     ]
