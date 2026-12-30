@@ -749,7 +749,7 @@ impl RelayTransport {
                                     live_groups.insert(group_id.clone());
                                 }
                                 undelivered.delivered(&message_id);
-                                state.forget_settled(&undelivered);
+                                state.compact(arrival, &undelivered);
                                 group_states.insert(group_id, state);
                                 own_handoffs::settle(own);
                             }

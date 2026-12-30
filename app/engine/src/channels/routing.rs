@@ -184,8 +184,8 @@ impl Undelivered {
         self.0.remove(id);
     }
 
-    fn oldest(&self) -> Option<Instant> {
-        self.0.values().map(|arrival| arrival.at).min()
+    fn waiting(&self) -> Vec<Arrival> {
+        self.0.values().copied().collect()
     }
 }
 
@@ -200,13 +200,14 @@ const OVERTAKEN: Duration = Duration::from_secs(60 * 60);
 pub struct HandoffBudget {
     limit: u64,
     /// When people refilled it, when teammates' handoffs arrived, and when we
-    /// sent ours (ms), each oldest first. Messages can be judged out of order,
+    /// sent ours (ms), each oldest first. Handoffs carry how many they stand
+    /// for, see `compact`. Messages can be judged out of order,
     /// because one whose delivery failed comes again. So each is judged as of
     /// its arrival, from the refill before it: a refill deletes nothing, or a
     /// repeat from before it would find its spent budget gone.
     refills: Vec<Arrival>,
-    theirs: Vec<Instant>,
-    own: Vec<u64>,
+    theirs: Vec<(Instant, u64)>,
+    own: Vec<(u64, u64)>,
     paused_notified: bool,
 }
 
@@ -243,16 +244,37 @@ impl HandoffBudget {
         entries.insert(place, entry);
     }
 
-    /// Drop what no message from `since` on can need: everything up to the last
-    /// refill before it. Never by size, or a repeat could be judged wrongly.
-    fn forget_before(&mut self, since: Instant) {
-        let before = self.refills.partition_point(|refill| refill.at <= since);
-        if before > 0 {
-            self.refills.drain(..before - 1);
-            let refill = self.refills[0];
-            self.theirs.retain(|at| *at > refill.at);
-            self.own.retain(|sent| *sent > refill.ms);
-        }
+    /// Merge the history up to `settled` that no message can tell apart any
+    /// more, so a long session without a refill stays small. Messages still to
+    /// be judged arrived after `settled` or are `waiting`: between two of those
+    /// moments only the last refill matters, and of handoffs only how many.
+    fn compact(&mut self, settled: Arrival, waiting: &[Arrival]) {
+        self.refills.dedup_by(|next, kept| {
+            let merge =
+                next.at <= settled.at && !waiting.iter().any(|w| kept.at <= w.at && w.at < next.at);
+            if merge {
+                *kept = *next;
+            }
+            merge
+        });
+        let told_apart = || waiting.iter().chain(&self.refills);
+        Self::merge(&mut self.theirs, settled.at, told_apart().map(|a| a.at));
+        Self::merge(&mut self.own, settled.ms, told_apart().map(|a| a.ms));
+    }
+
+    fn merge<T: Copy + Ord>(
+        handoffs: &mut Vec<(T, u64)>,
+        settled: T,
+        told_apart: impl Iterator<Item = T> + Clone,
+    ) {
+        handoffs.dedup_by(|next, kept| {
+            let merge =
+                next.0 <= settled && !told_apart.clone().any(|at| kept.0 <= at && at < next.0);
+            if merge {
+                *kept = (next.0, kept.1 + next.1);
+            }
+            merge
+        });
     }
 
     /// A person spoke: every handoff from before that is refilled.
@@ -268,15 +290,20 @@ impl HandoffBudget {
         self.refills.last().is_some_and(|last| last.at > arrival.at)
     }
 
+    fn count<T: Copy + Ord>(handoffs: &[(T, u64)], until: T) -> u64 {
+        let up_to = handoffs.partition_point(|(at, _)| *at <= until);
+        handoffs[..up_to].iter().map(|(_, count)| count).sum()
+    }
+
     /// Handoffs up to this arrival, from the last refill before it.
     fn spent(&self, arrival: Arrival) -> u64 {
         let refill = self.refills.iter().rfind(|refill| refill.at <= arrival.at);
-        let theirs = |until| self.theirs.partition_point(|at| *at <= until);
-        let own = |until| self.own.partition_point(|sent| *sent <= until);
+        let theirs = |until| Self::count(&self.theirs, until);
+        let own = |until| Self::count(&self.own, until);
         let (their_start, own_start) =
             refill.map_or((0, 0), |refill| (theirs(refill.at), own(refill.ms)));
         // The wall clock can be set back between the two.
-        (theirs(arrival.at) - their_start + own(arrival.ms).saturating_sub(own_start)) as u64
+        theirs(arrival.at) - their_start + own(arrival.ms).saturating_sub(own_start)
     }
 
     /// Whether a message hands off to anyone but its sender. It counts once,
@@ -306,7 +333,7 @@ impl HandoffBudget {
                 woken_by_phantom: false,
             };
         }
-        Self::log(&mut self.theirs, arrival.at);
+        Self::log(&mut self.theirs, (arrival.at, 1));
         let for_us = !match_at_mentions(text, &[self_name.to_owned()]).is_empty();
         let wake = for_us && self.spent(arrival) <= self.limit;
         // A repeat from before the last refill stays asleep, but nobody has to
@@ -342,16 +369,17 @@ impl GroupAddressing {
     /// nobody here, but teammates count its handoff, so we do too.
     pub fn own_message(&mut self, text: &str, sent_ms: u64, roster: &[String], self_name: &str) {
         if HandoffBudget::is_handoff(text, self_name, roster) {
-            HandoffBudget::log(&mut self.handoffs.own, sent_ms);
+            HandoffBudget::log(&mut self.handoffs.own, (sent_ms, 1));
         }
     }
 
-    /// Call after each delivery. The budget keeps the history that a message
-    /// still to be delivered, in whatever group, is judged by.
-    pub fn forget_settled(&mut self, undelivered: &Undelivered) {
-        let oldest = undelivered.oldest().unwrap_or_else(Instant::now);
-        if let Some(since) = oldest.checked_sub(OVERTAKEN) {
-            self.handoffs.forget_before(since);
+    /// Call after each delivery, with the arrival of what was delivered. The
+    /// budget still judges every message to come as if it had kept it all.
+    pub fn compact(&mut self, delivered: Arrival, undelivered: &Undelivered) {
+        if let Some(at) = delivered.at.checked_sub(OVERTAKEN) {
+            let ms = delivered.ms.saturating_sub(OVERTAKEN.as_millis() as u64);
+            self.handoffs
+                .compact(Arrival { at, ms }, &undelivered.waiting());
         }
     }
 
@@ -587,8 +615,7 @@ mod tests {
                     };
                     if !fails {
                         undelivered.delivered(&id);
-                        let oldest = undelivered.oldest().unwrap_or(arrival.at);
-                        heard.handoffs.forget_before(oldest);
+                        heard.handoffs.compact(arrival, &undelivered.waiting());
                         *kai = heard;
                     }
                     wake
@@ -604,41 +631,129 @@ mod tests {
                     hear(&mut kai, n, people || n == 5, false);
                 }
                 assert_eq!(hear(&mut kai, 4, false, false), !over_budget);
-                // Nobody waits any more: only the last refill still matters.
+                // Nobody waits any more: one refill and one count are left.
                 hear(&mut kai, 100, true, false);
                 let kept = &kai.handoffs;
-                assert_eq!((kept.refills.len(), kept.theirs.len()), (1, 0));
+                assert_eq!((kept.refills.len(), kept.theirs.len()), (1, 1));
                 assert!(hear(&mut kai, 101, false, false));
                 assert!(!hear(&mut kai, 102, false, false));
             }
         }
     }
 
+    /// A background session can run for weeks without anyone speaking.
     #[test]
-    fn settled_history_goes_unless_a_message_still_waits_for_it() {
-        let hour = Duration::from_secs(3600);
+    fn a_long_session_without_a_refill_keeps_little_history() {
+        let roster = ["Kai", "Lena"].map(str::to_owned);
         // Far enough ahead that a freshly started computer can subtract.
-        let start = Instant::now() + hour * 10;
-        let at = |n: u32| Arrival {
-            at: start + hour * n,
-            ms: 3_600_000 * u64::from(n),
+        let start = Instant::now() + Duration::from_secs(36_000);
+        let at = |minute: u64| Arrival {
+            at: start + Duration::from_secs(60 * minute),
+            ms: 36_000_000 + 60_000 * minute,
         };
-        let mut undelivered = Undelivered::default();
-        undelivered.arrived("waiting", at(4).at);
-        undelivered.arrived("newer", at(9).at);
-        let mut kai = GroupAddressing::default();
-        for n in [0, 1, 4, 5] {
-            kai.handoffs.human_message(at(n));
-            kai.handoffs.own.push(at(n).ms + 1);
+        for limit in [100, PHANTOM_HANDOFF_BUDGET] {
+            let mut undelivered = Undelivered::default();
+            let mut kai = GroupAddressing {
+                handoffs: HandoffBudget::new(limit),
+                ..GroupAddressing::default()
+            };
+            for minute in 1..=12_000 {
+                // One message, of any group, is never delivered.
+                if minute == 50 {
+                    undelivered.0.insert("stuck".to_owned(), at(minute));
+                }
+                kai.own_message("@Lena", at(minute).ms, &roster, "Kai");
+                let heard = kai.phantom_message("@Kai", at(minute), "Lena", &roster, "Kai");
+                assert_eq!(heard.wake, 2 * minute <= limit, "minute {minute}");
+                kai.compact(at(minute), &undelivered);
+                // The last hour, and a count on either side of the stuck one.
+                assert!(kai.handoffs.theirs.len() <= 62, "minute {minute}");
+                assert!(kai.handoffs.own.len() <= 62, "minute {minute}");
+            }
+            assert_eq!(kai.handoffs.spent(at(12_000)), 24_000);
+            assert_eq!(kai.handoffs.spent(at(50)), 100);
+            // Nor do people alone make it grow.
+            for minute in 12_001..13_000 {
+                kai.human_message("go on", at(minute), &roster, "Kai");
+                kai.compact(at(minute), &undelivered);
+                assert!(kai.handoffs.refills.len() <= 62, "minute {minute}");
+            }
+            assert!(
+                kai.phantom_message("@Kai", at(13_000), "Lena", &roster, "Kai")
+                    .wake
+            );
         }
-        // It waits since 4, and an overtaken one may be an hour older.
-        kai.forget_settled(&undelivered);
-        assert_eq!(kai.handoffs.refills, [at(1), at(4), at(5)]);
-        assert_eq!(kai.handoffs.own.len(), 3);
-        undelivered.delivered("waiting");
-        kai.forget_settled(&undelivered);
-        assert_eq!(kai.handoffs.refills, [at(5)]);
-        assert_eq!(kai.handoffs.own.len(), 1);
+    }
+
+    /// Whatever fails, waits or is overtaken, compacting changes no answer.
+    #[test]
+    fn a_compacted_budget_answers_like_one_that_keeps_everything() {
+        let roster = ["Kai", "Lena"].map(str::to_owned);
+        let start = Instant::now() + Duration::from_secs(36_000);
+        let mut seed = 1_u64;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let mut merged = 0;
+        for round in 0..300 {
+            let budget = GroupAddressing {
+                handoffs: HandoffBudget::new(1 + random(6)),
+                ..GroupAddressing::default()
+            };
+            let (mut small, mut whole) = (budget.clone(), budget);
+            let mut undelivered = Undelivered::default();
+            // Failed ones, and those a newer message may overtake for an hour.
+            let mut queue: Vec<(u64, bool)> = Vec::new();
+            let mut minute = 0;
+            for step in 0..200 {
+                minute += random(30);
+                let person = random(8) == 0;
+                queue.push((minute, person));
+                if random(3) == 0 {
+                    let sent = 36_000_000 + 60_000 * minute;
+                    small.own_message("@Lena", sent, &roster, "Kai");
+                    whole.own_message("@Lena", sent, &roster, "Kai");
+                }
+                let overdue = queue.iter().position(|(came, _)| {
+                    came + 60 <= minute && !undelivered.0.contains_key(&came.to_string())
+                });
+                let next = overdue.unwrap_or(random(queue.len() as u64) as usize);
+                let (came, person) = queue[next];
+                let id = came.to_string();
+                let arrival = Arrival {
+                    at: start + Duration::from_secs(60 * came),
+                    ms: 36_000_000 + 60_000 * came,
+                };
+                undelivered.0.insert(id.clone(), arrival);
+                let hear = |group: &GroupAddressing| {
+                    let mut group = group.clone();
+                    let heard = if person {
+                        group.human_message("go on", arrival, &roster, "Kai");
+                        None
+                    } else {
+                        Some(group.phantom_message("@Kai", arrival, "Lena", &roster, "Kai"))
+                    };
+                    (group, heard)
+                };
+                let (mut heard_small, said_small) = hear(&small);
+                let (heard_whole, said_whole) = hear(&whole);
+                assert_eq!(said_small, said_whole, "round {round}, step {step}");
+                if random(4) == 0 {
+                    continue;
+                }
+                queue.remove(next);
+                if !queue.iter().any(|(other, _)| *other == came) {
+                    undelivered.delivered(&id);
+                }
+                heard_small.compact(arrival, &undelivered);
+                (small, whole) = (heard_small, heard_whole);
+            }
+            merged += whole.handoffs.theirs.len() - small.handoffs.theirs.len();
+        }
+        assert!(merged > 10_000, "{merged}");
     }
 
     #[test]
