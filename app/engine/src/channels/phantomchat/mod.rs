@@ -22,6 +22,7 @@ pub mod relay_pool;
 pub mod relay_reader;
 pub mod relay_session;
 pub mod transport;
+pub mod working;
 
 #[cfg(test)]
 mod tests;

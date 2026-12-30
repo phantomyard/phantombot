@@ -54,3 +54,13 @@ Each update is a NIP-16 **ephemeral** event, kind `20002`. Relays relay it to co
 - Tool lines are built by phantombot, never from raw arguments. In order: the short description the model wrote for the call ("Show CI status for PR 539"), redacted and clipped to 60 characters (claude's Bash tool has the field, and on pi/native phantombot adds an optional `description` to pi's `bash` tool); else, for a well-known command, a fixed phrasebook line ("Checking a PR", "Pushing a branch") that never contains command text; else the kind plus the program name ("Running gh") or a file's basename ("Editing a.ts"); else the generic kind line, which is never shown (see "What it shows"). Vault runs show "Running gh with vault secrets" and never the model's text or secret names. The tool title is never used because it holds raw arguments such as commands, URLs and tokens.
 - Note and decision lines are text the model wrote, which previously went out as a narration bubble. They are clipped and run through the log redactor.
 - Raw model thinking is never sent.
+
+## Background runs show the typing dots
+
+A scheduled fire bound to a group or session (a job, or a loop made with `--group`) shows the ordinary typing dots (kind `20001`) there while it works, so everyone can see which phantom is busy. They come from the runtime (`app/engine/src/channels/phantomchat/working.rs`), not from the model, and need nothing new in the app.
+
+- They start with the run and stop just before its report is posted, also when the run fails, times out or ends on SILENT. If the process is killed, the app drops them after 6 seconds.
+- They go to the current members, read again at every tick. A phantom that was removed shows none.
+- Not the activity bubble: that has one place per chat and no name on it, so a background run would push away the bubble of a reply in progress.
+- A self-review fire, a `--command` task and a task bound to no group show nothing.
+- As with all typing dots, somebody who turned read receipts off does not see them.

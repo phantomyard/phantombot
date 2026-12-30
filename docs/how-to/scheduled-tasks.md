@@ -79,6 +79,8 @@ phantombot group post "status: on track" --group <id>
   owner's own shell — never from a sandboxed turn, an untrusted turn or a
   command task.
 - A held or failed fire posts nothing.
+- While a fire works, the group sees the phantom typing. See
+  [Background runs show the typing dots](phantomchat-activity.md#background-runs-show-the-typing-dots).
 
 In a session, long work is better kept as a job: it remembers its goal and your
 answers and notices when it is stuck. See [Long jobs in a session](jobs.md).

@@ -12,7 +12,7 @@ and DMs stay ad hoc.
 2. When a long stretch alone is coming, it shows one short goal card. If you
    already said to go ahead ("work on this tonight"), it starts at once and the
    card is for information.
-3. It works in runs. Each run reads the job as it stands now, so a goal that
+3. It works in runs, and the session shows it typing while one is going. Each run reads the job as it stands now, so a goal that
    changed halfway is what the next run works on.
 4. Before it goes back to sleep it signs off in the session: what got done,
    what is next, when it wakes, and what it needs from you. A run that found
