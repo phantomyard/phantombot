@@ -4,8 +4,9 @@
 //! longer bring, and ask before the package goes.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -15,8 +16,9 @@ use std::{
     time::Duration,
 };
 
+use phantomyard_engine::channels::file_encrypt::sha256_hex;
 use phantomyard_engine::desktop::home_copy::{
-    self, cleanup, is_home_program, Enter, HomeCopy, Phase, Settled, SystemdPhantom,
+    self, cleanup, file_id, is_home_program, Enter, HomeCopy, Phase, Settled, SystemdPhantom,
 };
 use tauri::{AppHandle, Manager};
 
@@ -128,9 +130,9 @@ fn window_visible(app: &AppHandle) -> bool {
 /// Blocks until that is done or undone.
 pub fn install(bytes: &[u8], version: &str) -> Result<(), String> {
     let copy = copy().ok_or("no data folder")?;
-    copy.place(bytes, version, &home_copy::probe)?;
     let mut phantom = SystemdPhantom::new(&phantomyard_engine::paths::home());
-    match copy.settle(&mut phantom, &mut std::thread::sleep) {
+    let sleep = &mut std::thread::sleep;
+    match copy.install(bytes, version, &home_copy::probe, &mut phantom, sleep)? {
         Settled::Undone(why) => Err(format!("{why}. The previous version is back")),
         Settled::Good | Settled::Nothing => Ok(()),
     }
@@ -175,10 +177,6 @@ pub fn start(app: &AppHandle) {
         }
         watch(&app, &copy, &logger, started);
     });
-}
-
-fn file_id(path: &Path) -> Option<(u64, u64)> {
-    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 fn watch(app: &AppHandle, copy: &HomeCopy, logger: &Logger, mut started: Option<(u64, u64)>) {
@@ -251,6 +249,22 @@ fn clean_up(app: &AppHandle, copy: &HomeCopy, logger: &Logger) {
         logger.write("W", "home-copy", &format!("cleanup not asked: {e}"));
         return;
     }
+    // The package takes its menu entry along: ours has to work first.
+    let menu = data_home()
+        .ok_or_else(|| io::Error::other("no data folder"))
+        .and_then(|data| {
+            add_to_menu(&data, own_program())?;
+            Ok(opens(&data, own_program()))
+        });
+    if !matches!(menu, Ok(true)) {
+        let why = match menu {
+            Err(e) => e.to_string(),
+            Ok(_) => "the menu entry in the user's folder does not start this copy".into(),
+        };
+        let line = format!("the system package stays, it has the only working menu entry: {why}");
+        logger.write("W", "home-copy", &line);
+        return;
+    }
     let Some(plan) = cleanup::plan(copy.system(), &run).filter(|_| crate::on_path("pkexec")) else {
         logger.write("I", "home-copy", "the system copy is not a package's");
         return;
@@ -294,6 +308,36 @@ fn menu_files(data: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The files [`add_to_menu`] made, by path in the data folder, with the hash of
+/// what it wrote: a file that was there before, or was changed since, is the
+/// user's.
+type Made = BTreeMap<String, String>;
+
+fn made_file(data: &Path) -> PathBuf {
+    data.join(IDENTIFIER).join("home-copy-menu.json")
+}
+
+fn made(data: &Path) -> Made {
+    fs::read(made_file(data))
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Whole or not at all: half an entry would count as one that is there.
+fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut part = file.as_os_str().to_owned();
+    part.push(".part");
+    let done = fs::write(&part, bytes).and_then(|()| fs::rename(&part, file));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    done
+}
+
 /// Only what is missing: an entry the user changed stays theirs.
 fn add_to_menu(data: &Path, program: &Path) -> io::Result<()> {
     let entry = [
@@ -312,20 +356,69 @@ fn add_to_menu(data: &Path, program: &Path) -> io::Result<()> {
         .iter()
         .map(|(_, bytes)| *bytes)
         .chain([entry.as_bytes()]);
+    let mut made = made(data);
     for (file, bytes) in menu_files(data).iter().zip(contents) {
-        if file.exists() {
+        // A link to nowhere is the user's as well.
+        if fs::symlink_metadata(file).is_ok() {
             continue;
         }
-        fs::create_dir_all(file.parent().unwrap_or(data))?;
-        fs::write(file, bytes)?;
+        // Noted first: a file nobody noted is never taken away.
+        made.insert(menu_key(data, file), sha256_hex(bytes));
+        write_whole(&made_file(data), &serde_json::to_vec_pretty(&made)?)?;
+        write_whole(file, bytes)?;
     }
     Ok(())
 }
 
+fn menu_key(data: &Path, file: &Path) -> String {
+    let inside = file.strip_prefix(data).unwrap_or(file);
+    inside.to_string_lossy().into_owned()
+}
+
+/// Take away what [`add_to_menu`] made, as far as it is still that.
 fn remove_from_menu(data: &Path) {
+    let made = made(data);
     for file in menu_files(data) {
-        let _ = fs::remove_file(file);
+        let Some(hash) = made.get(&menu_key(data, &file)) else {
+            continue;
+        };
+        let link = fs::symlink_metadata(&file).is_ok_and(|m| m.is_symlink());
+        if !link && fs::read(&file).is_ok_and(|now| sha256_hex(&now) == *hash) {
+            let _ = fs::remove_file(&file);
+        }
     }
+    let _ = fs::remove_file(made_file(data));
+}
+
+/// Whether the user's own menu entry shows and starts `program`. One this
+/// cannot tell of counts as no: then the system package just stays.
+fn opens(data: &Path, program: &Path) -> bool {
+    let file = data.join("applications").join(MENU_ENTRY);
+    let Ok(entry) = fs::read_to_string(file) else {
+        return false;
+    };
+    let main = entry
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| *l != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|l| !l.starts_with('['));
+    let (mut starts, mut shows) = (false, true);
+    for (key, value) in main.filter_map(|l| l.split_once('=')) {
+        let value = value.trim();
+        match key.trim() {
+            "Exec" => {
+                let rest = value
+                    .strip_prefix(&presence::exec_token(program))
+                    .or_else(|| value.strip_prefix(&*program.to_string_lossy()));
+                starts = rest.is_some_and(|r| r.is_empty() || r.starts_with(' '));
+            }
+            "TryExec" => shows &= Path::new(value) == program,
+            "Hidden" | "NoDisplay" => shows &= value != "true",
+            _ => {}
+        }
+    }
+    starts && shows
 }
 
 #[cfg(test)]
@@ -351,11 +444,75 @@ mod tests {
             assert!(data.join(icon).exists(), "{size}");
         }
 
-        fs::write(&file, "mine").unwrap();
-        add_to_menu(data, program).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+        assert!(opens(data, program));
+
+        // All of it is ours, so all of it goes.
         remove_from_menu(data);
-        assert!(!file.exists());
+        assert!(menu_files(data).iter().all(|f| !f.exists()));
+        assert!(!made_file(data).exists());
+    }
+
+    #[test]
+    fn a_menu_entry_of_the_users_own_survives_the_way_back() {
+        let program = Path::new("/home/a/.local/bin/phantomyard-ai");
+        let icon = "icons/hicolor/32x32/apps/phantomyard-ai.png";
+        // There before, or changed after we made it.
+        for before in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path();
+            let file = data.join("applications").join(MENU_ENTRY);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            if !before {
+                add_to_menu(data, program).unwrap();
+            }
+            fs::write(&file, "mine").unwrap();
+            add_to_menu(data, program).unwrap();
+            remove_from_menu(data);
+            assert_eq!(fs::read_to_string(&file).unwrap(), "mine", "{before}");
+            assert!(!data.join(icon).exists(), "ours is gone");
+        }
+        // Not even one that says exactly what ours would.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        add_to_menu(data, program).unwrap();
+        fs::remove_file(made_file(data)).unwrap();
+        add_to_menu(data, program).unwrap();
+        remove_from_menu(data);
+        assert!(opens(data, program));
+    }
+
+    #[test]
+    fn only_an_entry_that_starts_this_copy_lets_the_package_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let program = Path::new("/home/a/.local/bin/phantomyard-ai");
+        assert!(!opens(data, program));
+        // The folder cannot be made: an error, and still nothing that opens.
+        fs::write(data.join("applications"), "in the way").unwrap();
+        assert!(add_to_menu(data, program).is_err());
+        assert!(!opens(data, program));
+        fs::remove_file(data.join("applications")).unwrap();
+        fs::create_dir(data.join("applications")).unwrap();
+
+        let works = |lines: &str| {
+            let entry = format!("[Desktop Entry]\nName=x\n{lines}\n");
+            fs::write(data.join("applications").join(MENU_ENTRY), entry).unwrap();
+            opens(data, program)
+        };
+        let ours = "Exec=/home/a/.local/bin/phantomyard-ai --desktop";
+        assert!(works(ours));
+        assert!(works("Exec=\"/home/a/.local/bin/phantomyard-ai\""));
+        for not in [
+            "Exec=/usr/bin/phantomyard-ai --desktop",
+            "Exec=phantomyard-ai",
+            "Exec=/home/a/.local/bin/phantomyard-ai-old",
+            &format!("{ours}\nHidden=true"),
+            &format!("{ours}\nNoDisplay=true"),
+            &format!("{ours}\nTryExec=/usr/bin/phantomyard-ai"),
+            &format!("[Desktop Action new]\n{ours}"),
+        ] {
+            assert!(!works(not), "{not}");
+        }
     }
 
     #[test]

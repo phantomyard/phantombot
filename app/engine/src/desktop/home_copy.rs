@@ -187,13 +187,21 @@ impl HomeCopy {
         probe: Probe,
     ) -> Result<Enter, String> {
         let ours = scan::parse_version(version).ok_or("this program has no version")?;
-        // Two starts at once (login and a click): the second waits.
-        let _lock = self.lock().map_err(|e| e.to_string())?;
-        let mut state = self.state();
         let program = self.program();
-        let here = program.exists().then(|| probe(&program)).flatten();
+        let here = || {
+            let there = program.exists().then(|| probe(&program)).flatten();
+            there.filter(|p| p.full && p.version >= ours)
+        };
+        // Two starts at once (login and a click): the second waits for the
+        // copy, but not for the proof of one that is already there.
+        let _lock = match self.lock(false).map_err(|e| e.to_string())? {
+            Some(lock) => lock,
+            None if here().is_some() => return Ok(Enter::Run(program)),
+            None => self.wait_lock().map_err(|e| e.to_string())?,
+        };
+        let mut state = self.state();
 
-        if let Some(there) = here.as_ref().filter(|p| p.full && p.version >= ours) {
+        if let Some(there) = here() {
             if state.phase != Phase::Trying {
                 return Ok(Enter::Run(program));
             }
@@ -241,9 +249,25 @@ impl HomeCopy {
         Ok(Enter::Run(program))
     }
 
+    /// The app's own update: put `bytes` in place and prove the phantom on
+    /// them, as one step for every other start, proof and update.
+    pub fn install(
+        &self,
+        bytes: &[u8],
+        version: &str,
+        probe: Probe,
+        phantom: &mut dyn Phantom,
+        sleep: &mut dyn FnMut(Duration),
+    ) -> Result<Settled, String> {
+        let _lock = self.wait_lock().map_err(|e| e.to_string())?;
+        self.place(bytes, version, probe)?;
+        Ok(self.settle_locked(phantom, sleep))
+    }
+
     /// Put `bytes`, a full program of `version`, in place of whatever is
-    /// there. Everything it replaces is kept until [`Self::settle`].
-    pub fn place(&self, bytes: &[u8], version: &str, probe: Probe) -> Result<(), String> {
+    /// there. Everything it replaces is kept until [`Self::settle`]. The
+    /// caller holds the lock.
+    fn place(&self, bytes: &[u8], version: &str, probe: Probe) -> Result<(), String> {
         let text = |e: io::Error| e.to_string();
         let wanted = scan::parse_version(version).ok_or("the new program has no version")?;
         fs::create_dir_all(self.bin()).map_err(text)?;
@@ -289,12 +313,30 @@ impl HomeCopy {
     /// Prove the phantom on the program that was put in place, or undo it.
     /// Blocks for as long as that takes.
     pub fn settle(&self, phantom: &mut dyn Phantom, sleep: &mut dyn FnMut(Duration)) -> Settled {
+        // Without the lock another one may be at work: leave it as it is, the
+        // next start settles it.
+        match self.wait_lock() {
+            Ok(_lock) => self.settle_locked(phantom, sleep),
+            Err(_) => Settled::Nothing,
+        }
+    }
+
+    fn settle_locked(&self, phantom: &mut dyn Phantom, sleep: &mut dyn FnMut(Duration)) -> Settled {
         let mut state = self.state();
         if state.phase != Phase::Trying {
             return Settled::Nothing;
         }
         let was = phantom.unit_program();
-        let mut why = match self.prove(phantom, sleep) {
+        // `/update` does not take the lock. A proof counts only for the file
+        // it started with, so a file swapped meanwhile gets its own.
+        let proven = loop {
+            let file = file_id(&self.program());
+            let proven = self.prove(phantom, sleep);
+            if file_id(&self.program()) == file {
+                break proven;
+            }
+        };
+        let mut why = match proven {
             Ok(()) => {
                 state.phase = Phase::Done;
                 state.reason = None;
@@ -343,7 +385,7 @@ impl HomeCopy {
             sleep(POLL);
             waited += POLL;
             steady = match phantom.running() {
-                Some((pid, at)) if at == program => match steady {
+                Some((pid, at)) if same_place(&at, &program) => match steady {
                     Some((same, since)) if same == pid => {
                         if waited - since >= STEADY {
                             return Ok(());
@@ -422,16 +464,31 @@ impl HomeCopy {
         })
     }
 
-    fn lock(&self) -> io::Result<fs::File> {
+    fn wait_lock(&self) -> io::Result<fs::File> {
+        self.lock(true)?
+            .ok_or_else(|| io::ErrorKind::WouldBlock.into())
+    }
+
+    /// Held for every change to the copy, its proof and its state. `None`:
+    /// someone else has it, and this caller does not `wait`.
+    fn lock(&self, wait: bool) -> io::Result<Option<fs::File>> {
         use std::os::fd::AsRawFd;
         fs::create_dir_all(&self.data_dir)?;
         let file = fs::File::create(self.data_dir.join(LOCK_FILE))?;
-        // SAFETY: flock on a descriptor this function owns; dropping the file
-        // releases it.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(io::Error::last_os_error());
+        let how = libc::LOCK_EX | if wait { 0 } else { libc::LOCK_NB };
+        loop {
+            // SAFETY: flock on a descriptor this function owns; dropping the
+            // file releases it.
+            if unsafe { libc::flock(file.as_raw_fd(), how) } == 0 {
+                return Ok(Some(file));
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock => return Ok(None),
+                _ => return Err(error),
+            }
         }
-        Ok(file)
     }
 
     /// Whether to ask about the system package now.
@@ -445,6 +502,7 @@ impl HomeCopy {
     }
 
     pub fn cleanup_asked(&self, now_ms: i64) -> io::Result<()> {
+        let _lock = self.wait_lock()?;
         let mut state = self.state();
         state.cleanup_asked_at = Some(now_ms);
         self.save(&state)
@@ -463,7 +521,24 @@ pub fn started_from(exe: &Path) -> PathBuf {
 /// Whether the running full program is the copy in the user's own folder,
 /// which updates itself by replacing that one file.
 pub fn is_home_program(exe: &Path, home: &Path) -> bool {
-    started_from(exe) == home.join(".local/bin").join(TARGET_NAME)
+    same_place(
+        &started_from(exe),
+        &home.join(".local/bin").join(TARGET_NAME),
+    )
+}
+
+/// Linux names a running program by its real path, while the home folder (or
+/// one on the way to `~/.local/bin`) may be a link. Only the folders are looked
+/// up: the file itself may just have been replaced.
+fn same_place(a: &Path, b: &Path) -> bool {
+    let folder = |file: &Path| file.parent().and_then(|dir| fs::canonicalize(dir).ok());
+    a == b || (a.file_name() == b.file_name() && folder(a).is_some() && folder(a) == folder(b))
+}
+
+/// Which file is at `path`: a file put in its place is another one.
+pub fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 fn dotted(version: &[u64; 3]) -> String {
@@ -665,14 +740,22 @@ pub mod cleanup {
     /// Exit code of [`SCRIPT`]: someone else on this PC still needs it.
     pub const SHARED: i32 = 3;
 
-    /// Runs as root: package, the caller's uid, then the libraries.
+    /// Runs as root: package, the caller's uid, then the libraries. Anyone
+    /// else with the app's data counts as needing the package until their own
+    /// copy is there, proven ([`super::Phase::Done`]) and in their menu.
     const SCRIPT: &str = r#"set -eu
 package=$1 caller=$2
 shift 2
+moved() {
+  state=$1/.local/share/ai.phantomyard.desktop/home-copy.json
+  entry="$1/.local/share/applications/Phantomyard Desktop.desktop"
+  [ -f "$1/.local/bin/phantomyard-ai" ] && [ -x "$1/.local/bin/phantomyard-ai" ] &&
+    [ -f "$state" ] && grep -q '"phase": *"done"' "$state" &&
+    [ -f "$entry" ] && grep -q '^Exec=.*/\.local/bin/phantomyard-ai' "$entry"
+}
 getent passwd | while IFS=: read -r _ _ uid _ _ home _; do
   if [ "$uid" != "$caller" ] && [ "$uid" -ge 1000 ] &&
-    [ -e "$home/.local/share/ai.phantomyard.desktop" ] &&
-    [ ! -e "$home/.local/bin/phantomyard-ai" ]; then
+    [ -e "$home/.local/share/ai.phantomyard.desktop" ] && ! moved "$home"; then
     exit 3
   fi
 done
@@ -798,6 +881,12 @@ mod tests {
             self.copy.settle(&mut self.phantom, &mut |_| {})
         }
 
+        fn install(&mut self, program: &str, version: &str) -> Result<Settled, String> {
+            let bytes = program.as_bytes();
+            self.copy
+                .install(bytes, version, &read, &mut self.phantom, &mut |_| {})
+        }
+
         fn at(&self, path: &Path) -> String {
             fs::read_to_string(path).unwrap_or_else(|_| "nothing".into())
         }
@@ -833,6 +922,37 @@ mod tests {
         assert_eq!(pc.enter(), Enter::Run(program));
         assert_eq!(pc.settle(), Settled::Nothing);
         assert_eq!(pc.phantom.restarts.len(), 1);
+    }
+
+    /// `/home` or `~/.local` on another disk. The running program's path is
+    /// then never the one below the home folder.
+    #[test]
+    fn a_home_behind_a_link_is_the_same_home() {
+        for linked in ["home", "home/.local"] {
+            let pc = pc();
+            let real = pc.root.join("disk");
+            fs::create_dir_all(real.join(".local/bin")).unwrap();
+            fs::create_dir_all(real.join("bin")).unwrap();
+            let link = pc.root.join(linked);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(&real, &link).unwrap();
+
+            let mut pc = pc.with_phantombot("1.1.10");
+            assert!(matches!(pc.enter(), Enter::Run(_)));
+            let exe = fs::canonicalize(pc.copy.program()).unwrap();
+            assert_ne!(exe, pc.copy.program());
+            assert!(is_home_program(&exe, &pc.copy.home), "{linked}");
+            assert_eq!(pc.settle(), Settled::Good, "{linked}");
+
+            // Replaced while it runs, and another program in that folder.
+            fs::remove_file(&exe).unwrap();
+            let replaced = PathBuf::from(format!("{} (deleted)", exe.display()));
+            assert!(is_home_program(&replaced, &pc.copy.home), "{linked}");
+            assert!(!is_home_program(
+                &exe.with_file_name("phantombot"),
+                &pc.copy.home
+            ));
+        }
     }
 
     #[test]
@@ -952,16 +1072,104 @@ mod tests {
         pc.settle();
         let program = pc.copy.program();
         // The engine-only build is refused, whatever its version.
-        let small = pc.copy.place(b"engine 1.1.30", "1.1.30", &read);
-        assert!(small.is_err());
+        assert!(pc.install("engine 1.1.30", "1.1.30").is_err());
         assert_eq!(pc.at(&program), "full 1.1.20");
 
-        pc.copy.place(b"full 1.1.30", "1.1.30", &read).unwrap();
         pc.phantom.breaks_on = Some("full 1.1.30");
-        assert!(matches!(pc.settle(), Settled::Undone(_)));
+        let broken = pc.install("full 1.1.30", "1.1.30");
+        assert!(matches!(broken, Ok(Settled::Undone(_))));
         assert_eq!(pc.at(&program), "full 1.1.20");
         // The app started from the package goes on using the copy.
         assert_eq!(pc.enter(), Enter::Run(program));
+    }
+
+    /// The app's update while the start's proof still runs: it waits, and
+    /// neither one's outcome lands on the other's program.
+    #[test]
+    fn a_proof_and_an_update_at_once_take_turns() {
+        use std::sync::mpsc;
+        for first_breaks in [false, true] {
+            let mut pc = pc().with_phantombot("1.1.10");
+            pc.enter();
+            pc.phantom.breaks_on = first_breaks.then_some("full 1.1.20");
+            let program = pc.copy.program();
+            let system = pc.copy.system.clone();
+            let update =
+                HomeCopy::new(pc.root.join("home"), pc.root.join("data")).with_system(system);
+            let mut its_phantom = Fake {
+                unit: Some(program.clone()),
+                active: true,
+                ..Fake::default()
+            };
+            let (proving, started) = mpsc::channel();
+            let (done, finished) = mpsc::channel();
+            let updater = std::thread::spawn(move || {
+                started.recv().unwrap();
+                let to = b"full 1.1.30";
+                let end = update.install(to, "1.1.30", &read, &mut its_phantom, &mut |_| {});
+                done.send(()).unwrap();
+                end
+            });
+            let mut polls = 0;
+            let first = pc.copy.settle(&mut pc.phantom, &mut |_| {
+                polls += 1;
+                if polls == 1 {
+                    proving.send(()).unwrap();
+                    let early = finished.recv_timeout(Duration::from_millis(300));
+                    assert!(early.is_err(), "the update did not wait");
+                }
+                assert_eq!(fs::read_to_string(&program).unwrap(), "full 1.1.20");
+            });
+            assert_eq!(matches!(first, Settled::Undone(_)), first_breaks);
+            assert_eq!(updater.join().unwrap(), Ok(Settled::Good));
+            assert_eq!(pc.at(&program), "full 1.1.30");
+            let state = pc.copy.state();
+            assert_eq!((state.phase, &*state.version), (Phase::Done, "1.1.30"));
+        }
+    }
+
+    #[test]
+    fn a_start_during_the_proof_does_not_wait_for_it() {
+        let mut pc = pc();
+        pc.enter();
+        let before = pc.copy.state();
+        let lock = pc.copy.wait_lock().unwrap();
+        assert_eq!(pc.enter(), Enter::Run(pc.copy.program()));
+        assert_eq!(pc.copy.state(), before, "not one of its tries");
+        drop(lock);
+    }
+
+    #[test]
+    fn a_file_swapped_during_its_proof_gets_a_proof_of_its_own() {
+        // `/update` puts 1.1.30 there just as 1.1.20 runs out of time.
+        let mut pc = pc().with_phantombot("1.1.10");
+        pc.enter();
+        pc.phantom.breaks_on = Some("full 1.1.20");
+        let program = pc.copy.program();
+        let mut polls = 0;
+        let settled = pc.copy.settle(&mut pc.phantom, &mut |_| {
+            polls += 1;
+            if polls == SETTLE_LIMIT.as_secs() {
+                put_file(&program, b"full 1.1.30", 0o755).unwrap();
+            }
+        });
+        assert_eq!(settled, Settled::Good);
+        assert_eq!(pc.at(&pc.copy.program()), "full 1.1.30");
+
+        // The other way round: the first one's good run proves nothing.
+        let mut pc = self::pc().with_phantombot("1.1.10");
+        pc.enter();
+        pc.phantom.breaks_on = Some("full 1.1.30");
+        let mut polls = 0;
+        let program = pc.copy.program();
+        let settled = pc.copy.settle(&mut pc.phantom, &mut |_| {
+            polls += 1;
+            if polls == STEADY.as_secs() + 1 {
+                put_file(&program, b"full 1.1.30", 0o755).unwrap();
+            }
+        });
+        assert!(matches!(settled, Settled::Undone(_)));
+        assert_eq!(pc.at(&pc.copy.program()), "engine 1.1.10");
     }
 
     #[test]
@@ -1049,8 +1257,36 @@ mod tests {
         fs::create_dir_all(other.join(".local/share/ai.phantomyard.desktop")).unwrap();
         assert_eq!(run(), Some(cleanup::SHARED));
         assert!(!log.exists(), "nothing touched");
-        // They have their own copy by now.
-        write(&other.join(".local/bin/phantomyard-ai"), "full");
+        // A program there may be the engine-only phantombot, or a move that
+        // is not proven, was undone, or never got its menu entry.
+        let theirs = HomeCopy::new(
+            other.clone(),
+            other.join(".local/share/ai.phantomyard.desktop"),
+        );
+        write(&theirs.program(), "engine");
+        fs::set_permissions(theirs.program(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(run(), Some(cleanup::SHARED));
+        let entry = other.join(".local/share/applications/Phantomyard Desktop.desktop");
+        let exec = |program: &Path| format!("Exec=\"{}\" --desktop\n", program.display());
+        write(&entry, &exec(&theirs.program()));
+        for phase in [Phase::None, Phase::Trying, Phase::Failed] {
+            let state = State {
+                phase,
+                ..State::default()
+            };
+            theirs.save(&state).unwrap();
+            assert_eq!(run(), Some(cleanup::SHARED), "{phase:?}");
+        }
+        let state = State {
+            phase: Phase::Done,
+            ..State::default()
+        };
+        theirs.save(&state).unwrap();
+        write(&entry, &exec(Path::new(SYSTEM_PROGRAM)));
+        assert_eq!(run(), Some(cleanup::SHARED));
+        assert!(!log.exists(), "still nothing touched");
+        // Moved, proven and in their menu.
+        write(&entry, &exec(&theirs.program()));
         assert_eq!(run(), Some(0));
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
