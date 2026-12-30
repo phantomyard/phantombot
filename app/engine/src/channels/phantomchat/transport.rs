@@ -15,7 +15,7 @@ use super::{
 };
 use crate::channels::{
     daemon_phantomchat_intake::BotProfiles,
-    routing::{GroupAddressing, HandoffDecision},
+    routing::{Arrival, GroupAddressing, HandoffDecision},
     vault_secret::parse_secret_command,
 };
 use nostr::{nips::nip19::FromBech32, Event, Keys, PublicKey, Timestamp};
@@ -113,13 +113,6 @@ fn is_chat_message(rumor: &super::crypto::Rumor) -> bool {
     }
 }
 
-/// When a message reached this host, on the clock our own handoffs are stamped
-/// with (ms). The sender's timestamp is not used: its clock can be hours off,
-/// and teammates count by arrival too.
-fn arrived_at(received_at: Instant) -> u64 {
-    (crate::js::now_ms() as u64).saturating_sub(received_at.elapsed().as_millis() as u64)
-}
-
 /// The persona store holds both trust tiers. A relay identity stays ineligible
 /// for membership controls even when it also appears in the principal list.
 fn configured_principal(persona_dir: &Path, sender: &str) -> bool {
@@ -155,17 +148,17 @@ impl GroupRoster {
         &self,
         state: &mut GroupAddressing,
         text: &str,
-        at_ms: u64,
+        arrival: Arrival,
         self_name: &str,
         phantom_sender_name: Option<&str>,
     ) -> HandoffDecision {
         if let Some(sender_name) = phantom_sender_name {
-            return state.phantom_message(text, at_ms, sender_name, &self.names, self_name);
+            return state.phantom_message(text, arrival, sender_name, &self.names, self_name);
         }
         let wake = if self.other_bot {
-            state.human_message(text, at_ms, &self.names, self_name)
+            state.human_message(text, arrival, &self.names, self_name)
         } else {
-            state.solo_human_message(at_ms, self_name);
+            state.solo_human_message(arrival, self_name);
             true
         };
         HandoffDecision {
@@ -221,25 +214,55 @@ fn live_addressing_keeps_human_thread_across_phantom_handoff() {
     };
     let mut state = GroupAddressing::default();
     assert!(
-        solo.address_live_message(&mut state, "hello", 0, "Kai", None)
-            .wake
+        solo.address_live_message(
+            &mut state,
+            "hello",
+            Arrival::new(Instant::now()),
+            "Kai",
+            None
+        )
+        .wake
     );
     assert!(
-        team.address_live_message(&mut state, "and this?", 0, "Kai", None)
-            .wake
+        team.address_live_message(
+            &mut state,
+            "and this?",
+            Arrival::new(Instant::now()),
+            "Kai",
+            None
+        )
+        .wake
     );
     assert!(
         !team
-            .address_live_message(&mut state, "Lena, hello", 0, "Kai", None)
+            .address_live_message(
+                &mut state,
+                "Lena, hello",
+                Arrival::new(Instant::now()),
+                "Kai",
+                None
+            )
             .wake
     );
     assert!(
-        team.address_live_message(&mut state, "@Kai take a look", 0, "Kai", Some("Lena"))
-            .wake
+        team.address_live_message(
+            &mut state,
+            "@Kai take a look",
+            Arrival::new(Instant::now()),
+            "Kai",
+            Some("Lena")
+        )
+        .wake
     );
     assert!(
         !team
-            .address_live_message(&mut state, "and this?", 0, "Kai", None)
+            .address_live_message(
+                &mut state,
+                "and this?",
+                Arrival::new(Instant::now()),
+                "Kai",
+                None
+            )
             .wake
     );
 }
@@ -519,7 +542,7 @@ impl RelayTransport {
         siblings: &HashSet<PublicKey>,
         rumor: &super::crypto::Rumor,
         live: bool,
-        at_ms: u64,
+        arrival: Arrival,
         own_handoffs: &[OwnHandoff],
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
@@ -608,7 +631,7 @@ impl RelayTransport {
         Ok(Some(roster.address_live_message(
             state,
             &text,
-            at_ms,
+            arrival,
             self_name,
             phantom_name,
         )))
@@ -642,7 +665,7 @@ impl RelayTransport {
         own_handoffs::forget_all(persona_dir);
         let mut live_groups = HashSet::new();
         // A message whose delivery failed comes again; it keeps its place.
-        let mut arrivals = BTreeMap::<String, u64>::new();
+        let mut arrivals = BTreeMap::<String, Arrival>::new();
         transport
             .run_channel(
                 shutdown,
@@ -675,9 +698,9 @@ impl RelayTransport {
                                 return sink(inbound, None).await;
                             }
                             let message_id = rumor.id.clone();
-                            let at_ms = *arrivals
+                            let arrival = *arrivals
                                 .entry(message_id.clone())
-                                .or_insert_with(|| arrived_at(*received_at));
+                                .or_insert_with(|| Arrival::new(*received_at));
                             if !admit_group(group_id, rumor).await? {
                                 arrivals.remove(&message_id);
                                 // A group member neither allow-listed nor on
@@ -718,7 +741,7 @@ impl RelayTransport {
                                 siblings,
                                 rumor,
                                 live,
-                                at_ms,
+                                arrival,
                                 &own,
                                 &mut state,
                             )
@@ -1010,8 +1033,13 @@ mod tests {
         let mut state = GroupAddressing::default();
         for _ in 0..2 {
             for _ in 0..PHANTOM_HANDOFF_BUDGET {
-                let decision =
-                    roster.address_live_message(&mut state, "@Kai", 0, "Kai", Some("Lena"));
+                let decision = roster.address_live_message(
+                    &mut state,
+                    "@Kai",
+                    Arrival::new(Instant::now()),
+                    "Kai",
+                    Some("Lena"),
+                );
                 assert_eq!(
                     LiveGroupDelivery::from(decision),
                     LiveGroupDelivery::Wake {
@@ -1019,18 +1047,36 @@ mod tests {
                     }
                 );
             }
-            let decision = roster.address_live_message(&mut state, "@Kai", 0, "Kai", Some("Lena"));
+            let decision = roster.address_live_message(
+                &mut state,
+                "@Kai",
+                Arrival::new(Instant::now()),
+                "Kai",
+                Some("Lena"),
+            );
             assert!(matches!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Quiet { pause_notice: Some(notice) }
                     if notice.contains(&PHANTOM_HANDOFF_BUDGET.to_string())
             ));
-            let decision = roster.address_live_message(&mut state, "@Kai", 0, "Kai", Some("Lena"));
+            let decision = roster.address_live_message(
+                &mut state,
+                "@Kai",
+                Arrival::new(Instant::now()),
+                "Kai",
+                Some("Lena"),
+            );
             assert_eq!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Quiet { pause_notice: None }
             );
-            let decision = roster.address_live_message(&mut state, "@Kai continue", 0, "Kai", None);
+            let decision = roster.address_live_message(
+                &mut state,
+                "@Kai continue",
+                Arrival::new(Instant::now()),
+                "Kai",
+                None,
+            );
             assert_eq!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Wake {
@@ -1107,8 +1153,13 @@ mod tests {
                     said(&lena, "@Kai and also", start + 2),
                     go_on.clone(),
                 ];
-                // Only once Kai has spent again.
-                let later = [go_on, said(&lena, "@Kai and this", start + 3)];
+                // Only once that refill's delivery failed. Lena speaks before
+                // its repeat.
+                let later = [
+                    said(&lena, "@Kai meanwhile", start + 3),
+                    go_on,
+                    said(&lena, "@Kai and this", start + 4),
+                ];
                 // `n` handoffs of ours, sent at `at`.
                 let spend = |root: &Path, n: u64, at: u64| {
                     let sent = json!({"group": "room", "text": "@Lena please review", "at": at});
@@ -1117,8 +1168,8 @@ mod tests {
                         std::fs::write(file, sent.to_string()).unwrap();
                     }
                 };
-                let (spent_again, has_spent_again) = tokio::sync::oneshot::channel();
-                let mut spent_again = Some(spent_again);
+                let (refill_failed, has_failed) = tokio::sync::oneshot::channel();
+                let mut refill_failed = Some(refill_failed);
                 let notes = root.clone();
                 let relay_side = tokio::spawn(async move {
                     let (socket, _) = listener.accept().await.unwrap();
@@ -1143,7 +1194,7 @@ mod tests {
                     for frame in frames {
                         inbox.send(frame.to_string().into()).await.unwrap();
                     }
-                    has_spent_again.await.unwrap();
+                    has_failed.await.unwrap();
                     for frame in later {
                         inbox.send(frame.to_string().into()).await.unwrap();
                     }
@@ -1181,21 +1232,19 @@ mod tests {
                         seen.push((message_text(&rumor.content).unwrap().to_string(), what));
                         match seen.len() {
                             1 => return Err(Error::Io),
-                            // A background run spends the budget while two more
+                            // A background run spends all but one while two more
                             // messages already wait behind this delivery.
                             4 => {
                                 tokio::time::sleep(Duration::from_millis(200)).await;
-                                spend(&root, PHANTOM_HANDOFF_BUDGET, now());
+                                spend(&root, PHANTOM_HANDOFF_BUDGET - 1, now());
                             }
-                            // Again before the relay repeats a failed delivery.
+                            // Lena spends the last before the relay repeats
+                            // this refill, which came before all of those.
                             6 => {
-                                tokio::time::sleep(Duration::from_millis(5)).await;
-                                spend(&root, PHANTOM_HANDOFF_BUDGET, now());
-                                tokio::time::sleep(Duration::from_millis(5)).await;
-                                spent_again.take().unwrap().send(()).unwrap();
+                                refill_failed.take().unwrap().send(()).unwrap();
                                 return Err(Error::Io);
                             }
-                            8 => stop.take().unwrap().send(()).unwrap(),
+                            9 => stop.take().unwrap().send(()).unwrap(),
                             _ => {}
                         }
                         Ok(())
@@ -1220,6 +1269,8 @@ mod tests {
                         ("@Kai one more", "wake"),
                         ("@Kai and also", "wake"),
                         ("@Kai go on", "wake"),
+                        // The refill is not in yet, but this one outlives it.
+                        ("@Kai meanwhile", "paused"),
                         ("@Kai go on", "wake"),
                         ("@Kai and this", "paused"),
                     ]

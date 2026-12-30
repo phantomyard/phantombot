@@ -181,9 +181,9 @@ a group message (a live reply, `group post`, a background report) first writes a
 note in the persona's `phantomchat-handoffs/` (`own_handoffs.rs`). The listener
 puts those notes in the group's budget before it judges the next live message,
 by the rule teammates apply on receipt, and removes them once that message is
-delivered. A message is judged as of its arrival at this host, the clock the notes
-are stamped with: what we sent while it waited is neither held against a teammate
-nor refilled by a person. Never order by the sender's timestamp, whose clock can be
+delivered. A message is judged as of its first arrival at this host, also when a
+failed delivery makes it come again after newer ones: later handoffs, ours or a
+teammate's, are neither held against a teammate nor refilled by a person. Never order by the sender's timestamp, whose clock can be
 hours off. Never count from the relays' copy of our own message: a teammate's
 answer, or a person's refill, can arrive before it. Never count in the sending
 process alone: a background run does not share the listener's budget.
