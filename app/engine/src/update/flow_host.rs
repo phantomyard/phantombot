@@ -34,7 +34,7 @@ impl SystemUpdateFlowDeps {
     pub fn new() -> Self {
         SystemUpdateFlowDeps {
             env: std::env::vars().collect(),
-            desktop: !crate::build_kind::is_engine_only(),
+            desktop: crate::build_kind::updates_as_bundle(),
             shutdown: Box::new(|| std::process::exit(0)),
         }
     }
@@ -107,7 +107,7 @@ pub struct SystemHeartbeatNotifyDeps {
 impl SystemHeartbeatNotifyDeps {
     pub fn new() -> Self {
         SystemHeartbeatNotifyDeps {
-            desktop: !crate::build_kind::is_engine_only(),
+            desktop: crate::build_kind::updates_as_bundle(),
             http: ReqwestTelegramHttp,
         }
     }
@@ -135,7 +135,8 @@ impl HeartbeatNotifyDeps for SystemHeartbeatNotifyDeps {
     }
 
     fn detect_target(&mut self, platform: &str, arch: &str) -> Option<String> {
-        releases::detect_supported_target(platform, arch).map(str::to_string)
+        let target = releases::detect_supported_target(platform, arch)?;
+        crate::build_kind::update_target(target).map(str::to_string)
     }
 
     fn find_latest_release(
@@ -174,7 +175,8 @@ impl UpdateFlowDeps for SystemUpdateFlowDeps {
     }
 
     fn detect_target(&mut self, platform: &str, arch: &str) -> Option<String> {
-        releases::detect_supported_target(platform, arch).map(str::to_string)
+        let target = releases::detect_supported_target(platform, arch)?;
+        crate::build_kind::update_target(target).map(str::to_string)
     }
 
     fn find_latest_release(

@@ -66,7 +66,7 @@ pub fn ensure(
 
 /// A new terminal finds `~/.local/bin`: the line install.sh adds, unless a
 /// shell file already names that folder.
-fn put_on_path(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> io::Result<()> {
+pub(super) fn put_on_path(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> io::Result<()> {
     const FILES: [&str; 6] = [
         ".zshrc",
         ".zprofile",

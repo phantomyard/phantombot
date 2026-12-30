@@ -3696,6 +3696,7 @@ dependencies = [
  "block2",
  "gtk",
  "keyring",
+ "libc",
  "log",
  "minisign-verify",
  "objc2",

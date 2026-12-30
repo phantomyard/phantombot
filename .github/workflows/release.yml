@@ -361,6 +361,14 @@ jobs:
           mkdir -p app/out
           cp app/target/release/bundle/deb/*.deb "app/out/phantomyard-${TAG}-linux-x64.deb"
           cp app/target/release/bundle/appimage/*.AppImage "app/out/phantomyard-${TAG}-linux-x64.AppImage"
+          # The app's copy in the user's own folder updates with this one file.
+          # Taken out of the .deb: the bundler marks the program as a package's
+          # there, and only that one moves and updates itself.
+          dpkg-deb -x "app/out/phantomyard-${TAG}-linux-x64.deb" "$RUNNER_TEMP/deb"
+          program="app/out/phantomyard-${TAG}-linux-x64"
+          cp "$RUNNER_TEMP/deb/usr/bin/phantomyard-ai" "$program"
+          grep -aq __TAURI_BUNDLE_TYPE_VAR_DEB "$program"
+          [ "$("$program" --version)" = "$VERSION" ]
           ls -l app/out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -573,6 +581,7 @@ jobs:
             "phantombot-${TAG}-darwin-x64" "phantombot-${TAG}-darwin-arm64" \
             "phantombot-${TAG}-windows-x64.exe" "phantombot-${TAG}-windows-arm64.exe" \
             "phantomyard-${TAG}-linux-x64.deb" "phantomyard-${TAG}-linux-x64.AppImage" \
+            "phantomyard-${TAG}-linux-x64" \
             "phantomyard-${TAG}-macos-arm64.dmg" "phantomyard-${TAG}-macos-arm64.app.tar.gz" \
             "phantomyard-${TAG}-macos-x64.dmg" "phantomyard-${TAG}-macos-x64.app.tar.gz" \
             "phantomyard-${TAG}-windows-x64.exe" "phantomyard-${TAG}-windows-arm64.exe"; do
@@ -850,7 +859,7 @@ jobs:
             || { echo "::error::missing TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)"; exit 1; }
           sigs="$RUNNER_TEMP/updater-sigs"
           mkdir -p "$sigs"
-          for suffix in linux-x64.deb linux-x64.AppImage macos-arm64.app.tar.gz macos-x64.app.tar.gz windows-x64.exe windows-arm64.exe; do
+          for suffix in linux-x64.deb linux-x64.AppImage linux-x64 macos-arm64.app.tar.gz macos-x64.app.tar.gz windows-x64.exe windows-arm64.exe; do
             f="dist/phantomyard-${TAG}-${suffix}"
             node app/node_modules/@tauri-apps/cli/tauri.js signer sign "$f" >/dev/null
             mv "$f.sig" "$sigs/"
@@ -930,7 +939,8 @@ jobs:
           - macOS: phantomyard-${TAG}-macos-arm64.dmg (Apple Silicon) or -macos-x64.dmg (Intel), Developer ID signed + notarized
           - Linux: phantomyard-${TAG}-linux-x64.deb or .AppImage
           The phantombot inside the app is built from this same commit.
-          (.app.tar.gz files and phantomyard-update.json are for the in-app updater.)
+          (.app.tar.gz files, phantomyard-${TAG}-linux-x64 without an ending and
+          phantomyard-update.json are for the updater.)
 
           ## phantombot
 

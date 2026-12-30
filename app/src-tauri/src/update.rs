@@ -164,6 +164,8 @@ pub enum Install {
     App,
     AppImage,
     Deb,
+    /// Linux: the one file in the user's own folder (home_copy.rs).
+    HomeCopy,
     /// A bundle type we do not ship updates for (msi, rpm, pacman).
     Other,
 }
@@ -315,6 +317,8 @@ pub enum InstallAction<S = ()> {
     /// the staged update + bytes, handed over under the same lock that
     /// checked them.
     InstallAndRestart(S),
+    /// The new program is in place already ([`Updater::replaced`]).
+    Restart,
 }
 
 /// The updater: settings on disk, the page's state and the session-only
@@ -339,6 +343,8 @@ pub struct Updater<P = (), B = ()> {
     /// "Restart and install" — e.g. pressed during the pkexec prompt — is a
     /// no-op instead of reporting the handed-off download as gone (#848).
     installing: bool,
+    /// Another process put the available version in place.
+    in_place: bool,
 }
 
 struct Staged<P, B> {
@@ -377,6 +383,7 @@ impl<P, B> Updater<P, B> {
             generation: 0,
             staged: None,
             installing: false,
+            in_place: false,
         }
     }
 
@@ -408,7 +415,7 @@ impl<P, B> Updater<P, B> {
         let Some(channel) = Channel::parse(channel) else {
             return false;
         };
-        if channel == self.settings.channel || self.installing {
+        if channel == self.settings.channel || self.installing || self.in_place {
             return false;
         }
         self.generation += 1;
@@ -504,6 +511,32 @@ impl<P, B> Updater<P, B> {
         true
     }
 
+    /// `/update` replaced the program with `version` while the app runs: only a
+    /// restart is left. False when there is nothing to offer.
+    pub fn replaced(&mut self, version: &str, now: i64) -> bool {
+        if self.installing || version == self.state.current_version {
+            return false;
+        }
+        if self.in_place && self.state.available_version.as_deref() == Some(version) {
+            return true;
+        }
+        // Whatever was being checked or downloaded is overtaken.
+        self.generation += 1;
+        self.staged = None;
+        self.in_place = true;
+        self.state.status = "ready";
+        self.state.error = None;
+        self.state.progress_percent = Some(100);
+        self.state.available_version = Some(version.into());
+        self.state.release_url = release_page(version);
+        self.refresh_notify(now);
+        true
+    }
+
+    pub fn is_installing(&self) -> bool {
+        self.installing
+    }
+
     /// The update to download for this generation, while it is downloading.
     pub fn download_target(&self, generation: u64) -> Option<&P> {
         if generation != self.generation || self.state.status != "downloading" {
@@ -595,6 +628,10 @@ impl<P, B> Updater<P, B> {
             return InstallAction::Nothing;
         }
         let action = match (self.is_auto(), self.state.status) {
+            (_, "ready") if self.in_place => {
+                self.installing = true;
+                InstallAction::Restart
+            }
             (true, "ready") => {
                 let staged = self
                     .staged
@@ -1101,5 +1138,38 @@ mod tests {
         let mut tampered = data.to_vec();
         tampered[0] ^= 1;
         assert!(key.verify(&tampered, &sig, false).is_err());
+    }
+
+    #[test]
+    fn a_program_replaced_from_outside_only_needs_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut u: Updater = Updater::new(dir.path(), "1.1.20".into(), ("auto", None));
+        assert!(!u.replaced("1.1.20", 0), "this version again");
+        // It overtakes a check that is still out.
+        let old = u.begin_check().unwrap();
+        assert!(u.replaced("1.1.21", 0));
+        assert!(!u.finish_check(old, Ok(None), 0));
+        assert_eq!(u.state().status, "ready");
+        assert!(u.state().notify_pending);
+        u.dismiss();
+        u.refresh_notify(0);
+        assert!(
+            u.replaced("1.1.21", 0) && !u.state().notify_pending,
+            "told once"
+        );
+        assert!(!u.set_channel("preview"));
+        assert_eq!(u.install(), InstallAction::Restart);
+        assert_eq!(u.install(), InstallAction::Nothing);
+    }
+
+    #[test]
+    fn the_copy_in_the_users_folder_needs_no_password_tool() {
+        let input = CapabilityInput {
+            install: Install::HomeCopy,
+            debug_build: false,
+            has_pkexec: false,
+            read_only_location: false,
+        };
+        assert_eq!(capability(input), ("auto", None));
     }
 }

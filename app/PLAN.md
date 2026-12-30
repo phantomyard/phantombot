@@ -47,7 +47,9 @@ Decided with the principal 2026-12-19.
   `-darwin-arm64`, `-windows-x64.exe` and `-windows-arm64.exe` — are the
   engine-only build (release `phantomyard-native`): no GTK, WebKit, libsoup,
   AppKit or WebView2 is linked, so a server starts one with no display. The
-  desktop app ships only in its own installers. Decided with the principal:
+  desktop app ships in its own installers, and since 2026-12-29 also as the one
+  Linux file its copy in the user's folder updates with
+  (`phantomyard-<tag>-linux-x64`). Decided with the principal:
   the two Linux files 2026-12-25, macOS and Windows 2026-12-26. Each keeps
   the floor of the TypeScript file it replaces, so an old host still starts
   after updating: Linux glibc 2.17 (cargo-zigbuild against the 2.17 stubs;

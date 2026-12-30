@@ -258,10 +258,14 @@
     var title = el('div', 'popup-title', String(request.app || 'Phantomyard Desktop'));
     header.appendChild(title);
     var description = el('p', 'popup-description');
-    description.appendChild(document.createTextNode(String(request.app || 'Phantomyard Desktop') + ' wants to ' + String(request.what || 'do this') + '.'));
-    description.appendChild(el('br'));
-    description.appendChild(el('br'));
-    description.appendChild(document.createTextNode('You can change this later in Settings → Privacy & Security → Permissions.'));
+    if (request.question) {
+      description.appendChild(document.createTextNode(String(request.question)));
+    } else {
+      description.appendChild(document.createTextNode(String(request.app || 'Phantomyard Desktop') + ' wants to ' + String(request.what || 'do this') + '.'));
+      description.appendChild(el('br'));
+      description.appendChild(el('br'));
+      description.appendChild(document.createTextNode('You can change this later in Settings → Privacy & Security → Permissions.'));
+    }
     var buttons = el('div', 'popup-buttons');
     var finish = function (choice) {
       if (done) return;
@@ -287,10 +291,10 @@
       });
       return b;
     };
-    var allow = button('Allow', 'allow');
+    var allow = button(String(request.yes || 'Allow'), 'allow');
     buttons.appendChild(allow);
-    buttons.appendChild(button('Always allow', 'always'));
-    buttons.appendChild(button('Deny', 'deny', true));
+    if (!request.question) buttons.appendChild(button('Always allow', 'always'));
+    buttons.appendChild(button(String(request.no || 'Deny'), 'deny', !request.question));
     box.appendChild(header);
     box.appendChild(description);
     box.appendChild(buttons);

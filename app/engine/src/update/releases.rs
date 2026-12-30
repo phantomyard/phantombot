@@ -124,9 +124,16 @@ pub fn detect_supported_target(proc_platform: &str, proc_arch: &str) -> Option<&
     }
 }
 
+/// The desktop app as one bare file, for its copy in the user's own folder.
+/// Never what the engine-only build asks for, nor the other way round.
+pub const DESKTOP_LINUX_TARGET: &str = "desktop-linux-x64";
+
 /// The release asset filename for a (tag, target). Windows binaries carry a
 /// `.exe` suffix (that's how the release workflow uploads them).
 pub fn release_asset_name(tag: &str, target: &str) -> String {
+    if target == DESKTOP_LINUX_TARGET {
+        return format!("phantomyard-{tag}-linux-x64");
+    }
     let base = format!("phantombot-{tag}-{target}");
     if target.starts_with("windows-") {
         format!("{base}.exe")
@@ -1222,5 +1229,16 @@ mod tests {
             vault_tracked: &other,
             vault_loaded_persona_dir: false,
         }));
+    }
+
+    #[test]
+    fn the_app_and_the_small_build_never_take_each_others_file() {
+        let app = release_asset_name("v1.1.600", DESKTOP_LINUX_TARGET);
+        assert_eq!(app, "phantomyard-v1.1.600-linux-x64");
+        // No PC detects as the app's target; only the app's own copy asks.
+        assert!(!SUPPORTED_TARGETS.contains(&DESKTOP_LINUX_TARGET));
+        for target in SUPPORTED_TARGETS {
+            assert!(release_asset_name("v1.1.600", target).starts_with("phantombot-"));
+        }
     }
 }

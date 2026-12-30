@@ -241,6 +241,7 @@ guards; see the [recovery contract](docs/contributing/invariants/harnesses.md#co
 - [94](docs/contributing/invariants/release-and-install.md#inv-94) Fleet update resolution accepts only `vX.Y.Z` tags.
 - [95](docs/contributing/invariants/release-and-install.md#inv-95) A signed Windows installer passes only on full cryptographic verification plus an exact signer CN — never on the CN alone.
 - [107](docs/contributing/invariants/release-and-install.md#inv-107) Every Desktop install adds the `phantombot` command, and never takes the name from a phantombot that is already there.
+- [109](docs/contributing/invariants/release-and-install.md#inv-109) A Linux PC with the desktop app has ONE copy of the program, in the user's folder, and it is only ever replaced by the full program.
 
 ### CLI, TUI and wizards — [cli-tui-and-wizards.md](docs/contributing/invariants/cli-tui-and-wizards.md)
 

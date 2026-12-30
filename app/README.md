@@ -47,7 +47,8 @@ Every command runs in the app's own process (`engine/`) on the normal
 phantombot data, the same personas a standalone phantombot on that machine
 sees. The contract tests (`tests/contract/`, app/PLAN.md) hold the answers to
 the recorded ones. The desktop app keeps its own engine
-root. `update` is refused: the app updates as a bundle. No route but Desktop starts GTK, so a Linux server runs them
+root. `update` is refused where the app updates as a bundle; the Linux copy in
+the user's folder (below) replaces itself. No route but Desktop starts GTK, so a Linux server runs them
 with the libraries installed and no display.
 
 On Windows the release build is a GUI program, so a double-click opens no
@@ -63,6 +64,28 @@ Desktop runs
 in `<install dir>\bin`, with a second name `phantombot.com`, and adds that folder to the user's PATH
 (`src-tauri/windows/hooks.nsh`); uninstall takes the entry out again. Open a
 new terminal after installing.
+
+## One copy per Linux PC
+
+The .deb is an installer, not the place the app lives. Started from `/usr/bin`,
+the app copies itself to `~/.local/bin/phantomyard-ai`, makes `phantombot` there
+a link to it, and goes on as that copy. The phantom's service is restarted on it
+and watched for 20 seconds; if it does not stay up, the old files come back and
+the app returns to `/usr/bin`. A minute after the window opens, the app asks once
+a week at most to remove the package, with the last password it needs. The
+window libraries are marked as wanted first, so `apt autoremove` leaves them.
+
+From then on the app's update and `phantombot update` replace that one file
+(`phantomyard-<tag>-linux-x64`) without a password, and the app and the phantom
+both restart on it. The code is `engine/src/desktop/home_copy.rs` (the rules)
+and `src-tauri/src/home_copy.rs` (window, menu entry, restart); see
+[rule 109](../docs/contributing/invariants/release-and-install.md#inv-109).
+
+To remove the app from such a PC: `phantombot uninstall`, then delete
+`~/.local/bin/phantomyard-ai`, `~/.local/bin/.phantomyard-ai.lock`,
+`~/.local/bin/phantombot`,
+`~/.local/share/applications/Phantomyard Desktop.desktop` and
+`~/.config/autostart/phantomyard-ai.desktop`.
 
 ## Models of a phantom
 
@@ -116,8 +139,8 @@ The app is built, signed and released together with phantombot, same version.
   `releases/latest/download/phantomyard-update.json`, preview the newest
   release carrying that manifest; every download is
   verified against the minisign key in `tauri.conf.json` before it installs.
-  Windows (NSIS), macOS (.app), AppImage and .deb (via pkexec) install
-  themselves; other installs are notified and sent to the release page.
+  Windows (NSIS), macOS (.app), AppImage, the Linux copy in the user's folder
+  and .deb (via pkexec) install themselves; other installs are notified and sent to the release page.
   The release key's private half is the `release-signing` environment's
   `TAURI_SIGNING_PRIVATE_KEY`; losing it means installed apps can never
   update again. `PHANTOMYARD_UPDATE_FEED=<https url>` points a test install

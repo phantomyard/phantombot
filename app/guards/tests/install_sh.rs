@@ -209,3 +209,28 @@ fn the_success_line_never_carries_the_old_typo() {
     let text = fs::read_to_string(repo_root().join("install.sh")).expect("install.sh");
     assert!(!text.contains("succesfully"));
 }
+
+/// Phantomyard Desktop's copy in ~/.local/bin already is the phantombot; the
+/// engine-only file must not take its place. No network: it stops before that.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_desktop_apps_own_copy_is_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let app = fake_bin(&bin, "echo 'phantombot probe: ok'");
+    fs::rename(app, bin.join("phantomyard-ai")).unwrap();
+    let out = Command::new("sh")
+        .arg(repo_root().join("install.sh"))
+        .env("PHANTOMBOT_INSTALL_DIR", &bin)
+        .env("PHANTOMBOT_SKIP_TUI", "1")
+        .env("HOME", dir.path())
+        .env_remove("PHANTOMBOT_DEV_BIN")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success());
+    assert!(said.contains("part of Phantomyard Desktop"), "{said}");
+    assert!(!bin.join("phantombot").exists());
+}

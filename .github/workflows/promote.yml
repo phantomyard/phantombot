@@ -164,6 +164,14 @@ jobs:
             mkdir -p "$RUNNER_TEMP/m"
             gh release download "$TAG" --pattern phantomyard-update.json --dir "$RUNNER_TEMP/m"
             app/target/debug/phantomyard-updater-manifest --check "${TAG#v}" "$RUNNER_TEMP/m/phantomyard-update.json"
+            # The one-file Linux program: its file and its manifest entry come
+            # together. Releases from before it have neither.
+            FILE=$(echo "$ASSETS" | grep -cx -- "phantomyard-${TAG}-linux-x64" || true)
+            ENTRY=$(jq '[.platforms["linux-x86_64-program"] // empty] | length' "$RUNNER_TEMP/m/phantomyard-update.json")
+            if [ "$FILE" != "$ENTRY" ]; then
+              echo "::error::release ${TAG}: phantomyard-${TAG}-linux-x64 and its manifest entry do not match"
+              exit 1
+            fi
           fi
           echo "app=$APP" >> "$GITHUB_OUTPUT"
 
