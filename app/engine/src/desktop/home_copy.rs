@@ -823,7 +823,7 @@ mod tests {
         assert!(!pc.copy.cleanup_due(0), "not before the phantom is proven");
 
         assert_eq!(pc.settle(), Settled::Good);
-        assert_eq!(pc.phantom.restarts, [program.clone()]);
+        assert_eq!(pc.phantom.restarts, std::slice::from_ref(&program));
         assert_eq!(pc.copy.state().phase, Phase::Done);
         assert!(!pc.copy.backup().exists());
         let left: Vec<_> = fs::read_dir(pc.copy.bin()).unwrap().collect();
