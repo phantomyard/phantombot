@@ -23,7 +23,8 @@ use crate::engine_scope::inherit_scope;
 const TICK_EVERY: Duration = Duration::from_secs(3);
 /// A relay that does not take them is tried less and less often.
 const RETRY_AT_MOST: Duration = Duration::from_secs(60);
-/// How long the end of a run waits for its stop to go out.
+/// How long the end of a run waits at most for one relay to confirm its stop.
+/// Only a run whose relays are all silent comes near it.
 const STOP_WAIT: Duration = Duration::from_millis(1_500);
 
 /// The dots show until this is dropped.
@@ -65,10 +66,14 @@ impl Dots {
         let (stop, stopped) = watch::channel(false);
         let (done, ended) = mpsc::channel();
         std::thread::spawn(inherit_scope(move || {
+            // The first confirmation ends the wait, and so does the last failure,
+            // which drops `done`. The other relays go on in the background.
             let _ = block_on(join_all(
-                relays.iter().map(|url| self.on(url, stopped.clone())),
+                relays
+                    .iter()
+                    .map(|url| self.on(url, stopped.clone(), &done)),
             ));
-            let _ = done.send(());
+            drop(done);
         }));
         Working { stop, ended }
     }
@@ -89,53 +94,53 @@ impl Dots {
         readers
     }
 
-    async fn on(&self, url: &str, mut stopped: watch::Receiver<bool>) {
+    /// Ticks until the run ends, which breaks off whatever this relay is doing: a
+    /// connection being made, or an answer that may never come. The stop then goes
+    /// behind the last tick, on the connection that carried it. Without an open
+    /// connection there is no stop, and the app drops the dots by itself.
+    async fn on(&self, url: &str, mut stopped: watch::Receiver<bool>, done: &mpsc::Sender<()>) {
         let mut relay = None;
-        let mut wait = self.every;
-        while !*stopped.borrow() {
-            wait = match self.tick(url, &mut relay, &stopped).await {
-                Ok(()) => self.every,
-                Err(_) => {
-                    relay = None;
-                    (wait * 2).min(RETRY_AT_MOST)
-                }
-            };
-            let _ = tokio::time::timeout(wait, stopped.wait_for(|stop| *stop)).await;
+        tokio::select! {
+            biased;
+            _ = stopped.wait_for(|stop| *stop) => {}
+            _ = self.keep_ticking(url, &mut relay) => {}
         }
-        // Only where dots may be showing, and behind them on the same connection.
+        // Confirmed, not just written: a relay may drop an event it has not
+        // handled yet when the connection closes behind it.
         if let Some(relay) = &mut relay {
-            let _ = self.send(relay, "stop", || true).await;
+            if self.publish(relay, "stop").await.is_ok() {
+                let _ = done.send(());
+            }
         }
     }
 
-    async fn tick(
-        &self,
-        url: &str,
-        relay: &mut Option<RelaySession>,
-        stopped: &watch::Receiver<bool>,
-    ) -> relay_session::Result<()> {
-        let running = || !*stopped.borrow();
+    async fn keep_ticking(&self, url: &str, relay: &mut Option<RelaySession>) {
+        let mut wait = self.every;
+        loop {
+            wait = match self.tick(url, relay).await {
+                Ok(()) => self.every,
+                Err(_) => {
+                    *relay = None;
+                    (wait * 2).min(RETRY_AT_MOST)
+                }
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn tick(&self, url: &str, relay: &mut Option<RelaySession>) -> relay_session::Result<()> {
         if let Some(open) = relay {
-            if self.send(open, "", running).await.is_ok() || !running() {
+            if self.publish(open, "").await.is_ok() {
                 return Ok(());
             }
             // Most likely closed by the relay since the last tick.
         }
         *relay = None;
         let open = relay.insert(RelaySession::connect(url, self.keys.clone()).await?);
-        match self.send(open, "", running).await {
-            // Kept open for the stop: an earlier connection may have ticked.
-            Err(_) if !running() => Ok(()),
-            sent => sent,
-        }
+        self.publish(open, "").await
     }
 
-    async fn send(
-        &self,
-        relay: &mut RelaySession,
-        marker: &str,
-        allowed: impl Fn() -> bool,
-    ) -> relay_session::Result<()> {
+    async fn publish(&self, relay: &mut RelaySession, marker: &str) -> relay_session::Result<()> {
         let readers = self.readers();
         if readers.is_empty() {
             return Ok(());
@@ -143,7 +148,7 @@ impl Dots {
         let now = crate::js::now_ms() as u64;
         let event = typing_event(&self.keys, Some(&self.group), &readers, marker, now)
             .map_err(|_| relay_session::Error::InvalidRequest)?;
-        relay.publish_when(&event, allowed).await
+        relay.publish(&event).await
     }
 }
 

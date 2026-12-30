@@ -10,6 +10,13 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A relay that takes `ticks_per_connection` events, then hangs up. Every event
 /// comes out with the number of the connection it was sent on.
 fn relay(ticks_per_connection: usize) -> (String, mpsc::Receiver<(usize, Event)>) {
+    relay_that(ticks_per_connection, true)
+}
+
+fn relay_that(
+    ticks_per_connection: usize,
+    answers: bool,
+) -> (String, mpsc::Receiver<(usize, Event)>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel();
@@ -26,7 +33,9 @@ fn relay(ticks_per_connection: usize) -> (String, mpsc::Receiver<(usize, Event)>
                 if tx.send((connection, event)).is_err() {
                     return;
                 }
-                let _ = peer.send(Message::Text(ok.to_string().into()));
+                if answers {
+                    let _ = peer.send(Message::Text(ok.to_string().into()));
+                }
             }
         }
     });
@@ -84,10 +93,18 @@ fn the_dots_tick_for_the_group_and_stop_with_the_run() {
         assert_eq!(json!(event.tags), expected);
     }
     drop(working);
-    // The drop waited for it, so it is here already, and it is the last.
-    let rest: Vec<_> = events.try_iter().collect();
-    let (connection, last) = rest.last().unwrap();
-    assert_eq!((*connection, last.content.as_str()), (0, "stop"));
+    assert_stop_is_last(&events);
+}
+
+/// Everything on the first connection, and nothing behind the stop.
+fn assert_stop_is_last(events: &mpsc::Receiver<(usize, Event)>) {
+    loop {
+        let (connection, event) = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(connection, 0);
+        if event.content == "stop" {
+            break;
+        }
+    }
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
@@ -116,19 +133,36 @@ fn someone_who_left_sees_nothing_and_a_removed_phantom_shows_nothing() {
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
-#[test]
-fn a_silent_relay_never_holds_up_the_run() {
+/// The end of a run with a healthy relay next to `other`. Well under
+/// `STOP_WAIT`: the drop was told that the stop is out, it did not give up.
+fn end_next_to(other: &str, ready: impl FnOnce()) {
     let room = Room::new();
-    // Accepts the connection in the kernel and never says a word.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mute = format!("ws://{}", listener.local_addr().unwrap());
     let (url, events) = relay(usize::MAX);
-    let working = room.work(Duration::from_millis(20), &[&mute, &url]);
+    let working = room.work(Duration::from_millis(20), &[other, &url]);
     events.recv_timeout(WAIT).unwrap();
+    ready();
     let ending = Instant::now();
     drop(working);
-    assert!(ending.elapsed() < STOP_WAIT + Duration::from_secs(1));
-    assert_eq!(events.try_iter().last().unwrap().1.content, "stop");
+    let took = ending.elapsed();
+    assert!(took < STOP_WAIT / 2, "{took:?}");
+    assert_stop_is_last(&events);
+}
+
+#[test]
+fn a_relay_that_never_finishes_connecting_does_not_hold_up_the_report() {
+    // Accepts the connection in the kernel and never says a word.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    end_next_to(&format!("ws://{}", listener.local_addr().unwrap()), || {});
+}
+
+#[test]
+fn a_relay_that_never_answers_a_tick_gets_its_stop_and_does_not_hold_up_the_report() {
+    let (mute, heard) = relay_that(usize::MAX, false);
+    end_next_to(&mute, || {
+        assert_eq!(heard.recv_timeout(WAIT).unwrap().1.content, "");
+    });
+    // Behind the unanswered tick, on the same connection.
+    assert_stop_is_last(&heard);
 }
 
 #[test]
