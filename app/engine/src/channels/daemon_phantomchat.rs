@@ -725,7 +725,7 @@ pub(super) async fn receive(
         },
         async |inbound, group_delivery| {
             let (rumor, live) = match inbound {
-                Inbound::Message { rumor, live } => (rumor, live),
+                Inbound::Message { rumor, live, .. } => (rumor, live),
                 Inbound::Reaction { event, live } => {
                     // Arrival-time live gate: a reaction queued before EOSE
                     // must not wake a turn just because EOSE fired.

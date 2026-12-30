@@ -460,10 +460,15 @@ fn transport_deduplicates_between_reader_and_catchup() {
         };
         assert!(!live);
         transport
-            .ingest(notice.result.unwrap(), live, async |inbound| {
-                assert!(matches!(inbound, Inbound::Reaction { live: false, .. }));
-                Ok(())
-            })
+            .ingest(
+                notice.result.unwrap(),
+                live,
+                notice.received_at,
+                async |inbound| {
+                    assert!(matches!(inbound, Inbound::Reaction { live: false, .. }));
+                    Ok(())
+                },
+            )
             .await
             .unwrap();
         let TransportWake::Read { notice, live } = transport.next().await.unwrap() else {

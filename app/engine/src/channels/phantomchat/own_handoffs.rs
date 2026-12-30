@@ -18,6 +18,8 @@ const DIR: &str = "phantomchat-handoffs";
 pub struct OwnHandoff {
     path: PathBuf,
     pub text: String,
+    /// When it was noted, in ms: just before it went out.
+    pub sent_ms: u64,
 }
 
 /// Note a group message we are about to publish. Best effort: a note that
@@ -32,7 +34,7 @@ pub fn note(persona_dir: &Path, group_id: &str, text: &str) {
     let written = private_dir(&dir).and_then(|()| {
         crate::turn::cooldown_persist::write_file_atomic(
             &dir.join(format!("{:032x}.json", rand::random::<u128>())),
-            &json!({"group": group_id, "text": text}).to_string(),
+            &json!({"group": group_id, "text": text, "at": crate::js::now_ms() as u64}).to_string(),
         )
     });
     if let Err(error) = written {
@@ -50,6 +52,7 @@ pub fn pending(persona_dir: &Path, group_id: &str) -> Vec<OwnHandoff> {
         .filter_map(|path| {
             let note: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
             (note["group"] == group_id).then(|| OwnHandoff {
+                sent_ms: note["at"].as_u64().unwrap_or_default(),
                 text: note["text"].as_str().unwrap_or_default().to_owned(),
                 path,
             })

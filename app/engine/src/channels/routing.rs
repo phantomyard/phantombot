@@ -147,7 +147,11 @@ pub fn format_group_context(entries: &[(String, String)]) -> String {
 #[derive(Clone, Debug)]
 pub struct HandoffBudget {
     limit: u64,
+    /// Teammates' handoffs since a person last spoke.
     count: u64,
+    /// When we sent ours (ms). A person's message can be judged after a handoff
+    /// that followed it, so it must be able to tell which ones it refills.
+    own: Vec<u64>,
     paused_notified: bool,
 }
 
@@ -172,27 +176,32 @@ impl HandoffBudget {
         Self {
             limit,
             count: 0,
+            own: Vec::new(),
             paused_notified: false,
         }
     }
 
-    pub fn human_message(&mut self) {
+    /// A person spoke at `at_ms`: what we sent after that is still spent.
+    pub fn human_message(&mut self, at_ms: u64) {
         self.count = 0;
+        self.own.retain(|sent| *sent >= at_ms);
         self.paused_notified = false;
     }
 
-    /// Count a message that hands off to anyone but its sender: once, however
-    /// many teammates it names. One rule for our own messages and theirs, so
-    /// every phantom's count agrees.
-    fn count_handoff(&mut self, text: &str, sender_name: &str, roster: &[String]) -> bool {
+    fn spent(&self) -> u64 {
+        self.count.saturating_add(self.own.len() as u64)
+    }
+
+    /// Whether a message hands off to anyone but its sender. It counts once,
+    /// however many teammates it names. One rule for our own messages and
+    /// theirs, so every phantom's count agrees.
+    fn is_handoff(text: &str, sender_name: &str, roster: &[String]) -> bool {
         let others: Vec<String> = roster
             .iter()
             .filter(|n| n.to_lowercase() != sender_name.to_lowercase())
             .cloned()
             .collect();
-        let handoff = !match_at_mentions(text, &others).is_empty();
-        self.count = self.count.saturating_add(u64::from(handoff));
-        handoff
+        !match_at_mentions(text, &others).is_empty()
     }
 
     pub fn phantom_message(
@@ -202,15 +211,16 @@ impl HandoffBudget {
         roster: &[String],
         self_name: &str,
     ) -> HandoffDecision {
-        if !self.count_handoff(text, sender_name, roster) {
+        if !Self::is_handoff(text, sender_name, roster) {
             return HandoffDecision {
                 wake: false,
                 pause_notice: None,
                 woken_by_phantom: false,
             };
         }
+        self.count = self.count.saturating_add(1);
         let for_us = !match_at_mentions(text, &[self_name.to_owned()]).is_empty();
-        let wake = for_us && self.count <= self.limit;
+        let wake = for_us && self.spent() <= self.limit;
         let pause_notice = if for_us && !wake && !self.paused_notified {
             self.paused_notified = true;
             Some(format!(
@@ -239,12 +249,14 @@ pub struct GroupAddressing {
 impl GroupAddressing {
     /// A message we sent ourselves, from a turn or a background run. It wakes
     /// nobody here, but teammates count its handoff, so we do too.
-    pub fn own_message(&mut self, text: &str, roster: &[String], self_name: &str) {
-        self.handoffs.count_handoff(text, self_name, roster);
+    pub fn own_message(&mut self, text: &str, sent_ms: u64, roster: &[String], self_name: &str) {
+        if HandoffBudget::is_handoff(text, self_name, roster) {
+            self.handoffs.own.push(sent_ms);
+        }
     }
 
-    pub fn solo_human_message(&mut self, self_name: &str) {
-        self.handoffs.human_message();
+    pub fn solo_human_message(&mut self, at_ms: u64, self_name: &str) {
+        self.handoffs.human_message(at_ms);
         self.last_addressed = vec![self_name.to_owned()];
     }
 
@@ -275,8 +287,14 @@ impl GroupAddressing {
         });
     }
 
-    pub fn human_message(&mut self, text: &str, roster: &[String], self_name: &str) -> bool {
-        self.handoffs.human_message();
+    pub fn human_message(
+        &mut self,
+        text: &str,
+        at_ms: u64,
+        roster: &[String],
+        self_name: &str,
+    ) -> bool {
+        self.handoffs.human_message(at_ms);
         let matched = match_persona_names(text, roster);
         self.retain_current_addressees(roster);
         let (wake, addressed) = decide_group_reply(self_name, &matched, &self.last_addressed);
@@ -327,9 +345,9 @@ mod tests {
         let exhausted = group.phantom_message("@Kai again", "Lena", &roster, "Kai");
         assert!(!exhausted.wake);
         assert!(exhausted.pause_notice.is_some());
-        assert!(group.human_message("and this", &roster, "Kai"));
+        assert!(group.human_message("and this", 0, &roster, "Kai"));
         group.replay_human_message("Lena, check this", &roster, "Kai", true);
-        assert!(!group.human_message("and this", &roster, "Kai"));
+        assert!(!group.human_message("and this", 0, &roster, "Kai"));
     }
 
     #[test]
@@ -344,16 +362,23 @@ mod tests {
         // Kai's report names two teammates: one handoff on both sides. His
         // status line and his own name are none.
         for text in ["@Lena @Robbie please review", "All green", "@Kai"] {
-            kai.own_message(text, &roster, "Kai");
+            kai.own_message(text, 1, &roster, "Kai");
             lena.phantom_message(text, "Kai", &roster, "Lena");
-            assert_eq!(kai.handoffs.count, lena.handoffs.count, "{text}");
+            assert_eq!(kai.handoffs.spent(), lena.handoffs.spent(), "{text}");
         }
-        assert_eq!(kai.handoffs.count, 1);
+        assert_eq!(kai.handoffs.spent(), 1);
         for _ in 0..2 {
             assert!(kai.phantom_message("@Kai", "Lena", &roster, "Kai").wake);
         }
         let spent = kai.phantom_message("@Kai", "Lena", &roster, "Kai");
         assert!(!spent.wake && spent.pause_notice.is_some());
+        // A person's message clears what was sent before it, and only that,
+        // however late it is judged.
+        kai.own_message("@Lena one more", 5, &roster, "Kai");
+        kai.human_message("continue", 4, &roster, "Kai");
+        assert_eq!(kai.handoffs.spent(), 1);
+        kai.human_message("continue", 6, &roster, "Kai");
+        assert_eq!(kai.handoffs.spent(), 0);
     }
 
     #[test]
@@ -362,17 +387,17 @@ mod tests {
         let roster = ["Kai".to_owned(), "Lena".to_owned(), "Robbie".to_owned()];
         group.replay_human_message("Kai, check this", &roster, "Kai", true);
         group.replay_human_message("and this", &roster[1..], "Kai", true);
-        assert!(!group.human_message("one more", &roster, "Kai"));
+        assert!(!group.human_message("one more", 0, &roster, "Kai"));
     }
 
     #[test]
     fn human_follow_up_cannot_reuse_addressing_after_roster_removal() {
         let mut group = GroupAddressing::default();
         let roster = ["Kai".to_owned(), "Lena".to_owned()];
-        assert!(group.human_message("Kai, check this", &roster, "Kai"));
-        assert!(group.human_message("and this", &roster, "Kai"));
-        assert!(!group.human_message("and this", &roster[1..], "Kai"));
-        assert!(!group.human_message("and this", &roster, "Kai"));
+        assert!(group.human_message("Kai, check this", 0, &roster, "Kai"));
+        assert!(group.human_message("and this", 0, &roster, "Kai"));
+        assert!(!group.human_message("and this", 0, &roster[1..], "Kai"));
+        assert!(!group.human_message("and this", 0, &roster, "Kai"));
     }
 
     #[test]
@@ -466,7 +491,7 @@ mod tests {
                 .pause_notice,
             None
         );
-        budget.human_message();
+        budget.human_message(0);
         assert!(
             budget
                 .phantom_message("@Kai continue", "Lena", &roster, "Kai")
