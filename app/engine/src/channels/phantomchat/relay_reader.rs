@@ -3,6 +3,7 @@
 //! Events and EOSE enter one bounded ordered queue; downstream owns deduplication,
 //! ingestion and success-only catch-up bookkeeping. Connecting is not catch-up.
 use super::relay_session::{Error, Incoming, RelaySession, OPERATION_TIMEOUT};
+use crate::channels::moment::Moment;
 use futures_util::future::{select, Either};
 use nostr::{Filter, Keys, RelayUrl};
 use std::{collections::BTreeMap, time::Duration};
@@ -21,7 +22,7 @@ pub struct Subscription {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadNotice {
     pub relay: String,
-    pub received_at: Instant,
+    pub received_at: Moment,
     /// A failure never substitutes for an EOSE. No received payload is logged.
     pub result: Result<Incoming, Error>,
 }
@@ -194,7 +195,7 @@ async fn read_worker(
                                 if tx
                                     .send(ReadNotice {
                                         relay: relay.clone(),
-                                        received_at: Instant::now(),
+                                        received_at: Moment::now(),
                                         result: Ok(incoming),
                                     })
                                     .await
@@ -223,7 +224,7 @@ async fn read_worker(
         if tx
             .send(ReadNotice {
                 relay: relay.clone(),
-                received_at: Instant::now(),
+                received_at: Moment::now(),
                 result: Err(failure),
             })
             .await

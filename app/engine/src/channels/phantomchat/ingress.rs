@@ -1,11 +1,11 @@
 //! Shared ingress for subscription and catch-up events.
 use super::crypto::{is_v2, unwrap_nip17, Rumor, V2Context};
+use crate::channels::moment::Moment;
 use nostr::{Event, EventId, Keys, Kind, PublicKey};
 use std::{
     collections::{HashSet, VecDeque},
     hash::Hash,
 };
-use tokio::time::Instant;
 
 const HISTORY_LIMIT: usize = 5000;
 
@@ -37,7 +37,7 @@ pub enum Inbound {
         rumor: Rumor,
         live: bool,
         /// When it reached this host. It can wait behind slow deliveries.
-        received_at: Instant,
+        received_at: Moment,
     },
     Reaction {
         event: Box<Event>,
@@ -83,7 +83,7 @@ impl Ingress {
         &mut self,
         event: Event,
         live: bool,
-        received_at: Instant,
+        received_at: Moment,
         sink: F,
     ) -> Result<(), E>
     where
@@ -162,14 +162,12 @@ mod tests {
                 let (retry, _) = wrap_nip17(&sender, &pk, "hello", vec![], 123_000).unwrap();
                 assert_ne!(wraps[0].id, retry[0].id);
                 assert!(ingress
-                    .ingest(wraps[0].clone(), true, Instant::now(), |_| async {
-                        Err(())
-                    })
+                    .ingest(wraps[0].clone(), true, Moment::now(), |_| async { Err(()) })
                     .await
                     .is_err());
                 for event in [wraps[0].clone(), wraps[0].clone(), retry[0].clone()] {
                     ingress
-                        .ingest(event, true, Instant::now(), |message| {
+                        .ingest(event, true, Moment::now(), |message| {
                             delivered.push(message);
                             async { Ok::<_, ()>(()) }
                         })
@@ -199,14 +197,14 @@ mod tests {
                     .unwrap();
                 let mut ingress = Ingress::new(keys);
                 ingress
-                    .ingest(group.wraps[0].clone(), true, Instant::now(), |_| async {
+                    .ingest(group.wraps[0].clone(), true, Moment::now(), |_| async {
                         Err("live self-copy delivered")
                     })
                     .await
                     .unwrap();
                 let mut seen = false;
                 ingress
-                    .ingest(group.wraps[0].clone(), false, Instant::now(), |message| {
+                    .ingest(group.wraps[0].clone(), false, Moment::now(), |message| {
                         seen = matches!(message, Inbound::Message { live: false, .. });
                         async { Ok::<_, ()>(()) }
                     })

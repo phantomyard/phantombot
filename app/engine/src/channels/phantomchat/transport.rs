@@ -15,6 +15,7 @@ use super::{
 };
 use crate::channels::{
     daemon_phantomchat_intake::BotProfiles,
+    moment::Moment,
     routing::{GroupAddressing, HandoffDecision, Undelivered},
     vault_secret::parse_secret_command,
 };
@@ -148,7 +149,7 @@ impl GroupRoster {
         &self,
         state: &mut GroupAddressing,
         text: &str,
-        arrival: Instant,
+        arrival: Moment,
         self_name: &str,
         phantom_sender_name: Option<&str>,
     ) -> HandoffDecision {
@@ -214,23 +215,23 @@ fn live_addressing_keeps_human_thread_across_phantom_handoff() {
     };
     let mut state = GroupAddressing::default();
     assert!(
-        solo.address_live_message(&mut state, "hello", Instant::now(), "Kai", None)
+        solo.address_live_message(&mut state, "hello", Moment::now(), "Kai", None)
             .wake
     );
     assert!(
-        team.address_live_message(&mut state, "and this?", Instant::now(), "Kai", None)
+        team.address_live_message(&mut state, "and this?", Moment::now(), "Kai", None)
             .wake
     );
     assert!(
         !team
-            .address_live_message(&mut state, "Lena, hello", Instant::now(), "Kai", None)
+            .address_live_message(&mut state, "Lena, hello", Moment::now(), "Kai", None)
             .wake
     );
     assert!(
         team.address_live_message(
             &mut state,
             "@Kai take a look",
-            Instant::now(),
+            Moment::now(),
             "Kai",
             Some("Lena")
         )
@@ -238,7 +239,7 @@ fn live_addressing_keeps_human_thread_across_phantom_handoff() {
     );
     assert!(
         !team
-            .address_live_message(&mut state, "and this?", Instant::now(), "Kai", None)
+            .address_live_message(&mut state, "and this?", Moment::now(), "Kai", None)
             .wake
     );
 }
@@ -300,11 +301,11 @@ pub enum TransportStep {
 
 pub struct RelayTransport {
     closed: bool,
-    started: Instant,
+    started: Moment,
     cadence: Interval,
     initial_eose: HashSet<String>,
     read_relay_count: usize,
-    backlog_drained_at: Option<Instant>,
+    backlog_drained_at: Option<Moment>,
     ingress: Ingress,
     reader: RelayReader,
     catchup: RelayCatchUp,
@@ -313,7 +314,7 @@ pub struct RelayTransport {
 }
 
 /// Gift wraps that arrived over P2P (`inboundSink`), with their arrival time.
-pub type DirectWraps = mpsc::Receiver<(Event, Instant)>;
+pub type DirectWraps = mpsc::Receiver<(Event, Moment)>;
 
 impl RelayTransport {
     /// Open the receive transport for a configured persona. `v2` is shared with
@@ -374,8 +375,8 @@ impl RelayTransport {
             32,
             ReaderTiming::default(),
         )?;
-        let started = Instant::now();
-        let mut cadence = interval_at(started + POLL_INTERVAL, POLL_INTERVAL);
+        let started = Moment::now();
+        let mut cadence = interval_at(Instant::now() + POLL_INTERVAL, POLL_INTERVAL);
         cadence.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let read_relay_count = reader.relay_count();
         Ok(Self {
@@ -426,7 +427,7 @@ impl RelayTransport {
         };
         let Some(notice) = notice else {
             return Ok(TransportWake::Poll {
-                elapsed_ms: self.started.elapsed().as_millis() as u64,
+                elapsed_ms: Moment::now().since(self.started).as_millis() as u64,
             });
         };
         if self.backlog_drained_at.is_none()
@@ -518,7 +519,7 @@ impl RelayTransport {
         siblings: &HashSet<PublicKey>,
         rumor: &super::crypto::Rumor,
         live: bool,
-        arrival: Instant,
+        arrival: Moment,
         own_handoffs: &[OwnHandoff],
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
@@ -817,9 +818,9 @@ impl RelayTransport {
         .await
     }
 
-    fn live_at(&self, at: Instant) -> bool {
+    fn live_at(&self, at: Moment) -> bool {
         self.backlog_drained_at.is_some_and(|drained| at >= drained)
-            || at.saturating_duration_since(self.started) >= LIVE_FALLBACK
+            || at.since(self.started) >= LIVE_FALLBACK
     }
 
     /// The caller forwards the live snapshot carried by the read wake.
@@ -827,7 +828,7 @@ impl RelayTransport {
         &mut self,
         incoming: Incoming,
         live: bool,
-        received_at: Instant,
+        received_at: Moment,
         sink: impl AsyncFnOnce(Inbound) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if let Incoming::Event { event, .. } = incoming {
@@ -841,11 +842,11 @@ impl RelayTransport {
         now_seconds: u64,
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
     ) -> Option<Result<PullReport, Error>> {
-        let live = self.live_at(Instant::now());
+        let live = self.live_at(Moment::now());
         let ingress = &mut self.ingress;
         self.catchup
             .poll(now_seconds, live, async |event| {
-                ingress.ingest(event, true, Instant::now(), &mut sink).await
+                ingress.ingest(event, true, Moment::now(), &mut sink).await
             })
             .await
     }
@@ -930,7 +931,7 @@ mod tests {
                     .unwrap();
                 let mut seen = Vec::new();
                 transport
-                    .ingest(incoming, true, Instant::now(), async |inbound| {
+                    .ingest(incoming, true, Moment::now(), async |inbound| {
                         if let Inbound::Message { rumor, .. } = inbound {
                             seen.push(rumor.content);
                         }
@@ -1011,7 +1012,7 @@ mod tests {
                 let decision = roster.address_live_message(
                     &mut state,
                     "@Kai",
-                    Instant::now(),
+                    Moment::now(),
                     "Kai",
                     Some("Lena"),
                 );
@@ -1022,25 +1023,15 @@ mod tests {
                     }
                 );
             }
-            let decision = roster.address_live_message(
-                &mut state,
-                "@Kai",
-                Instant::now(),
-                "Kai",
-                Some("Lena"),
-            );
+            let decision =
+                roster.address_live_message(&mut state, "@Kai", Moment::now(), "Kai", Some("Lena"));
             assert!(matches!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Quiet { pause_notice: Some(notice) }
                     if notice.contains(&PHANTOM_HANDOFF_BUDGET.to_string())
             ));
-            let decision = roster.address_live_message(
-                &mut state,
-                "@Kai",
-                Instant::now(),
-                "Kai",
-                Some("Lena"),
-            );
+            let decision =
+                roster.address_live_message(&mut state, "@Kai", Moment::now(), "Kai", Some("Lena"));
             assert_eq!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Quiet { pause_notice: None }
@@ -1048,7 +1039,7 @@ mod tests {
             let decision = roster.address_live_message(
                 &mut state,
                 "@Kai continue",
-                Instant::now(),
+                Moment::now(),
                 "Kai",
                 None,
             );
@@ -1137,7 +1128,7 @@ mod tests {
                     go_on,
                     said(&lena, "@Kai and this", start + 4),
                 ];
-                let started = own_handoffs::clock();
+                let started = Moment::now().nanos();
                 // `n` handoffs of ours, sent at `at`.
                 let spend = |root: &Path, n: u64, at: u64| {
                     let sent = json!({"group": "room", "text": "@Lena please review", "at": at});
@@ -1214,7 +1205,7 @@ mod tests {
                             // messages already wait behind this delivery.
                             5 => {
                                 tokio::time::sleep(Duration::from_millis(200)).await;
-                                spend(&root, PHANTOM_HANDOFF_BUDGET - 1, own_handoffs::clock());
+                                spend(&root, PHANTOM_HANDOFF_BUDGET - 1, Moment::now().nanos());
                             }
                             // Lena spends the last before the relay repeats
                             // this refill, which came before all of those.
@@ -1696,7 +1687,9 @@ mod tests {
                         .unwrap();
                 let fallback_at = transport.started + LIVE_FALLBACK;
                 assert!(transport.live_at(fallback_at));
-                assert!(!transport.live_at(fallback_at - Duration::from_millis(1)));
+                assert!(
+                    !transport.live_at(fallback_at.checked_sub(Duration::from_millis(1)).unwrap())
+                );
                 transport.close().await;
             });
     }

@@ -185,8 +185,9 @@ delivered. A message is judged as of its first arrival at this host, also when a
 failed delivery makes it come again after newer ones: later handoffs, ours or a
 teammate's, are neither held against a teammate nor refilled by a person, and a later
 refill does not wake one that was over the budget. Never order by the sender's timestamp, whose clock can be
-hours off, nor by this host's wall clock, which can be set at any moment: notes carry
-a reading of the clock behind `Instant`. Never count from the relays' copy of our own message: a teammate's
+hours off, nor by this host's wall clock, which can be set at any moment: notes and
+arrivals both carry the same raw monotonic reading (`moment.rs`). Never convert one to
+an `Instant`: a pause between reading two clocks would move it past a refill. Never count from the relays' copy of our own message: a teammate's
 answer, or a person's refill, can arrive before it. Never count in the sending
 process alone: a background run does not share the listener's budget.
 
