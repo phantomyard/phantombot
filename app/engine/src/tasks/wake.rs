@@ -75,6 +75,10 @@ impl GroupDelivery {
 
 pub type PostGroup<'a> = &'a dyn Fn(&Config, &str, &str, &str) -> GroupDelivery;
 
+/// (agent dir, `deliver_to`) → shows the group this phantom is working, until
+/// what it returns is dropped.
+pub type ShowWorking<'a> = &'a dyn Fn(&Path, &str) -> Box<dyn std::any::Any>;
+
 /// The memory seams a wake reads: the turn store plus the daily-journal and
 /// drawing stores the orchestrator's "Daily journal" and "Standing memory"
 /// blocks come from. TypeScript builds both inside `runTurn` from
@@ -116,6 +120,7 @@ pub struct WakeInput<'a> {
     pub group_gone: Option<GroupGone<'a>>,
     /// Publishes successful non-review group replies and enables their report prompt.
     pub post_group: Option<PostGroup<'a>>,
+    pub show_working: Option<ShowWorking<'a>>,
     pub out: &'a mut dyn Write,
 }
 
@@ -568,7 +573,15 @@ pub fn run_task_wake(input: &mut WakeInput<'_>) -> i32 {
         run_error = Some(msg);
         exit_code = 1;
     } else {
-        match run_turn(&ti) {
+        // The group sees who is at work. Gone before the report is posted, and
+        // however the turn ends.
+        let working = match (&task.deliver_to, input.show_working) {
+            (Some(group), Some(show)) if !is_review => Some(show(input.agent_dir, group)),
+            _ => None,
+        };
+        let turn = run_turn(&ti);
+        drop(working);
+        match turn {
             Ok(chunks) => {
                 for chunk in chunks {
                     log_background_wake_chunk(&task, &conversation, &chunk);
@@ -1159,6 +1172,7 @@ mod tests {
             screen,
             group_gone: None,
             post_group: None,
+            show_working: None,
             out: &mut out,
         };
         let code = run_task_wake(&mut input);
@@ -1365,6 +1379,7 @@ mod tests {
             group_gone: None,
             screen: Some(&pass_screen),
             post_group: Some(&post),
+            show_working: None,
             out: &mut out,
         };
         assert_eq!(run_task_wake(&mut input), 0);
@@ -1386,6 +1401,89 @@ mod tests {
         assert!(prompt.contains(r#"member:"<name>", group:"group:abc""#));
         assert!(prompt.contains("root = Card"));
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// What the group sees of one fire, in order.
+    fn seen(insert: &str, answer: fn() -> Vec<HarnessChunk>) -> Vec<&'static str> {
+        struct Dots(Arc<Mutex<Vec<&'static str>>>);
+        impl Drop for Dots {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().push("stopped");
+            }
+        }
+        let f = fixture(insert);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let turn = seen.clone();
+        let harnesses: Vec<Arc<dyn Harness>> = vec![script_harness(move || {
+            turn.lock().unwrap().push("turn");
+            answer()
+        })];
+        let store = open_write(&f.db).expect("store");
+        let memory = open_memory(&f.db).expect("memory");
+        let post = |_: &Config, _: &str, _: &str, _: &str| {
+            seen.lock().unwrap().push("report");
+            GroupDelivery {
+                ok: true,
+                ..GroupDelivery::default()
+            }
+        };
+        let show = |dir: &Path, group: &str| -> Box<dyn std::any::Any> {
+            assert_eq!((dir, group), (f.agent_dir.as_path(), "group:abc"));
+            seen.lock().unwrap().push("working");
+            Box::new(Dots(seen.clone()))
+        };
+        let idx = f.dir.join("memory-index").join("omar.sqlite");
+        run_task_wake(&mut WakeInput {
+            store: &store,
+            config: &config(&f),
+            task_id: 1,
+            now: T0,
+            pid: 1,
+            agent_dir: &f.agent_dir,
+            harnesses: &harnesses,
+            memory: WakeMemory {
+                turns: &memory,
+                journal: &memory,
+                drawers: &memory,
+            },
+            working_dir: &f.dir,
+            now_ms: Some(&|| T0 as f64),
+            registry_dir: Some(&f.registry_dir),
+            digest_dir: Some(&f.digest_dir),
+            index_path: Some(&idx),
+            budget_ms: Some(600_000),
+            group_gone: None,
+            screen: Some(&pass_screen),
+            post_group: Some(&post),
+            show_working: Some(&show),
+            out: &mut Vec::new(),
+        });
+        let _ = std::fs::remove_dir_all(&f.dir);
+        let seen = seen.lock().unwrap().clone();
+        seen
+    }
+
+    #[test]
+    fn a_group_sees_the_phantom_work_until_its_report() {
+        let bound = insert_task(", deliver_to", ", 'group:abc'");
+        assert_eq!(
+            seen(&bound, || reply("report")),
+            ["working", "turn", "stopped", "report"]
+        );
+        assert_eq!(
+            seen(&bound, || reply("SILENT")),
+            ["working", "turn", "stopped"]
+        );
+        let failed = seen(&bound, || {
+            vec![HarnessChunk::Error(crate::turn::harness::HarnessError {
+                error: "boom".into(),
+                recoverable: false,
+                ..Default::default()
+            })]
+        });
+        assert_eq!(failed[..3], ["working", "turn", "stopped"]);
+        // Nobody reads along with a fire that belongs to no group.
+        assert_eq!(seen(&insert_task("", ""), || reply("report")), ["turn"]);
     }
 
     #[test]
@@ -1427,6 +1525,7 @@ mod tests {
             screen: Some(&pass_screen),
             group_gone: None,
             post_group: Some(&post),
+            show_working: None,
             out: &mut out,
         };
         assert_eq!(run_task_wake(&mut input), 0);
@@ -1482,6 +1581,7 @@ mod tests {
             screen: Some(&pass_screen),
             group_gone: Some(&gone),
             post_group: Some(&post),
+            show_working: None,
             out: &mut out,
         };
         assert_eq!(run_task_wake(&mut input), 0);
@@ -1556,6 +1656,7 @@ mod tests {
             group_gone,
             screen: Some(&pass_screen),
             post_group: Some(&post),
+            show_working: None,
             out: &mut out,
         });
         let requests = h.requests.lock().unwrap();
@@ -1857,6 +1958,7 @@ mod tests {
             screen: Some(&pass_screen),
             group_gone: None,
             post_group: Some(&post),
+            show_working: None,
             out: &mut out,
         };
         assert_eq!(run_task_wake(&mut input), 0);
@@ -2016,6 +2118,7 @@ mod tests {
             screen: Some(&pass_screen),
             group_gone: None,
             post_group: None,
+            show_working: None,
             out: &mut out,
         };
         assert_eq!(run_task_wake(&mut input), 0);
@@ -2055,6 +2158,7 @@ mod tests {
             screen: Some(&pass_screen),
             group_gone: None,
             post_group: None,
+            show_working: None,
             out: &mut out,
         };
         assert_eq!(run_task_wake(&mut input), 1);
@@ -2113,6 +2217,7 @@ mod tests {
             screen: None,
             group_gone: Some(&gone),
             post_group: None,
+            show_working: None,
             out: &mut out,
         };
         assert_eq!(run_task_wake(&mut input), 0);
@@ -2158,6 +2263,7 @@ mod tests {
             screen: Some(&pass_screen),
             group_gone: None,
             post_group: None,
+            show_working: None,
             out: &mut out,
         };
         let code = run_task_wake(&mut input);

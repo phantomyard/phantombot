@@ -392,3 +392,16 @@ Tests: `app/engine/src/channels/vault_secret.rs`. User doc: `docs/how-to/secrets
 This records decisions; it does not enforce them. A job runs with full access.
 
 Tests: `app/engine/src/jobs/tests.rs`, `app/engine/src/jobs/store_tests.rs`, the `a_job_…` cases in `app/engine/src/tasks/wake.rs`. User doc: `docs/how-to/jobs.md`.
+
+<a id="inv-110"></a>
+### 110. A background run shows its group that it works, from the runtime and never from the model; showing it can neither fail nor hold up the run.
+
+`app/engine/src/channels/phantomchat/working.rs`, called by `run_task_wake` in `app/engine/src/tasks/wake.rs`.
+
+- **A guard, not two calls.** The dots end when the value `show` returned is dropped, so every way out of the turn ends them. It is dropped BEFORE the report is posted, or the dots would show under the finished answer.
+- **One connection per relay for the whole run.** The stop goes out behind the last tick on the same connection. Do not send these through `OutboundRelayPool::cast`: it opens a connection per event, which over a run of an hour is thousands, and a late tick can overtake the stop.
+- **Typing dots, not the activity bubble.** The app keeps one bubble per chat and does not name its phantom, so a background run would replace the bubble of a reply in progress.
+- **Best effort.** Errors are dropped, a relay that fails is tried less and less often.
+- **The report waits for one relay, never for all.** The end of the run breaks off a connection being made and an acknowledgement being waited for, then sends the stop. The first relay to confirm it releases the report; `STOP_WAIT` is the limit when none does. Do not settle for a written stop: a relay may drop an event it has not handled yet when the connection closes behind it.
+
+Tests: `app/engine/src/channels/phantomchat/working/tests.rs`, `a_group_sees_the_phantom_work_until_its_report` in `app/engine/src/tasks/wake.rs`. User doc: `docs/how-to/phantomchat-activity.md`.

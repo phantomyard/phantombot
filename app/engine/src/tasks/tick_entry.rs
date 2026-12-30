@@ -728,6 +728,9 @@ pub fn run_wake_with(config: &Config, task_id: i64, host: &mut WakeHost<'_>) -> 
         screen: Some(screen),
         group_gone: Some(&group_gone_reason),
         post_group: Some(&post_group_report),
+        show_working: Some(&|dir, group| {
+            Box::new(crate::channels::phantomchat::working::show(dir, group))
+        }),
         out: &mut *host.out,
     };
     run_task_wake(&mut input)
