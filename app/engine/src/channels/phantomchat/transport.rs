@@ -1144,10 +1144,12 @@ mod tests {
                 let frames = [
                     json!(["EOSE", "inbox"]),
                     answer.clone(),
-                    // The first delivery fails, so the relay's repeat runs.
-                    answer,
+                    // Two deliveries fail, so the relay's repeats run.
+                    answer.clone(),
                     // Clocks an hour behind and ahead: the arrival counts.
                     said(&andrew, "@Kai continue", start - 3_600_000),
+                    // Over the budget when it came, so still after the refill.
+                    answer,
                     said(&kai, "@Lena please review", start),
                     said(&lena, "@Kai one more", start + 1),
                     said(&lena, "@Kai and also", start + 2),
@@ -1231,20 +1233,20 @@ mod tests {
                         };
                         seen.push((message_text(&rumor.content).unwrap().to_string(), what));
                         match seen.len() {
-                            1 => return Err(Error::Io),
+                            1 | 2 => return Err(Error::Io),
                             // A background run spends all but one while two more
                             // messages already wait behind this delivery.
-                            4 => {
+                            5 => {
                                 tokio::time::sleep(Duration::from_millis(200)).await;
                                 spend(&root, PHANTOM_HANDOFF_BUDGET - 1, now());
                             }
                             // Lena spends the last before the relay repeats
                             // this refill, which came before all of those.
-                            6 => {
+                            7 => {
                                 refill_failed.take().unwrap().send(()).unwrap();
                                 return Err(Error::Io);
                             }
-                            9 => stop.take().unwrap().send(()).unwrap(),
+                            10 => stop.take().unwrap().send(()).unwrap(),
                             _ => {}
                         }
                         Ok(())
@@ -1266,6 +1268,7 @@ mod tests {
                         ("@Kai approved", "paused"),
                         ("@Kai approved", "paused"),
                         ("@Kai continue", "wake"),
+                        ("@Kai approved", "quiet"),
                         ("@Kai one more", "wake"),
                         ("@Kai and also", "wake"),
                         ("@Kai go on", "wake"),
