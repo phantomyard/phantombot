@@ -83,8 +83,8 @@ pub const PHANTOMCHAT_TEAM_INSTRUCTION: &str = r####"# PhantomChat groups
   with `pbot_task {action:"add", description:"<label>", prompt:"<what each
   fire does>", every:"10m", trusted:true, group:"$PHANTOMBOT_CONVERSATION"}`
   (`replace:true` replaces a live one). Each fire does the next step and the
-  runtime posts your final reply here as the card (1-2 lines + openui card,
-  no "@"). Cancel when done; it stops if you are removed.
+  runtime posts your final reply here as the card (1-2 lines + openui card); an
+  @name in it hands off as usual. Cancel when done; it stops if you are removed.
 - In a SESSION, long unattended work is a job (`pbot_job`), not a loop. Work the
   goal out from the chat: never open a session with a goal to approve. Only when
   a long stretch alone is clearly coming, `start` it: with `go` when your
@@ -185,7 +185,10 @@ pub fn phantomchat_group_loop_instruction(conversation: &str, task_id: i64) -> S
 This fire of scheduled task #{task_id} is bound to PhantomChat group
 `{conversation}`: your final reply is posted there verbatim, to every
 member. Write it as the group's update card — a 1-2 line plain-text summary,
-then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
+then one ```openui card. Need a teammate? Hand off with their @name in the plain
+text, as many as the work needs; one who is not here yet you add first:
+`pbot_group {{action:"add", member:"<name>", group:"{conversation}"}}`.
+No @ for thanks or status.
 Do not call `phantombot notify` for this report; the runtime delivers it.
 If this fire changed nothing worth reporting, end with exactly SILENT as your
 final text: nothing is posted.
@@ -325,8 +328,8 @@ Working in a group on a loop
   - One loop per (phantom, group): a second one is refused, naming the live
     task; pass replace:true (or --replace) to cancel it and take over.
   - Each fire runs the prompt and then posts the final reply into the bound
-    group, as one plain message: no "@" is added, so no teammate is woken and
-    none of the phantom handoff budget is spent. Write a 1-2 line summary and
+    group, as one plain message. An @name you write in it wakes that teammate,
+    as in any reply; without one nobody is woken. Write a 1-2 line summary and
     an openui card at the end of your turn — that is the card the group sees.
   - It stops on its own when this phantom is removed from the group or the
     group is no longer known to it (the task is deactivated and the reason
@@ -505,7 +508,7 @@ mod tests {
         );
         assert_eq!(
             sha256_hex(PHANTOMCHAT_TEAM_INSTRUCTION),
-            "cebce51ce3ce170ffebed0d9ccefd9aaece00d4cf0a6a5577882d1eb1ca32c75",
+            "032dac233205dc32efd255bb96e511c30a3a29e65cee83615b2bebb55aecbf51",
             "PHANTOMCHAT_TEAM_INSTRUCTION"
         );
         assert_eq!(
@@ -515,7 +518,7 @@ mod tests {
         );
         assert_eq!(
             sha256_hex(PHANTOMCHAT_GUIDE),
-            "daea191ff1cae28ae1cbda863b2c5de1d062b6e32d976f40bc83d222aa3ec154",
+            "15b929c52e259d9cafc643344fd16bf0762f45a4fa3cd59810bfae663a8fab3d",
             "PHANTOMCHAT_GUIDE"
         );
         assert_eq!(
@@ -546,7 +549,10 @@ mod tests {
 This fire of scheduled task #12 is bound to PhantomChat group
 `phantomchat:group:abc`: your final reply is posted there verbatim, to every
 member. Write it as the group's update card — a 1-2 line plain-text summary,
-then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
+then one ```openui card. Need a teammate? Hand off with their @name in the plain
+text, as many as the work needs; one who is not here yet you add first:
+`pbot_group {action:"add", member:"<name>", group:"phantomchat:group:abc"}`.
+No @ for thanks or status.
 Do not call `phantombot notify` for this report; the runtime delivers it.
 If this fire changed nothing worth reporting, end with exactly SILENT as your
 final text: nothing is posted.
@@ -560,7 +566,10 @@ id:12}`."####
 This fire of scheduled task #2596 is bound to PhantomChat group
 `phantomchat:group:0aea64d3`: your final reply is posted there verbatim, to every
 member. Write it as the group's update card — a 1-2 line plain-text summary,
-then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
+then one ```openui card. Need a teammate? Hand off with their @name in the plain
+text, as many as the work needs; one who is not here yet you add first:
+`pbot_group {action:"add", member:"<name>", group:"phantomchat:group:0aea64d3"}`.
+No @ for thanks or status.
 Do not call `phantombot notify` for this report; the runtime delivers it.
 If this fire changed nothing worth reporting, end with exactly SILENT as your
 final text: nothing is posted.
@@ -574,7 +583,10 @@ id:2596}`."####
 This fire of scheduled task #0 is bound to PhantomChat group
 `x`: your final reply is posted there verbatim, to every
 member. Write it as the group's update card — a 1-2 line plain-text summary,
-then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
+then one ```openui card. Need a teammate? Hand off with their @name in the plain
+text, as many as the work needs; one who is not here yet you add first:
+`pbot_group {action:"add", member:"<name>", group:"x"}`.
+No @ for thanks or status.
 Do not call `phantombot notify` for this report; the runtime delivers it.
 If this fire changed nothing worth reporting, end with exactly SILENT as your
 final text: nothing is posted.
@@ -588,7 +600,10 @@ id:0}`."####
 This fire of scheduled task #999999 is bound to PhantomChat group
 ``: your final reply is posted there verbatim, to every
 member. Write it as the group's update card — a 1-2 line plain-text summary,
-then one ```openui card. Never put an "@" in it: an @ wakes that phantom.
+then one ```openui card. Need a teammate? Hand off with their @name in the plain
+text, as many as the work needs; one who is not here yet you add first:
+`pbot_group {action:"add", member:"<name>", group:""}`.
+No @ for thanks or status.
 Do not call `phantombot notify` for this report; the runtime delivers it.
 If this fire changed nothing worth reporting, end with exactly SILENT as your
 final text: nothing is posted.

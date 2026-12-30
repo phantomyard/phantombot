@@ -13,10 +13,7 @@ use std::{
 use futures_util::{future::LocalBoxFuture, stream::FuturesUnordered, FutureExt};
 use nostr::nips::nip19::ToBech32;
 use serde_json::Value;
-use tokio::{
-    sync::{mpsc, Mutex},
-    time::Instant,
-};
+use tokio::sync::{mpsc, Mutex};
 
 use super::{
     daemon_facts,
@@ -26,6 +23,7 @@ use super::{
     daemon_plan::{prepare_daemon, DaemonPlan},
     daemon_startup, daemon_telegram,
     daemon_turn::DaemonTurnRunner,
+    moment::Moment,
     phantomchat::{
         channel_keys, channel_relays,
         crypto::V2Context,
@@ -290,7 +288,7 @@ pub(super) fn phantomchat_tasks<'a>(
     if enabled && !hosted {
         let (wraps, arriving) = mpsc::channel(DIRECT_WRAPS);
         // Refusing a wrap sends no receipt, so its sender counts on the relays.
-        let deliver = move |wrap| wraps.try_send((wrap, Instant::now())).is_ok();
+        let deliver = move |wrap| wraps.try_send((wrap, Moment::now())).is_ok();
         let relays = channel_relays(&channel);
         match p2p::node::start(&persona, keys.clone(), &relays, stun_servers, deliver) {
             Ok((to_node, node)) => {
@@ -528,7 +526,6 @@ pub(super) fn phantomchat_tasks<'a>(
                 bots: Arc::new(BotProfiles::new(&own_hex, &roster.siblings, profile_lookup)),
                 turns: Arc::default(),
                 speech: Default::default(),
-                own_handoffs: Default::default(),
                 unmatched: Default::default(),
                 self_name: &self_name,
                 other_names: &roster.names,

@@ -7,6 +7,7 @@ use super::{
     },
     inbox_filter,
     ingress::{Inbound, Ingress},
+    own_handoffs::{self, OwnHandoff},
     relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
     relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
@@ -14,7 +15,8 @@ use super::{
 };
 use crate::channels::{
     daemon_phantomchat_intake::BotProfiles,
-    routing::{GroupAddressing, HandoffDecision},
+    moment::Moment,
+    routing::{GroupAddressing, HandoffDecision, Undelivered},
     vault_secret::parse_secret_command,
 };
 use nostr::{nips::nip19::FromBech32, Event, Keys, PublicKey, Timestamp};
@@ -147,16 +149,17 @@ impl GroupRoster {
         &self,
         state: &mut GroupAddressing,
         text: &str,
+        arrival: Moment,
         self_name: &str,
         phantom_sender_name: Option<&str>,
     ) -> HandoffDecision {
         if let Some(sender_name) = phantom_sender_name {
-            return state.phantom_message(text, sender_name, &self.names, self_name);
+            return state.phantom_message(text, arrival, sender_name, &self.names, self_name);
         }
         let wake = if self.other_bot {
-            state.human_message(text, &self.names, self_name)
+            state.human_message(text, arrival, &self.names, self_name)
         } else {
-            state.solo_human_message(self_name);
+            state.solo_human_message(arrival, self_name);
             true
         };
         HandoffDecision {
@@ -212,25 +215,31 @@ fn live_addressing_keeps_human_thread_across_phantom_handoff() {
     };
     let mut state = GroupAddressing::default();
     assert!(
-        solo.address_live_message(&mut state, "hello", "Kai", None)
+        solo.address_live_message(&mut state, "hello", Moment::now(), "Kai", None)
             .wake
     );
     assert!(
-        team.address_live_message(&mut state, "and this?", "Kai", None)
-            .wake
-    );
-    assert!(
-        !team
-            .address_live_message(&mut state, "Lena, hello", "Kai", None)
-            .wake
-    );
-    assert!(
-        team.address_live_message(&mut state, "@Kai take a look", "Kai", Some("Lena"))
+        team.address_live_message(&mut state, "and this?", Moment::now(), "Kai", None)
             .wake
     );
     assert!(
         !team
-            .address_live_message(&mut state, "and this?", "Kai", None)
+            .address_live_message(&mut state, "Lena, hello", Moment::now(), "Kai", None)
+            .wake
+    );
+    assert!(
+        team.address_live_message(
+            &mut state,
+            "@Kai take a look",
+            Moment::now(),
+            "Kai",
+            Some("Lena")
+        )
+        .wake
+    );
+    assert!(
+        !team
+            .address_live_message(&mut state, "and this?", Moment::now(), "Kai", None)
             .wake
     );
 }
@@ -292,11 +301,11 @@ pub enum TransportStep {
 
 pub struct RelayTransport {
     closed: bool,
-    started: Instant,
+    started: Moment,
     cadence: Interval,
     initial_eose: HashSet<String>,
     read_relay_count: usize,
-    backlog_drained_at: Option<Instant>,
+    backlog_drained_at: Option<Moment>,
     ingress: Ingress,
     reader: RelayReader,
     catchup: RelayCatchUp,
@@ -305,7 +314,7 @@ pub struct RelayTransport {
 }
 
 /// Gift wraps that arrived over P2P (`inboundSink`), with their arrival time.
-pub type DirectWraps = mpsc::Receiver<(Event, Instant)>;
+pub type DirectWraps = mpsc::Receiver<(Event, Moment)>;
 
 impl RelayTransport {
     /// Open the receive transport for a configured persona. `v2` is shared with
@@ -366,8 +375,8 @@ impl RelayTransport {
             32,
             ReaderTiming::default(),
         )?;
-        let started = Instant::now();
-        let mut cadence = interval_at(started + POLL_INTERVAL, POLL_INTERVAL);
+        let started = Moment::now();
+        let mut cadence = interval_at(Instant::now() + POLL_INTERVAL, POLL_INTERVAL);
         cadence.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let read_relay_count = reader.relay_count();
         Ok(Self {
@@ -418,7 +427,7 @@ impl RelayTransport {
         };
         let Some(notice) = notice else {
             return Ok(TransportWake::Poll {
-                elapsed_ms: self.started.elapsed().as_millis() as u64,
+                elapsed_ms: Moment::now().since(self.started).as_millis() as u64,
             });
         };
         if self.backlog_drained_at.is_none()
@@ -442,7 +451,10 @@ impl RelayTransport {
         match self.next().await? {
             TransportWake::Read { notice, live } => {
                 let result = match notice.result {
-                    Ok(incoming) => self.ingest(incoming, live, &mut sink).await,
+                    Ok(incoming) => {
+                        self.ingest(incoming, live, notice.received_at, &mut sink)
+                            .await
+                    }
                     Err(error) => Err(error),
                 };
                 Ok(TransportStep::Read {
@@ -507,6 +519,8 @@ impl RelayTransport {
         siblings: &HashSet<PublicKey>,
         rumor: &super::crypto::Rumor,
         live: bool,
+        arrival: Moment,
+        own_handoffs: &[OwnHandoff],
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
         let sender = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
@@ -571,14 +585,20 @@ impl RelayTransport {
             }
             return Ok(None);
         }
+        let team = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
+        let on_team = |key: &str| team.as_ref().is_some_and(|team| team.on_roster(key));
+        // What we sent comes first: this may be the answer to it. The budget
+        // sets aside what we sent after this message arrived.
+        // Teammates count nothing from someone off the roster, so nor do we.
+        if on_team(&own_key.to_hex()) {
+            for sent in own_handoffs {
+                state.own_message(&sent.text, sent.sent, &roster.names, self_name);
+            }
+        }
         // A phantom may only wake a phantom of the team its principal put
         // together. The bot flag is the sender's own claim, and answering any
         // bot would let two of them keep each other going.
-        if phantom_name.is_some()
-            && !load_membership(persona_dir, group_id)
-                .map_err(|_| Error::Io)?
-                .is_some_and(|state| state.on_roster(&rumor.pubkey))
-        {
+        if phantom_name.is_some() && !on_team(&rumor.pubkey) {
             return Ok(Some(HandoffDecision {
                 wake: false,
                 pause_notice: None,
@@ -588,6 +608,7 @@ impl RelayTransport {
         Ok(Some(roster.address_live_message(
             state,
             &text,
+            arrival,
             self_name,
             phantom_name,
         )))
@@ -608,7 +629,6 @@ impl RelayTransport {
         bots: &BotProfiles,
         self_name: &str,
         configured_names: &[String],
-        mut take_own_handoffs: impl FnMut(&str) -> u64,
         mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
@@ -619,7 +639,9 @@ impl RelayTransport {
         let canonical_own_key = own_public_key.to_hex();
         let profiles = transport.catchup.clone();
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
+        own_handoffs::forget_all(persona_dir);
         let mut live_groups = HashSet::new();
+        let mut undelivered = Undelivered::default();
         transport
             .run_channel(
                 shutdown,
@@ -637,7 +659,12 @@ impl RelayTransport {
                     Ok(!bots.is_bot(&hex))
                 },
                 async |inbound| {
-                    if let Inbound::Message { rumor, live } = &inbound {
+                    if let Inbound::Message {
+                        rumor,
+                        live,
+                        received_at,
+                    } = &inbound
+                    {
                         let live = *live;
                         if let Some(group_id) = group_id(rumor) {
                             if !live
@@ -646,7 +673,10 @@ impl RelayTransport {
                             {
                                 return sink(inbound, None).await;
                             }
+                            let message_id = rumor.id.clone();
+                            let arrival = undelivered.arrived(&message_id, *received_at);
                             if !admit_group(group_id, rumor).await? {
+                                undelivered.delivered(&message_id);
                                 // A group member neither allow-listed nor on
                                 // the roster is not answered, but is still
                                 // overheard in a group already open (TS
@@ -670,9 +700,11 @@ impl RelayTransport {
                             // the addressing decision once delivery succeeds.
                             let mut state =
                                 group_states.get(&group_id).cloned().unwrap_or_default();
-                            // Kept even if this message is delivered again.
-                            state.own_handoffs(take_own_handoffs(&group_id));
-                            group_states.insert(group_id.clone(), state.clone());
+                            let own = if live {
+                                own_handoffs::pending(persona_dir, &group_id)
+                            } else {
+                                Vec::new()
+                            };
                             let decision = Self::address_admitted_group(
                                 &profiles,
                                 persona_dir,
@@ -683,6 +715,8 @@ impl RelayTransport {
                                 siblings,
                                 rumor,
                                 live,
+                                arrival,
+                                &own,
                                 &mut state,
                             )
                             .await?;
@@ -691,8 +725,12 @@ impl RelayTransport {
                                 if live {
                                     live_groups.insert(group_id.clone());
                                 }
+                                undelivered.delivered(&message_id);
+                                state.compact(arrival, &undelivered);
                                 group_states.insert(group_id, state);
+                                own_handoffs::settle(own);
                             }
+                            undelivered.delivered(&message_id);
                             return Ok(());
                         }
                     }
@@ -717,7 +755,7 @@ impl RelayTransport {
         self.run(
             shutdown,
             async |inbound| {
-                if let Inbound::Message { rumor, live } = &inbound {
+                if let Inbound::Message { rumor, live, .. } = &inbound {
                     if let Some(control) = classify(rumor, *live, rumor.pubkey == own_key) {
                         let named = group_name(rumor);
                         if (control.membership.is_some() || named.is_some())
@@ -780,9 +818,9 @@ impl RelayTransport {
         .await
     }
 
-    fn live_at(&self, at: Instant) -> bool {
+    fn live_at(&self, at: Moment) -> bool {
         self.backlog_drained_at.is_some_and(|drained| at >= drained)
-            || at.saturating_duration_since(self.started) >= LIVE_FALLBACK
+            || at.since(self.started) >= LIVE_FALLBACK
     }
 
     /// The caller forwards the live snapshot carried by the read wake.
@@ -790,10 +828,11 @@ impl RelayTransport {
         &mut self,
         incoming: Incoming,
         live: bool,
+        received_at: Moment,
         sink: impl AsyncFnOnce(Inbound) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if let Incoming::Event { event, .. } = incoming {
-            self.ingress.ingest(*event, live, sink).await?;
+            self.ingress.ingest(*event, live, received_at, sink).await?;
         }
         Ok(())
     }
@@ -803,11 +842,11 @@ impl RelayTransport {
         now_seconds: u64,
         mut sink: impl AsyncFnMut(Inbound) -> Result<(), Error>,
     ) -> Option<Result<PullReport, Error>> {
-        let live = self.live_at(Instant::now());
+        let live = self.live_at(Moment::now());
         let ingress = &mut self.ingress;
         self.catchup
             .poll(now_seconds, live, async |event| {
-                ingress.ingest(event, true, &mut sink).await
+                ingress.ingest(event, true, Moment::now(), &mut sink).await
             })
             .await
     }
@@ -892,7 +931,7 @@ mod tests {
                     .unwrap();
                 let mut seen = Vec::new();
                 transport
-                    .ingest(incoming, true, async |inbound| {
+                    .ingest(incoming, true, Moment::now(), async |inbound| {
                         if let Inbound::Message { rumor, .. } = inbound {
                             seen.push(rumor.content);
                         }
@@ -940,7 +979,7 @@ mod tests {
                 while wraps < 3 {
                     let step = transport
                         .service_next(async |inbound| {
-                            if let Inbound::Message { rumor, live } = inbound {
+                            if let Inbound::Message { rumor, live, .. } = inbound {
                                 seen.push((rumor.content, live));
                             }
                             Ok(())
@@ -970,7 +1009,13 @@ mod tests {
         let mut state = GroupAddressing::default();
         for _ in 0..2 {
             for _ in 0..PHANTOM_HANDOFF_BUDGET {
-                let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+                let decision = roster.address_live_message(
+                    &mut state,
+                    "@Kai",
+                    Moment::now(),
+                    "Kai",
+                    Some("Lena"),
+                );
                 assert_eq!(
                     LiveGroupDelivery::from(decision),
                     LiveGroupDelivery::Wake {
@@ -978,18 +1023,26 @@ mod tests {
                     }
                 );
             }
-            let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+            let decision =
+                roster.address_live_message(&mut state, "@Kai", Moment::now(), "Kai", Some("Lena"));
             assert!(matches!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Quiet { pause_notice: Some(notice) }
                     if notice.contains(&PHANTOM_HANDOFF_BUDGET.to_string())
             ));
-            let decision = roster.address_live_message(&mut state, "@Kai", "Kai", Some("Lena"));
+            let decision =
+                roster.address_live_message(&mut state, "@Kai", Moment::now(), "Kai", Some("Lena"));
             assert_eq!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Quiet { pause_notice: None }
             );
-            let decision = roster.address_live_message(&mut state, "@Kai continue", "Kai", None);
+            let decision = roster.address_live_message(
+                &mut state,
+                "@Kai continue",
+                Moment::now(),
+                "Kai",
+                None,
+            );
             assert_eq!(
                 LiveGroupDelivery::from(decision),
                 LiveGroupDelivery::Wake {
@@ -997,6 +1050,203 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// The answer to our handoff can arrive before the relays return our own
+    /// copy, and that copy can arrive after a person refilled the budget. What
+    /// we send while messages wait behind a slow delivery is not held against
+    /// them, nor refilled by them, whatever their senders' clocks say.
+    #[test]
+    fn our_handoff_is_spent_before_its_answer_whenever_our_copy_arrives() {
+        use super::super::{crypto::wrap_group, own_handoffs};
+        use crate::channels::routing::PHANTOM_HANDOFF_BUDGET;
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let [kai, lena, andrew] = [(); 3].map(|()| Keys::generate());
+                let team = [&kai, &lena, &andrew].map(|keys| keys.public_key());
+                let hexes = team.map(|key| key.to_hex());
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path().to_path_buf();
+                std::fs::write(
+                    root.join("phantomchat-groups.json"),
+                    json!({"group:room": {"roster": hexes}}).to_string(),
+                )
+                .unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let config = json!({
+                    "allowed_npubs": [nostr::nips::nip19::ToBech32::to_bech32(&team[2]).unwrap()],
+                    "relays": [relay],
+                    "nsec": kai.secret_key().to_secret_hex()
+                });
+                std::fs::write(root.join("phantomchat.json"), config.to_string()).unwrap();
+                // What `from` said, as it reaches Kai.
+                let said = |from: &Keys, text: &str, at: u64| {
+                    let others: Vec<_> = team
+                        .iter()
+                        .copied()
+                        .filter(|key| *key != from.public_key())
+                        .collect();
+                    let body = json!({"content": text, "type": "text", "id": format!("grp-{at}")});
+                    let sent = wrap_group(from, &others, body.to_string(), "room", at).unwrap();
+                    // Our own copy is the last wrap; Kai is first of the others.
+                    let own = *from == kai;
+                    let wrap = if own {
+                        sent.wraps.last()
+                    } else {
+                        sent.wraps.first()
+                    };
+                    json!(["EVENT", "inbox", wrap.unwrap()])
+                };
+                let now = || crate::js::now_ms() as u64;
+                let start = now();
+                let answer = said(&lena, "@Kai approved", start);
+                let go_on = said(&andrew, "@Kai go on", start + 3_600_000);
+                let frames = [
+                    json!(["EOSE", "inbox"]),
+                    answer.clone(),
+                    // Two deliveries fail, so the relay's repeats run.
+                    answer.clone(),
+                    // Clocks an hour behind and ahead: the arrival counts.
+                    said(&andrew, "@Kai continue", start - 3_600_000),
+                    // Over the budget when it came, so still after the refill.
+                    answer,
+                    said(&kai, "@Lena please review", start),
+                    said(&lena, "@Kai one more", start + 1),
+                    said(&lena, "@Kai and also", start + 2),
+                    go_on.clone(),
+                ];
+                // Only once that refill's delivery failed. Lena speaks before
+                // its repeat.
+                let later = [
+                    said(&lena, "@Kai meanwhile", start + 3),
+                    go_on,
+                    said(&lena, "@Kai and this", start + 4),
+                ];
+                let started = Moment::now().nanos();
+                // `n` handoffs of ours, sent at `at`.
+                let spend = |root: &Path, n: u64, at: u64| {
+                    let sent = json!({"group": "room", "text": "@Lena please review", "at": at});
+                    for n in 0..n {
+                        let file = root.join(format!("phantomchat-handoffs/{n}.json"));
+                        std::fs::write(file, sent.to_string()).unwrap();
+                    }
+                };
+                let (refill_failed, has_failed) = tokio::sync::oneshot::channel();
+                let mut refill_failed = Some(refill_failed);
+                let notes = root.clone();
+                let relay_side = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut inbox = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(inbox.next().await.unwrap().unwrap().is_text());
+                    // The listener runs: we spend the whole budget now.
+                    own_handoffs::note(&notes, "room", "@Lena please review");
+                    spend(&notes, PHANTOM_HANDOFF_BUDGET - 1, started);
+                    tokio::spawn(async move {
+                        // Nobody has a profile here.
+                        loop {
+                            let (socket, _) = listener.accept().await.unwrap();
+                            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                            if let Some(Ok(asked)) = socket.next().await {
+                                let asked: Value =
+                                    serde_json::from_str(asked.to_text().unwrap()).unwrap();
+                                let none = json!(["EOSE", asked[1]]).to_string();
+                                let _ = socket.send(none.into()).await;
+                            }
+                        }
+                    });
+                    for frame in frames {
+                        inbox.send(frame.to_string().into()).await.unwrap();
+                    }
+                    has_failed.await.unwrap();
+                    for frame in later {
+                        inbox.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while inbox.next().await.is_some_and(|message| message.is_ok()) {}
+                });
+                let siblings = HashSet::from([team[1]]);
+                let bots = BotProfiles::new(&hexes[0], &siblings, None);
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let configured_names = ["Lena".to_owned()];
+                let mut seen = Vec::new();
+                let run = RelayTransport::run_configured_channel(
+                    &root,
+                    &config,
+                    V2Context::new(kai.clone()),
+                    0,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    &bots,
+                    "Kai",
+                    &configured_names,
+                    async |_, _| Ok(true),
+                    async |inbound, delivery| {
+                        let Inbound::Message { rumor, .. } = inbound else {
+                            panic!("only messages here");
+                        };
+                        let what = match delivery.expect("a live delivery") {
+                            LiveGroupDelivery::Wake { .. } => "wake",
+                            LiveGroupDelivery::Quiet {
+                                pause_notice: Some(_),
+                            } => "paused",
+                            LiveGroupDelivery::Quiet { pause_notice: None } => "quiet",
+                        };
+                        seen.push((message_text(&rumor.content).unwrap().to_string(), what));
+                        match seen.len() {
+                            1 | 2 => return Err(Error::Io),
+                            // A background run spends all but one while two more
+                            // messages already wait behind this delivery.
+                            5 => {
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                spend(&root, PHANTOM_HANDOFF_BUDGET - 1, Moment::now().nanos());
+                            }
+                            // Lena spends the last before the relay repeats
+                            // this refill, which came before all of those.
+                            7 => {
+                                refill_failed.take().unwrap().send(()).unwrap();
+                                return Err(Error::Io);
+                            }
+                            10 => stop.take().unwrap().send(()).unwrap(),
+                            _ => {}
+                        }
+                        Ok(())
+                    },
+                    async |_| {},
+                );
+                tokio::time::timeout(Duration::from_secs(30), run)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                relay_side.abort();
+                let seen: Vec<_> = seen
+                    .iter()
+                    .map(|(text, what)| (text.as_str(), *what))
+                    .collect();
+                assert_eq!(
+                    seen,
+                    [
+                        ("@Kai approved", "paused"),
+                        ("@Kai approved", "paused"),
+                        ("@Kai continue", "wake"),
+                        ("@Kai approved", "quiet"),
+                        ("@Kai one more", "wake"),
+                        ("@Kai and also", "wake"),
+                        ("@Kai go on", "wake"),
+                        // The refill is not in yet, but this one outlives it.
+                        ("@Kai meanwhile", "paused"),
+                        ("@Kai go on", "wake"),
+                        ("@Kai and this", "paused"),
+                    ]
+                );
+                assert!(own_handoffs::pending(&root, "room").is_empty());
+            });
     }
 
     #[test]
@@ -1325,7 +1575,6 @@ mod tests {
                     &bots,
                     "Kai",
                     &configured_names,
-                    |_| 0,
                     async |group, rumor| {
                         assert_eq!(group, "room");
                         admission_checks += 1;
@@ -1340,7 +1589,9 @@ mod tests {
                         }
                     },
                     async |inbound, decision| {
-                        let Inbound::Message { rumor, live: true } = inbound else {
+                        let Inbound::Message {
+                            rumor, live: true, ..
+                        } = inbound else {
                             panic!("expected a live group message");
                         };
                         let expected = match rumor.content.as_str() {
@@ -1436,7 +1687,9 @@ mod tests {
                         .unwrap();
                 let fallback_at = transport.started + LIVE_FALLBACK;
                 assert!(transport.live_at(fallback_at));
-                assert!(!transport.live_at(fallback_at - Duration::from_millis(1)));
+                assert!(
+                    !transport.live_at(fallback_at.checked_sub(Duration::from_millis(1)).unwrap())
+                );
                 transport.close().await;
             });
     }

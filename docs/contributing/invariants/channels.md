@@ -176,6 +176,21 @@ message. Above `MAX_WHOLE_HANDOFF_BYTES` (8,000 UTF-8 bytes, kept well under the
 NIP-44 cap) a handoff is split like any reply. Not covered: a phantom-woken
 turn's pre-tool text is narration, whatever it mentions.
 
+**The sender's own handoffs are noted before they are published.** Every sender of
+a group message (a live reply, `group post`, a background report) first writes a
+note in the persona's `phantomchat-handoffs/` (`own_handoffs.rs`). The listener
+puts those notes in the group's budget before it judges the next live message,
+by the rule teammates apply on receipt, and removes them once that message is
+delivered. A message is judged as of its first arrival at this host, also when a
+failed delivery makes it come again after newer ones: later handoffs, ours or a
+teammate's, are neither held against a teammate nor refilled by a person, and a later
+refill does not wake one that was over the budget. Never order by the sender's timestamp, whose clock can be
+hours off, nor by this host's wall clock, which can be set at any moment: notes and
+arrivals both carry the same raw monotonic reading (`moment.rs`). Never convert one to
+an `Instant`: a pause between reading two clocks would move it past a refill. Never count from the relays' copy of our own message: a teammate's
+answer, or a person's refill, can arrive before it. Never count in the sending
+process alone: a background run does not share the listener's budget.
+
 **Queued text phantom handoffs coalesce per conversation.** When one reaches the
 front, text phantom handoffs already waiting are independently gated for
 team membership, explicit mention and the handoff cap, then the accepted

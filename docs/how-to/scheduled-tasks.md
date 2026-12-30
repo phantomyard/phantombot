@@ -40,8 +40,8 @@ task are refused, so a poller can never turn an email into a trusted wake.
 ## Report a loop into a PhantomChat group
 
 `--group <id|conversation>` binds a task to a PhantomChat group: every fire
-posts its final reply into that group, as one plain message (no `@`, so no
-teammate is woken and no handoff budget is spent). This is how work that was
+posts its final reply into that group, as one plain message (an `@name` in it
+wakes that phantom, as in any reply). This is how work that was
 @mentioned to a phantom in a group keeps reporting there without the owner
 having to write again.
 

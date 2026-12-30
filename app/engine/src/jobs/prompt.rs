@@ -111,10 +111,21 @@ pub fn sign_off(conversation: &str) -> String {
 Your final reply is posted in the PhantomChat session `{conversation}`, once, as
 the sign-off of this run: a 1-2 line plain-text summary, then one ```openui
 card saying what got done, what is next, when or on what you wake again, and
-what you need from your principal (or nothing). Never put an "@" in it. Do not
-call `phantombot notify`; the runtime delivers it.
+what you need from your principal (or nothing). Do not call
+`phantombot notify`; the runtime delivers it.
 If you woke and found nothing changed, end with exactly SILENT as your final
 text: nothing is posted.
+
+# Teammates
+
+Working alone in the background changes nothing about teamwork. Whenever the
+work needs a phantom (a review, a question, a step), put their @name in the
+plain text of your sign-off, as many as the work needs. Mid-run, post it with
+`pbot_group {{action:"post", message:"...", group:"{conversation}"}}`.
+Not in the session yet? Add them first:
+`pbot_group {{action:"add", member:"<name>", group:"{conversation}"}}`.
+They can mention you and each other; that starts a turn of yours in the
+session, which can `wake` this job. No @ for thanks or status.
 
 {}"##,
         crate::channels::prompts::PHANTOMCHAT_CARDS_INSTRUCTION

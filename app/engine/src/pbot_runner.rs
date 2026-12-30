@@ -247,7 +247,7 @@ impl ActionBackend for NativeBackend {
             member: args.member.as_deref(),
             title: args.title.as_deref(),
             asked: args.asked,
-            group: None,
+            group: args.group.as_deref(),
             persona,
             wait_s: None,
             json: true,

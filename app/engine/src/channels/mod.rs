@@ -14,6 +14,7 @@ pub mod indicator;
 pub mod live_reply;
 pub mod media_caption_coalescer;
 pub mod message_delete;
+pub mod moment;
 pub mod ogg_opus;
 pub mod openui;
 pub mod phantomchat;

@@ -303,6 +303,8 @@ fn post_group_report(config: &Config, persona: &str, reference: &str, text: &str
     let Ok(group) = crypto::wrap_group(&keys, &recipients, payload.to_string(), id, now) else {
         return fail("send-failed", "could not encode group report");
     };
+    // Once, before the first attempt: a retry is the same message.
+    phantomchat::own_handoffs::note(&dir, id, text);
     let outcome = runtime.block_on(async {
         let Ok(mut pool) = OutboundRelayPool::new(relays, keys.clone(), Default::default()) else {
             return Err("send-failed");
@@ -1031,7 +1033,7 @@ mod tests {
                 let rumor = unwrap_nip17(&event, receiver).unwrap();
                 assert_eq!(rumor.pubkey, sender.public_key().to_hex());
                 let payload: Value = serde_json::from_str(&rumor.content).unwrap();
-                assert_eq!(payload["content"], "Scheduled report");
+                assert_eq!(payload["content"], "@Lena please review");
                 assert_eq!(payload["type"], "text");
                 peer.send(Message::Text(
                     json!(["OK", event.id.to_hex(), true, ""])
@@ -1059,8 +1061,12 @@ mod tests {
                     .unwrap();
             }
         });
-        let result = post_group_report(&config, "omar", "room", "Scheduled report");
+        let result = post_group_report(&config, "omar", "room", "@Lena please review");
         worker.join().unwrap();
+        // Two attempts, one handoff.
+        let persona = config.personas_dir.join("omar");
+        let noted = crate::channels::phantomchat::own_handoffs::pending(&persona, "room");
+        assert_eq!(noted.len(), 1);
         assert!(result.ok, "{result:?}");
         assert_eq!(result.conversation, "phantomchat:group:room");
         assert_eq!(result.members, 2);

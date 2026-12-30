@@ -79,11 +79,13 @@ fn request(input: &GroupInput<'_>, err: &mut dyn Write) -> Result<Answer, String
         ));
     }
     let conversation = input.env.get("PHANTOMBOT_CONVERSATION").map(String::as_str);
-    let group_id = input
-        .group
-        .filter(|g| !g.is_empty())
-        .or_else(|| control_link::group_id_for_conversation(conversation))
-        .ok_or(NO_GROUP)?;
+    // An id or a conversation key: a background run only has the key. A bad one
+    // is refused, never replaced by the turn's own group.
+    let group_id = match input.group.filter(|g| !g.is_empty()) {
+        Some(group) => crate::tasks::tick_entry::group_id(group)
+            .ok_or_else(|| format!("{group}: not a PhantomChat group"))?,
+        None => control_link::group_id_for_conversation(conversation).ok_or(NO_GROUP)?,
+    };
     let request = build_request(
         group_id,
         input.action,
@@ -205,6 +207,7 @@ fn post(
             "{group}: no member list for this group (no turn taken there yet)"
         ));
     }
+    crate::channels::phantomchat::own_handoffs::note(&dir, id, text);
     control_link::block_on(send_group_message(&keys, &relays, id, members, text))??;
     Ok((format!("phantomchat:group:{id}"), members.len()))
 }
@@ -448,7 +451,7 @@ const RENAME: CommandDef = CommandDef {
 const POST: CommandDef = CommandDef {
     name: "post",
     description:
-        "Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. The text is sent as a plain group message: no @, so it wakes nobody.",
+        "Post one plain message into the group as this phantom, from outside a turn (what a group-bound task posts on each fire). Trusted turns only. An @name in it wakes that phantom, as in any reply.",
     args: POST_ARGS,
     subcommands: &[],
     run: Some(post_run),
@@ -589,6 +592,53 @@ mod tests {
     }
 
     #[test]
+    fn a_background_run_adds_a_teammate_to_its_session() {
+        let app = app(|owner, _| {
+            let members = [owner.public_key().to_hex()];
+            Some(json!({"status":"ok","message":"already a member","members":members}))
+        });
+        let config = app.config();
+        let env: BTreeMap<String, String> = [
+            ("PHANTOMBOT_CONVERSATION", "tick:7"),
+            ("PHANTOMBOT_TURN_ID", "t1"),
+            ("PHANTOMBOT_TRUSTED", "1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+        let key = format!("phantomchat:group:{}", gid());
+        let input = GroupInput {
+            action: GroupAction::AddMember,
+            member: Some("Kai"),
+            title: None,
+            asked: false,
+            group: Some(&key),
+            persona: None,
+            wait_s: Some(1.0),
+            json: false,
+            env: &env,
+            config: Some(&config),
+        };
+        let run = collect(|out, err| run_group(&input, out, err));
+        assert_eq!((run.code, run.err.as_str()), (0, ""));
+        assert_eq!(app.received()[0].1["groupId"], gid());
+        // From a live turn, a bad group must not become that turn's group.
+        let live = format!("phantomchat:group:{}", gid());
+        let mut env = env.clone();
+        env.insert("PHANTOMBOT_CONVERSATION".into(), live);
+        for bad in ["phantomchat:group:", "session:abc", " "] {
+            let input = GroupInput {
+                group: Some(bad),
+                env: &env,
+                ..input
+            };
+            let run = collect(|out, err| run_group(&input, out, err));
+            assert_eq!(run.code, 1);
+            assert!(run.err.contains("not a PhantomChat group"), "{}", run.err);
+        }
+        assert_eq!(app.received().len(), 1, "a bad group asks the app nothing");
+    }
+
+    #[test]
     fn a_refusal_and_a_no_op_announce_nothing() {
         let refused = app(|_, _| Some(json!({"status":"refused","message":"never a person"})));
         let run = change(&refused, GroupAction::AddMember, "Corinne");
@@ -709,6 +759,13 @@ mod tests {
         assert_eq!(received[0].1["content"], "Nightly is green");
         assert_eq!(received[0].1["type"], "text");
         assert_eq!(app.published(), 2, "the owner and our own copy");
+        // The listener counts a handoff from here, not from our own copy.
+        let run = post_as(&app, &[], Some("room"), "@Lena review");
+        assert_eq!(run.code, 0);
+        let ana = app.dir.path().join("ana");
+        let noted = crate::channels::phantomchat::own_handoffs::pending(&ana, "room");
+        assert_eq!(noted.len(), 1);
+        assert_eq!(noted[0].text, "@Lena review");
 
         for (group, why) in [
             ("gone", "gone: this phantom was removed from the group"),
@@ -721,7 +778,7 @@ mod tests {
             let run = post_as(&app, &[], Some(group), "x");
             assert_eq!((run.code, run.err), (1, format!("post failed: {why}\n")));
         }
-        assert_eq!(app.published(), 2);
+        assert_eq!(app.published(), 4);
     }
 
     #[test]
