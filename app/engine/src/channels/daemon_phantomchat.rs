@@ -409,7 +409,6 @@ where
             &intake.catchup,
             intake.bots.clone(),
             |hex| intake.bots.name(hex),
-            |group| intake.take_own_handoffs(group),
             async |message| {
                 // Every admitted message updates what its sender's app can
                 // draw, before any history/queue decision (server.ts:3045).
@@ -688,7 +687,6 @@ pub(super) async fn receive(
     catchup: &Catchup,
     bots: Arc<BotProfiles>,
     profile_name: impl Fn(&str) -> Option<String>,
-    take_own_handoffs: impl FnMut(&str) -> u64,
     mut sink: impl AsyncFnMut(AdmittedMessage) -> Result<(), Error>,
     mut on_reaction: impl AsyncFnMut(ChannelReaction) -> Result<(), Error>,
     mut on_first_principal: impl AsyncFnMut(String) -> Result<(), Error>,
@@ -717,7 +715,6 @@ pub(super) async fn receive(
         &bots,
         name,
         configured_names,
-        take_own_handoffs,
         async |group, rumor| {
             let member = roster_member(persona_dir, group, &rumor.pubkey)?;
             let tier = admission
@@ -729,6 +726,8 @@ pub(super) async fn receive(
         async |inbound, group_delivery| {
             let (rumor, live) = match inbound {
                 Inbound::Message { rumor, live } => (rumor, live),
+                // The transport already counted it.
+                Inbound::OwnGroupMessage { .. } => return Ok(()),
                 Inbound::Reaction { event, live } => {
                     // Arrival-time live gate: a reaction queued before EOSE
                     // must not wake a turn just because EOSE fired.
@@ -3048,7 +3047,6 @@ mod tests {
                     &catchup,
                     Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
-                    |_| 0,
                     async |message| {
                         seen.push((message.rumor.content, message.tier));
                         if seen.len() == 2 {
@@ -4098,7 +4096,6 @@ mod tests {
                     &catchup,
                     Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
-                    |_| 0,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -4686,7 +4683,6 @@ mod tests {
                     &catchup,
                     Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
-                    |_| 0,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());
@@ -4920,7 +4916,6 @@ mod tests {
                     &catchup,
                     Arc::new(BotProfiles::new(&own_hex, &siblings, None)),
                     |_| None,
-                    |_| 0,
                     async |message| {
                         seen.push(message.rumor.content);
                         let _ = stop.take().unwrap().send(());

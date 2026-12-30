@@ -32,8 +32,19 @@ impl<T: Clone + Eq + Hash> Recent<T> {
 }
 
 pub enum Inbound {
-    Message { rumor: Rumor, live: bool },
-    Reaction { event: Box<Event>, live: bool },
+    Message {
+        rumor: Rumor,
+        live: bool,
+    },
+    Reaction {
+        event: Box<Event>,
+        live: bool,
+    },
+    /// Our own live group message, back from the relays, whichever process sent
+    /// it. Never a turn or context: it only spends the group's handoff budget.
+    OwnGroupMessage {
+        rumor: Rumor,
+    },
 }
 
 pub struct Ingress {
@@ -41,6 +52,7 @@ pub struct Ingress {
     v2: V2Context,
     wraps: Recent<EventId>,
     rumors: Recent<String>,
+    own: Recent<String>,
     reactions: Recent<EventId>,
 }
 
@@ -51,6 +63,7 @@ impl Ingress {
             recipient,
             wraps: Recent::new(),
             rumors: Recent::new(),
+            own: Recent::new(),
             reactions: Recent::new(),
         }
     }
@@ -105,6 +118,10 @@ impl Ingress {
                         // A live group echo can still be needed by historical catch-up.
                         if !is_group {
                             self.wraps.remember(id);
+                        } else if !self.own.ids.contains(&rumor.id) {
+                            let rumor_id = rumor.id.clone();
+                            sink(Inbound::OwnGroupMessage { rumor }).await?;
+                            self.own.remember(rumor_id);
                         }
                         return Ok(());
                     }
@@ -175,12 +192,19 @@ mod tests {
                 let group = wrap_group(&keys, &[keys.public_key()], "history", "group-id", 123_000)
                     .unwrap();
                 let mut ingress = Ingress::new(keys);
-                ingress
-                    .ingest(group.wraps[0].clone(), true, |_| async {
-                        Err("live self-copy delivered")
-                    })
-                    .await
-                    .unwrap();
+                // Every relay returns the copy; it is reported once.
+                let mut own = 0;
+                for _ in 0..2 {
+                    ingress
+                        .ingest(group.wraps[0].clone(), true, |message| {
+                            assert!(matches!(message, Inbound::OwnGroupMessage { .. }));
+                            own += 1;
+                            async { Ok::<_, ()>(()) }
+                        })
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(own, 1);
                 let mut seen = false;
                 ingress
                     .ingest(group.wraps[0].clone(), false, |message| {

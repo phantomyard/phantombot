@@ -103,7 +103,6 @@ struct Bench {
     turns: Arc<ActiveTurns>,
     /// Whether anyone could still interrupt once the reply was out.
     interruptible: StdMutex<Option<bool>>,
-    handoffs: StdMutex<u64>,
     dir: PathBuf,
 }
 
@@ -243,7 +242,6 @@ impl Bench {
         }
         *self.interruptible.lock().unwrap() =
             Some(intake.turns.active_signal(&conversation).is_some());
-        *self.handoffs.lock().unwrap() = intake.take_own_handoffs("room");
         let mut pool = outbound.lock().await;
         pool.flush().await.unwrap();
     }
@@ -346,7 +344,6 @@ fn bench<F: std::future::Future<Output = ()>>(
                 }),
                 turns: Arc::default(),
                 interruptible: StdMutex::default(),
-                handoffs: StdMutex::default(),
                 dir: persona_dir,
             };
             test(bench).await;
@@ -425,7 +422,6 @@ fn a_request_to_a_teammate_arrives_in_one_piece() {
         b.answer(ask(FROM_ANDREW)).await;
         assert_eq!(b.texts(&b.lena), [reply]);
         assert_eq!(b.texts(&b.andrew), [reply]);
-        assert_eq!(*b.handoffs.lock().unwrap(), 1);
         let prompt = b.request().system_prompt;
         assert!(prompt.contains(PHANTOMCHAT_TEAM_INSTRUCTION));
         // The dots belong to the group, and reach everyone in it.
@@ -448,7 +444,6 @@ fn a_mention_of_nobody_is_reported_once_after_the_whole_answer() {
         assert_eq!(texts[..2].join(" "), reply);
         assert_eq!(texts.len(), 3, "{texts:?}");
         assert!(texts[2].contains("\"lenawork\""), "{texts:?}");
-        assert_eq!(*b.handoffs.lock().unwrap(), 0);
     });
 }
 

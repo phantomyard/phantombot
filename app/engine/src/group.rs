@@ -79,12 +79,13 @@ fn request(input: &GroupInput<'_>, err: &mut dyn Write) -> Result<Answer, String
         ));
     }
     let conversation = input.env.get("PHANTOMBOT_CONVERSATION").map(String::as_str);
-    let group_id = input
-        .group
-        // An id or a conversation key: a background run only has the key.
-        .and_then(crate::tasks::tick_entry::group_id)
-        .or_else(|| control_link::group_id_for_conversation(conversation))
-        .ok_or(NO_GROUP)?;
+    // An id or a conversation key: a background run only has the key. A bad one
+    // is refused, never replaced by the turn's own group.
+    let group_id = match input.group.filter(|g| !g.is_empty()) {
+        Some(group) => crate::tasks::tick_entry::group_id(group)
+            .ok_or_else(|| format!("{group}: not a PhantomChat group"))?,
+        None => control_link::group_id_for_conversation(conversation).ok_or(NO_GROUP)?,
+    };
     let request = build_request(
         group_id,
         input.action,
@@ -619,6 +620,21 @@ mod tests {
         let run = collect(|out, err| run_group(&input, out, err));
         assert_eq!((run.code, run.err.as_str()), (0, ""));
         assert_eq!(app.received()[0].1["groupId"], gid());
+        // From a live turn, a bad group must not become that turn's group.
+        let live = format!("phantomchat:group:{}", gid());
+        let mut env = env.clone();
+        env.insert("PHANTOMBOT_CONVERSATION".into(), live);
+        for bad in ["phantomchat:group:", "session:abc", " "] {
+            let input = GroupInput {
+                group: Some(bad),
+                env: &env,
+                ..input
+            };
+            let run = collect(|out, err| run_group(&input, out, err));
+            assert_eq!(run.code, 1);
+            assert!(run.err.contains("not a PhantomChat group"), "{}", run.err);
+        }
+        assert_eq!(app.received().len(), 1, "a bad group asks the app nothing");
     }
 
     #[test]

@@ -181,10 +181,18 @@ impl HandoffBudget {
         self.paused_notified = false;
     }
 
-    /// Handoffs this phantom sent. Its own copies never come back to it, and a
-    /// budget that missed them would run longer than the teammates' does.
-    pub fn own_handoffs(&mut self, sent: u64) {
-        self.count = self.count.saturating_add(sent);
+    /// Count a message that hands off to anyone but its sender: once, however
+    /// many teammates it names. One rule for our own messages and theirs, so
+    /// every phantom's count agrees.
+    fn count_handoff(&mut self, text: &str, sender_name: &str, roster: &[String]) -> bool {
+        let others: Vec<String> = roster
+            .iter()
+            .filter(|n| n.to_lowercase() != sender_name.to_lowercase())
+            .cloned()
+            .collect();
+        let handoff = !match_at_mentions(text, &others).is_empty();
+        self.count = self.count.saturating_add(u64::from(handoff));
+        handoff
     }
 
     pub fn phantom_message(
@@ -194,19 +202,13 @@ impl HandoffBudget {
         roster: &[String],
         self_name: &str,
     ) -> HandoffDecision {
-        let others: Vec<String> = roster
-            .iter()
-            .filter(|n| n.to_lowercase() != sender_name.to_lowercase())
-            .cloned()
-            .collect();
-        if match_at_mentions(text, &others).is_empty() {
+        if !self.count_handoff(text, sender_name, roster) {
             return HandoffDecision {
                 wake: false,
                 pause_notice: None,
                 woken_by_phantom: false,
             };
         }
-        self.count = self.count.saturating_add(1);
         let for_us = !match_at_mentions(text, &[self_name.to_owned()]).is_empty();
         let wake = for_us && self.count <= self.limit;
         let pause_notice = if for_us && !wake && !self.paused_notified {
@@ -235,8 +237,15 @@ pub struct GroupAddressing {
 }
 
 impl GroupAddressing {
-    pub fn own_handoffs(&mut self, sent: u64) {
-        self.handoffs.own_handoffs(sent);
+    /// A message we sent ourselves, from a turn or a background run. It wakes
+    /// nobody here, but teammates count its handoff, so we do too.
+    pub fn own_message(&mut self, text: &str, roster: &[String], self_name: &str) {
+        self.handoffs.count_handoff(text, self_name, roster);
+    }
+
+    #[cfg(test)]
+    pub fn handoffs_spent(&self) -> u64 {
+        self.handoffs.count
     }
 
     pub fn solo_human_message(&mut self, self_name: &str) {
@@ -331,13 +340,24 @@ mod tests {
     #[test]
     fn our_own_handoffs_spend_the_shared_budget() {
         let roster = ["Kai".to_owned(), "Lena".to_owned()];
-        let mut group = GroupAddressing {
+        let budget = || GroupAddressing {
             handoffs: HandoffBudget::new(3),
             ..GroupAddressing::default()
         };
-        group.own_handoffs(2);
-        assert!(group.phantom_message("@Kai", "Lena", &roster, "Kai").wake);
-        let spent = group.phantom_message("@Kai", "Lena", &roster, "Kai");
+        let roster = [&roster[..], &["Robbie".to_owned()]].concat();
+        let (mut kai, mut lena) = (budget(), budget());
+        // Kai's report names two teammates: one handoff on both sides. His
+        // status line and his own name are none.
+        for text in ["@Lena @Robbie please review", "All green", "@Kai"] {
+            kai.own_message(text, &roster, "Kai");
+            lena.phantom_message(text, "Kai", &roster, "Lena");
+            assert_eq!(kai.handoffs.count, lena.handoffs.count, "{text}");
+        }
+        assert_eq!(kai.handoffs.count, 1);
+        for _ in 0..2 {
+            assert!(kai.phantom_message("@Kai", "Lena", &roster, "Kai").wake);
+        }
+        let spent = kai.phantom_message("@Kai", "Lena", &roster, "Kai");
         assert!(!spent.wake && spent.pause_notice.is_some());
     }
 

@@ -528,7 +528,6 @@ pub(super) fn phantomchat_tasks<'a>(
                 bots: Arc::new(BotProfiles::new(&own_hex, &roster.siblings, profile_lookup)),
                 turns: Arc::default(),
                 speech: Default::default(),
-                own_handoffs: Default::default(),
                 unmatched: Default::default(),
                 self_name: &self_name,
                 other_names: &roster.names,

@@ -176,6 +176,12 @@ message. Above `MAX_WHOLE_HANDOFF_BYTES` (8,000 UTF-8 bytes, kept well under the
 NIP-44 cap) a handoff is split like any reply. Not covered: a phantom-woken
 turn's pre-tool text is narration, whatever it mentions.
 
+**The sender counts its own handoffs from its own copies.** Every group message
+returns to its sender's listener as a self-copy, whether a live turn, `group post`
+or a background report sent it. The transport counts that copy (once per message)
+by the rule teammates apply on receipt, and never delivers it. Do not count at a
+send site: a background process does not share the listener's budget.
+
 **Queued text phantom handoffs coalesce per conversation.** When one reaches the
 front, text phantom handoffs already waiting are independently gated for
 team membership, explicit mention and the handoff cap, then the accepted

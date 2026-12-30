@@ -494,6 +494,52 @@ impl RelayTransport {
         result
     }
 
+    /// Spend the group's handoff budget for a message of our own, as each
+    /// teammate does on receiving it. Only a team counts handoffs.
+    #[allow(clippy::too_many_arguments)]
+    async fn count_own_message(
+        catchup: &RelayCatchUp,
+        persona_dir: &Path,
+        own_key: PublicKey,
+        self_name: &str,
+        configured_names: &[String],
+        siblings: &HashSet<PublicKey>,
+        rumor: &super::crypto::Rumor,
+        group_states: &mut BTreeMap<String, GroupAddressing>,
+    ) -> Result<(), Error> {
+        let (Some(group_id), Some(text)) = (group_id(rumor), message_text(&rumor.content)) else {
+            return Ok(());
+        };
+        // Most of what we send names nobody; skip its profile lookup.
+        if !text.contains('@') {
+            return Ok(());
+        }
+        let Some(team) = load_membership(persona_dir, group_id)
+            .map_err(|_| Error::Io)?
+            .filter(|team| !team.left && team.roster.is_some())
+        else {
+            return Ok(());
+        };
+        let members: Vec<_> = team
+            .live_members()
+            .iter()
+            .filter_map(|key| PublicKey::from_hex(key).ok())
+            .collect();
+        let others = members.iter().copied().filter(|key| *key != own_key);
+        let profiles = catchup.profiles(others).await;
+        let roster = GroupRoster::from_profiles(
+            self_name,
+            configured_names,
+            &members,
+            own_key,
+            siblings,
+            &profiles,
+        );
+        let state = group_states.entry(group_id.to_owned()).or_default();
+        state.own_message(&text, &roster.names, self_name);
+        Ok(())
+    }
+
     /// Evaluate live group addressing after the caller has admitted the sender.
     /// A persisted leave fences the roster before any relay lookup.
     #[allow(clippy::too_many_arguments)]
@@ -608,7 +654,6 @@ impl RelayTransport {
         bots: &BotProfiles,
         self_name: &str,
         configured_names: &[String],
-        mut take_own_handoffs: impl FnMut(&str) -> u64,
         mut admit_group: impl AsyncFnMut(&str, &super::crypto::Rumor) -> Result<bool, Error>,
         mut sink: impl AsyncFnMut(Inbound, Option<LiveGroupDelivery>) -> Result<(), Error>,
         report: impl AsyncFnMut(TransportStep),
@@ -637,6 +682,19 @@ impl RelayTransport {
                     Ok(!bots.is_bot(&hex))
                 },
                 async |inbound| {
+                    if let Inbound::OwnGroupMessage { rumor } = &inbound {
+                        return Self::count_own_message(
+                            &profiles,
+                            persona_dir,
+                            own_public_key,
+                            self_name,
+                            configured_names,
+                            siblings,
+                            rumor,
+                            &mut group_states,
+                        )
+                        .await;
+                    }
                     if let Inbound::Message { rumor, live } = &inbound {
                         let live = *live;
                         if let Some(group_id) = group_id(rumor) {
@@ -670,9 +728,6 @@ impl RelayTransport {
                             // the addressing decision once delivery succeeds.
                             let mut state =
                                 group_states.get(&group_id).cloned().unwrap_or_default();
-                            // Kept even if this message is delivered again.
-                            state.own_handoffs(take_own_handoffs(&group_id));
-                            group_states.insert(group_id.clone(), state.clone());
                             let decision = Self::address_admitted_group(
                                 &profiles,
                                 persona_dir,
@@ -997,6 +1052,90 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// What `group post` and a background report publish comes back to the
+    /// listener as our own copy; the budget counts it as teammates do.
+    #[test]
+    fn a_background_handoff_spends_the_senders_budget_once() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let own = Keys::generate();
+                let mates = [Keys::generate().public_key(), Keys::generate().public_key()];
+                let dir = tempfile::tempdir().unwrap();
+                let team = [own.public_key(), mates[0], mates[1]].map(|key| key.to_hex());
+                let groups = dir.path().join("phantomchat-groups.json");
+                let write = |state: serde_json::Value| {
+                    std::fs::write(
+                        &groups,
+                        serde_json::json!({"group:room": state}).to_string(),
+                    )
+                    .unwrap();
+                };
+                let catchup =
+                    RelayCatchUp::new(vec!["ws://127.0.0.1:1".into()], own.clone()).unwrap();
+                let mut ingress = Ingress::new(own.clone());
+                let mut states = BTreeMap::new();
+                let mut now = 1_000;
+                for (state, text, spent) in [
+                    (serde_json::json!({"seen": team}), "@Lena not a team yet", 0),
+                    (
+                        serde_json::json!({"roster": team}),
+                        "@Lena @Robbie please review",
+                        1,
+                    ),
+                    (serde_json::json!({"roster": team}), "All green, @nobody", 1),
+                    (serde_json::json!({"roster": team}), "@Robbie one more", 2),
+                    (
+                        serde_json::json!({"roster": team, "left": true}),
+                        "@Lena too late",
+                        2,
+                    ),
+                ] {
+                    write(state);
+                    now += 1_000;
+                    let payload =
+                        serde_json::json!({"content": text, "type": "text", "id": "grp-1"});
+                    let wrapped = crate::channels::phantomchat::crypto::wrap_group(
+                        &own,
+                        &mates,
+                        payload.to_string(),
+                        "room",
+                        now,
+                    )
+                    .unwrap();
+                    let copy = wrapped.wraps.last().unwrap();
+                    // Two relays, one message.
+                    for _ in 0..2 {
+                        ingress
+                            .ingest(copy.clone(), true, async |inbound| {
+                                let Inbound::OwnGroupMessage { rumor } = inbound else {
+                                    panic!("our own copy must not become a turn");
+                                };
+                                RelayTransport::count_own_message(
+                                    &catchup,
+                                    dir.path(),
+                                    own.public_key(),
+                                    "Kai",
+                                    &["Lena".into(), "Robbie".into()],
+                                    &HashSet::from(mates),
+                                    &rumor,
+                                    &mut states,
+                                )
+                                .await
+                            })
+                            .await
+                            .unwrap();
+                    }
+                    let count = states
+                        .get("room")
+                        .map_or(0, GroupAddressing::handoffs_spent);
+                    assert_eq!(count, spent, "{text}");
+                }
+            });
     }
 
     #[test]
@@ -1325,7 +1464,6 @@ mod tests {
                     &bots,
                     "Kai",
                     &configured_names,
-                    |_| 0,
                     async |group, rumor| {
                         assert_eq!(group, "room");
                         admission_checks += 1;

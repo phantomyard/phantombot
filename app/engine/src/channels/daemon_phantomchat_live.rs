@@ -443,7 +443,6 @@ pub(super) async fn answer(
     while let Some(outgoing) = waiting.recv().await {
         match outgoing {
             Outgoing::Text(text, sent) => {
-                let handoff = room.group().filter(|_| room.is_handoff(&text));
                 let result = publish_reply(
                     intake.persona_dir,
                     intake.v2,
@@ -453,11 +452,7 @@ pub(super) async fn answer(
                     text,
                     signal.clone(),
                 );
-                let result = result.await;
-                if let (Some(group), Ok(())) = (handoff, &result) {
-                    intake.count_own_handoff(group);
-                }
-                let _ = sent.send(result);
+                let _ = sent.send(result.await);
             }
             Outgoing::Voice(note, sent) => {
                 let result = publish_voice(
