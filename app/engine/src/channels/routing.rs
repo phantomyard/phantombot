@@ -243,11 +243,6 @@ impl GroupAddressing {
         self.handoffs.count_handoff(text, self_name, roster);
     }
 
-    #[cfg(test)]
-    pub fn handoffs_spent(&self) -> u64 {
-        self.handoffs.count
-    }
-
     pub fn solo_human_message(&mut self, self_name: &str) {
         self.handoffs.human_message();
         self.last_addressed = vec![self_name.to_owned()];

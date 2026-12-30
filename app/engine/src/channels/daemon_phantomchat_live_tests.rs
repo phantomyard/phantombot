@@ -422,6 +422,9 @@ fn a_request_to_a_teammate_arrives_in_one_piece() {
         b.answer(ask(FROM_ANDREW)).await;
         assert_eq!(b.texts(&b.lena), [reply]);
         assert_eq!(b.texts(&b.andrew), [reply]);
+        let noted = crate::channels::phantomchat::own_handoffs::pending(&b.dir, "room");
+        assert_eq!(noted.len(), 1);
+        assert_eq!(noted[0].text.trim(), reply);
         let prompt = b.request().system_prompt;
         assert!(prompt.contains(PHANTOMCHAT_TEAM_INSTRUCTION));
         // The dots belong to the group, and reach everyone in it.

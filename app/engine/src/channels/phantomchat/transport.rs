@@ -7,6 +7,7 @@ use super::{
     },
     inbox_filter,
     ingress::{Inbound, Ingress},
+    own_handoffs::{self, OwnHandoff},
     relay_catchup::{PullReport, RelayCatchUp, RelayProfile, POLL_INTERVAL},
     relay_pool::{OutboundRelayPool, ReadbackTiming, RecoveryReport},
     relay_reader::{ReadNotice, ReaderTiming, RelayReader, Subscription},
@@ -494,52 +495,6 @@ impl RelayTransport {
         result
     }
 
-    /// Spend the group's handoff budget for a message of our own, as each
-    /// teammate does on receiving it. Only a team counts handoffs.
-    #[allow(clippy::too_many_arguments)]
-    async fn count_own_message(
-        catchup: &RelayCatchUp,
-        persona_dir: &Path,
-        own_key: PublicKey,
-        self_name: &str,
-        configured_names: &[String],
-        siblings: &HashSet<PublicKey>,
-        rumor: &super::crypto::Rumor,
-        group_states: &mut BTreeMap<String, GroupAddressing>,
-    ) -> Result<(), Error> {
-        let (Some(group_id), Some(text)) = (group_id(rumor), message_text(&rumor.content)) else {
-            return Ok(());
-        };
-        // Most of what we send names nobody; skip its profile lookup.
-        if !text.contains('@') {
-            return Ok(());
-        }
-        let Some(team) = load_membership(persona_dir, group_id)
-            .map_err(|_| Error::Io)?
-            .filter(|team| !team.left && team.roster.is_some())
-        else {
-            return Ok(());
-        };
-        let members: Vec<_> = team
-            .live_members()
-            .iter()
-            .filter_map(|key| PublicKey::from_hex(key).ok())
-            .collect();
-        let others = members.iter().copied().filter(|key| *key != own_key);
-        let profiles = catchup.profiles(others).await;
-        let roster = GroupRoster::from_profiles(
-            self_name,
-            configured_names,
-            &members,
-            own_key,
-            siblings,
-            &profiles,
-        );
-        let state = group_states.entry(group_id.to_owned()).or_default();
-        state.own_message(&text, &roster.names, self_name);
-        Ok(())
-    }
-
     /// Evaluate live group addressing after the caller has admitted the sender.
     /// A persisted leave fences the roster before any relay lookup.
     #[allow(clippy::too_many_arguments)]
@@ -553,6 +508,7 @@ impl RelayTransport {
         siblings: &HashSet<PublicKey>,
         rumor: &super::crypto::Rumor,
         live: bool,
+        own_handoffs: &[OwnHandoff],
         state: &mut GroupAddressing,
     ) -> Result<Option<HandoffDecision>, Error> {
         let sender = PublicKey::from_hex(&rumor.pubkey).map_err(|_| Error::InvalidRequest)?;
@@ -617,14 +573,20 @@ impl RelayTransport {
             }
             return Ok(None);
         }
+        let team = load_membership(persona_dir, group_id).map_err(|_| Error::Io)?;
+        let on_team = |key: &str| team.as_ref().is_some_and(|team| team.on_roster(key));
+        // What we sent before this message arrived comes first: this may be
+        // the answer to it, or the person's message that refills the budget.
+        // Teammates count nothing from someone off the roster, so nor do we.
+        if on_team(&own_key.to_hex()) {
+            for sent in own_handoffs {
+                state.own_message(&sent.text, &roster.names, self_name);
+            }
+        }
         // A phantom may only wake a phantom of the team its principal put
         // together. The bot flag is the sender's own claim, and answering any
         // bot would let two of them keep each other going.
-        if phantom_name.is_some()
-            && !load_membership(persona_dir, group_id)
-                .map_err(|_| Error::Io)?
-                .is_some_and(|state| state.on_roster(&rumor.pubkey))
-        {
+        if phantom_name.is_some() && !on_team(&rumor.pubkey) {
             return Ok(Some(HandoffDecision {
                 wake: false,
                 pause_notice: None,
@@ -664,6 +626,7 @@ impl RelayTransport {
         let canonical_own_key = own_public_key.to_hex();
         let profiles = transport.catchup.clone();
         let mut group_states = BTreeMap::<String, GroupAddressing>::new();
+        own_handoffs::forget_all(persona_dir);
         let mut live_groups = HashSet::new();
         transport
             .run_channel(
@@ -682,19 +645,6 @@ impl RelayTransport {
                     Ok(!bots.is_bot(&hex))
                 },
                 async |inbound| {
-                    if let Inbound::OwnGroupMessage { rumor } = &inbound {
-                        return Self::count_own_message(
-                            &profiles,
-                            persona_dir,
-                            own_public_key,
-                            self_name,
-                            configured_names,
-                            siblings,
-                            rumor,
-                            &mut group_states,
-                        )
-                        .await;
-                    }
                     if let Inbound::Message { rumor, live } = &inbound {
                         let live = *live;
                         if let Some(group_id) = group_id(rumor) {
@@ -728,6 +678,11 @@ impl RelayTransport {
                             // the addressing decision once delivery succeeds.
                             let mut state =
                                 group_states.get(&group_id).cloned().unwrap_or_default();
+                            let own = if live {
+                                own_handoffs::pending(persona_dir, &group_id)
+                            } else {
+                                Vec::new()
+                            };
                             let decision = Self::address_admitted_group(
                                 &profiles,
                                 persona_dir,
@@ -738,6 +693,7 @@ impl RelayTransport {
                                 siblings,
                                 rumor,
                                 live,
+                                &own,
                                 &mut state,
                             )
                             .await?;
@@ -747,6 +703,7 @@ impl RelayTransport {
                                     live_groups.insert(group_id.clone());
                                 }
                                 group_states.insert(group_id, state);
+                                own_handoffs::settle(own);
                             }
                             return Ok(());
                         }
@@ -1054,87 +1011,153 @@ mod tests {
         }
     }
 
-    /// What `group post` and a background report publish comes back to the
-    /// listener as our own copy; the budget counts it as teammates do.
+    /// The answer to our handoff can arrive before the relays return our own
+    /// copy, and that copy can arrive after a person refilled the budget.
     #[test]
-    fn a_background_handoff_spends_the_senders_budget_once() {
+    fn our_handoff_is_spent_before_its_answer_whenever_our_copy_arrives() {
+        use super::super::{crypto::wrap_group, own_handoffs};
+        use crate::channels::routing::PHANTOM_HANDOFF_BUDGET;
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
             .block_on(async {
-                let own = Keys::generate();
-                let mates = [Keys::generate().public_key(), Keys::generate().public_key()];
+                let [kai, lena, andrew] = [(); 3].map(|()| Keys::generate());
+                let team = [&kai, &lena, &andrew].map(|keys| keys.public_key());
+                let hexes = team.map(|key| key.to_hex());
                 let dir = tempfile::tempdir().unwrap();
-                let team = [own.public_key(), mates[0], mates[1]].map(|key| key.to_hex());
-                let groups = dir.path().join("phantomchat-groups.json");
-                let write = |state: serde_json::Value| {
-                    std::fs::write(
-                        &groups,
-                        serde_json::json!({"group:room": state}).to_string(),
-                    )
-                    .unwrap();
+                let root = dir.path().to_path_buf();
+                std::fs::write(
+                    root.join("phantomchat-groups.json"),
+                    json!({"group:room": {"roster": hexes}}).to_string(),
+                )
+                .unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let relay = format!("ws://{}", listener.local_addr().unwrap());
+                let config = json!({
+                    "allowed_npubs": [nostr::nips::nip19::ToBech32::to_bech32(&team[2]).unwrap()],
+                    "relays": [relay],
+                    "nsec": kai.secret_key().to_secret_hex()
+                });
+                std::fs::write(root.join("phantomchat.json"), config.to_string()).unwrap();
+                // What `from` said, as it reaches Kai.
+                let said = |from: &Keys, text: &str, at: u64| {
+                    let others: Vec<_> = team
+                        .iter()
+                        .copied()
+                        .filter(|key| *key != from.public_key())
+                        .collect();
+                    let body = json!({"content": text, "type": "text", "id": format!("grp-{at}")});
+                    let sent = wrap_group(from, &others, body.to_string(), "room", at).unwrap();
+                    // Our own copy is the last wrap; Kai is first of the others.
+                    let own = *from == kai;
+                    let wrap = if own {
+                        sent.wraps.last()
+                    } else {
+                        sent.wraps.first()
+                    };
+                    json!(["EVENT", "inbox", wrap.unwrap()])
                 };
-                let catchup =
-                    RelayCatchUp::new(vec!["ws://127.0.0.1:1".into()], own.clone()).unwrap();
-                let mut ingress = Ingress::new(own.clone());
-                let mut states = BTreeMap::new();
-                let mut now = 1_000;
-                for (state, text, spent) in [
-                    (serde_json::json!({"seen": team}), "@Lena not a team yet", 0),
-                    (
-                        serde_json::json!({"roster": team}),
-                        "@Lena @Robbie please review",
-                        1,
-                    ),
-                    (serde_json::json!({"roster": team}), "All green, @nobody", 1),
-                    (serde_json::json!({"roster": team}), "@Robbie one more", 2),
-                    (
-                        serde_json::json!({"roster": team, "left": true}),
-                        "@Lena too late",
-                        2,
-                    ),
-                ] {
-                    write(state);
-                    now += 1_000;
-                    let payload =
-                        serde_json::json!({"content": text, "type": "text", "id": "grp-1"});
-                    let wrapped = crate::channels::phantomchat::crypto::wrap_group(
-                        &own,
-                        &mates,
-                        payload.to_string(),
-                        "room",
-                        now,
-                    )
-                    .unwrap();
-                    let copy = wrapped.wraps.last().unwrap();
-                    // Two relays, one message.
-                    for _ in 0..2 {
-                        ingress
-                            .ingest(copy.clone(), true, async |inbound| {
-                                let Inbound::OwnGroupMessage { rumor } = inbound else {
-                                    panic!("our own copy must not become a turn");
-                                };
-                                RelayTransport::count_own_message(
-                                    &catchup,
-                                    dir.path(),
-                                    own.public_key(),
-                                    "Kai",
-                                    &["Lena".into(), "Robbie".into()],
-                                    &HashSet::from(mates),
-                                    &rumor,
-                                    &mut states,
-                                )
-                                .await
-                            })
-                            .await
-                            .unwrap();
+                let answer = said(&lena, "@Kai approved", 2_000);
+                let frames = [
+                    json!(["EOSE", "inbox"]),
+                    answer.clone(),
+                    // The first delivery fails, so the relay's repeat runs.
+                    answer,
+                    said(&andrew, "@Kai continue", 3_000),
+                    said(&kai, "@Lena please review", 1_000),
+                    said(&lena, "@Kai one more", 4_000),
+                ];
+                let notes = root.clone();
+                let relay_side = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut inbox = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    assert!(inbox.next().await.unwrap().unwrap().is_text());
+                    // The listener runs: we spend the whole budget now.
+                    own_handoffs::note(&notes, "room", "@Lena please review");
+                    let spent = json!({"group": "room", "text": "@Lena please review"}).to_string();
+                    for n in 1..PHANTOM_HANDOFF_BUDGET {
+                        let file = notes.join(format!("phantomchat-handoffs/{n}.json"));
+                        std::fs::write(file, &spent).unwrap();
                     }
-                    let count = states
-                        .get("room")
-                        .map_or(0, GroupAddressing::handoffs_spent);
-                    assert_eq!(count, spent, "{text}");
-                }
+                    tokio::spawn(async move {
+                        // Nobody has a profile here.
+                        loop {
+                            let (socket, _) = listener.accept().await.unwrap();
+                            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                            if let Some(Ok(asked)) = socket.next().await {
+                                let asked: Value =
+                                    serde_json::from_str(asked.to_text().unwrap()).unwrap();
+                                let none = json!(["EOSE", asked[1]]).to_string();
+                                let _ = socket.send(none.into()).await;
+                            }
+                        }
+                    });
+                    for frame in frames {
+                        inbox.send(frame.to_string().into()).await.unwrap();
+                    }
+                    while inbox.next().await.is_some_and(|message| message.is_ok()) {}
+                });
+                let siblings = HashSet::from([team[1]]);
+                let bots = BotProfiles::new(&hexes[0], &siblings, None);
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stop = Some(stop);
+                let configured_names = ["Lena".to_owned()];
+                let mut seen = Vec::new();
+                let run = RelayTransport::run_configured_channel(
+                    &root,
+                    &config,
+                    V2Context::new(kai.clone()),
+                    0,
+                    None,
+                    async { stopped.await.unwrap() },
+                    &siblings,
+                    &bots,
+                    "Kai",
+                    &configured_names,
+                    async |_, _| Ok(true),
+                    async |inbound, delivery| {
+                        let Inbound::Message { rumor, .. } = inbound else {
+                            panic!("only messages here");
+                        };
+                        let what = match delivery.expect("a live delivery") {
+                            LiveGroupDelivery::Wake { .. } => "wake",
+                            LiveGroupDelivery::Quiet {
+                                pause_notice: Some(_),
+                            } => "paused",
+                            LiveGroupDelivery::Quiet { pause_notice: None } => "quiet",
+                        };
+                        seen.push((message_text(&rumor.content).unwrap().to_string(), what));
+                        match seen.len() {
+                            1 => return Err(Error::Io),
+                            4 => stop.take().unwrap().send(()).unwrap(),
+                            _ => {}
+                        }
+                        Ok(())
+                    },
+                    async |_| {},
+                );
+                tokio::time::timeout(Duration::from_secs(30), run)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                relay_side.abort();
+                let seen: Vec<_> = seen
+                    .iter()
+                    .map(|(text, what)| (text.as_str(), *what))
+                    .collect();
+                assert_eq!(
+                    seen,
+                    [
+                        ("@Kai approved", "paused"),
+                        ("@Kai approved", "paused"),
+                        ("@Kai continue", "wake"),
+                        ("@Kai one more", "wake"),
+                    ]
+                );
+                assert!(own_handoffs::pending(&root, "room").is_empty());
             });
     }
 

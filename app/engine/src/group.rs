@@ -207,6 +207,7 @@ fn post(
             "{group}: no member list for this group (no turn taken there yet)"
         ));
     }
+    crate::channels::phantomchat::own_handoffs::note(&dir, id, text);
     control_link::block_on(send_group_message(&keys, &relays, id, members, text))??;
     Ok((format!("phantomchat:group:{id}"), members.len()))
 }
@@ -758,6 +759,13 @@ mod tests {
         assert_eq!(received[0].1["content"], "Nightly is green");
         assert_eq!(received[0].1["type"], "text");
         assert_eq!(app.published(), 2, "the owner and our own copy");
+        // The listener counts a handoff from here, not from our own copy.
+        let run = post_as(&app, &[], Some("room"), "@Lena review");
+        assert_eq!(run.code, 0);
+        let ana = app.dir.path().join("ana");
+        let noted = crate::channels::phantomchat::own_handoffs::pending(&ana, "room");
+        assert_eq!(noted.len(), 1);
+        assert_eq!(noted[0].text, "@Lena review");
 
         for (group, why) in [
             ("gone", "gone: this phantom was removed from the group"),
@@ -770,7 +778,7 @@ mod tests {
             let run = post_as(&app, &[], Some(group), "x");
             assert_eq!((run.code, run.err), (1, format!("post failed: {why}\n")));
         }
-        assert_eq!(app.published(), 2);
+        assert_eq!(app.published(), 4);
     }
 
     #[test]

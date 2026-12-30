@@ -726,8 +726,6 @@ pub(super) async fn receive(
         async |inbound, group_delivery| {
             let (rumor, live) = match inbound {
                 Inbound::Message { rumor, live } => (rumor, live),
-                // The transport already counted it.
-                Inbound::OwnGroupMessage { .. } => return Ok(()),
                 Inbound::Reaction { event, live } => {
                     // Arrival-time live gate: a reaction queued before EOSE
                     // must not wake a turn just because EOSE fired.
@@ -1836,6 +1834,9 @@ pub(super) async fn publish_reply(
         return publish_dm(v2, outbound, recent, &sender.to_hex(), &text, effective).await;
     };
     let recipients = reply_recipients(persona_dir, v2, inbound)?;
+    if !recipients.is_empty() {
+        super::phantomchat::own_handoffs::note(persona_dir, group, &text);
+    }
     send_group_text(v2, outbound, group, &recipients, &text, effective).await
 }
 
