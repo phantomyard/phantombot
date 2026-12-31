@@ -1,13 +1,17 @@
 //! Which chat is on screen, and what the person has read.
 use serde_json::json;
 
-use crate::messages::{self, chat_list, chats, views};
+use crate::messages::{self, chat_list, chats, row, views, Chat};
 use crate::store::{Answer, Statement, Value};
 use crate::{Change, Core, Outside, Write};
 
 pub(crate) enum After {
-    /// The unread messages of this chat, which are now read.
-    Read(String),
+    /// The unread messages of this chat, which are now read. Not if the person only
+    /// saw it on screen, without `marked`, and has gone since.
+    Read {
+        chat: String,
+        marked: bool,
+    },
     Activity(bool),
 }
 
@@ -18,17 +22,18 @@ impl Core {
 
     /// Everything stored in the chat so far is read. The number goes at once; the
     /// store and the other person hear of it after that.
-    pub(crate) fn mark_read(&mut self, chat: String, out: &mut Outside) {
+    pub(crate) fn read_chat(&mut self, chat: String, marked: bool, out: &mut Outside) {
         self.changes.push(Change::Read { chat: chat.clone() });
-        self.look_for_unread(chat, out);
+        self.look_for_unread(chat, marked, out);
     }
 
-    pub(crate) fn look_for_unread(&mut self, chat: String, out: &mut Outside) {
+    pub(crate) fn look_for_unread(&mut self, chat: String, marked: bool, out: &mut Outside) {
         let unread = Statement::new(
             "SELECT id FROM message WHERE chat = ?1 AND unread = 1 ORDER BY written_at",
             [(&*chat).into()],
         );
-        self.submit(vec![unread], After::Read(chat).into(), out);
+        let batch = vec![unread, row(&chat)];
+        self.submit(batch, After::Read { chat, marked }.into(), out);
     }
 
     pub(crate) fn show_activity(&mut self, on: bool, out: &mut Outside) {
@@ -41,7 +46,12 @@ impl Core {
 
     pub(crate) fn unread_stored(&mut self, after: After, answer: Answer, out: &mut Outside) {
         match (after, answer) {
-            (After::Read(chat), Ok(rows)) => {
+            (After::Read { chat, marked }, Ok(rows)) => {
+                if !marked && !self.is_open(&chat) {
+                    // The screen has heard that the number is gone.
+                    let row = rows[1].first().and_then(|row| Chat::read(row).ok());
+                    return self.changes.extend(row.map(Change::Chat));
+                }
                 let ids: Vec<&str> = rows[0].iter().filter_map(|row| row.text(0).ok()).collect();
                 if let Some(last) = ids.last() {
                     self.save_read(chat, &ids, last, out);
@@ -54,7 +64,7 @@ impl Core {
                     self.history(chat, None, out);
                 }
             }
-            (After::Read(_) | After::Activity(_), Err(error)) => {
+            (After::Read { .. } | After::Activity(_), Err(error)) => {
                 self.changes.push(Change::Failed(error.0))
             }
         }

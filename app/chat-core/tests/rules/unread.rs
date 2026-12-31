@@ -111,6 +111,72 @@ fn msg_083_a_chat_you_cannot_see_is_not_read() {
     assert_ne!(world.messages(ben, "anna")[2].state, Some(State::Read));
 }
 
+/// The person is gone before the store has said what is unread.
+#[test]
+fn msg_083_a_chat_that_was_left_at_once_is_not_read() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Then {
+        Leave,
+        OpenAnother,
+        LeaveAndOpenAgain,
+        LeaveAndMarkRead,
+        /// It was on screen when the message came, and not a moment later.
+        LeaveAfterAMessage,
+    }
+    use Then::*;
+    for then in [
+        Leave,
+        OpenAnother,
+        LeaveAndOpenAgain,
+        LeaveAndMarkRead,
+        LeaveAfterAMessage,
+    ] {
+        let mut world = World::new();
+        let [anna, ben, carl] = ["anna", "ben", "carl"].map(|name| world.device(name));
+        world.open(ben, "anna");
+        world.send(carl, "anna", "Hi");
+        if then == LeaveAfterAMessage {
+            world.open(anna, "ben");
+            world.settle();
+            world.store_is_stuck(anna, true);
+            world.send(ben, "anna", "one");
+            world.settle();
+            // The envelope is new, the message is saved.
+            world.step_store(anna);
+            world.step_store(anna);
+        } else {
+            world.send(ben, "anna", "one");
+            world.settle();
+            assert_eq!(unread(&world, anna, "ben"), 1);
+            world.store_is_stuck(anna, true);
+            world.open(anna, "ben");
+        }
+        assert_eq!(unread(&world, anna, "ben"), 0, "{then:?}");
+        match then {
+            OpenAnother => world.open(anna, "carl"),
+            _ => world.command(anna, Command::Leave),
+        }
+        match then {
+            LeaveAndOpenAgain => world.open(anna, "ben"),
+            LeaveAndMarkRead => world.command(anna, Command::MarkRead { chat: id("ben") }),
+            _ => {}
+        }
+        world.store_is_stuck(anna, false);
+        world.settle();
+        let read = matches!(then, LeaveAndOpenAgain | LeaveAndMarkRead);
+        assert_eq!(unread(&world, anna, "ben"), i64::from(!read), "{then:?}");
+        let expected = if read { State::Read } else { State::Delivered };
+        let state = world.messages(ben, "anna")[0].state;
+        assert_eq!(state, Some(expected), "{then:?}");
+        let carls = i64::from(then != OpenAnother);
+        assert_eq!(unread(&world, anna, "carl"), carls, "{then:?}");
+        // What the screen shows is what is stored.
+        world.restart(anna);
+        world.settle();
+        assert_eq!(unread(&world, anna, "ben"), i64::from(!read), "{then:?}");
+    }
+}
+
 /// Part 5 will write what other devices report.
 #[test]
 fn msg_084_read_on_another_device_is_quiet_here() {

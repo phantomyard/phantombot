@@ -135,6 +135,11 @@ pub(crate) fn chats() -> Statement {
     Statement::new(concat!(chats!(), "ORDER BY m.written_at DESC, chat.id"), [])
 }
 
+/// The row of one chat.
+pub(crate) fn row(chat: &str) -> Statement {
+    Statement::new(concat!(chats!(), "WHERE chat.id = ?1"), [chat.into()])
+}
+
 pub(crate) fn chat_list(rows: &[Row]) -> Change {
     Change::Chats(rows.iter().filter_map(|row| Chat::read(row).ok()).collect())
 }
@@ -176,7 +181,7 @@ fn optional(text: Option<&str>) -> Value {
 }
 
 impl Chat {
-    fn read(row: &Row) -> Result<Self, StoreError> {
+    pub(crate) fn read(row: &Row) -> Result<Self, StoreError> {
         Ok(Self {
             id: row.text(0)?.into(),
             unread: row.integer(1)?,
@@ -374,7 +379,7 @@ impl Core {
             // it was being saved (MSG-083).
             if chat.unread > 0 && self.is_open(&chat.id) {
                 chat.unread = 0;
-                self.look_for_unread(chat.id.clone(), out);
+                self.look_for_unread(chat.id.clone(), false, out);
             }
             self.changes.push(Change::Chat(chat));
         }

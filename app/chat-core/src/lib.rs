@@ -290,10 +290,10 @@ impl Core {
             Command::Open { chat } => {
                 self.open = Some(chat.clone());
                 self.history(chat.clone(), None, out);
-                self.mark_read(chat, out);
+                self.read_chat(chat, false, out);
             }
             Command::Leave => self.open = None,
-            Command::MarkRead { chat } => self.mark_read(chat, out),
+            Command::MarkRead { chat } => self.read_chat(chat, true, out),
             Command::History { chat, page } => self.history(chat, Some(page), out),
             Command::Search(search) => self.search(search, out),
             Command::ShowActivity(on) => self.show_activity(on, out),
