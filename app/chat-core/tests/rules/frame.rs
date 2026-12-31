@@ -57,7 +57,7 @@ fn msg_007_a_message_that_cannot_be_saved_leaves_no_ghost() {
     let anna = world.device("anna");
     world.settle();
     world.changes(anna);
-    world.store_fails(anna, true);
+    world.store_fails(anna, 1);
     world.send(anna, "ben", "Hello");
     world.settle();
     let changes = world.changes(anna);
@@ -128,6 +128,20 @@ fn msg_020_a_refused_message_is_tried_again_until_a_relay_takes_it() {
 }
 
 #[test]
+fn msg_020_a_relay_that_comes_back_gets_what_waits_at_once() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.wait(3_600_000);
+    world.relays[0].refuses = false;
+    world.relay_goes_away(0);
+    world.relay_comes_back(0);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
 fn msg_021_every_attempt_is_a_new_envelope_around_the_same_message() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
@@ -171,6 +185,18 @@ fn rel_013_a_relay_that_asks_who_you_are_gets_an_answer() {
 }
 
 #[test]
+fn rel_013_what_was_refused_before_the_sign_in_is_repeated() {
+    let mut world = World::new();
+    world.relays[0].asks_sign_in = true;
+    world.relays[0].delay_ms = 1_000;
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.send(anna, "ben", "Hello");
+    // Sooner than the next attempt that would be made anyway.
+    world.wait(9_000);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
 fn lst_025_the_list_is_there_without_any_relay() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
@@ -204,22 +230,21 @@ fn what_arrives_before_the_store_has_answered_is_kept() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
-/// SGN-023: a start that fails says so, and can be tried again.
 #[test]
 fn sgn_023_a_start_that_fails_can_be_tried_again() {
     let mut world = World::new();
     let anna = world.device("anna");
-    world.store_fails(anna, true);
+    world.store_fails(anna, 1);
     world.settle();
     let failed = Change::Failed("the disk is full".into());
     assert_eq!(world.changes(anna), [failed]);
-    world.store_fails(anna, false);
-    world.give(anna, Input::Start);
+    for _ in 0..2 {
+        world.give(anna, Input::Start);
+    }
     world.settle();
     assert_eq!(world.changes(anna), [Change::Chats(vec![])]);
 }
 
-/// SYN-048: nothing of one account gets into the store of another.
 #[test]
 fn syn_048_the_file_of_another_account_is_not_used() {
     let mut world = World::new();
@@ -246,7 +271,7 @@ fn nothing_is_due_when_nothing_waits() {
     assert_eq!(world.log.len(), before);
 }
 
-/// A thousand waiting messages do not hold up the next key press.
+/// Many waiting messages do not hold up the next key press.
 #[test]
 fn msg_049_much_work_is_done_in_small_steps() {
     let mut world = World::new();
@@ -260,7 +285,7 @@ fn msg_049_much_work_is_done_in_small_steps() {
     world.relay_comes_back(0);
     let before = world.log.len();
     world.give(anna, Input::Wake);
-    assert_eq!(world.log.len() - before, 20);
+    assert_eq!(world.log.len() - before, 10);
     world.settle();
     assert_eq!(world.relays[0].events.len(), 100);
 }

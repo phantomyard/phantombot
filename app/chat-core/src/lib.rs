@@ -189,6 +189,10 @@ impl Core {
     }
 
     fn read(&mut self, answer: Answer, out: &mut Outside) {
+        // Someone was quicker with "try again" than the store.
+        if self.started {
+            return;
+        }
         let answer = answer.and_then(|rows| {
             if rows[1][0].text(0)? == self.keys.public_key().to_hex() {
                 Ok(rows)
@@ -204,10 +208,7 @@ impl Core {
         self.changes.push(messages::chat_list(&rows[2]));
         self.relays.read(&rows[3]);
         for input in std::mem::take(&mut self.early) {
-            let before = std::mem::take(&mut self.changes);
-            let more = self.handle(input, out);
-            self.changes = before;
-            self.changes.extend(more);
+            self.changes = self.handle(input, out);
         }
     }
 }

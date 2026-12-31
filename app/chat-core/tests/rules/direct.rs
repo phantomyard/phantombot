@@ -96,6 +96,18 @@ fn msg_042_a_known_envelope_is_not_opened_again() {
 }
 
 #[test]
+fn msg_047_a_failed_check_does_not_lose_a_message() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    // The first thing the store is asked is whether the envelope is known.
+    world.store_fails(ben, 1);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
 fn msg_048_nothing_of_the_recorded_control_traffic_shows_as_a_message() {
     let recorded = [
         include_str!("../../../chat-protocol/tests/fixtures/phantomchat-recorded.json"),
@@ -144,13 +156,13 @@ fn msg_060_messages_of_one_millisecond_keep_their_order() {
 fn msg_071_going_back_through_history_shows_every_message_once() {
     let mut world = World::new();
     let ben = world.device("ben");
-    // 130 messages in 13 moments, so that pages end within a moment.
+    // 130 messages, 7 in each moment, so that pages end within a moment.
     let anna = id("anna");
     world.sql(
         ben,
         "WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 129)
          INSERT INTO message (id, chat, sender, written_at, position, text)
-         SELECT printf('%03d', i * 7 % 130), ?1, ?1, i / 10, 0, 'x' FROM n",
+         SELECT printf('%03d', i * 7 % 130), ?1, ?1, i / 7, 0, 'x' FROM n",
         &[&anna],
     );
     world.settle();

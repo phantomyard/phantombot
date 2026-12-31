@@ -169,7 +169,7 @@ struct Running {
     queue: Queue,
     random: StdRng,
     store_is_stuck: bool,
-    store_fails: bool,
+    store_fails: usize,
     changes: Vec<Change>,
     /// What the changes so far add up to on the screen.
     screen: BTreeMap<Place, Message>,
@@ -243,7 +243,7 @@ impl World {
             queue: Queue::default(),
             random: StdRng::seed_from_u64(self.count),
             store_is_stuck: false,
-            store_fails: false,
+            store_fails: 0,
             changes: Vec::new(),
             screen: BTreeMap::new(),
         }
@@ -274,9 +274,9 @@ impl World {
         self.devices[device].store_is_stuck = stuck;
     }
 
-    /// Every batch fails.
-    pub fn store_fails(&mut self, device: usize, fails: bool) {
-        self.devices[device].store_fails = fails;
+    /// The next so many batches fail.
+    pub fn store_fails(&mut self, device: usize, times: usize) {
+        self.devices[device].store_fails = times;
     }
 
     pub fn relay_goes_away(&mut self, relay: usize) {
@@ -383,7 +383,8 @@ impl World {
                 continue;
             }
             if let Some((ticket, batch)) = running.queue.0.pop_front() {
-                let answer = if running.store_fails {
+                let answer = if running.store_fails > 0 {
+                    running.store_fails -= 1;
                     Err(StoreError("the disk is full".into()))
                 } else {
                     self.ran.extend(batch.iter().cloned());

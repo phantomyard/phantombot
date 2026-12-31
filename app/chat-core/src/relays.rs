@@ -13,9 +13,10 @@ use serde_json::Value as Json;
 use crate::store::{Row, Statement, StoreError};
 use crate::Outside;
 
-/// How many envelopes are made in one go. A phone needs about a millisecond for
-/// each, and a person who types should not notice.
-const AT_ONCE: usize = 20;
+/// How many envelopes are made in one go, so that a person who types does not
+/// notice. One took a millisecond on the server this was measured on; a phone may
+/// need more.
+const AT_ONCE: usize = 10;
 /// The wait after a first attempt that no relay confirmed. It doubles each time,
 /// up to 64 times as long.
 const AGAIN_MS: u64 = 10_000;

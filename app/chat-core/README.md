@@ -29,7 +29,7 @@ of `After`.
 submitted. So a crash never leaves half of something, and "was it deleted?" and "save it" are one step.
 A platform only has to run statements; the queries exist once.
 
-**Nothing big at once.** Messages stay in the store and are read by the page. At most 20 envelopes are
+**Nothing big at once.** Messages stay in the store and are read by the page. At most 10 envelopes are
 made per wake-up, so that a key press gets its turn. What waits for a relay is saved without its
 envelope, and gets a new one at every attempt (MSG-021).
 

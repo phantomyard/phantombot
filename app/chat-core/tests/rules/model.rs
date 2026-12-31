@@ -99,6 +99,7 @@ fn msg_070_every_query_uses_an_index() {
     let mut queries = std::mem::take(&mut world.ran);
     assert!(queries.len() > 8);
     queries.push(Statement::new(unread, []));
+    let mut steps = Vec::new();
     for Statement { sql, values } in queries {
         let explain = format!("EXPLAIN QUERY PLAN {sql}").leak();
         for step in world.run_sql(anna, Statement::new(explain, values)) {
@@ -106,8 +107,14 @@ fn msg_070_every_query_uses_an_index() {
             let all = ["message", "last", "handled"].map(|table| format!("SCAN {table}"));
             let reads_all = all.iter().any(|scan| step.starts_with(scan));
             assert!(!reads_all, "{step} in {sql}");
+            steps.push(step.to_owned());
         }
     }
+    // The number on a row must not cost more in a chat with a long history.
+    assert!(
+        steps.last().unwrap().contains("message_unread"),
+        "{steps:?}"
+    );
     let chats = world.sql(anna, "SELECT count(*) FROM chat", &[]);
     assert_eq!(chats[0].integer(0), Ok(21));
 }
