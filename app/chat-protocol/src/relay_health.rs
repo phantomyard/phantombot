@@ -45,14 +45,20 @@ impl RelayHealthRecord {
             / (READBACK_STRIKE_THRESHOLD * 10) as f64;
         (ratio - penalty).max(0.0)
     }
-    fn quarantine(&mut self, reason: QuarantineReason, now: u64, jitter: f64) {
-        let span = QUARANTINE_BASE_MS
+    fn quarantine(
+        &mut self,
+        reason: QuarantineReason,
+        now: u64,
+        jitter: f64,
+        (base, longest): (u64, u64),
+    ) {
+        let span = base
             .saturating_mul(
                 1_u64
                     .checked_shl(self.quarantine_count.min(63) as u32)
                     .unwrap_or(u64::MAX),
             )
-            .min(QUARANTINE_MAX_MS);
+            .min(longest);
         self.quarantined_until = now.saturating_add(jitter_ms(span, jitter));
         self.quarantine_count += 1;
         self.quarantine_reason = Some(reason);
@@ -64,8 +70,9 @@ fn jitter_ms(span: u64, factor: f64) -> u64 {
     (span as f64 * factor).round().max(0.0) as u64
 }
 
-#[derive(Default)]
 pub struct RelayHealthTracker {
+    /// The first quarantine, and the longest: each next one is twice as long.
+    pub quarantine_ms: (u64, u64),
     relays: Vec<String>,
     health: HashMap<String, RelayHealthRecord>,
 }
@@ -80,6 +87,7 @@ pub struct RelayReport {
 impl RelayHealthTracker {
     pub fn new(relays: Vec<String>) -> Self {
         Self {
+            quarantine_ms: (QUARANTINE_BASE_MS, QUARANTINE_MAX_MS),
             relays,
             health: HashMap::new(),
         }
@@ -107,7 +115,7 @@ impl RelayHealthTracker {
             r.strikes += 1;
             if r.strikes >= READBACK_STRIKE_THRESHOLD && r.quarantined_until <= now {
                 r.strikes = 0;
-                r.quarantine(QuarantineReason::Dropping, now, jitter);
+                r.quarantine(QuarantineReason::Dropping, now, jitter, self.quarantine_ms);
             }
         }
     }
@@ -135,7 +143,7 @@ impl RelayHealthTracker {
             && r.accept_ewma_ms > SLOW_RELAY_ACCEPT_MS
             && r.quarantined_until <= now
         {
-            r.quarantine(QuarantineReason::Slow, now, jitter);
+            r.quarantine(QuarantineReason::Slow, now, jitter, self.quarantine_ms);
         }
     }
     pub fn is_quarantined(&self, url: &str, now: u64) -> bool {
