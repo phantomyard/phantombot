@@ -270,6 +270,28 @@ fn del_005_a_save_that_races_a_delete_loses() {
     assert!(world.sql(ben, "SELECT 1 FROM chat", &[]).is_empty());
 }
 
+#[test]
+fn msg_007_what_a_later_delete_record_refuses_is_not_sent_either() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    delete_chat(&mut world, anna, "ben");
+    // The clock was wrong when the chat was deleted.
+    world.sql(anna, "UPDATE deleted SET at = at + 86400000", &[]);
+    world.changes(anna);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let changes = world.changes(anna);
+    let refused =
+        matches!(&changes[..], [Change::Message(m), Change::NotSent { id }] if m.id == *id);
+    assert!(refused, "{changes:?}");
+    // Not after a restart either.
+    world.restart(anna);
+    world.wait(3_600_000);
+    assert!(world.relays[0].events.is_empty());
+    assert!(world.shown(ben, "anna").is_empty());
+}
+
 /// What part 4 will do in one batch, as another window would.
 fn delete_chat(world: &mut World, device: usize, chat: &str) {
     let chat = id(chat);

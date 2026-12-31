@@ -244,10 +244,11 @@ impl Core {
 
     pub(crate) fn message_stored(&mut self, after: After, answer: Answer, out: &mut Outside) {
         match (after, answer) {
-            (After::Sent { packets, .. }, Ok(_)) => {
+            (After::Sent { packets, .. }, Ok(rows)) if !rows[0].is_empty() => {
                 self.relays.add(packets, out.clock.now_ms());
             }
-            (After::Sent { id, .. }, Err(_)) => self.changes.push(Change::NotSent { id }),
+            // Not saved, or refused because the chat was deleted later than this.
+            (After::Sent { id, .. }, _) => self.changes.push(Change::NotSent { id }),
             (After::LookedUp(_), Ok(rows)) if !rows[0].is_empty() => {}
             // Also when the look failed: better a second look than a lost message.
             (After::LookedUp(event), _) => self.open(&event, out),

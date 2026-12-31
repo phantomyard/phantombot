@@ -40,10 +40,12 @@ impl Packet {
         }
     }
 
+    /// Comes after the message in the batch, and saves nothing if that was refused.
     pub(crate) fn save(&self) -> Statement {
         let event = serde_json::to_string(&self.event).expect("an event is always JSON");
         Statement::new(
-            "INSERT INTO outgoing (id, reader, event) VALUES (?1, ?2, ?3)",
+            "INSERT INTO outgoing (id, reader, event)
+             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM message WHERE id = ?1)",
             [
                 (&*self.event.id).into(),
                 (&*self.reader.to_hex()).into(),
