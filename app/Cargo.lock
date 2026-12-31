@@ -3783,9 +3783,18 @@ dependencies = [
 name = "phantomyard-chat-native"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
+ "keyring",
+ "nostr",
  "phantomyard-chat-core",
+ "reqwest",
  "rusqlite",
+ "rustls",
+ "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "zeroize",
 ]
 
 [[package]]

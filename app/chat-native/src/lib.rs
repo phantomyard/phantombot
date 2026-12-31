@@ -1,5 +1,6 @@
-//! What the chat core (#1283) needs from a computer or phone. So far the database
-//! and the clock; connections and the keychain follow.
+//! What the chat core (#1283) needs from a computer or phone: the database and the
+//! clock are here, the connections in `sockets.rs`, the loop that drives a core in
+//! `run.rs` and the account key in `keychain.rs`.
 use std::path::Path;
 use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;
@@ -9,6 +10,13 @@ use phantomyard_chat_core::store::{Answer, Row, Statement, StoreError, Value, SC
 use phantomyard_chat_core::{Clock, Input, Store};
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{params_from_iter, Connection, ToSql, TransactionBehavior};
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub mod keychain;
+mod run;
+mod sockets;
+
+pub use run::{Running, RELAY_LIST};
 
 pub struct SystemClock;
 
