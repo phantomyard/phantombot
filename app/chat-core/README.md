@@ -53,7 +53,13 @@ envelope, and gets a new one at every attempt (MSG-021).
   the screen. A packet is saved only if the message it is about is there.
 - **A write that failed.** What a relay told us is written with `Core::keep`, which repeats a failed write by itself, with
   growing waits: the relay may never say it again. What a person asked for is not repeated; the screen says that it failed.
+- **Two writes with one name** never run at once. The later one takes the place of one that waits, and keeps its waiting time.
+  So a new kind of name is only right if the later write has everything the earlier one had; `Write::name` says why for each.
 - Tests: `tests/rules/`, one file per part. `world.rs` has the relays, the clock and the devices.
+
+## Known limits
+
+- After a restart, a message that a relay took is not sent again when the other device never confirmed it (MSG-022).
 
 ## Search
 
