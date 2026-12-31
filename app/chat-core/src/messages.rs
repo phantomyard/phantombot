@@ -363,9 +363,9 @@ impl Core {
         let saved = saved.filter(|(row, _)| !row.is_empty());
         let saved = saved.map(|(_, packet)| packet);
         // The switch may have gone off while it was being saved.
-        let saved = saved.filter(|packet| self.shows_activity || !packet.tells_read());
-        let saved = saved.collect();
+        let (saved, gone) = saved.partition(|p| self.shows_activity || !p.tells_read());
         self.relays.add(saved, self.now);
+        self.forget(gone, out);
         if before.first().is_none_or(Vec::is_empty) {
             return false;
         }

@@ -329,6 +329,41 @@ fn msg_034_rel_075_nothing_tells_what_you_read_after_the_switch_is_off() {
     }
 }
 
+/// The switch goes off, but the store fails, so after a restart it is on again. The
+/// receipt waits for a relay, or is being saved at that moment.
+#[test]
+fn msg_034_rel_075_a_receipt_stays_withdrawn_when_the_switch_was_not_saved() {
+    for is_waiting in [true, false] {
+        let mut world = World::new();
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        world.open(anna, "ben");
+        world.send(anna, "ben", "Hello");
+        world.wait(1_000);
+        world.relay_goes_away(0);
+        world.store_is_stuck(ben, true);
+        world.command(ben, Command::MarkRead { chat: id("anna") });
+        world.step_store(ben);
+        if is_waiting {
+            world.step_store(ben);
+        }
+        world.command(ben, Command::ShowActivity(false));
+        if !is_waiting {
+            world.step_store(ben);
+        }
+        world.store_fails(ben, if is_waiting { 2 } else { 1 });
+        world.store_is_stuck(ben, false);
+        world.settle();
+        assert_eq!(world.fails_left(ben), 0);
+        world.wait(11_000);
+        world.restart(ben);
+        world.relay_comes_back(0);
+        world.wait(60_000);
+        let on = world.sql(ben, "SELECT shows_activity FROM account", &[]);
+        assert_eq!(on[0].integer(0), Ok(1));
+        assert_eq!(state(&world, anna), Some(State::Delivered), "{is_waiting}");
+    }
+}
+
 /// Three things were sent before the sign-in was complete, and the relay wants them
 /// again after it. In between the switch goes off. With two relays the first one
 /// has taken all three by then.

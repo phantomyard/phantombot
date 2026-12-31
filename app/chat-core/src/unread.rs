@@ -2,7 +2,7 @@
 use serde_json::json;
 
 use crate::messages::{self, chat_list, chats, row, views, Chat};
-use crate::relays::without_receipts;
+use crate::relays::{without_receipts, Packet};
 use crate::store::{Answer, Statement, Value};
 use crate::{Change, Core, Outside, Write};
 
@@ -41,7 +41,8 @@ impl Core {
     pub(crate) fn show_activity(&mut self, on: bool, out: &mut Outside) {
         if !on {
             self.shows_activity = false;
-            self.relays.withdraw(|_, packet| packet.tells_read());
+            let gone = self.relays.withdraw(|_, packet| packet.tells_read());
+            self.forget(gone, out);
         }
         let set = Statement::new(
             "UPDATE account SET shows_activity = ?1",
@@ -52,6 +53,16 @@ impl Core {
             After::Activity(on).into(),
             out,
         );
+    }
+
+    /// Takes what was withdrawn out of the store. The switch may not be saved, and then
+    /// it would go out after a restart.
+    pub(crate) fn forget(&mut self, gone: Vec<Packet>, out: &mut Outside) {
+        if let Some(first) = gone.first() {
+            let name = format!("withdrawn {}", first.event.id);
+            let batch = gone.iter().map(Packet::remove).collect();
+            self.keep(Write::new(name, batch), out);
+        }
     }
 
     pub(crate) fn unread_stored(&mut self, after: After, answer: Answer, out: &mut Outside) {

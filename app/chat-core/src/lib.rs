@@ -208,6 +208,7 @@ struct Write {
     /// - `read <chat>`: made from all that is unread in the store, and an earlier
     ///   write that is not done left its messages unread there;
     /// - `unread`: a second one while one is not done begins at the start;
+    /// - `withdrawn <id>`: each packet is withdrawn once;
     /// - `relay <address>` and a list of relays: the whole of what is known now.
     name: String,
     /// Ends as [`Core::show`] wants it, if there is something to show or send.
