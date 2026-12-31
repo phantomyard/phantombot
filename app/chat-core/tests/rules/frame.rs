@@ -1,5 +1,5 @@
 //! How the core runs: the store, the relays and the clock around it.
-use phantomyard_chat_core::{Change, Command, Input};
+use phantomyard_chat_core::{Change, Command, Input, State};
 use serde_json::{json, Value};
 
 use crate::world::{id, World};
@@ -197,31 +197,33 @@ fn rel_013_what_was_refused_before_the_sign_in_is_repeated() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
+/// Every envelope the device gave to this relay, in order.
+fn given(world: &World, device: usize, relay: usize) -> Vec<Value> {
+    let start = format!(" {device} > {} [\"EVENT\",", world.relays[relay].url);
+    let events = world.log.iter().filter_map(|line| line.split_once(&start));
+    events
+        .map(|(_, rest)| serde_json::from_str(&rest[..rest.len() - 1]).unwrap())
+        .collect()
+}
+
 /// How many events the device still wants an answer to from this relay: the relay
 /// now asks for a sign-in for all it ever got, and sees what is sent again.
 fn still_unanswered(world: &mut World, device: usize, relay: usize) -> usize {
     let url = world.relays[relay].url.clone();
-    let sent = format!(" {device} > {url} [\"EVENT\",");
-    let events = |lines: &[String]| -> Vec<Value> {
-        let events = lines.iter().filter_map(|line| line.split_once(&sent));
-        events
-            .map(|(_, rest)| serde_json::from_str(&rest[..rest.len() - 1]).unwrap())
-            .collect()
-    };
-    let refused = events(&world.log)
+    let refused = given(world, device, relay)
         .into_iter()
         .map(|event| json!(["OK", event["id"], false, "auth-required: who are you?"]));
     let texts: Vec<Value> = [json!(["AUTH", "prove it"])]
         .into_iter()
         .chain(refused)
         .collect();
-    let before = world.log.len();
+    let before = given(world, device, relay).len();
     for text in texts {
         let (relay, text) = (url.clone(), text.to_string());
         world.give(device, Input::Heard { relay, text });
     }
     world.settle();
-    events(&world.log[before..]).len()
+    given(world, device, relay).len() - before
 }
 
 #[test]
@@ -250,6 +252,93 @@ fn a_silent_relay_does_not_fill_the_memory_with_what_another_confirmed() {
     let before = world.log.len();
     world.wait(24 * 3_600_000);
     assert_eq!(world.log.len(), before);
+}
+
+fn state(world: &World, device: usize) -> State {
+    world.messages(device, "ben")[0].state.unwrap()
+}
+
+/// The relay takes these envelopes, whatever it was given.
+fn say_yes(world: &mut World, device: usize, relay: usize, envelopes: &[Value]) {
+    for envelope in envelopes {
+        let relay = world.relays[relay].url.clone();
+        let text = json!(["OK", envelope["id"], true, ""]).to_string();
+        world.give(device, Input::Heard { relay, text });
+    }
+    world.settle();
+}
+
+/// The second attempt goes out after 10 seconds; the longest wait is 640.
+#[test]
+fn msg_030_a_yes_that_comes_after_the_next_attempt_counts() {
+    for delay_ms in [11_000, 700_000] {
+        let mut world = World::new();
+        let anna = world.device("anna");
+        world.settle();
+        world.relays[0].delay_ms = delay_ms;
+        world.send(anna, "ben", "Hello");
+        world.wait(delay_ms - 1);
+        assert_eq!(state(&world, anna), State::Sending);
+        world.wait(1);
+        assert_eq!(state(&world, anna), State::Sent);
+        assert_eq!(count(&mut world, anna, "SELECT count(*) FROM outgoing"), 0);
+        let before = given(&world, anna, 0).len();
+        world.wait(24 * 3_600_000);
+        assert_eq!(given(&world, anna, 0).len(), before);
+    }
+}
+
+#[test]
+fn msg_030_a_late_yes_counts_when_another_relay_got_the_message_too() {
+    let mut world = World::with_relays(2);
+    let anna = world.device("anna");
+    world.settle();
+    world.relays[0].delay_ms = 9_000;
+    world.relays[1].refuses = true;
+    world.relay_goes_away(1);
+    world.send(anna, "ben", "Hello");
+    world.wait(5_000);
+    // Now both get a new attempt.
+    world.relay_comes_back(1);
+    world.wait(4_000);
+    assert_eq!(given(&world, anna, 1).len(), 2);
+    assert_eq!(state(&world, anna), State::Sent);
+}
+
+#[test]
+fn msg_030_a_yes_to_an_envelope_the_relay_never_got_does_not_count() {
+    let mut world = World::with_relays(2);
+    for relay in &mut world.relays {
+        relay.silent = true;
+    }
+    let anna = world.device("anna");
+    world.settle();
+    world.relay_goes_away(1);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    let first = given(&world, anna, 0);
+    world.relay_comes_back(1);
+    world.settle();
+    say_yes(&mut world, anna, 1, &first);
+    assert_eq!(state(&world, anna), State::Sending);
+    say_yes(&mut world, anna, 0, &first);
+    assert_eq!(state(&world, anna), State::Sent);
+}
+
+#[test]
+fn a_silent_relay_does_not_fill_the_memory_with_ids() {
+    let mut world = World::new();
+    world.relays[0].silent = true;
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.wait(24 * 3_600_000);
+    let all = given(&world, anna, 0);
+    // Eight attempts, each for Ben and for Anna's other devices.
+    let (old, last) = all.split_at(all.len() - 16);
+    say_yes(&mut world, anna, 0, old);
+    assert_eq!(state(&world, anna), State::Sending);
+    say_yes(&mut world, anna, 0, &last[..2]);
+    assert_eq!(state(&world, anna), State::Sent);
 }
 
 /// Someone may listen at the slower relay only.

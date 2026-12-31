@@ -20,6 +20,9 @@ const AT_ONCE: usize = 10;
 /// The wait after a first attempt that no relay confirmed. It doubles each time,
 /// up to 64 times as long.
 const AGAIN_MS: u64 = 10_000;
+/// How many envelopes of one packet are remembered for a late yes. At the longest
+/// wait that is more than an hour.
+const REMEMBERED: usize = 8;
 
 /// An event for one reader that no relay has confirmed yet.
 #[derive(Clone)]
@@ -77,15 +80,19 @@ pub(crate) fn confirmed(id: &str, reader: PublicKey) -> Statement {
 struct Relay {
     conversation: Conversation,
     connection: Option<Connection>,
-    /// The last attempt this relay has not answered, by the packet's number. Kept
-    /// until the next one is due, also when another relay has confirmed the
-    /// packet: this one may still ask for a sign-in.
+    /// What this relay was given and has not taken, by the packet's number. When
+    /// another relay has confirmed the packet, this one may still ask for a
+    /// sign-in, until the next attempt would have been due.
     unanswered: BTreeMap<u64, Unanswered>,
 }
 
 struct Unanswered {
+    /// The last attempt: only that one is repeated after a sign-in.
     publication: Publication,
     until: u64,
+    /// The envelopes of the last attempts, oldest first. A yes to any of them
+    /// counts, because a relay may be slower than the wait.
+    envelopes: Vec<String>,
 }
 
 #[derive(Default)]
@@ -164,9 +171,10 @@ impl Relays {
     pub(crate) fn next_wake(&self) -> Option<u64> {
         let connected = self.relays.values().any(|r| r.connection.is_some());
         let packets = self.packets.values().filter(|_| connected);
-        let unanswered = self.relays.values().flat_map(|r| r.unanswered.values());
+        let unanswered = self.relays.values().flat_map(|r| &r.unanswered);
+        let done = unanswered.filter(|(number, _)| !self.packets.contains_key(number));
         let attempts = packets.map(|packet| packet.next_at);
-        attempts.chain(unanswered.map(|last| last.until)).min()
+        attempts.chain(done.map(|(_, last)| last.until)).min()
     }
 
     /// Gives every packet that is due to all connected relays, in a new envelope:
@@ -174,7 +182,11 @@ impl Relays {
     pub(crate) fn wake(&mut self, keys: &Keys, out: &mut Outside) {
         let now = out.clock.now_ms();
         for relay in self.relays.values_mut() {
-            relay.unanswered.retain(|_, last| last.until > now);
+            let packets = &self.packets;
+            let wanted = |number: &u64, last: &mut Unanswered| {
+                packets.contains_key(number) || last.until > now
+            };
+            relay.unanswered.retain(wanted);
         }
         let due = self.packets.iter_mut().filter(|(_, p)| p.next_at <= now);
         for (number, packet) in due.take(AT_ONCE) {
@@ -190,8 +202,17 @@ impl Relays {
                 }
                 if let Ok(publication) = relay.conversation.publish(&event) {
                     out.sockets.send(url, publication.frame().to_string());
-                    let until = packet.next_at;
-                    let last = Unanswered { publication, until };
+                    let before = relay.unanswered.remove(number);
+                    let mut envelopes = before.map_or(Vec::new(), |last| last.envelopes);
+                    if envelopes.len() == REMEMBERED {
+                        envelopes.remove(0);
+                    }
+                    envelopes.push(event.id.to_hex());
+                    let last = Unanswered {
+                        publication,
+                        until: packet.next_at,
+                        envelopes,
+                    };
                     relay.unanswered.insert(*number, last);
                 }
             }
@@ -216,22 +237,18 @@ impl Relays {
         let mut send = |frame: &Json| out.sockets.send(url, frame.to_string());
         frames.iter().for_each(&mut send);
         let mut arrived = Vec::new();
-        relay
-            .unanswered
-            .retain(|number, Unanswered { publication, .. }| {
-                match publication.heard(&heard, &relay.conversation) {
-                    Progress::Waiting => true,
-                    Progress::SendAgain => {
-                        send(publication.frame());
-                        true
-                    }
-                    Progress::Accepted => {
-                        arrived.push(*number);
-                        false
-                    }
-                    Progress::Rejected => false,
-                }
-            });
+        relay.unanswered.retain(|number, last| {
+            let progress = last.publication.heard(&heard, &relay.conversation);
+            if progress == Progress::SendAgain {
+                send(last.publication.frame());
+            }
+            let yes = matches!(&heard, Heard::Answer { event_id, accepted: true, .. }
+                if last.envelopes.contains(event_id));
+            if yes {
+                arrived.push(*number);
+            }
+            !yes
+        });
         for packet in arrived.iter().filter_map(|n| self.packets.remove(n)) {
             news.confirmed.push((packet.event.id, packet.reader));
         }
