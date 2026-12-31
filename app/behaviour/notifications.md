@@ -165,5 +165,5 @@ After about eight seconds, and all of them as soon as you use the app. On a phon
 
 ## Questions for the principal
 
-1. **Do you want notifications while the app is closed?** The old app has this built but switched off, because it needs a small server of ours. That server learns your address, your network address and when messages arrive, never who writes or what. Without it a phone stays silent until you open the app. Proposal: yes, in the first version, with our own server.
+1. **When do notifications for a closed app come?** Issue #1283 already says they need a small server of our own. It learns your address, your network address and when messages arrive, never who writes or what. Proposal: with the first version, because a phone stays silent without it. The other choice is later, with the phone apps.
 2. **What may a notification show at first?** The old choice for a closed app was only "New message". Proposal: name and text, because that is what most people expect, with the other two one press away.

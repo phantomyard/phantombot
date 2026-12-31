@@ -634,7 +634,7 @@ Cdbe74b5	0.18.2 update: dispatch update events via dispatchEventSingle on main t
 C90368d1	0.18.1 sw: strip `redirected` flag from cached Responses	
 C3d7e5dd	0.18.0 settings: replace Reset baseline + dev Force reload with unified "Reinstall app"	
 C4bd7727	0.18.0 vmt: add static stubs for attach-menu-bots, stars-status, promo-data	
-C542437b	0.17.0 dev: skip Service Worker in dev + Force reload (dev) button in App Updates	
+C542437b	0.17.0 dev: skip Service Worker in dev + Force reload (dev) button in App Updates	development tooling only
 Cab62802	0.17.0 settings: show per-source gitSha and auto-expand Diagnostics on bad verdict	
 C356e7b0	0.17.0 sw: exclude Cloudflare Pages _headers/_redirects from bundle manifest	
 C0615c1d	0.17.0 update: accept schemaVersion 2 + split offline/error verdicts + simplify App Updates tab	old update system, removed in P2
@@ -709,7 +709,7 @@ C04d07ff	0.8.0 vmtproto: static response for messages.getMessageReactionsList
 Cfbd8b56	0.8.0 vmtproto: static responses for chat-open MTProto methods + diagnostic fallback log	
 C5f9b01f	0.8.0 build: drop prod sourcemaps, slim prism, gate visualizer	not app behaviour
 Cc10fc89	0.7.5 contacts: consolidate P2P contact add into single robust helper	
-Cb1c4721	0.7.4 boot: skip update-bootstrap in dev; lazy-load confirmationPopup in resetLocalData	
+Cb1c4721	0.7.4 boot: skip update-bootstrap in dev; lazy-load confirmationPopup in resetLocalData	development tooling only
 C06bbbe5	0.7.3 update: capture bundle SW URL in Step 0 + catch unexpected waiting SW	old update system, removed in P2
 Ce1e782a	0.7.1 lint: fix eslint errors and add pre-commit hook	test tooling only
 Cf4b76a5	0.7.1 tests: repair all nostra test failures and unhandled rejections	test tooling only
@@ -1391,7 +1391,7 @@ D:GROUP-REQUESTS	whole document
 D:LOCAL-TOOLS	whole document	
 D:NIP17-ALIGNMENT	whole document	
 D:PUSH-NOTIFICATIONS	whole document	
-D:FEATURES	whole document	
+D:FEATURES	whole document	feature list of the Telegram fork, not of PhantomChat
 D:PERF-STARTUP	whole document	
 D:VERIFICATION_2A	whole document	
 D:VERIFICATION_2B1	whole document	
