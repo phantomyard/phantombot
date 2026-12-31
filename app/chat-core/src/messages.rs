@@ -1,5 +1,5 @@
 //! What a message is, how it is stored and how it gets on screen. Sending,
-//! receiving, unread and reactions have a file each beside this one.
+//! receiving, unread, reactions and search have a file each beside this one.
 use nostr::PublicKey;
 use phantomyard_chat_protocol::crypto::{create_rumor, Rumor};
 use phantomyard_chat_protocol::group_control::rumor_instant;
@@ -89,6 +89,8 @@ pub(crate) enum After {
         chat: String,
         around: Option<(Place, i64)>,
     },
+    /// Which search it was: only the last one counts.
+    Search(u64),
 }
 
 const PAGE: i64 = 50;
@@ -127,7 +129,7 @@ macro_rules! chats {
         )
     };
 }
-pub(crate) use columns;
+pub(crate) use {columns, messages};
 
 pub(crate) fn chats() -> Statement {
     Statement::new(concat!(chats!(), "ORDER BY m.written_at DESC, chat.id"), [])
@@ -430,6 +432,7 @@ impl Core {
             (After::Sending(after), answer) => self.sending_stored(after, answer, out),
             (After::Receiving(after), answer) => self.receiving_stored(after, answer, out),
             (After::Unread(after), answer) => self.unread_stored(after, answer, out),
+            (After::Search(number), answer) => self.found(number, answer),
             (After::History { chat, around }, Ok(rows)) => {
                 let rows_in_order = rows[0].iter().rev().chain(&rows[1]);
                 // One damaged message does not hide the others.

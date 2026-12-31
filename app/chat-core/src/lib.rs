@@ -11,12 +11,14 @@ mod reactions;
 mod receiving;
 pub mod records;
 mod relays;
+mod search;
 mod sending;
 pub mod store;
 mod unread;
 
 pub use messages::{Chat, Message, Page, Place, Quote, Reaction, State};
 use relays::{Packet, Relays};
+pub use search::{Kind, Search};
 use sending::Act;
 use store::{Answer, Statement, StoreError};
 
@@ -106,6 +108,7 @@ pub enum Command {
         chat: String,
         page: Page,
     },
+    Search(Search),
     /// "Show when I read, work and am online" (REL-075), so far for "read".
     ShowActivity(bool),
 }
@@ -133,6 +136,9 @@ pub enum Change {
         /// The message to go to, for [`Page::Around`].
         at: Option<String>,
     },
+    /// The answer to the last search only: how many there are, and the next of them,
+    /// newest first.
+    Found { count: i64, messages: Vec<Message> },
     /// Something the person asked for did not work.
     Failed(String),
 }
@@ -194,6 +200,8 @@ pub struct Core {
     in_hand: BTreeSet<String>,
     /// Opened envelopes for chats that are not on screen. They have time.
     later: VecDeque<(String, Rumor)>,
+    /// How many searches there were.
+    searches: u64,
     waiting: BTreeMap<u64, After>,
     /// The names of the writes the store has now, each with the one to do next.
     writing: BTreeMap<String, Option<Write>>,
@@ -220,6 +228,7 @@ impl Core {
             last_written: 0,
             in_hand: BTreeSet::new(),
             later: VecDeque::new(),
+            searches: 0,
             waiting: BTreeMap::new(),
             writing: BTreeMap::new(),
             failed: BTreeMap::new(),
@@ -286,6 +295,7 @@ impl Core {
             Command::Leave => self.open = None,
             Command::MarkRead { chat } => self.mark_read(chat, out),
             Command::History { chat, page } => self.history(chat, Some(page), out),
+            Command::Search(search) => self.search(search, out),
             Command::ShowActivity(on) => self.show_activity(on, out),
         }
     }

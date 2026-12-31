@@ -596,7 +596,7 @@ impl Running {
                 return;
             }
             Change::NotSent { id } => return self.screen.retain(|place, _| place.id != *id),
-            Change::Failed(_) => return,
+            Change::Found { .. } | Change::Failed(_) => return,
         };
         for message in messages {
             let place = Place {
