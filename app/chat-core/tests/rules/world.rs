@@ -292,6 +292,10 @@ impl World {
         self.devices[device].store_fails
     }
 
+    pub fn next_wake(&self, device: usize) -> Option<u64> {
+        self.devices[device].core.next_wake()
+    }
+
     pub fn relay_goes_away(&mut self, relay: usize) {
         self.relays[relay].away = true;
         self.mail.retain(|_, mail| mail.relay != relay);
@@ -389,7 +393,8 @@ impl World {
         panic!("this never comes to rest");
     }
 
-    fn step(&mut self) -> bool {
+    /// Lets the next thing happen, if there is one: an answer of a store first.
+    pub fn step(&mut self) -> bool {
         for device in 0..self.devices.len() {
             let running = &mut self.devices[device];
             if running.store_is_stuck {

@@ -1,6 +1,6 @@
 //! The rules of the new chat app (#1283), without a screen, socket, file,
 //! thread or clock. `README.md` says how it runs and how a new part plugs in.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nostr::secp256k1::rand::{CryptoRng, RngCore};
 use nostr::Keys;
@@ -107,7 +107,8 @@ enum After {
 /// A write of something that nobody will tell us again. It is repeated until the
 /// store has done it.
 struct Write {
-    /// What it is about: a later write with the same name takes its place.
+    /// What it is about. The name says it all: the same name is the same write, so
+    /// while there is one, another is dropped.
     name: String,
     batch: Vec<Statement>,
     /// To show when it is done, if the first statement returned a row.
@@ -122,6 +123,9 @@ pub struct Core {
     /// When the last own message was written: the next one is later.
     last_written: u64,
     waiting: BTreeMap<u64, After>,
+    /// The names of all writes that are not done, waiting or in flight, and of the
+    /// envelopes that are being looked up.
+    busy: BTreeSet<String>,
     /// Writes that failed, by name.
     failed: BTreeMap<String, Write>,
     tickets: u64,
@@ -140,6 +144,7 @@ impl Core {
             keys,
             last_written: 0,
             waiting: BTreeMap::new(),
+            busy: BTreeSet::new(),
             failed: BTreeMap::new(),
             tickets: 0,
             started: false,
@@ -196,6 +201,9 @@ impl Core {
 
     /// Submits a batch that must not get lost when the store fails.
     fn keep(&mut self, name: String, batch: Vec<Statement>, change: Change, out: &mut Outside) {
+        if !self.busy.insert(name.clone()) {
+            return;
+        }
         let write = Write {
             name,
             batch: batch.clone(),
@@ -208,8 +216,12 @@ impl Core {
 
     fn written(&mut self, mut write: Write, answer: Answer, out: &mut Outside) {
         match answer {
-            Ok(rows) if rows[0].is_empty() => {}
-            Ok(_) => self.changes.push(write.change),
+            Ok(rows) => {
+                self.busy.remove(&write.name);
+                if !rows[0].is_empty() {
+                    self.changes.push(write.change);
+                }
+            }
             Err(_) => {
                 write.next_at = out.clock.now_ms() + relays::wait_ms(write.attempts);
                 write.attempts += 1;

@@ -156,9 +156,9 @@ fn msg_041_a_message_that_could_not_be_saved_needs_no_relay_any_more() {
     }
     world.settle();
     world.relay_goes_away(0);
-    let before = world.fails_left(ben);
     world.wait(3_600_000);
-    assert_eq!(before - world.fails_left(ben), 10);
+    // The look-up, the write, and after each of the waits the write again.
+    assert_eq!(1_000 - world.fails_left(ben), 2 + 10);
     assert!(world.shown(ben, "anna").is_empty());
     world.store_fails(ben, 0);
     world.changes(ben);
@@ -166,6 +166,79 @@ fn msg_041_a_message_that_could_not_be_saved_needs_no_relay_any_more() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
     assert_eq!(world.changes(ben).len(), 1);
     assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 1);
+}
+
+#[test]
+fn msg_041_a_repeated_envelope_does_not_move_the_write_that_waits() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.store_fails(ben, 1_000);
+    world.send(anna, "ben", "Hello");
+    // Written after 0, 10, 30, 70 and 150 seconds, and next after 310.
+    world.wait(200_000);
+    let (calls, wake) = (world.fails_left(ben), world.next_wake(ben));
+    for _ in 0..5 {
+        world.replay(0);
+        world.wait(1_000);
+        assert_eq!(world.fails_left(ben), calls);
+        assert_eq!(world.next_wake(ben), wake);
+    }
+    // A new connection brings everything again too.
+    world.relay_goes_away(0);
+    world.relay_comes_back(0);
+    world.settle();
+    assert_eq!(world.fails_left(ben), calls);
+    assert_eq!(world.next_wake(ben), wake);
+    world.store_fails(ben, 0);
+    world.wait(104_999);
+    assert!(world.shown(ben, "anna").is_empty());
+    world.wait(1);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
+fn msg_041_an_envelope_repeated_before_the_store_answers_is_one_write() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.store_fails(ben, 1_000);
+    world.store_is_stuck(ben, true);
+    world.send(anna, "ben", "Hello");
+    // First the look-up has no answer yet, then the write.
+    for calls in 1..=2 {
+        world.settle();
+        for _ in 0..5 {
+            world.replay(0);
+        }
+        world.settle();
+        world.store_is_stuck(ben, false);
+        world.step();
+        world.store_is_stuck(ben, true);
+        assert_eq!(1_000 - world.fails_left(ben), calls);
+    }
+    world.store_is_stuck(ben, false);
+    world.settle();
+    assert_eq!(1_000 - world.fails_left(ben), 2);
+}
+
+#[test]
+fn msg_041_a_relay_that_keeps_repeating_causes_no_rush() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.store_fails(ben, 10_000);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    world.relays[0].events.truncate(1); // Ben's copy
+    for _ in 0..3_600 {
+        world.wait(1_000);
+        world.replay(0);
+    }
+    assert_eq!(10_000 - world.fails_left(ben), 2 + 10);
+    world.store_fails(ben, 0);
+    world.wait(640_000);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
 #[test]

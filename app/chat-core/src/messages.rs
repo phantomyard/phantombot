@@ -208,6 +208,9 @@ impl Core {
     /// Relays send everything again at every connection, so first look whether
     /// this one is known. Opening it is the expensive part.
     pub(crate) fn envelope(&mut self, event: Box<Event>, out: &mut Outside) {
+        if !self.busy.insert(event.id.to_hex()) {
+            return;
+        }
         let known = Statement::new(
             "SELECT 1 FROM handled WHERE event = ?1",
             [(&*event.id.to_hex()).into()],
@@ -271,9 +274,13 @@ impl Core {
             }
             // Not saved, or refused because the chat was deleted later than this.
             (After::Sent { id, .. }, _) => self.changes.push(Change::NotSent { id }),
-            (After::LookedUp(_), Ok(rows)) if !rows[0].is_empty() => {}
-            // Also when the look failed: better a second look than a lost message.
-            (After::LookedUp(event), _) => self.open(&event, out),
+            (After::LookedUp(event), answer) => {
+                self.busy.remove(&event.id.to_hex());
+                // Also when the look failed: better a second look than a lost message.
+                if answer.map_or(true, |rows| rows[0].is_empty()) {
+                    self.open(&event, out);
+                }
+            }
             (After::History { chat }, Ok(rows)) => {
                 // One damaged message does not hide the others.
                 let read = |row: &Row| Message::read(&row.0).ok();
