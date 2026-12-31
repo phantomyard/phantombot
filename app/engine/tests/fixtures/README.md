@@ -18,6 +18,11 @@ it (`reader`), the `event` as it was sent, and what is inside: `message` for a w
 address, with the permission the app sent along. `relaySignIn` is the answer to a relay that
 asks who you are. Everything inside a 1059 is a kind 14, files too: the app never sends kind 15.
 
+**The voice note is not a real recording.** The browser ran without a screen on a server and used
+Chromium's built-in fake microphone (`--use-fake-device-for-media-stream`), which plays one short
+beep every half second. No person or room was recorded. The pictures are 4 by 4 pixels and the text file is one
+made-up sentence.
+
 **The accounts are published test phrases.** Everyone knows their keys. Never use them for a
 real person.
 

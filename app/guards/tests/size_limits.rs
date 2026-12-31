@@ -60,12 +60,15 @@ fn code_lines(dir: &Path) -> usize {
 }
 
 fn count(text: &str) -> usize {
+    // One test module, up to its closing brace in the first column. In a form
+    // rustfmt would not write, it does not match and so it counts as code.
     static TEST_MODULE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)^#\[cfg\((all\()?test\b[^\n]*\r?\n(#\[[^\n]*\n)*mod \w+ \{").unwrap()
+        let start = r"^#\[cfg\((all\()?test\b[^\n]*\n(#\[[^\n]*\n)*mod \w+ \{";
+        Regex::new(&format!(r"(?m){start}(\}}|\r?\n(?s:.*?)^\}})")).unwrap()
     });
-    let end = TEST_MODULE.find(text).map_or(text.len(), |m| m.start());
     let comment = |line: &str| ["//", "/*", "* ", "*/"].iter().any(|c| line.starts_with(c));
-    text[..end]
+    TEST_MODULE
+        .replace_all(text, "")
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && *line != "*" && !comment(line))
@@ -153,6 +156,23 @@ fn every_project_in_app_has_a_limit_or_is_not_the_chat_app() {
         let known = OTHER.contains(&&*name) || CODE.iter().any(|(part, _)| *part == name);
         assert!(!project || known, "give app/{name} a limit in {}", file!());
     }
+}
+
+#[test]
+fn only_the_test_module_itself_is_left_out() {
+    let tests = "#[cfg(test)]\nmod tests {\n    fn a() {\n        b();\n    }\n}\n";
+    let empty = "#[cfg(test)]\n#[allow(unused)]\nmod tests {}\n";
+    let code = "fn sent() {\n    more();\n}\n";
+    assert_eq!(count(&format!("{code}{tests}")), 3);
+    assert_eq!(
+        count(&format!("{tests}{code}{empty}{code}{tests}{code}")),
+        9
+    );
+    let windows = format!("{tests}{code}").replace('\n', "\r\n");
+    assert_eq!(count(&windows), 3);
+    // Without a clear end nothing is left out.
+    let unclear = "#[cfg(test)]\nmod tests { fn a() {} }\n";
+    assert_eq!(count(&format!("{unclear}{code}")), 5);
 }
 
 #[test]
