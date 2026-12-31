@@ -455,6 +455,71 @@ fn msg_020_being_offline_is_not_failing() {
 
 const DAY: u64 = 24 * 3_600_000;
 
+/// Every sleep closes the connections, so no ten attempts with the whole wait come
+/// together.
+#[test]
+fn msg_020_the_time_in_the_background_is_no_attempt() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    for _ in 0..52 {
+        world.wait(30 * 60_000);
+        world.give(anna, Input::Sleep);
+        world.wait(1_000);
+        world.give(anna, Input::Woke);
+        world.give(anna, Input::Visible(true));
+    }
+    let state = world.messages(anna, "ben")[0].state;
+    assert_eq!(state, Some(State::Sending));
+}
+
+/// A day is counted from the date of the message, by the clock that wrote it.
+#[test]
+fn msg_020_a_clock_that_is_set_back_lets_no_message_fail_early() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.wait(3_600_000);
+    world.set_clock_back(20 * 3_600_000);
+    world.wait(30 * 3_600_000);
+    let state = |world: &World| world.messages(anna, "ben")[0].state;
+    assert_eq!(state(&world), Some(State::Sending));
+    world.wait(15 * 3_600_000);
+    assert_eq!(state(&world), Some(State::Failed));
+}
+
+#[test]
+fn msg_022_a_clock_that_is_set_back_does_not_hold_up_the_repeats() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(1_000);
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    world.set_clock_back(3_600_000);
+    world.wait(7_000);
+    assert_eq!(world.relays[0].events.len(), 2);
+    world.wait(40_000);
+    assert_eq!(world.relays[0].events.len(), 5);
+}
+
+/// A relay that has not answered yet is not a connection.
+#[test]
+fn msg_009_a_secret_does_not_wait_for_a_relay_that_is_connecting() {
+    let mut world = World::new();
+    world.relays[0].dark = true;
+    let anna = world.device("anna");
+    world.knows(anna, "kai", "phantom");
+    world.changes(anna);
+    world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+    world.settle();
+    let changes = world.changes(anna);
+    assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
+}
+
 /// Whatever came before: nothing, a restart, or two hours of refusals.
 #[test]
 fn msg_020_an_old_message_goes_out_when_the_connection_is_back_after_three_days() {
