@@ -286,6 +286,46 @@ fn msg_009_a_secret_does_not_wait_for_a_slow_store_or_behind_other_messages() {
     assert_eq!(sent.filter(|l| l.contains(&kai)).count(), 1);
 }
 
+/// The time of a secret is over, and then the relay accepts the sign-in that it
+/// wanted first. The wake-up may come before that or after it.
+#[test]
+fn msg_009_a_late_sign_in_does_not_send_a_secret_again() {
+    for given_up_before in [true, false] {
+        let mut world = World::new();
+        let anna = world.device("anna");
+        world.knows(anna, "kai", "phantom");
+        world.settle();
+        world.relay_goes_away(0);
+        world.relays[0].asks_sign_in = true;
+        world.relay_comes_back(0);
+        world.store_is_stuck(anna, true);
+        world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
+        world.step_store(anna);
+        world.store_is_stuck(anna, false);
+        let has = |world: &World, texts: [&str; 2]| {
+            let line = |l: &String| texts.iter().all(|text| l.contains(text));
+            world.log.iter().filter(|l| line(l)).count()
+        };
+        while has(&world, ["< ", r#"["OK""#]) == 0 {
+            assert!(world.step());
+        }
+        // The secret was refused, and the sign-in is on its way.
+        assert_eq!(has(&world, ["> ", r#"["AUTH",{"#]), 1);
+        assert_eq!(has(&world, ["< ", r#"false,"auth-required"#]), 1);
+        world.clock_is_off(anna, 10_000);
+        if given_up_before {
+            world.give(anna, Input::Wake);
+        }
+        world.settle();
+        world.wait(60_000);
+        let what = format!("given up before: {given_up_before}");
+        assert_eq!(has(&world, ["> ", r#"["EVENT",{"#]), 1, "{what}");
+        assert!(world.relays[0].events.is_empty(), "{what}");
+        let state = world.messages(anna, "kai")[0].state;
+        assert_eq!(state, Some(State::Failed), "{what}");
+    }
+}
+
 /// A relay that refuses the sign-in ends its connection, as when it goes away.
 #[test]
 fn msg_009_a_refused_sign_in_is_a_lost_connection() {

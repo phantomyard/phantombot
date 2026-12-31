@@ -41,7 +41,7 @@ impl Core {
     pub(crate) fn show_activity(&mut self, on: bool, out: &mut Outside) {
         if !on {
             self.shows_activity = false;
-            self.relays.drop_receipts();
+            self.relays.withdraw(|_, packet| packet.tells_read());
         }
         let set = Statement::new(
             "UPDATE account SET shows_activity = ?1",

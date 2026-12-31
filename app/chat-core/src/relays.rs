@@ -156,9 +156,11 @@ struct Relay {
 }
 
 struct Unanswered {
+    /// As it was after the last attempt. It is needed here to withdraw it when
+    /// another relay has confirmed it. Its next attempt ends the wait for an answer.
+    packet: Packet,
     /// The last attempt: only that one is repeated after a sign-in.
     publication: Publication,
-    until: u64,
     /// The envelopes of the last attempts, oldest first. A yes to any of them
     /// counts, because a relay may be slower than the wait.
     envelopes: Vec<String>,
@@ -246,14 +248,21 @@ impl Relays {
         self.relays.values().any(|r| r.connection.is_some())
     }
 
-    pub(crate) fn drop_receipts(&mut self) {
-        self.packets.retain(|_, packet| !packet.tells_read());
+    /// From now on no relay gets these any more, also none that still asks for a
+    /// sign-in. Every packet that must not go out again is taken out here, and only
+    /// one that a relay has confirmed is not: another relay may still want it.
+    pub(crate) fn withdraw(&mut self, gone: impl Fn(u64, &Packet) -> bool) -> Vec<Packet> {
+        for relay in self.relays.values_mut() {
+            let unanswered = &mut relay.unanswered;
+            unanswered.retain(|number, last| !gone(*number, &last.packet));
+        }
+        let packets = self.packets.extract_if(.., |number, p| gone(*number, p));
+        packets.map(|(_, packet)| packet).collect()
     }
 
     /// The other device has this message: no more repeats.
     pub(crate) fn delivered(&mut self, id: &str) {
-        self.packets
-            .retain(|_, p| !p.is_limited() || p.event.id != id);
+        self.withdraw(|_, p| p.is_limited() && p.event.id == id);
     }
 
     pub(crate) fn connected(&mut self, url: &str, out: &mut Outside) {
@@ -293,7 +302,9 @@ impl Relays {
         let packets = self.packets.values().filter(ends);
         let unanswered = self.relays.values().flat_map(|r| r.unanswered.values());
         let attempts = packets.map(|packet| packet.next_at);
-        attempts.chain(unanswered.map(|last| last.until)).min()
+        attempts
+            .chain(unanswered.map(|last| last.packet.next_at))
+            .min()
     }
 
     /// Gives every packet that is due to all connected relays, in a new envelope:
@@ -304,12 +315,13 @@ impl Relays {
         for relay in self.relays.values_mut() {
             let packets = &self.packets;
             let wanted = |number: &u64, last: &mut Unanswered| {
-                packets.contains_key(number) || last.until > now
+                packets.contains_key(number) || last.packet.next_at > now
             };
             relay.unanswered.retain(wanted);
         }
-        let over = self.packets.extract_if(.., |_, packet| packet.is_over(now));
-        let over = over.map(|(_, packet)| packet).collect();
+        let over = self.packets.iter().filter(|(_, p)| p.is_over(now));
+        let over: Vec<u64> = over.map(|(number, _)| *number).collect();
+        let over = self.withdraw(|number, _| over.contains(&number));
         if !self.is_connected() {
             return over;
         }
@@ -350,8 +362,8 @@ impl Relays {
                 }
                 envelopes.push(event.id.to_hex());
                 let last = Unanswered {
+                    packet: packet.clone(),
                     publication,
-                    until: packet.next_at,
                     envelopes,
                 };
                 relay.unanswered.insert(number, last);
@@ -367,8 +379,9 @@ impl Relays {
         let Some(connection) = relay.connection else {
             return news;
         };
-        let now = Timestamp::from(out.clock.now_ms() / 1000);
-        let Ok((heard, frames)) = relay.conversation.receive(connection, text, now) else {
+        let now = out.clock.now_ms();
+        let second = Timestamp::from(now / 1000);
+        let Ok((heard, frames)) = relay.conversation.receive(connection, text, second) else {
             // It refused our sign-in. Nothing will come of this connection.
             self.disconnected(url);
             return news;
@@ -378,7 +391,8 @@ impl Relays {
         let mut arrived = Vec::new();
         relay.unanswered.retain(|number, last| {
             let progress = last.publication.heard(&heard, &relay.conversation);
-            if progress == Progress::SendAgain {
+            // Too late is for the next attempt, if there is one: the wake-up is due.
+            if progress == Progress::SendAgain && now < last.packet.next_at {
                 send(last.publication.frame());
             }
             let yes = matches!(&heard, Heard::Answer { event_id, accepted: true, .. }

@@ -304,6 +304,62 @@ fn msg_034_rel_075_nothing_tells_what_you_read_after_the_switch_is_off() {
     }
 }
 
+/// Three things were sent before the sign-in was complete, and the relay wants them
+/// again after it. In between the switch goes off. With two relays the first one
+/// has taken all three by then.
+#[test]
+fn rel_013_rel_075_a_sign_in_does_not_bring_back_a_read_receipt() {
+    use phantomyard_chat_protocol::crypto::unwrap_nip17;
+    for (relays, off) in [(1, true), (2, true), (1, false), (2, false)] {
+        let mut world = World::with_relays(relays);
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        for relay in &mut world.relays {
+            relay.refuses_for = Some("anna".into());
+        }
+        world.send(anna, "ben", "Hello");
+        world.settle();
+        world.open(ben, "anna");
+        world.send(ben, "anna", "Hi");
+        world.settle();
+        for n in 0..relays {
+            world.relay_goes_away(n);
+            world.relays[n].refuses_for = None;
+        }
+        let last = relays - 1;
+        world.relays[last].asks_sign_in = true;
+        world.relays[last].delay_ms = 100;
+        for n in 0..relays {
+            world.relay_comes_back(n);
+        }
+        // Refused at 100 ms, signed in at 200.
+        world.wait(150);
+        let from_ben = |world: &World, relay: usize| {
+            let events = world.relays[relay].events.iter();
+            let events = events.filter_map(|e| unwrap_nip17(e, &keys("anna")).ok());
+            let mut kinds = Vec::new();
+            for event in events.filter(|event| event.pubkey == id("ben")) {
+                let kind = event.tags.iter().find(|tag| tag[0] == "receipt-type");
+                kinds.push(kind.map_or("message".into(), |tag| tag[1].clone()));
+            }
+            kinds.sort();
+            kinds.dedup();
+            kinds
+        };
+        let all = ["delivery", "message", "read"];
+        assert!(from_ben(&world, last).is_empty());
+        if relays == 2 {
+            assert_eq!(from_ben(&world, 0), all);
+        }
+        world.command(ben, Command::ShowActivity(!off));
+        // Long before the next attempt is due.
+        world.wait(1_000);
+        let expected = if off { &all[..2] } else { &all[..] };
+        assert_eq!(from_ben(&world, last), expected, "{relays} relays");
+        world.wait(3_600_000);
+        assert_eq!(from_ben(&world, last), expected, "{relays} relays");
+    }
+}
+
 /// Off counts from the press, also when the answer to an earlier "on" comes later.
 #[test]
 fn msg_034_rel_075_the_last_press_of_the_switch_counts() {

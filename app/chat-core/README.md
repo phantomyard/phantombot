@@ -47,7 +47,8 @@ envelope, and gets a new one at every attempt (MSG-021).
     in envelopes that open only with the sender's key, and what a contact is decides what `/secret` does.
   - A group message or control message is left alone and not marked as handled, so part 4 gets the ones that came before it.
   - Deleting is one row in `deleted`, plus removing the message itself. Triggers clear ticks, edits, reactions and what
-    still waits in `outgoing`. `Relays` has a copy of what waits, so a delete must take it out there too.
+    still waits in `outgoing`. `Relays` has a copy of what waits, so a delete must take it out there too, with `Relays::withdraw`:
+    after that no relay gets it again, also not after a late sign-in.
   - The time of a delete comes from `Core::next_time`. Then a text that is typed right after it is later, and is not refused.
   - Part 5 fills `read_position.elsewhere`. New messages up to that position are not unread.
 - **To write and send in one step**: a batch whose first statement returns a row if it did anything, then a
