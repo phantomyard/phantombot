@@ -48,6 +48,7 @@ In Graphite, your bubbles and the open chat in the list have the same light blue
 Text, time, ticks, links and the lines in the open chat stand out enough in every theme, light and dark: at least 4.5 to 1. What has the focus can be seen.
 - Bug: the time in your own message and links in the dark were too faint.
 - Test: measure every kind of text on every background in each theme.
+- Old app: "No messages here yet" in an empty chat is white on nearly white in light mode (seen on the live app).
 - Sources: P322, P461, P268, I265
 
 ### LOK-012 Phantoms have quiet blue eyes

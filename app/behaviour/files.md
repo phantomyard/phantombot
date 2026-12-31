@@ -84,7 +84,7 @@ The same item stays in place from sending until long after a restart. The addres
 The other person sees the name you see, and saving uses that name with its ending. A name can hold any letter; signs that are not allowed in a file name are replaced.
 - Bug: see below.
 - Test: send "Offerte 2027 – één.pdf" to a person, a group and a phantom. Name and size are right for all, it is saved as that name and opens. Restart and look again.
-- Old app: the name is not sent. Everybody, you too, sees "file-" with a long number, without an ending.
+- Old app: the name is not sent. Everybody, you too, sees "file-" with a long number, without an ending (seen on the live app).
 - Sources: CODE, T:e2e/e2e-send-file
 
 ## When sending fails
