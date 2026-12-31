@@ -159,12 +159,31 @@ fn msg_042_045_an_old_or_blurred_date_is_no_reason_to_refuse() {
     world.settle();
     let accepted = ["a month old", "two days ahead"];
     assert_eq!(world.shown(anna, "ben"), accepted);
-    // Dropped for good, also when that year has passed.
+    // It does not appear by itself when that year has passed.
     world.sleep(400 * DAY);
     world.wait(60_000);
     world.replay(0);
     world.settle();
     assert_eq!(world.shown(anna, "ben"), accepted);
+}
+
+/// Or this clock is wrong. Then it comes at the first start after it was put right.
+#[test]
+fn msg_045_a_clock_that_is_far_behind_loses_no_message() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.clock_is_off(ben, -4 * DAY as i64);
+    world.wait(1_000);
+    world.send(anna, "ben", "Hello");
+    world.wait(60_000);
+    assert!(world.shown(ben, "anna").is_empty());
+    let first = "SELECT 1 FROM unread WHERE spare = 1";
+    assert!(!world.sql(ben, first, &[]).is_empty());
+    world.clock_is_off(ben, 0);
+    world.relays[0].events.clear();
+    world.restart(ben);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
 /// SEC-022: other apps put a random date on the outside.

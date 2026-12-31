@@ -11,6 +11,10 @@ use crate::store::{Answer, Row, Statement, Value};
 use crate::{reactions, Core, Outside, Then, Write};
 
 const AHEAD_MS: u64 = 3 * 24 * 3_600_000;
+/// How many bytes `unread` has at most, and how many of them are for envelopes that
+/// anybody could have sent. Both are explained in `../README.md`.
+const UNREAD: i64 = 64_000_000;
+const SPARE: i64 = 8_000_000;
 
 pub(crate) enum After {
     /// Was this envelope seen before?
@@ -83,9 +87,9 @@ impl Core {
                     self.later.push_back((event, rumor));
                 }
             }
-            // It may be from someone who is a contact later.
-            Err(Error::NoMatchingKey) => self.unread(&event, out),
-            Ok(_) | Err(_) => {
+            // It may be from someone who is a contact later, or this clock is wrong.
+            Ok(_) | Err(Error::NoMatchingKey) => self.unread(&event, true, out),
+            Err(_) => {
                 let envelope = event.id.to_hex();
                 let batch = vec![handled(&envelope)];
                 self.keep(Write::new(envelope, batch), out);
@@ -95,13 +99,30 @@ impl Core {
 
     /// Keeps an envelope that cannot be read yet, but perhaps with another contact or
     /// a later version of the app.
-    fn unread(&mut self, event: &Event, out: &mut Outside) {
+    fn unread(&mut self, event: &Event, spare: bool, out: &mut Outside) {
         let id = event.id.to_hex();
         let save = Statement::new(
-            "INSERT INTO unread (id, event) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            [(&*id).into(), (&*event.as_json()).into()],
+            "INSERT INTO unread (id, spare, event) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO UPDATE SET spare = 0 WHERE spare > excluded.spare",
+            [
+                (&*id).into(),
+                i64::from(spare).into(),
+                (&*event.as_json()).into(),
+            ],
         );
-        self.keep(Write::new(id, vec![save]), out);
+        // Makes room for a tenth, so that this is not needed every time.
+        let make_room = Statement::new(
+            "DELETE FROM unread WHERE number IN (SELECT number FROM (
+                 SELECT number, spare,
+                     sum(bytes) OVER (ORDER BY spare, number DESC) AS so_far,
+                     sum(bytes) OVER (PARTITION BY spare ORDER BY number DESC) AS alike
+                 FROM unread INDEXED BY unread_size
+                 WHERE (SELECT sum(bytes) > ?1 OR sum(bytes * spare) > ?2
+                     FROM unread INDEXED BY unread_size))
+             WHERE so_far > ?1 / 10 * 9 OR (spare AND alike > ?2 / 10 * 9))",
+            [UNREAD.into(), SPARE.into()],
+        );
+        self.keep(Write::new(id, vec![save, make_room]), out);
     }
 
     /// Opens the next few of those, when nothing else is in hand: then all that came
@@ -165,7 +186,7 @@ impl Core {
             .iter()
             .any(|t| tag(&rumor, t).is_some());
         if rumor.kind != 14 || later || self.reader(&chat).is_none() {
-            return self.unread(event, out);
+            return self.unread(event, false, out);
         }
         let envelope = event.id.to_hex();
         let at = written_at(&rumor);
@@ -193,7 +214,7 @@ impl Core {
                     let save = reactions::save(&id, &chat, &rumor.pubkey, &emoji, on, at);
                     self.done(envelope, Some(vec![save]), &id, Vec::new(), out);
                 }
-                None => self.unread(event, out),
+                None => self.unread(event, false, out),
             },
         }
     }

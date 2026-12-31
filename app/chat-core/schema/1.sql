@@ -131,11 +131,15 @@ CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
 
 -- Whole envelopes that could not be read yet: from someone who is no contact, or of
 -- a kind that this version does not know. A relay may not have them any more later.
+-- `spare` ones go first when it is full: no key opens them, or they are dated ahead.
 CREATE TABLE unread (
   number INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,
+  spare INTEGER NOT NULL,
+  bytes INTEGER NOT NULL AS (length(CAST(event AS BLOB))) STORED,
   event TEXT NOT NULL
 ) STRICT;
+CREATE INDEX unread_size ON unread (spare, number, bytes);
 CREATE TRIGGER was_read AFTER INSERT ON handled BEGIN
   DELETE FROM unread WHERE id = new.event;
 END;

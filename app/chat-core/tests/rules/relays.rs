@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use nostr::secp256k1::rand::{rngs::StdRng, seq::IteratorRandom, Rng, SeedableRng};
 use nostr::Event;
 use phantomyard_chat_core::*;
-use phantomyard_chat_protocol::crypto::{create_rumor, envelope};
+use phantomyard_chat_protocol::crypto::{create_rumor, envelope, V2Context};
 use serde_json::json;
 
 use crate::world::{id, keys, World};
@@ -713,7 +713,7 @@ fn rel_040_what_could_not_be_read_is_opened_again_at_a_start() {
     let event = blurred(&world, "Hello", 0);
     let (id, json) = (event.id.to_hex(), serde_json::to_string(&event).unwrap());
     for row in [["damaged", "{"], [&id, &json]] {
-        let add = "INSERT INTO unread (id, event) VALUES (?1, ?2)";
+        let add = "INSERT INTO unread (id, spare, event) VALUES (?1, 0, ?2)";
         world.sql(ben, add, &row);
     }
     world.restart(ben);
@@ -732,7 +732,7 @@ fn rel_040_what_is_opened_again_may_come_in_at_the_same_moment() {
     world.wait(MINUTE);
     let event = blurred(&world, "Hello", 0);
     let row = [&*event.id.to_hex(), &serde_json::to_string(&event).unwrap()];
-    let add = "INSERT INTO unread (id, event) VALUES (?1, ?2)";
+    let add = "INSERT INTO unread (id, spare, event) VALUES (?1, 0, ?2)";
     world.sql(ben, add, &row);
     world.store_is_stuck(ben, true);
     world.restart(ben);
@@ -763,6 +763,84 @@ fn rel_040_what_cannot_be_read_is_opened_only_once() {
     world.store_is_stuck(ben, false);
     world.settle();
     assert_eq!(world.fails_left(ben), 1, "the store was asked for more");
+}
+
+/// Fills `unread` with this many envelopes of a million bytes.
+fn fill(world: &mut World, device: usize, spare: &str, number: usize) {
+    let add = "INSERT INTO unread (id, spare, event)
+         SELECT hex(randomblob(32)), CAST(?1 AS INTEGER), printf('%.*c', 1000000, 'x')";
+    for _ in 0..number {
+        world.sql(device, add, &[spare]);
+    }
+}
+
+/// How many millions of bytes there are, of all and of what no key opens.
+fn size(world: &mut World, device: usize) -> [i64; 2] {
+    let size = "SELECT sum(length(event)), coalesce(sum(length(event) * spare), 0) FROM unread";
+    let row = &world.sql(device, size, &[])[0];
+    [0, 1].map(|column| row.integer(column).unwrap() / 1_000_000)
+}
+
+/// In the envelope of today's app, which says nothing about who sent it.
+fn from_stranger(world: &World) -> Event {
+    let context = V2Context::new(keys("stranger"));
+    let ben = keys("ben").public_key();
+    context.wrap(&ben, "Buy this", None, world.now()).unwrap().0
+}
+
+#[test]
+fn rel_040_a_flood_from_a_stranger_pushes_out_no_group_message() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    let group = from_group("Hello", world.now());
+    let kept = group.id.to_hex();
+    world.publish(0, group);
+    world.settle();
+    for _ in 0..3 {
+        fill(&mut world, ben, "1", 8);
+        let event = from_stranger(&world);
+        world.publish(0, event);
+        world.wait(1_000);
+        // The newest of them stay.
+        assert_eq!(size(&mut world, ben), [7, 7]);
+    }
+    let is_here = "SELECT 1 FROM unread WHERE id = ?1";
+    assert_eq!(world.sql(ben, is_here, &[&kept]).len(), 1);
+}
+
+/// Then what no key opens goes first, and after that the oldest.
+#[test]
+fn rel_040_what_cannot_be_read_yet_has_a_limit() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    let mut events = ["first", "last"]
+        .map(|text| from_group(text, world.now()))
+        .into_iter();
+    let mut add = |world: &mut World| {
+        let event = events.next().unwrap();
+        let id = event.id.to_hex();
+        world.publish(0, event);
+        world.settle();
+        id
+    };
+    let first = add(&mut world);
+    fill(&mut world, ben, "1", 7);
+    fill(&mut world, ben, "0", 57);
+    let is_here = "SELECT 1 FROM unread WHERE id = ?1";
+    assert_eq!(world.sql(ben, is_here, &[&first]).len(), 1);
+    let last = add(&mut world);
+    assert_eq!(size(&mut world, ben), [57, 0]);
+    let here = [&first, &last].map(|id| world.sql(ben, is_here, &[id]).len());
+    assert_eq!(here, [1, 1]);
+    fill(&mut world, ben, "0", 8);
+    let event = from_group("one more", world.now());
+    world.publish(0, event);
+    world.settle();
+    assert_eq!(size(&mut world, ben), [57, 0]);
+    let here = [&first, &last].map(|id| world.sql(ben, is_here, &[id]).len());
+    assert_eq!(here, [0, 1]);
 }
 
 /// Every answer is an envelope too, so a quick talk fills more than one page.
