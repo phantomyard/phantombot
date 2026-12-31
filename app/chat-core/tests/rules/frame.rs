@@ -268,6 +268,20 @@ fn rel_013_a_yes_from_one_relay_does_not_end_the_sign_in_at_another() {
 }
 
 #[test]
+fn rel_013_a_next_message_does_not_end_the_sign_in_either() {
+    let mut world = World::with_relays(2);
+    world.relays[1].asks_sign_in = true;
+    world.relays[1].delay_ms = 1_000;
+    let anna = world.device("anna");
+    for _ in 0..2 {
+        world.send(anna, "ben", "Hello");
+        world.wait(600);
+    }
+    world.wait(8_000);
+    assert_eq!(world.relays[1].events.len(), 4);
+}
+
+#[test]
 fn lst_025_the_list_is_there_without_any_relay() {
     let mut world = World::new();
     let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
