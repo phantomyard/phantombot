@@ -30,22 +30,37 @@ submitted. So a crash never leaves half of something, and "was it deleted?" and 
 A platform only has to run statements; the queries exist once.
 
 **Nothing big at once.** Messages stay in the store and are read by the page. At most 10 envelopes are
-made per wake-up, so that a key press gets its turn. What waits for a relay is saved without its
+made, and 10 received ones stored, per wake-up, so that a key press gets its turn; the chat on screen goes first. What waits for a relay is saved without its
 envelope, and gets a new one at every attempt (MSG-021).
 
 ## How a part plugs in
 
-- **Messages** (2): `src/messages.rs`. A new thing to do is a `Command`, something to show is a `Change`,
-  a store answer is a variant of `messages::After`.
+- **Messages** (2): `src/messages.rs` has the form, the storing and the reading of a message; sending, receiving,
+  unread, reactions and search have a file each. A new thing to do is a `Command`, something to show is a `Change`,
+  a store answer is a variant of `After`.
 - **Connections** (3): `src/relays.rs`, and the sockets and keychain in `../chat-native`. For now the
   platform opens connections and reports them. When the core decides when to connect (REL-010 to
   REL-028), `Sockets` gets that call.
-- **Contacts, groups, tasks, deletes** (4) and **own devices** (5): a file each, with its own `After`. To send
-  something, save a `Packet` after its message in the same batch, then hand it to `Relays::add`. It is saved only if
-  the message is there, so something that is no message needs a condition of its own.
+- **Contacts, groups, tasks, deletes** (4) and **own devices** (5): a file each, with its own `After`.
+  - Who may write is decided in `Core::is_admitted`, and only there (MSG-046).
+  - After every change to the contacts, run `receiving::people()` and hand the rows to `Core::read_people`: today's app writes
+    in envelopes that open only with the sender's key, and what a contact is decides what `/secret` does.
+  - A group message or control message is left alone and not marked as handled, so part 4 gets the ones that came before it.
+  - Deleting is one row in `deleted`, plus removing the message itself. Triggers clear ticks, edits and reactions.
+  - Part 5 fills `read_position.elsewhere`. New messages up to that position are not unread.
+- **To write and send in one step**: a batch whose first statement returns a row if it did anything, then a
+  `Packet::save` for each packet, then `views`. `Core::show` reads the answer: it sends what was saved and tells
+  the screen. A packet is saved only if the message it is about is there.
 - **A write that failed.** What a relay told us is written with `Core::keep`, which repeats a failed write by itself, with
   growing waits: the relay may never say it again. What a person asked for is not repeated; the screen says that it failed.
 - Tests: `tests/rules/`, one file per part. `world.rs` has the relays, the clock and the devices.
+
+## Search
+
+It reads every text with `LIKE`. SQLite's full text index (FTS5, trigram) was tried with 100,000 messages: it cannot find
+a word of two characters, which most Chinese words are, it took 14 seconds to build and made the file three times
+as large. Reading everything takes 0.04 to 0.1 seconds. SQLite knows small and capital letters only for A to Z, so
+`message.folded` has the text in small letters where that matters.
 
 ## What is stored
 
@@ -54,11 +69,13 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 
 | Table | For |
 |---|---|
-| `account` | whose file it is (SYN-048), this device's place in the catalog (SYN-047) |
+| `account` | whose file it is (SYN-048), this device's place in the catalog (SYN-047), the switch of REL-075 |
 | `contact` | CNT-006, CNT-074, SYN-001, SYN-016, DEL-020 to DEL-022, DEL-040 to DEL-043 |
 | `group_chat` | GRP-004, GRP-025, GRP-040, GRP-084, DEL-060 to DEL-065, SYN-014, SYN-015 |
 | `chat` | DEL-008, DEL-009, SYN-001, SYN-002, LST-032, LST-043 |
-| `message` | MSG-002, MSG-004, MSG-031, MSG-060 to MSG-062, MSG-070, MSG-071, MSG-080, MSG-100, MSG-101, FIL-015, SRC-005 |
+| `message` | MSG-002, MSG-004, MSG-031, MSG-060 to MSG-062, MSG-070, MSG-071, MSG-080, MSG-100, MSG-101, FIL-015, SRC-003 to SRC-005 |
+| `early` | ticks and edits that came before their message: MSG-030, MSG-034, MSG-100 |
+| `reaction` | CMP-040 to CMP-046 |
 | `deleted` | DEL-001 to DEL-005, DEL-010, DEL-029, DEL-041, DEL-080, DEL-082 |
 | `read_position` | MSG-081, MSG-084, MSG-086, SYN-020. `chat` is the chat's own id, as in `chat.id` and `message.chat`; part 5 converts the keys of the read-state record where it reads and writes it |
 | `catalog` | SYN-010 to SYN-012, SYN-050, SYN-052, LST-001, LST-010 |
