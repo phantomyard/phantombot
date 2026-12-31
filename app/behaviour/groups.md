@@ -251,12 +251,6 @@ The chat goes to where its last message puts it, not to the top. That is also ri
 - Test: pin, restart, unpin. Pin, archive, unpin there, unarchive. The place is right each time, and a new message lifts it.
 - Sources: P321, P335, I316, I332, T:phantomchat/group-pin-space-move, T:phantomchat/group-dialog-flags
 
-### GRP-063 The limit on pins also holds for groups and sessions
-At the limit the person is told so, and nothing changes. Unpinning always works.
-- Bug: groups and sessions could be pinned without end.
-- Test: pin up to the limit in Groups, Sessions and the archive, then one more.
-- Sources: I319, T:phantomchat/group-pin-space-move
-
 ### GRP-064 Folders count what is really unread
 A new message lights the number on Sessions or Groups. It counts chats and not messages. Your own message, an open chat and older messages for a new member do not count. Reading clears both the chat and the folder.
 - Bug: a session showed unread while its folder did not.

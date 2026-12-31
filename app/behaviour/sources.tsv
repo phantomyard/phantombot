@@ -73,7 +73,7 @@ P96	fix(relay-pool): treat correlated failed dials as network event, reset count
 P98	fix(relay-pool): edge-trigger + throttle reconnect recovery work	
 P100	feat(sidebar): basic search + Add Folder in new-chat menu	
 P101	feat(search): local-entity sidebar search (chats/contacts/groups/folders/settings)	
-P102	fix(search): drop bogus await on sync wrapFolderTitle (fixes red build)	
+P102	fix(search): drop bogus await on sync wrapFolderTitle (fixes red build)	build, release or CI only
 P104	fix(relay-pool): cap bench count, 60s cooldowns, jittered retries, 10s dial watchdog	
 P105	feat: persist failed file uploads to IndexedDB for reconnect retry	
 P106	fix: preserve rendered history on worker re-mirror (#99)	
@@ -203,7 +203,7 @@ P303	feat(composer): PhantomChat multi-attachment tray (up to 5 files, one send)
 P314	fix(groups): pin, mark read/unread and admin delete in the group menu	
 P318	fix(sessions): drop an archived group/session from Sessions without a reload	
 P324	fix(chatlist): scope the compact row rules to the Archived list too	
-P327	docs: point at the real Release channel control, and share the smoke row locator	
+P327	docs: point at the real Release channel control, and share the smoke row locator	test tooling only
 P330	test: pin the Chats query asymmetry and the archived avatar-size class contract	
 P331	fix(phantomchat): make the 1:1 archive guard fail open loudly	
 P328	test: pin both settleDialogTopAfterSend call sites, de-flake the resume breadcrumb, repair the e2e suite list	
@@ -457,20 +457,20 @@ I280	Code Mode: turn-state tracker needs send/receive edges, and the hard cap mu
 I281	group_add_member controls apply from ANY sender — no authority check on the receive path	
 I283	AppSelectPeers: the Groups stage of the forward-picker walk has no test	
 I284	getFolderDialogs: move the Chats-hides-groups rule to the display layer (follow-up from #282)	
-I286	ci.yml never compiles the pinned Stable channel variant, so a broken stable build ships green	
-I287	test: resume-breadcrumbs 'within the cap' asserts an exact wall-clock delta and flakes the Electron Preview build	
-I289	P1: Electron Preview red on main, channel smoke cannot find the Stable radio after #285 wrapped it in a Row with a subtitle	
+I286	ci.yml never compiles the pinned Stable channel variant, so a broken stable build ships green	build, release or CI only
+I287	test: resume-breadcrumbs 'within the cap' asserts an exact wall-clock delta and flakes the Electron Preview build	test tooling only
+I289	P1: Electron Preview red on main, channel smoke cannot find the Stable radio after #285 wrapped it in a Row with a subtitle	build, release or CI only
 I290	docs: RELEASE-CHANNELS.md still points at the removed 'Updates -> Desktop updates' screen	
-I291	test: electron-smoke asserts nothing on the Check now button, and the two smoke row locators disagree	
+I291	test: electron-smoke asserts nothing on the Check now button, and the two smoke row locators disagree	test tooling only
 I293	#292 follow-ups: isArchivedPeer fails open silently; pick-hook wiring pinned by source text	
 I295	message-store: getMessages drops rows that share a page-boundary second, so setConversationTwebPeerId skips them	
 I296	group-class-reconcile: a failed saveGroup on the retry path loses the carried dialog state (and the awaited drop has no test)	
 I297	upsertGroup: a wire `kind` can re-key a record while its dialog row stays on the old peer id	
 I298	#294 follow-ups: pin the dialog-drop await, roll back the moved row, and re-key before upsert re-derives peerId	
-I299	Preview build gate blocks main after every PWA Stable promotion: approval 'stable' hashes are stamped against the previous pin	
-I301	Channel approvals are not refreshed at Stable promotion, so every post-promotion PR fails the CI gate until someone re-pins by hand	
+I299	Preview build gate blocks main after every PWA Stable promotion: approval 'stable' hashes are stamped against the previous pin	build, release or CI only
+I301	Channel approvals are not refreshed at Stable promotion, so every post-promotion PR fails the CI gate until someone re-pins by hand	build, release or CI only
 I304	Composer attachment tray: downscale photos before upload (skip the media editor, keep the ceiling meaningful)	
-I311	test: the group-preview regression e2e is not in run-all.sh, and nothing pins either settleDialogTopAfterSend call site	
+I311	test: the group-preview regression e2e is not in run-all.sh, and nothing pins either settleDialogTopAfterSend call site	test tooling only
 I313	relocateGroupDialog: with both rows present, the source state overwrites a newer target row	
 I315	Dialogs: folder changes do not re-stamp the pin order (stale pinned-order entry in the old folder)	
 I316	Group pin orders go stale across archive/unarchive, so a flag-correct row can sort in the wrong block	
@@ -482,9 +482,9 @@ I325	First chat opened after a reload can show only the newest message until re-
 I326	test(chatlist): assert archived rows are built through the avatarSize 'bigger' branch, not just that the CSS scopes exist	
 I332	Dialogs: a state-restored group row has no index_0, so unpin (and relocate) still stamp "now"	
 I333	Group preview: a VMT-rejected send leaves top_message on the deleted temp mid, and a typing-stop repaint can badge an own message	
-I338	test hardening: assertions in #327/#330 that pass on an empty slice or a narrower-than-documented regex	
+I338	test hardening: assertions in #327/#330 that pass on an empty slice or a narrower-than-documented regex	test tooling only
 I339	Composer: a retried failed batch loses its reply, scheduleDate and sendSilent	
-I340	Test harness: no component in src/tests can be imported (webpSupport throws at import under jsdom), blocking #283 and #293	
+I340	Test harness: no component in src/tests can be imported (webpSupport throws at import under jsdom), blocking #283 and #293	test tooling only
 I347	read-state: getReadMaxIdIfUnread treats a mid that is an exact multiple of 2^32 as "nothing to read"	
 I348	DialogsContextMenu: the explicit-read branch has no !threadId guard, so a threaded dialog clears the whole conversation	
 I351	read-state: the same getServerMessageId truthiness gate is still live at five other cursor sites	
@@ -496,13 +496,13 @@ I358	Folders strip archive tile: hardcoded English label, and the tile never get
 I364	fix(groups): groups-sync never advances the info watermarks, so a relayed rename can still revert a synced name	
 I365	fix(groups): info watermark hygiene — monotone legacy floor and sub-field carry-over on rebind	
 I369	groups: a re-invite is lost when the kick teardown stamps now instead of the kick's time	
-I370	PWA Preview deploy fails on main after a Stable promotion: build.mjs checks the deployed baseline against the pin column	
+I370	PWA Preview deploy fails on main after a Stable promotion: build.mjs checks the deployed baseline against the pin column	build, release or CI only
 I372	Assign the build.mjs caller a test: the deployed-column argument is unguarded	
-I373	PWA prepare-stable checks historical releases against repository-pin approval digests	
-I374	prepare-stable compares the promotion base against the pin column: older-release promotions block on already-published files	
+I373	PWA prepare-stable checks historical releases against repository-pin approval digests	build, release or CI only
+I374	prepare-stable compares the promotion base against the pin column: older-release promotions block on already-published files	build, release or CI only
 I375	Release lanes around #370: prepare-stable reads a column that does not describe its baseline, and the published column is never re-derived at promotion	
 I376	groups: the targeted cold-join create carries no avatar, and a membership event that beats it is dropped	
-I377	check-published.mjs hardcodes the published column, so CI and the deploy gate disagree after a rollback to the pin	
+I377	check-published.mjs hardcodes the published column, so CI and the deploy gate disagree after a rollback to the pin	build, release or CI only
 I380	test(composer): pin the full draft key in consumeComposerAfterBatch	
 I382	Voice note bubble not visible after recording in a group or session chat	
 I386	chats: close the typing-indicator gaps left open by #385 (setTyping token guard, stale container on event path)	
@@ -511,7 +511,7 @@ I389	phantomchat: outgoing group/session rows carry no from_id, so reloaded head
 I391	chat: outgoing sender attribution diverges between live and reload; empty-state placeholder lingers after the first prompt	
 I392	fix(folders): set-default from the Archived tab leaves the panel out of step, and the rail selection state is unasserted (carried from #390)	
 I393	Folders: setting a default from the context menu leaves the open folder panel out of step	
-I395	test(typing): dialog-typing-repaint's beforeAll hook times out, so its 5 tests never run	
+I395	test(typing): dialog-typing-repaint's beforeAll hook times out, so its 5 tests never run	test tooling only
 I396	media: temp-mid swap residuals from #383 (count drift, temp/real mid slot collision, unguarded managers deref, mid>0 consumers)	
 I397	Group voice note hidden after refresh until the next reply (second symptom from #382)	
 I399	test(#398 follow-ups): unguarded getMessages bridge registration, duplicated peer-range predicate, no group/session anchor coverage	
@@ -519,15 +519,15 @@ I402	test(#401 notices): three uninvestigated send/refresh paths behind the new 
 I404	test(selection menu): pin the menu in a real browser, not just source text (carried from #403)	
 I406	Local tools: revoke running calls on owner change and shutdown (#276 follow-up)	
 I407	local-access: deleting a contact leaves its Local PC access switch ON (#276 follow-up)	
-I413	promote-release.sh leaves the preview ring note on the stable release, so the promoted body says it is not stable	
+I413	promote-release.sh leaves the preview ring note on the stable release, so the promoted body says it is not stable	build, release or CI only
 I417	bridge: snapshot the registered method list, and harden the apiManager literal parser	
-I420	release: re-pin automation has no durability (transient Pages read kills it, wait budget can time the job out, a refused re-pin leaves no queue item)	
+I420	release: re-pin automation has no durability (transient Pages read kills it, wait budget can time the job out, a refused re-pin leaves no queue item)	build, release or CI only
 I421	groups: outgoing group voice row is written without mediaType, so the send and receive writers can drift	
-I429	PWA Preview deploy fails at baseline: legacy import can't see draft releases with a read-scoped GITHUB_TOKEN	
+I429	PWA Preview deploy fails at baseline: legacy import can't see draft releases with a read-scoped GITHUB_TOKEN	build, release or CI only
 I430	Import invariant for ABSENT_STORE is undocumented and untested: a reorder of importLegacy would silently re-point live	
 I431	Legacy-import message and docs should name draft visibility; deploy.yml can drop back to contents: read	
-I432	ci.yml: channel-gate comment still refers to a re-pin PR that no longer exists	
-I433	ci.yml: stale 're-pin PR' comment in the channel-gate step name	
+I432	ci.yml: channel-gate comment still refers to a re-pin PR that no longer exists	build, release or CI only
+I433	ci.yml: stale 're-pin PR' comment in the channel-gate step name	build, release or CI only
 I449	Desktop Settings: Decision Model (OpenRouter/TypeSafe) applied to all engine personas	
 I454	Desktop Settings: Voice Models (TTS/STT) with gated Phantom and Provider contact model selection	
 I463	AI Providers settings and model selection for Provider contacts	
@@ -1437,3 +1437,4 @@ F:ee66f7ae	fuzz test finding
 F:eef9f130	fuzz test finding	
 F:f7b0117c	fuzz test finding	
 F:fcfcdec0	fuzz test finding	
+CODE	read in the old app's code at 2c297ab	

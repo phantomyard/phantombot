@@ -18,6 +18,7 @@ every behaviour people rely on, written as plain rules with a test for each.
 | `R:section-n` | written rule: `agents` is AGENTS.md, the rest is docs/CLAUDE-RULES.md |
 | `F:1a2b3c4d` | bug found by the random tester |
 | `D:NAME` | a document in `docs/` |
+| `CODE` | read in the old app's code; no pull request, issue or test is about it |
 
 ## Rules for readers (who write this)
 
