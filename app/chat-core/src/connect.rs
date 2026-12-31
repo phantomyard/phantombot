@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use phantomyard_chat_protocol::relay::Connection;
 
-use crate::relays::{Relay, Relays};
+use crate::relays::{Packet, Relay, Relays};
 use crate::{Change, Outside};
 
 /// The time between two connections that start.
@@ -125,16 +125,16 @@ impl Relays {
     }
 
     pub(crate) fn connect(&mut self, now: u64, out: &mut Outside) {
-        if let Some(hidden) = self.hidden.as_mut().filter(|hidden| hidden.until <= now) {
-            hidden.open = !hidden.open;
-            hidden.looking = hidden.open;
-            if hidden.open {
+        let sends = self.packets.values().any(Packet::is_from_person);
+        match &mut self.hidden {
+            Some(hidden) if hidden.until > now => {}
+            Some(hidden) if !hidden.open || sends => {
+                hidden.open = true;
+                hidden.looking = true;
                 hidden.until = now + LOOK;
-            } else {
-                hidden.until = now + hidden.pause;
-                hidden.pause = (hidden.pause * 2).min(PAUSES.1);
-                self.close_all(now, out);
             }
+            Some(_) => self.hide(now, out),
+            None => {}
         }
         let late = |relay: &Relay| relay.link == Link::Opening && relay.since + OPENING <= now;
         let late = self.relays.iter().filter(|(_, relay)| late(relay));
@@ -271,15 +271,25 @@ impl Relays {
         }
     }
 
-    /// Closes the connections at the next wake-up, which is now.
-    pub(crate) fn sleep(&mut self, now: u64) {
+    /// Closes the connections, whatever still waits.
+    pub(crate) fn sleep(&mut self, now: u64, out: &mut Outside) {
         self.visible(false, now);
-        if let Some(hidden) = self.hidden.as_mut().filter(|hidden| hidden.open) {
-            hidden.until = now;
+        if self.hidden.is_some_and(|hidden| hidden.open) {
+            self.hide(now, out);
         }
     }
 
-    /// There is something to send, also in the background.
+    /// Until the next look.
+    fn hide(&mut self, now: u64, out: &mut Outside) {
+        if let Some(hidden) = &mut self.hidden {
+            hidden.open = false;
+            hidden.until = now + hidden.pause;
+            hidden.pause = (hidden.pause * 2).min(PAUSES.1);
+        }
+        self.close_all(now, out);
+    }
+
+    /// A person sends something, perhaps in the background.
     pub(crate) fn open_to_send(&mut self, now: u64) {
         if let Some(hidden) = &mut self.hidden {
             hidden.looking |= !hidden.open;
@@ -314,7 +324,8 @@ impl Relays {
             };
             let looked = self.relays.values().any(|relay| relay.looked);
             let all = self.relays.values().all(done);
-            if hidden.open && hidden.looking && looked && all && self.packets.is_empty() {
+            let holds = self.packets.values().any(Packet::holds);
+            if hidden.open && hidden.looking && looked && all && !holds {
                 hidden.until = now;
             }
             // Nobody sees it.

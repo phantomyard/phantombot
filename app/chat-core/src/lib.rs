@@ -343,7 +343,7 @@ impl Core {
             Input::Disconnected { relay, why } => self.relays.lost(&relay, why, now),
             Input::Network(online) => self.relays.network(online, now, out),
             Input::Visible(visible) => self.relays.visible(visible, now),
-            Input::Sleep => self.relays.sleep(now),
+            Input::Sleep => self.relays.sleep(now, out),
             Input::Woke => self.relays.woke(now, out),
             Input::RelayList(text) => self.relays.new_list(&text, out),
             Input::Heard { relay, text } => {

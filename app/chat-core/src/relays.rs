@@ -102,6 +102,17 @@ impl Packet {
         }
     }
 
+    /// Not a receipt or a repeat: those send themselves.
+    pub(crate) fn is_from_person(&self) -> bool {
+        !matches!(self.course, Course::Repeat(_)) && tag(&self.event, "receipt-type").is_none()
+    }
+
+    /// Whether to stay connected in the background for it. A receipt gets one
+    /// attempt with its wait for each look.
+    pub(crate) fn holds(&self) -> bool {
+        self.is_from_person() || (self.is_stored() && self.attempts < 2)
+    }
+
     pub(crate) fn is_stored(&self) -> bool {
         self.course == Course::Stored
     }
@@ -465,7 +476,7 @@ impl Relays {
     }
 
     pub(crate) fn add(&mut self, packets: Vec<Packet>, now: u64) {
-        if !packets.is_empty() {
+        if packets.iter().any(Packet::is_from_person) {
             self.open_to_send(now);
         }
         for packet in packets {

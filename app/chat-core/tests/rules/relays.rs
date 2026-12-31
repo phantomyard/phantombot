@@ -51,6 +51,11 @@ fn old_events(world: &mut World, number: u64) {
     world.relays[0].events.extend(events);
 }
 
+/// Of the last message to Ben.
+fn state(world: &World, device: usize) -> State {
+    world.messages(device, "ben").last().unwrap().state.unwrap()
+}
+
 fn publish_list(world: &mut World, device: usize, relays: &[usize]) {
     let urls: Vec<_> = relays.iter().map(|r| &world.relays[*r].url).collect();
     let text = json!({ "relays": urls }).to_string();
@@ -522,6 +527,78 @@ fn rel_028_sending_connects_at_once() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
     world.wait(20_000);
     assert!(connected(&world, anna).is_empty());
+}
+
+/// Nobody confirms it, so it has three repeats (MSG-022), and they can wait.
+#[test]
+fn rel_028_a_repeat_does_not_keep_the_connections_open() {
+    let mut world = World::with_relays(2);
+    let anna = world.device("anna");
+    world.wait(MINUTE);
+    world.give(anna, Input::Sleep);
+    world.wait(1_000);
+    world.send(anna, "ben", "Hello");
+    world.wait(3_000);
+    assert_eq!(state(&world, anna), State::Sent);
+    assert!(connected(&world, anna).is_empty());
+    world.wait(HOUR);
+    // Every one comes, at a look.
+    let to_ben = |event: &&Event| {
+        event
+            .tags
+            .public_keys()
+            .any(|key| key.to_hex() == id("ben"))
+    };
+    let given = world.relays[0].events.iter().filter(to_ben).count();
+    assert_eq!(given, 4);
+}
+
+#[test]
+fn rel_028_a_message_keeps_the_connections_open_until_a_relay_has_it() {
+    let mut world = World::new();
+    let anna = world.device("anna");
+    world.wait(MINUTE);
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.give(anna, Input::Visible(false));
+    for _ in 0..20 {
+        world.wait(MINUTE);
+        assert_eq!(connected(&world, anna), [0]);
+    }
+    // But not when the phone puts the app to sleep.
+    world.give(anna, Input::Sleep);
+    assert!(connected(&world, anna).is_empty());
+    world.relays[0].refuses = false;
+    world.wait(12_000);
+    assert_eq!(state(&world, anna), State::Sent);
+    assert!(connected(&world, anna).is_empty());
+}
+
+#[test]
+fn rel_028_a_receipt_goes_out_in_a_look_but_does_not_hold_it_up() {
+    let mut world = World::new();
+    world.relays[0].delay_ms = 100;
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.wait(MINUTE);
+    world.give(ben, Input::Sleep);
+    world.send(anna, "ben", "Hello");
+    world.wait(12_000);
+    assert_eq!(state(&world, anna), State::Delivered);
+    assert!(connected(&world, ben).is_empty());
+    // A relay that never answers to it gets it once in every look.
+    world.send(anna, "ben", "Hello again");
+    world.wait(1_000);
+    world.relays[0].silent = true;
+    let mut open = 0;
+    for _ in 0..600 {
+        world.wait(1_000);
+        open += connected(&world, ben).len();
+    }
+    // About seven looks of ten seconds.
+    assert!((30..=90).contains(&open), "{open}");
+    world.relays[0].silent = false;
+    world.wait(2 * MINUTE);
+    assert_eq!(state(&world, anna), State::Delivered);
 }
 
 #[test]
