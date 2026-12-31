@@ -11,12 +11,14 @@ starts nothing by itself.
 | In (`Input`) | Out |
 |---|---|
 | a command from a screen | changes for the screen: the return value |
-| a relay connected, said something or went away | texts for a relay: `Sockets::send` |
+| a relay connected, said something or went away | open, close, and texts for a relay: `Sockets` |
+| the network, sleep, the app hidden or visible, a new list of relays | |
 | the store answered a batch | batches for the store: `Store::submit` |
 | the time of `next_wake` has come | the next time to wake up: `next_wake` |
 
 The platform owns the loop: hand in what happens, show the changes, sleep until `next_wake`. Time and
-random numbers come from `Clock` and `Random`. The account key is a value given to `Core::new`, not a
+random numbers come from `Clock` and `Random`. Everything that waits uses `Core::now` and not the clock:
+that time never goes back, so a clock that is set back holds nothing up. The account key is a value given to `Core::new`, not a
 trait: the keychain is asked once, before there is a core, and dropping the core forgets the key.
 
 **Why this and not async code or a thread.** Everything runs in the order it came in, so a test needs
@@ -38,9 +40,9 @@ envelope, and gets a new one at every attempt (MSG-021).
 - **Messages** (2): `src/messages.rs` has the form, the storing and the reading of a message; sending, receiving,
   unread, reactions and search have a file each. A new thing to do is a `Command`, something to show is a `Change`,
   a store answer is a variant of `After`.
-- **Connections** (3): `src/relays.rs`, and the sockets and keychain in `../chat-native`. For now the
-  platform opens connections and reports them. When the core decides when to connect (REL-010 to
-  REL-028), `Sockets` gets that call.
+- **Connections** (3): `src/relays.rs` has the conversation with each relay and the list of them,
+  `src/connect.rs` when there is a connection, `src/catch_up.rs` what is fetched. The sockets, the loop and
+  the keychain are in `../chat-native`. The next section says more.
 - **Contacts, groups, tasks, deletes** (4) and **own devices** (5): a file each, with its own `After`.
   - Who may write is decided in `Core::is_admitted`, and only there (MSG-046).
   - After every change to the contacts, run `receiving::people()` and hand the rows to `Core::read_people`: today's app writes
@@ -61,6 +63,49 @@ envelope, and gets a new one at every attempt (MSG-021).
 - **Two writes with one name** never run at once. The later one takes the place of one that waits, and keeps its waiting time.
   So a new kind of name is only right if the later write has everything the earlier one had; `Write::name` says why for each.
 - Tests: `tests/rules/`, one file per part. `world.rs` has the relays, the clock and the devices.
+
+## Connections
+
+The core says when to open and close, the platform does it and reports. After `Sockets::close` it must not
+report anything of that connection any more. There is one place for everything that decides about waiting,
+`Relays::attempts`: the time since the last attempt, how many failed in a row, and whether other relays work.
+
+- **What counts as our own network failing** (REL-023): three relays that fail within ten seconds, while no
+  relay at all has said anything for 20 seconds. Without that second part, three dead relays beside four
+  good ones would be tried every ten seconds for ever.
+- **Does the relay still answer?** (REL-021) The question what is new (REL-040), every 15 seconds, is also
+  that check. Two in a row without an answer, or one on a new connection, and the connection is replaced.
+- **Does it keep what it took?** (REL-014) Two seconds after its yes we ask for the event by its id, but only
+  for our own copy of the message. Some relays show an envelope to its reader only, and would look
+  bad for the other one.
+- The log is a `Change::Log`, because the core has no other way out. A line names a relay by its host.
+
+### Where a look starts
+
+For each relay the table `relay` has the moment up to which everything is in. A question starts two
+minutes before it, because clocks differ. The moment moves to the start of the question when all of the answer is
+stored, never before. Fetching a lot goes in pages, newest first, and after each page the store knows
+how far back it came, so a stop halfway costs one page.
+
+That is not enough for the apps that put a date of up to two days back on the envelope (SEC-022): what
+came in while we were away can have a date before any such moment. So a *wide* look starts 50 hours before
+it: at every start of the app, and after an interruption, but not more than once an hour. The live feed has no
+start date and brings such envelopes at once.
+
+What it costs, with about 2.5 KB for an envelope (measured on the recordings), per relay:
+
+| When | What comes again |
+|---|---|
+| every 15 seconds | the question and its end, about 0.3 KB, and the envelopes of the last two minutes. So one message comes about eight times |
+| a new connection | the same |
+| a start, and at most once an hour after an interruption | the envelopes of the last two days: with 200 a day that is 1 MB |
+
+What is known already is not opened again; it costs one look in the store. The table is written every five
+minutes at most, so a crash can make this five minutes more.
+
+An envelope that cannot be read stays as an id in `unread`, and does not hold up the moment. At every start the
+newest 500 of these are asked for again, because a new version may read more. A row goes out of use when
+the envelope is in `handled`.
 
 ## Known limits
 
@@ -92,6 +137,9 @@ relay, so a field we do not know survives, and a deleted one stays as a deleted 
 | `catalog` | SYN-010 to SYN-012, SYN-050, SYN-052, LST-001, LST-010 |
 | `outgoing` | MSG-020, MSG-021, GRP-019, DEL-044 |
 | `handled` | MSG-041 to MSG-043, SYN-030 |
+| `unread` | REL-040, MSG-043 |
+| `relay` | REL-041, SEC-022 |
+| `relay_list` | REL-001, REL-002 |
 
 A chat has no column for direct, group or task. The id and the group's entry say so, and then a task
 cannot stand in the wrong place (GRP-025).

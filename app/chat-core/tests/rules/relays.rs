@@ -218,6 +218,18 @@ fn rel_014_three_relays_always_get_the_message() {
     assert_eq!(sent.iter().sum::<usize>(), 15);
 }
 
+#[test]
+fn rel_014_only_five_failures_in_a_row_count() {
+    let mut world = World::with_relays(5);
+    let anna = world.device("anna");
+    for _ in 0..3 {
+        world.relays[1].forgets = true;
+        assert_eq!(write(&mut world, anna, 4), [4; 5]);
+        world.relays[1].forgets = false;
+        assert_eq!(write(&mut world, anna, 1), [1; 5]);
+    }
+}
+
 /// It may be that good relays are not connected.
 #[test]
 fn rel_014_a_bad_relay_that_is_the_only_one_gets_the_message() {
@@ -225,12 +237,16 @@ fn rel_014_a_bad_relay_that_is_the_only_one_gets_the_message() {
     world.relays[1].forgets = true;
     let anna = world.device("anna");
     write(&mut world, anna, 5);
-    for relay in [0, 2, 3, 4] {
+    for relay in [0, 2] {
+        world.relay_goes_away(relay);
+    }
+    assert_eq!(write(&mut world, anna, 1), [0, 1, 0, 1, 1]);
+    for relay in [3, 4] {
         world.relay_goes_away(relay);
     }
     world.send(anna, "ben", "Hello");
     world.settle();
-    assert_eq!(world.messages(anna, "ben")[5].state, Some(State::Sent));
+    assert_eq!(world.messages(anna, "ben")[6].state, Some(State::Sent));
 }
 
 #[test]
@@ -295,7 +311,9 @@ fn rel_021_a_slow_page_is_no_dead_connection() {
         world.slow_step(330);
     }
     assert_eq!(world.relays[0].attempts.len(), 1);
-    assert_eq!(world.sql(ben, "SELECT 1 FROM unread", &[]).len(), 200);
+    // And the relay does not have to begin again.
+    let asked = |line: &&String| line.contains(r#"["REQ","look""#);
+    assert_eq!(world.log.iter().filter(asked).count(), 1);
 }
 
 #[test]
@@ -328,12 +346,16 @@ fn rel_022_a_relay_that_ends_the_live_feed_is_asked_again() {
 
 #[test]
 fn rel_023_a_network_that_comes_and_goes_puts_no_relay_aside() {
-    let mut world = World::with_relays(5);
+    [3, 5].into_iter().for_each(network_comes_and_goes);
+}
+
+fn network_comes_and_goes(relays: usize) {
+    let mut world = World::with_relays(relays);
     let anna = world.device("anna");
     world.wait(MINUTE);
     for _ in 0..10 {
         // Nobody says that the network is gone or back.
-        for relay in 0..5 {
+        for relay in 0..relays {
             world.relay_goes_away(relay);
         }
         world.wait(5 * MINUTE);
@@ -341,7 +363,7 @@ fn rel_023_a_network_that_comes_and_goes_puts_no_relay_aside() {
             relay.away = false;
         }
         world.wait(13_000);
-        assert_eq!(connected(&world, anna).len(), 5);
+        assert_eq!(connected(&world, anna).len(), relays);
         world.wait(MINUTE);
     }
 }
@@ -681,15 +703,15 @@ fn rel_041_the_moment_waits_for_what_is_not_saved_yet() {
     let text = blurred(&world, "Hello", 0);
     world.publish(0, text);
     let start = world.now() / 1000;
+    // The message is written again after 1,910 seconds, everything else sooner.
     world.store_fails(ben, 100_000);
-    world.wait(3 * HOUR);
+    world.wait(1_300_000);
     world.store_fails(ben, 0);
-    // The app stops before the message is written.
-    world.restart(ben);
-    let place = world.sql(ben, "SELECT complete FROM relay", &[]);
-    assert!(place[0].integer(0).unwrap() as u64 <= start);
-    world.settle();
-    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    while world.shown(ben, "anna").is_empty() {
+        let place = &world.sql(ben, "SELECT complete FROM relay", &[])[0];
+        assert!(place.integer(0).unwrap() as u64 <= start);
+        world.wait(1_000);
+    }
 }
 
 /// An envelope with a date in the past, as other apps make them.
@@ -875,9 +897,29 @@ fn a_clock_that_is_set_back_causes_no_rush() {
     let sent = count(&world);
     for _ in 0..100 {
         world.wait(1_000);
+        world.give(anna, Input::Wake);
         world.set_clock_back(100);
     }
     assert!(count(&world) - sent <= 2);
+}
+
+/// Everything is in up to a moment that the clock has not reached again.
+#[test]
+fn a_clock_that_is_set_back_hides_no_message() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(HOUR);
+    world.set_clock_back(10 * MINUTE);
+    world.relay_goes_away(0);
+    for text in ["one", "two"] {
+        let text = blurred(&world, text, 0);
+        world.publish(0, text);
+        world.wait(1_000);
+    }
+    world.wait(5 * MINUTE);
+    world.relay_comes_back(0);
+    world.wait(1_000);
+    assert_eq!(world.shown(ben, "anna"), ["one", "two"]);
 }
 
 /// Everything that can go wrong with connections, in any order.
