@@ -241,6 +241,47 @@ fn msg_041_a_relay_that_keeps_repeating_causes_no_rush() {
     assert_eq!(world.shown(ben, "anna"), ["Hello"]);
 }
 
+/// Every attempt of the sender is a new envelope, and each has its own write.
+#[test]
+fn msg_041_two_envelopes_of_one_unsaved_message_show_it_once() {
+    // The first write is saved before, or after, the second one.
+    for times in [2, 3, 4, 9] {
+        let mut world = World::new();
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        world.settle();
+        world.relays[0].delay_ms = 11_000;
+        world.changes(ben);
+        world.store_fails(ben, times);
+        world.send(anna, "ben", "Hello");
+        world.wait(3_600_000);
+        assert_eq!(world.fails_left(ben), 0);
+        assert_eq!(world.changes(ben).len(), 1);
+        assert_eq!(world.sql(ben, "SELECT 1 FROM message", &[]).len(), 1);
+        assert_eq!(world.sql(ben, "SELECT 1 FROM handled", &[]).len(), 2);
+    }
+}
+
+#[test]
+fn msg_041_a_restart_while_a_write_waits_loses_nothing() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    // The message for one, and the yes for the other.
+    world.store_fails(ben, 1_000);
+    world.send(anna, "ben", "Hello");
+    world.step();
+    world.store_fails(anna, 1_000);
+    world.wait(100_000);
+    for device in [anna, ben] {
+        world.restart(device);
+    }
+    world.wait(20_000);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    assert_eq!(world.messages(anna, "ben")[0].state, Some(State::Sent));
+    assert!(world.sql(anna, "SELECT 1 FROM outgoing", &[]).is_empty());
+    assert_eq!(world.next_wake(ben), None);
+}
+
 #[test]
 fn del_001_a_message_deleted_before_it_could_be_saved_stays_away() {
     let mut world = World::new();
