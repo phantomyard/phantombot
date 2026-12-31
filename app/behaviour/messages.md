@@ -104,7 +104,7 @@ A refusal of the direct copy makes the app stop waiting quickly and rely on the 
 ## Ticks
 
 ### MSG-030 What the ticks mean
-A clock is "being sent". One tick is "a relay has it". Two ticks are "it is on the other device". Two coloured ticks are "read". The state only moves forward.
+A clock is "being sent". One tick is "a relay has it". Two ticks are "it is on the other device". Two coloured ticks are "read". The state only moves forward. This is for direct chats; in a group two ticks mean something else and there are no read ticks (GRP-009).
 - Bug: a late "sent" turned two ticks back into one.
 - Test: play all four events in every order. The bubble always shows the furthest state. Send without a connection: it shows the clock until a relay has it.
 - Old app: a message that is still waiting on your device already shows one tick.

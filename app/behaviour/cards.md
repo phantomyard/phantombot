@@ -227,9 +227,9 @@ A sign is ignored if it is not encrypted by the phantom for you, has a wrong sig
 - Sources: P538, T:phantomchat/activity-bubble, CODE
 
 ### CRD-045 It fits the theme
-It is quieter than a message, but can be read in every theme, in light and dark. In the light "Fun and Relaxed" theme it is white, like a message that came in.
-- Bug: its blue looked wrong in that theme.
-- Test: look at it in every theme.
+It is quieter than a message, but can be read in light and dark, and in every theme that is added later. The first version has only Graphite (LOK-001).
+- Bug: its blue looked wrong in one of the light themes of the old app.
+- Test: look at it in every theme there is, in light and dark.
 - Sources: P541, T:phantomchat/activity-bubble-theme
 
 ## Questions for the principal

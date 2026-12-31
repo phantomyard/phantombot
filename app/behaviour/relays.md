@@ -198,9 +198,9 @@ In an open direct chat the app asks the other device for a sign of life, at once
 - Sources: P10, P65, I52, T:phantomchat/presence-receive
 
 ### REL-071 After three minutes of silence it becomes "last seen"
-The time shown is that of the last sign of life. It survives switching chats. Without any sign yet, nothing is shown.
+The time shown is that of the last sign of life. It survives switching chats. Without any sign yet, nothing is shown. With the switch of REL-075 off you see no "last seen" of anyone, and your app sends no signs of life. A message you send still shows others that you were there at that time.
 - Bug: it said "last seen a long time ago" for someone who had just been added, and it jumped between two texts.
-- Test: stop the phantom: within four minutes "last seen" with the right time. Switch chats and return: the same text.
+- Test: stop the phantom: within four minutes "last seen" with the right time. Switch chats and return: the same text. Switch REL-075 off: the text goes away at once, and comes back when it is on again.
 - Sources: P10, T:phantomchat/presence-receive
 
 ### REL-072 Only a fresh sign counts
@@ -218,9 +218,9 @@ A message or a question from hours ago, fetched at start-up, does not make someo
 - Sources: CODE
 
 ### REL-075 One switch hides what you do
-"Show when I read, work and am online" is one switch, on to start with. Off: contacts get no read receipts, no "working" and no "online" from you, also no answer to a sign-of-life question, and you do not see theirs. Messages and delivery ticks go on as normal.
+"Show when I read, work and am online" is one switch, on to start with. Off: contacts get no read receipts, no "working", no "recording" and no "online" from you, also no answer to a sign-of-life question, and you do not see theirs. "Last seen" goes with "online" (REL-071). Messages and delivery ticks go on as normal.
 - Bug: none reported.
-- Test: on both sides, switch it off and on without a restart. With it off, the other side sees none of the three and you see none of theirs, also with a direct connection; two ticks still come.
+- Test: on both sides, switch it off and on without a restart. With it off, the other side sees none of these signs and you see none of theirs, also with a direct connection; two ticks still come.
 - Old app: the switch covers read receipts and "working"; "online" cannot be hidden.
 - Sources: CODE
 

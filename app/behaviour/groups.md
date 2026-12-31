@@ -46,10 +46,10 @@ It shows once for each. Your own message is at the right on all your devices, no
 - Sources: Cfadd6ea, C5127104, C4249d1f, F:dbe8fdd2, F:79c70e73, T:phantomchat/group-chat-api, T:phantomchat/group-crypto, T:e2e/e2e-groups-bilateral, T:e2e/e2e-groups-ui-attribution, T:e2e/e2e-cross-browser
 
 ### GRP-009 Ticks in a group mean something
-One tick is "a relay has it". Two ticks are "it is on a device of every member". There are no read ticks in groups. Someone who joins later does not count for older messages, and someone who leaves or is removed no longer counts.
+One tick is "a relay has it". Two ticks are "it is on a device of every member". There are no read ticks in groups. Someone who joins later does not count for older messages, and someone who leaves or is removed no longer counts. Phantoms are members like everyone else, so they confirm too. While a member uses an old app or an old phantom version that does not confirm in groups, the message stays at one tick: the app never guesses the second one.
 - Bug: none reported.
-- Test: with two members of whom one is offline, send: one tick. The other comes back: two. Restart: still two. Remove a member who never came online: the message goes to two.
-- Old app: members send no confirmations for groups, and after a restart a message can show two ticks although nobody has it.
+- Test: with two members of whom one is offline, send: one tick. The other comes back: two. Restart: still two. Remove a member who never came online: the message goes to two. Do the same with a phantom as member. With one member on the old app: one tick, also after a restart, and no message is sent again because of it.
+- Old app: members send no confirmations for groups, and phantoms do not either (they only confirm direct messages). The phantom engine must learn this before two ticks can show in a group with a phantom. After a restart a message can show two ticks although nobody has it.
 - Sources: CODE
 
 ### GRP-011 You always see who wrote it
@@ -333,6 +333,13 @@ All its messages, its unread number and its last-read point belong together unde
 - Test: update an account with an old group. Read it and restart: still read, with every message there once.
 - Sources: R:agents-15, T:phantomchat/group-207-honest-dialog, I298
 
+### GRP-084 A group from before October is kept, but only to read
+Its id does not contain the admin's key, so nobody can prove to be its admin (GRP-004, DEL-062). The new app does not upgrade it. It keeps the chat with its name, members and history, and new messages from the members it knows still come in. You cannot write in it or change it. One line says why, and what to do: let the admin open the old app once, or make a new group. You can delete it from your own devices. A message from anyone that makes, changes or deletes a group with such an id is ignored. If the admin upgrades it in the old app, the new group arrives as a group of its own next to it.
+- Bug: none reported.
+- Test: move an account over that has such a group. The history is complete, there is no text box, and the line is there. A member writes: it shows. Send a false create, a member change and a delete for that id, as a member and as a stranger: nothing changes. Delete it yourself: it is gone on all your devices and stays gone. Let the admin upgrade it in the old app: the new group works, and the old one keeps its history.
+- Old app: it upgrades such a group by itself, but only when the admin opens the app.
+- Sources: CODE, NEW
+
 ## Questions for the principal
 
-None. The principal decided on 2026-12-31: two ticks in a group mean that every member has the message (GRP-009). The upgrade of groups from before October is not built. **Before the first move to the new app** someone checks that none of our own accounts still has such a group; if one does, the old app upgrades it first.
+None. The principal decided on 2026-12-31: two ticks in a group mean that every member has the message (GRP-009). The upgrade of groups from before October is not built. **Before anyone is moved to the new app** (step 7 of issue #1283) every account that moves is checked for such a group. If it has one, its admin opens the old app first, which upgrades it. We cannot check accounts we do not hold, and an admin may never come back: for those there is GRP-084.
