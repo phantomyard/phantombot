@@ -41,9 +41,9 @@ Settings and the main menu show your picture, name and short address. A press co
 - Sources: C0475a1b, C2e67aaa, T:e2e/e2e-hamburger-avatar-reload, T:e2e/e2e-profile-blossom, R:ui-components-4
 
 ### SET-011 You can change your name, text, website and picture on one page
-A name has at most 70 characters, a text 255. Limits show while you type. "Save" is there when something has changed. There is one name, not a first and a last name.
+A name has at most 70 characters, a text 255. Limits show while you type. "Save" is there when something has changed. There is one name, not a first and a last name. A money address is not shown and cannot be entered, but one that is already in your profile stays there untouched.
 - Bug: none known.
-- Test: change each field alone and all together, restart, and look from a contact's app.
+- Test: change each field alone and all together, restart, and look from a contact's app. With a profile that has a money address from elsewhere: after the change it is still in there.
 - Sources: C2e67aaa, Ccbe9b37, Ca1246d3, T:fuzz/actions/profile, T:e2e/e2e-profile-blossom, CODE
 
 ### SET-012 A change reaches your contacts and other devices
@@ -167,7 +167,7 @@ Settings, in this order:
 | Profile | picture, name, text, website |
 | Notifications | on or off, what they show, sound, also when the app is closed |
 | Appearance | light, dark or system; text size; less movement; 12 or 24 hours; which folder opens first. On a computer also: folders at the left or on top, and which key sends |
-| Privacy and security | show when I read, work and am online; PIN; back up my account |
+| Privacy and security | show when I read, work and am online (one switch); PIN, and lock after 5 minutes or 1 hour; back up my account |
 | Phantom models | desktop only: decision, voice and memory (DSK-040) |
 | This computer | desktop only: start with the computer, keep running when closed, what the app may use, updates |
 | Help | version and what is new, report a problem, save the log, install the app (browser only), Advanced |
@@ -177,8 +177,6 @@ Advanced, for people who know what they are looking for: readable address, priva
 
 What belongs to one chat or phantom is not in Settings but in the pane of that chat: name, mute, members, and the models of that phantom.
 
-If the principal answers a question below or in another part differently, only that row changes: the switch in Privacy (`relays.md` 2), a page for relays (`relays.md` 1), closed-app notifications (`notifications.md`), a choice of theme (`look.md`), the money address, the sound of a sent message and the wallpaper.
-
 ## Every old setting
 
 For the new menu (step "simpler settings"). "Drop" means a good default instead.
@@ -186,27 +184,27 @@ For the new menu (step "simpler settings"). "Drop" means a good default instead.
 | Old setting | What it does | New app |
 |---|---|---|
 | Name, text, website, picture | your profile | keep |
-| Lightning address | where people can send you money, shown in your profile | question 1 |
+| Lightning address | where people can send you money, shown in your profile | drop; one that is there stays untouched |
 | Readable address (NIP-05) | name@site instead of a long address | Advanced |
 | Your address, copy | to give to someone | keep, as "My contact code" |
 | My QR code | someone scans it to add you | keep, same page |
-| Relays: list, add, remove, read and write, defaults | where messages go through | Advanced, see relays.md question 1 |
+| Relays: list, add, remove, read and write, defaults | where messages go through | drop, only the state is shown (REL-052) |
 | Status | connection to each relay, and version | Advanced |
 | PIN or passphrase | should ask for it at the start; the old app locks you out instead, see SEC-010 | keep, but working |
 | Forgot PIN | set a new one with the 12 words | keep, on the lock screen too |
 | Recovery phrase: 12 words | backup of your account | keep, as "Back up my account" |
 | QR code of the 12 words | sign in on another device | replace by "Add a device" |
 | Private key: text and QR code | for other Nostr apps | Advanced |
-| Read receipts, "is working" | one switch for both, both ways | keep, see relays.md question 2 |
+| Read receipts, "is working" | one switch for both, both ways | keep, now also for "online" (REL-075) |
 | "Relay privacy" | only a text, no setting | drop |
 | Notifications: show, permission | banners on this device | keep |
 | Notifications: all accounts | for more accounts in one app | drop, there is one account |
 | Notifications: sound, volume, test | own signal | keep sound, drop volume |
-| Sound of a sent message | soft sound | question 2 |
+| Sound of a sent message | soft sound | drop |
 | Closed app: on, what it shows, server address | hidden, was switched off | keep the first two, server under Advanced |
 | Text size | 12 to 20 | keep |
-| Wallpaper, colour, blur, own picture | background of chats | question 3 |
-| Theme: Graphite, Boring Corporate, Fun and Relaxed | look of the app | see look.md |
+| Wallpaper, colour, blur, own picture | background of chats | drop in the first version |
+| Theme: Graphite, Boring Corporate, Fun and Relaxed | look of the app | only Graphite at first |
 | Colour themes with a wallpaper | only visible in Fun and Relaxed | goes with that theme |
 | Day, night, system | light or dark | keep |
 | Animations, and "Power saving" with 14 switches | less movement | one switch |
@@ -228,6 +226,4 @@ Settings that exist only in the desktop app are in the desktop.md.
 
 ## Questions for the principal
 
-1. **Do people need the money address in their profile?** The old app only shows it; you cannot pay with it. Proposal: drop it, but leave one that is already in your profile untouched.
-2. **Do you want a sound when you send a message?** The old web app has it on. Proposal: drop it.
-3. **Do you want to choose the wallpaper of chats?** Proposal: drop it in the first version. The themes have their own calm background.
+None. The principal decided on 2026-12-31: no money address (SET-011), no sound for a sent message (NTF-042) and no choice of wallpaper in the first version.

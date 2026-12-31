@@ -129,7 +129,7 @@ A confirmation never causes another confirmation, and never shows as a message.
 - Sources: T:phantomchat/delivery-tracker
 
 ### MSG-034 Read receipts can be switched off, both ways
-Opening a direct chat tells the other person what you have read, and so does a message that arrives while you are looking at it. With the setting off, you send none and see none. "Working" and "recording" signs follow the same switch. Delivery ticks keep working. Read receipts are on to start with. Groups have none.
+Opening a direct chat tells the other person what you have read, and so does a message that arrives while you are looking at it. With the setting off, you send none and see none. "Working", "recording" and "online" follow the same switch (REL-075). Delivery ticks keep working. Read receipts are on to start with. Groups have none.
 - Bug: the switch in the settings once did nothing at all.
 - Test: for both settings, on both sides, check read ticks and the "working" sign. The change works without a restart. Keep a chat open and let a message come in: the sender sees "read" at once.
 - Old app: a message that arrives in the open chat is reported as read only when you open that chat again.

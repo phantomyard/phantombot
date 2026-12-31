@@ -154,10 +154,10 @@ For every relay in use it shows connected, connecting or not connected, and the 
 - Old app: the names come from the list in the app and the states from the list in use, so after a change of the list a name can stand next to the state of another relay. The time it shows is of the last check.
 - Sources: P167, C01889f6, Ca74dee5, Cc70e746, T:phantomchat/phantomchat-status-about, T:e2e/e2e-relay-status, T:e2e/e2e-status-ui
 
-### REL-052 A relay setting keeps its value and does what it says
-This holds for every choice about relays that the new app still offers (question 1).
+### REL-052 There is nothing to set about relays
+The app uses the shared list (REL-001). You can see the state of each relay (REL-051), but not add, remove or switch one off. Two people need a relay in common, or their messages never meet.
 - Bug: see below.
-- Test: make each choice, restart, and check at the relays that the app does it.
+- Test: sign in with an account that had own relays in the old app: the new one uses the shared list. No screen offers a change.
 - Old app: a relay you add, remove or switch off is back to normal after a restart. "Use only my relays" is saved and never looked at. "Restore defaults" uses the list in the app, not the published one.
 - Sources: CODE, T:phantomchat/relay-failover, T:phantomchat/nip65
 
@@ -217,6 +217,13 @@ A message or a question from hours ago, fetched at start-up, does not make someo
 - Old app: the app learns whom to follow only at start-up and when you open the contact list.
 - Sources: CODE
 
+### REL-075 One switch hides what you do
+"Show when I read, work and am online" is one switch, on to start with. Off: contacts get no read receipts, no "working" and no "online" from you, also no answer to a sign-of-life question, and you do not see theirs. Messages and delivery ticks go on as normal.
+- Bug: none reported.
+- Test: on both sides, switch it off and on without a restart. With it off, the other side sees none of the three and you see none of theirs, also with a direct connection; two ticks still come.
+- Old app: the switch covers read receipts and "working"; "online" cannot be hidden.
+- Sources: CODE
+
 ### REL-074 Strangers do not learn whether you are there
 Only contacts get an answer to a sign-of-life question.
 - Bug: see below.
@@ -252,5 +259,4 @@ The people in that chat see that you type or record. Sending a file is not repor
 
 ## Questions for the principal
 
-1. **Do people still need to manage relays themselves?** The old app has a screen to add relays, switch each one on, off, to read only or write only, and to use only your own. None of it survives a restart, so nobody can really have used it. Two people also need at least one relay in common, or their messages never meet, and the app does not look at the list the other one publishes. Proposal: leave this screen out and only show the state of the relays (REL-051).
-2. **Do you want a switch to hide "online"?** The old app has none: every contact can see when your app is open. Proposal: use one switch for read receipts, "is working" and "online" together. Then there is one choice and not three.
+None. The principal decided on 2026-12-31: the state of the relays is shown, managing them is left out (REL-052); one switch covers read receipts, "is working" and "online" (REL-075).

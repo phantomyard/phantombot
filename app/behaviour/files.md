@@ -19,16 +19,16 @@ The limit is 10 MB for a photo and 50 MB for a video or other file. Empty files 
 - Sources: P303, T:phantomchat/composer-attachments, T:phantomchat/blossom-media
 
 ### FIL-003 A large photo is made smaller, not refused
-A photo from a phone can be bigger than the limit. The app makes it smaller by itself, without an extra window. A small photo is sent as it is.
+A photo from a phone can be bigger than the limit. The app makes it smaller by itself, without an extra window. A small photo keeps its size. If you need every detail, you choose "Send as a file".
 - Bug: since files wait above the text field, a photo over 10 MB is refused that could be sent before.
-- Test: choose a photo of 20 MB and one of 300 KB. The first arrives smaller and sharp on a full screen, the second has not changed.
+- Test: choose a photo of 20 MB and one of 300 KB. The first arrives smaller and sharp on a full screen, the second with the same width and height.
 - Old app: nothing is made smaller. The issue about it was closed without a change.
 - Sources: I304
 
 ### FIL-004 A photo does not tell where you took it
-Place and camera details are removed from a photo before it is sent. A file sent as a document stays exactly as it was (question 1).
+Place and camera details are removed from a photo before it is sent. With "Send as a file" nothing is changed, so the place stays in it; the app says so when you choose it for a photo.
 - Bug: see below.
-- Test: send a phone photo with a place in it. Save it on the other side: there is no place in it, and it is the right way up.
+- Test: send a phone photo with a place in it. Save it on the other side: there is no place in it, and it is the right way up. Send it again as a file: every byte is the same, and the warning was shown.
 - Old app: the photo goes out untouched, with the place.
 - Sources: CODE
 
@@ -132,7 +132,7 @@ It is encrypted on your device with a new key for every file. A server only sees
 - Sources: Cbe2f720, T:phantomchat/file-crypto, T:phantomchat/blossom-media
 
 ### FIL-031 A file is on at least two servers
-It is sent to two at the same time. If one fails, the app takes the next on the list until two have it. One is enough to send the message; the second is then added as soon as possible.
+It is sent to two at the same time. If one fails, the app takes the next on the list until two have it. One of the two is our own server when it works (FIL-034). One is enough to send the message; the second is then added as soon as possible.
 - Bug: with a file on one server, one failure made a voice note silent for ever.
 - Test: switch off the first two servers of the list. The file is sent through the others and is on two.
 - Old app: only the first two are ever tried. If both are down, sending fails while four others work.
@@ -151,10 +151,10 @@ App and phantoms use one published list, and the app looks for a new one every h
 - Sources: P88, T:phantomchat/blossom-servers
 
 ### FIL-034 A file you have seen stays on your device
-You can open it again without a network, after a restart too. The app keeps the newest ones and removes the oldest when space runs short.
+You can open it again without a network, after a restart too. The app keeps up to 2 GB on a computer and 500 MB on a phone. Above that, or when the device runs short of space, the ones you opened longest ago go first. Our own server keeps every file for at least a year; other servers may delete them at any time.
 - Bug: see below.
-- Test: receive a photo and a voice note, open them, restart without a network. Both open.
-- Old app: this is only done for files you sent, the last 200. What you received is fetched again after every restart, and is gone when the servers no longer have it (question 2).
+- Test: receive a photo and a voice note, open them, restart without a network. Both open. Go over the limit: the ones opened longest ago go, and are fetched again when you open them. On our own server, a file of 364 days old is still there.
+- Old app: this is only done for files you sent, the last 200. What you received is fetched again after every restart, and is gone when the servers no longer have it.
 - Sources: T:phantomchat/phantomchat-local-media, CODE
 
 ### FIL-035 Deleting a message deletes its file
@@ -256,5 +256,4 @@ The app does not turn speech into text, so it has no button for it.
 
 ## Questions for the principal
 
-1. **Do you want a choice between a photo and the original?** Proposal: a photo is always made smaller and loses its place. If you need every detail, you choose "Send as a file", and then nothing is changed.
-2. **How long must files stay available?** Files are on servers, most of them free and run by others, which may delete them at any time. Proposal: the app keeps each file you opened on your device, up to a limit of 2 GB on a computer and 500 MB on a phone, and our own server keeps files for at least a year.
+None. The principal decided on 2026-12-31: photos are made smaller and lose their place, "Send as a file" changes nothing (FIL-003, FIL-004); files stay on the device up to a limit, and at least a year on our own server (FIL-034).

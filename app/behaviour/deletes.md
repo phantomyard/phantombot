@@ -244,10 +244,10 @@ In a direct chat the box is shown for a phantom and for a person. For a phantom 
 - Test: delete with and without the tick, to a phantom and to a person, and check both stores.
 - Sources: P544, C529f1c5, T:phantomchat/delete-for-phantom, T:e2e/e2e-phantom-delete-and-secret
 
-### DEL-082 Deleting a group message only removes your own copy
-There is no "delete for everyone" in groups yet, so the app must not offer it (question 1).
+### DEL-082 In a group you can delete your own messages for everyone, the admin any message
+You choose between "for me" and "for everyone". "For everyone" is only offered for your own messages, and to the admin for every message. It is gone on all devices of all members, and like every delete it stays gone. Each app checks who asks: a delete by anyone else is ignored. A member who uses an old app keeps their copy.
 - Bug: none reported.
-- Test: delete a group message. It is gone for you and still there for others, and nothing else is offered.
+- Test: with an admin and two members, one offline: delete your own message for everyone, and one for yourself only. The admin deletes a message of someone else. The offline member comes back and the relays send the messages again: they stay gone. A member who is not admin sends a false delete for the message of another: nothing happens. The same for someone who was removed from the group.
 - Old app: it can offer "Delete for all members", and then removes only your own copy.
 - Sources: P544
 
@@ -292,4 +292,4 @@ Phantoms keep running after the account is deleted. The next account that signs 
 
 ## Questions for the principal
 
-1. **Do you want "Delete for everyone" in groups?** The old app can offer it, but only your own copy goes. Proposal: build it for real in the new app. You can delete your own messages for everyone, and the admin can delete any message. (DEL-082)
+None. The principal decided on 2026-12-31: "Delete for everyone" in groups is built for real (DEL-082).

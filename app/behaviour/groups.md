@@ -45,6 +45,13 @@ It shows once for each. Your own message is at the right on all your devices, no
 - Test: with three members, of which one with two devices, send from each. Everyone sees each message once, on the right side. Restart and check again.
 - Sources: Cfadd6ea, C5127104, C4249d1f, F:dbe8fdd2, F:79c70e73, T:phantomchat/group-chat-api, T:phantomchat/group-crypto, T:e2e/e2e-groups-bilateral, T:e2e/e2e-groups-ui-attribution, T:e2e/e2e-cross-browser
 
+### GRP-009 Ticks in a group mean something
+One tick is "a relay has it". Two ticks are "it is on a device of every member". There are no read ticks in groups. Someone who joins later does not count for older messages, and someone who leaves or is removed no longer counts.
+- Bug: none reported.
+- Test: with two members of whom one is offline, send: one tick. The other comes back: two. Restart: still two. Remove a member who never came online: the message goes to two.
+- Old app: members send no confirmations for groups, and after a restart a message can show two ticks although nobody has it.
+- Sources: CODE
+
 ### GRP-011 You always see who wrote it
 Each message has its writer's name and picture, live and after a restart, in the chat and in the list. It never shows the group as writer, and never "Deleted Account" for a member who is not your contact. Such a member gets a short name made from the key until the real name is known.
 - Bug: names disappeared after a restart, and own messages got the name of the group.
@@ -314,18 +321,6 @@ One older than two minutes is ignored. The same request is done once per device,
 
 ## Groups from older versions
 
-### GRP-080 An old group becomes a new one by itself, once
-Groups from before the admin's key was part of the id get a new id when the admin's app starts. Members keep the group, its history, name and members, and see one line saying that it was upgraded. Late messages for the old id arrive in the new group.
-- Bug: a group stood twice in the list, on every start.
-- Test: open an account with such a group on two devices of the admin at once. Everyone ends with one group and the full history. See question 2.
-- Sources: P195, P196, P197, T:phantomchat/group-chat-api
-
-### GRP-081 An upgrade cannot be used to steal a group or bring one back
-Only the admin of the old group can upgrade it. Someone who left or was removed does not get it back.
-- Bug: the new id made an earlier leave worthless.
-- Test: send a false upgrade from another account: ignored. Upgrade a group that someone had left: it stays away for that person.
-- Sources: P195, P196
-
 ### GRP-082 The app cleans up rows without a group, and nothing else
 A row whose group is gone is removed, but only when the data was really read. If reading fails or a relay does not answer, nothing is removed.
 - Bug: dead groups came back in the list at every start; later, a failed read removed live ones.
@@ -340,5 +335,4 @@ All its messages, its unread number and its last-read point belong together unde
 
 ## Questions for the principal
 
-1. **What do two ticks mean in a group?** In the old app they mean nothing: members send no confirmations for groups, and after a restart your message can show two ticks although nobody read it. Proposal: one tick for "sent" and two when every member's device has it. No read ticks in groups.
-2. **Do we still need the upgrade of old groups (GRP-080 and GRP-081)?** It came in October and runs by itself when the admin opens the app, so most groups have had it. Proposal: leave it out of the new app, after checking that none of our own accounts still has an old group.
+None. The principal decided on 2026-12-31: two ticks in a group mean that every member has the message (GRP-009). The upgrade of groups from before October is not built. **Before the first move to the new app** someone checks that none of our own accounts still has such a group; if one does, the old app upgrades it first.

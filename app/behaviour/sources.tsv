@@ -137,9 +137,9 @@ P189	fix(sync): stamp-atomic re-adds (#186), id-bound group admins (#188), revie
 P192	fix(#182): never stage unpromotable group deletes	
 P191	test(#190): pin no-record quarantine + document reordered-backlog divergence	
 P194	fix(groups): isolate quarantine eviction per sender	
-P195	fix(groups): legacy rebind migration — retire unbound group ids (#188)	
-P196	fix(groups): converge record-synced rebind successors — duplicate groups	
-P197	fix(groups): converge superseded successors after every groups sync reconcile	
+P195	fix(groups): legacy rebind migration — retire unbound group ids (#188)	upgrade of groups from before October; not built, decided by the principal on 2026-12-31 (see the end of groups.md)
+P196	fix(groups): converge record-synced rebind successors — duplicate groups	upgrade of groups from before October; not built, decided by the principal on 2026-12-31 (see the end of groups.md)
+P197	fix(groups): converge superseded successors after every groups sync reconcile	upgrade of groups from before October; not built, decided by the principal on 2026-12-31 (see the end of groups.md)
 P199	fix(#198): tombstone residue wipe, unlinked-twin group convergence, desktop-safe build compare	
 P201	fix(#200): media bubbles render empty after restart — stored-row builders omit media; never-clobber guard	
 P202	deb/rpm in-app auto-update: rpm target + package-managed installs go auto	

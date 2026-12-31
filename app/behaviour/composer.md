@@ -79,16 +79,16 @@ They show above the text box and go with Escape, a press elsewhere or the next s
 ## Ways to send
 
 ### CMP-020 A message goes when you say so
-Nothing offers a later time unless the message then really waits, also when the app is closed. See question 1.
+The first version cannot send later, so nothing offers it. If it comes one day, the message must really wait, also when the app is closed.
 - Bug: none reported.
-- Test: if there is "Schedule message", choose tomorrow. Nobody gets the message today. If it is not there, no menu or key leads to it.
+- Test: go through every menu and key of Send, with a mouse and by holding: no "Schedule message" and no "Send when online".
 - Old app: hold or right-click Send and choose "Schedule message", and the message goes out at once. "Send when online" does the same.
 - Sources: CODE
 
-### CMP-021 "Without sound" is true or not there
-If a message can be sent without sound, the other side gets no sound for it.
+### CMP-021 "Without sound" is not there
+The first version does not offer it.
 - Bug: none reported.
-- Test: as the rule says, with the other app in the background.
+- Test: no menu or key of Send leads to it.
 - Old app: "Send without sound" sends a normal message, with sound.
 - Sources: CODE
 
@@ -229,4 +229,4 @@ Then that text goes at once, whether you or the other side writes first. Names a
 
 ## Questions for the principal
 
-1. **Do you want to send messages later or without sound?** The old app offers both, but sends at once and with sound. Proposal: leave both out of the first version. Sending later needs something that stays awake when the app is closed.
+None. The principal decided on 2026-12-31: sending later and sending without sound are not in the first version (CMP-020, CMP-021).

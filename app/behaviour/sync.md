@@ -8,10 +8,10 @@ What a delete does on other devices is in deletes.md (DEL-025, DEL-026, DEL-040 
 ## What is the same on every device
 
 ### SYN-001 These things follow you
-Contacts with the names you gave them and their type (Phantom, Human or Provider), groups and sessions with their name and members, archive, pin and "marked as unread" for every chat, how far you have read, folders with their chats and order, and your own profile. You do not have to press anything.
+Contacts with the names you gave them and their type (Phantom, Human or Provider), groups and sessions with their name and members, archive, pin, mute and "marked as unread" for every chat, how far you have read, folders with their chats and order, and your own profile. You do not have to press anything.
 - Bug: a new device came up without contacts, or showed other folders and archived chats than the first.
-- Test: with two devices, change each of these on A. B shows it without a restart. Then sign in on a third, empty device: it shows the same. Do pin and "mark as unread" for a direct chat too.
-- Old app: for a direct chat, pin and "marked as unread" stay on one device. The type of a contact must be chosen again on each device.
+- Test: with two devices, change each of these on A. B shows it without a restart. Then sign in on a third, empty device: it shows the same. Do pin, mute and "mark as unread" for a direct chat too.
+- Old app: for a direct chat, pin and "marked as unread" stay on one device, and a mute always does. The type of a contact must be chosen again on each device.
 - Sources: P494, C9a2318d, D:ACCOUNT-CATALOG, T:e2e/e2e-session-sync, T:e2e/e2e-account-catalog, T:phantomchat/folders-sync
 
 ### SYN-002 These things stay on one device
@@ -224,4 +224,4 @@ A profile with a wrong signature or from another key is ignored. The same person
 
 ## Questions for the principal
 
-1. **Must "mute" count for all your devices?** The old app mutes on one device only. Proposal: yes, on all, because most people expect that. The other choice is per device, for example sound on the phone only.
+None. The principal decided on 2026-12-31: a mute counts on all your devices (SYN-001, NTF-002).

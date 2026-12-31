@@ -119,10 +119,10 @@ The button is off right after the press. If sending is refused, it comes on agai
 - Sources: P524, T:phantomchat/openui-cards
 
 ### CRD-022 A card remembers what you answered
-After a restart, and on your other devices, an answered card shows which button you pressed or what you filled in, and is off.
+After a restart, and on your other devices, an answered card shows which button you pressed or what you filled in, and stays off. If you want something else, you type it. An answered form has a button "Change my answer": it opens with your last answer, and sends a new one.
 - Bug: none reported.
-- Test: press "Yes", restart, and open the chat on a second device. Both show that you chose Yes.
-- Old app: after opening the chat again every button works again, so an old "Merge" can be sent twice. See question 1.
+- Test: press "Yes", restart, and open the chat on a second device. Both show that you chose Yes, and no button works. Change the answer of a form on the second device: the phantom gets a second answer, and both devices show the new one.
+- Old app: after opening the chat again every button works again, so an old "Merge" can be sent twice.
 - Sources: CODE
 
 ### CRD-023 A form starts with what the phantom filled in
@@ -234,4 +234,4 @@ It is quieter than a message, but can be read in every theme, in light and dark.
 
 ## Questions for the principal
 
-1. **What happens to a card you already answered?** In the old app the buttons work again as soon as you open the chat again. Proposal: it stays off and shows your choice, on all your devices. If you want something else, you type it. For a form there is a button "Change my answer", which sends a new one.
+None. The principal decided on 2026-12-31: an answered card stays off and shows your choice (CRD-022).

@@ -7,15 +7,15 @@ feel stays; how it is made does not. Drawings for people without a picture are i
 ## Themes
 
 ### LOK-001 The app starts in Graphite
-A quiet grey look: dark is soft graphite, not black, light is white with cool grey, with one blue accent. It is used for everyone who never chose another theme, and when the stored choice is unknown.
+A quiet grey look: dark is soft graphite, not black, light is white with cool grey, with one blue accent. It is the only theme in the first version, in light and dark. Whoever had another theme in the old app also gets Graphite.
 - Bug: the bright colours and patterns made a busy chat hard to read.
-- Test: start fresh in light and dark. Put an unknown value in place of the choice and restart: Graphite, no error.
+- Test: start fresh in light and dark. Put an unknown value, and the name of an old theme, in place of the choice and restart: Graphite, no error.
 - Sources: P268, P366, P461, I265, I317, T:e2e/e2e-ui-theme
 
 ### LOK-002 Your own choice of theme is never overwritten
-Not by a new default, an update or a visit to another theme.
+Not by a new default, an update or a visit to another theme. In the first version this is the choice between light, dark and system; for themes it holds as soon as there is more than one.
 - Bug: an update gave people other colours than they had, and that was turned back.
-- Test: choose another theme, update to a version with a new default, and look.
+- Test: choose dark, update to a version with a new default, and look. Later the same with a theme.
 - Sources: P268, P273, P322, P461, T:e2e/e2e-ui-theme, T:understatedTheme
 
 ### LOK-003 Light, dark, or like the system
@@ -71,4 +71,4 @@ If there is only one chat in the list, the bar above the messages leaves out the
 
 ## Questions for the principal
 
-1. **Which themes come along?** There are three: Graphite (now the default), Boring Corporate and Fun and Relaxed. Each one has to be built and checked on every screen. Proposal: only Graphite in the first version, in light and dark.
+None. The principal decided on 2026-12-31: only Graphite in the first version, in light and dark (LOK-001).

@@ -61,9 +61,9 @@ After five wrong tries you wait, longer each time, also after a restart. Nothing
 - Sources: CODE
 
 ### SEC-015 You can lock the app while it runs
-There is a button to lock it, and it can lock itself after a time you choose. While locked it stays connected and shows only that there is a new message (see NTF-013).
+With a PIN there is a button to lock it, and it can lock itself when you have not used it for a while: off, 5 minutes or 1 hour. While locked it stays connected and shows only that there is a new message (see NTF-013).
 - Bug: none reported.
-- Test: lock by hand and by waiting. Nothing can be read, new messages are there after opening, and all tabs lock together.
+- Test: lock by hand and by waiting, with each of the three choices, also when the computer slept in between. Nothing can be read, new messages are there after opening, and all tabs lock together.
 - Old app: that screen exists, but cannot be reached.
 - Sources: CODE
 
@@ -103,4 +103,4 @@ The log and a problem report contain no messages, names, keys or full addresses.
 
 ## Questions for the principal
 
-1. **Lock the app while it runs, in the first version?** Proposal: yes, with one choice for the time (off, 5 minutes, 1 hour), because a PIN only at the start protects little on a computer that stays on.
+None. The principal decided on 2026-12-31: the app can lock itself while it runs, in the first version (SEC-015).

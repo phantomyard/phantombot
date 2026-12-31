@@ -13,10 +13,10 @@ If its chat is open and you are using the app, there is no banner. If another ch
 - Sources: Cd0944a7, CODE
 
 ### NTF-002 A muted chat stays quiet
-No banner, sound or vibration, and it does not count on the app icon. This holds with the app open, in the background and closed, right after you mute, and after a restart. When the time you chose is over, notifications come back.
+No banner, sound or vibration, and it does not count on the app icon. This holds with the app open, in the background and closed, right after you mute, and after a restart. A mute counts on all your devices (SYN-001). When the time you chose is over, notifications come back.
 - Bug: none reported.
-- Test: mute a direct chat and a group, and let both write with the app open, hidden and closed. Mute one for an hour and move the clock.
-- Old app: muting only changes how the number looks. The banner still comes.
+- Test: mute a direct chat and a group, and let both write with the app open, hidden and closed. Mute one for an hour and move the clock. Mute on one device: the other is quiet within seconds, and unmuting works the same way.
+- Old app: muting stays on one device and only changes how the number looks. The banner still comes.
 - Sources: CODE
 
 ### NTF-003 Only messages from people you know give one
@@ -55,9 +55,9 @@ A card shows its summary (CRD-016), formatted text shows without its signs, and 
 - Sources: T:phantomchat/phantomchat-push-sw, CODE
 
 ### NTF-012 You choose how much others can read over your shoulder
-Three choices: name and text, only the name, or only "New message". The choice is the same with the app open and closed, and belongs to this device. If the app cannot read the message at that moment, it says "New message".
+Three choices: name and text, only the name, or only "New message". It starts with name and text. The choice is the same with the app open and closed, and belongs to this device. If the app cannot read the message at that moment, it says "New message".
 - Bug: none known.
-- Test: try the three with the app open and closed. Take the key away from the background part: "New message" appears, and no error.
+- Test: start fresh: name and text. Try the three with the app open and closed. Take the key away from the background part: "New message" appears, and no error.
 - Old app: the choice exists only for a closed app, and that part is switched off.
 - Sources: Ce1a58ec, R:background-push-notifications-4, T:phantomchat/phantomchat-push-storage, T:phantomchat/phantomchat-push-sw, D:PUSH-NOTIFICATIONS, CODE
 
@@ -92,10 +92,10 @@ If the app is open somewhere, that window is used. No second one opens.
 ## With the app closed
 
 ### NTF-030 A closed app still tells you about a new message
-On a phone and on a computer, within about half a minute, also after the device restarted. A message that already came in another way gives no second banner.
+On a phone and on a computer, within about half a minute, also after the device restarted. A message that already came in another way gives no second banner. This is in the first version, through a small server of our own (NTF-031).
 - Bug: the server for this did not exist, so every start gave errors. The part was switched off for that reason and never came back.
 - Test: close the app completely on Android, an iPhone and a computer. Send a message to each. Open the app and check there is no second banner for it.
-- Old app: nothing arrives while it is closed. See question 1.
+- Old app: nothing arrives while it is closed.
 - Sources: Ce1a58ec, P13, R:background-push-notifications-1, T:e2e/e2e-push-bilateral, D:PUSH-NOTIFICATIONS, CODE
 
 ### NTF-031 The server that wakes your phone learns as little as possible
@@ -145,7 +145,7 @@ There is: notifications on or off for this device, how much is shown, and sound.
 - Sources: P13, Ca05e0a5, CODE
 
 ### NTF-042 Sound is at most one short signal
-Several messages together give one. Sound off is really silent, in the system too. You can also hear a soft sound for your own sent message, or switch it off.
+Several messages together give one. Sound off is really silent, in the system too. Your own sent message makes no sound.
 - Bug: none in the old web app. In the first desktop version each sound left something open, and after a few messages the window froze.
 - Test: receive ten messages in a second. Send fifty messages in the desktop app with sound on: it keeps responding.
 - Old app: its own signal is off by default, and the system adds its own.
@@ -165,5 +165,4 @@ After about eight seconds, and all of them as soon as you use the app. On a phon
 
 ## Questions for the principal
 
-1. **When do notifications for a closed app come?** Issue #1283 already says they need a small server of our own. It learns your address, your network address and when messages arrive, never who writes or what. Proposal: with the first version, because a phone stays silent without it. The other choice is later, with the phone apps.
-2. **What may a notification show at first?** The old choice for a closed app was only "New message". Proposal: name and text, because that is what most people expect, with the other two one press away.
+None. The principal decided on 2026-12-31: notifications for a closed app are in the first version (NTF-030), and show name and text at first (NTF-012). A mute counts on all your devices (NTF-002).
