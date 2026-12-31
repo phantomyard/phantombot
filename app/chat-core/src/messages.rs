@@ -365,8 +365,8 @@ impl Core {
         // The switch may have gone off while it was being saved.
         let saved = saved.filter(|packet| self.shows_activity || !packet.tells_read());
         let saved = saved.collect();
-        self.relays.add(saved, out.clock.now_ms());
-        if before[0].is_empty() {
+        self.relays.add(saved, self.now);
+        if before.first().is_none_or(Vec::is_empty) {
             return false;
         }
         for message in messages.iter().filter_map(|r| Message::read(&r.0).ok()) {

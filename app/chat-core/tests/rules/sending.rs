@@ -171,6 +171,7 @@ fn msg_009_a_secret_never_waits() {
     let changes = world.changes(anna);
     assert!(matches!(&changes[..], [Change::Failed(_)]), "{changes:?}");
     world.relay_comes_back(0);
+    world.wait(1_000);
     // A relay that does not take it: the person hears of it, and it is not repeated.
     world.relays[0].refuses = true;
     world.send(anna, "kai", &text);
@@ -298,6 +299,8 @@ fn msg_009_a_late_sign_in_does_not_send_a_secret_again() {
         world.relay_goes_away(0);
         world.relays[0].asks_sign_in = true;
         world.relay_comes_back(0);
+        // Connected, and the relay's question has not arrived.
+        world.wait_for(&["> ", r#"["REQ""#]);
         world.store_is_stuck(anna, true);
         world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
         world.step_store(anna);
@@ -337,6 +340,7 @@ fn msg_009_a_refused_sign_in_is_a_lost_connection() {
     world.relays[0].asks_sign_in = true;
     world.relays[0].refuses_sign_in = true;
     world.relay_comes_back(0);
+    world.wait_for(&["> ", r#"["REQ""#]);
     world.store_is_stuck(anna, true);
     world.send(anna, "kai", &format!("/secret TOKEN {SECRET}"));
     world.settle();

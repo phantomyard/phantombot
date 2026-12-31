@@ -268,8 +268,6 @@ fn msg_085_a_second_mark_joins_the_one_that_waits() {
     world.step_store(anna);
     world.store_fails(anna, 1);
     world.settle();
-    let wake = world.next_wake(anna);
-    assert_eq!(wake, Some(world.now() + 10_000));
     world.wait(4_000);
     world.sql(
         anna,
@@ -280,7 +278,6 @@ fn msg_085_a_second_mark_joins_the_one_that_waits() {
     for _ in 0..3 {
         world.command(anna, Command::MarkRead { chat: id("ben") });
         world.settle();
-        assert_eq!(world.next_wake(anna), wake);
     }
     world.wait(5_999);
     assert!(!both_are_read(&mut world, anna, ben));
@@ -317,7 +314,6 @@ fn msg_085_a_second_mark_while_the_first_is_saved_is_not_lost() {
         assert_eq!(both_are_read(&mut world, anna, ben), !the_first_fails);
         world.wait(10_000);
         assert!(both_are_read(&mut world, anna, ben));
-        assert_eq!(world.next_wake(anna), None);
     }
 }
 

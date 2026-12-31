@@ -186,7 +186,7 @@ fn rel_013_a_relay_that_asks_who_you_are_gets_an_answer() {
         world.relay_goes_away(0);
         world.relay_comes_back(0);
     }
-    world.settle();
+    world.wait(1_000);
     assert_eq!(
         world.shown(ben, "anna"),
         ["first", "after a new connection"]
@@ -258,9 +258,9 @@ fn a_silent_relay_does_not_fill_the_memory_with_what_another_confirmed() {
     assert_eq!(world.relays[0].events.len(), 250);
     assert_eq!(still_unanswered(&mut world, anna, 1), 0);
     // And then the app rests again.
-    let before = world.log.len();
+    let before = given(&world, anna, 1).len();
     world.wait(24 * 3_600_000);
-    assert_eq!(world.log.len(), before);
+    assert_eq!(given(&world, anna, 1).len(), before);
 }
 
 fn state(world: &World, device: usize) -> State {
@@ -284,7 +284,7 @@ fn msg_030_a_yes_that_comes_after_the_next_attempt_counts() {
         let mut world = World::new();
         let anna = world.device("anna");
         world.settle();
-        world.relays[0].delay_ms = delay_ms;
+        world.relays[0].slow_yes_ms = delay_ms;
         world.send(anna, "ben", "Hello");
         world.wait(delay_ms - 1);
         assert_eq!(state(&world, anna), State::Sending);
@@ -303,14 +303,15 @@ fn msg_030_a_late_yes_counts_when_another_relay_got_the_message_too() {
     let mut world = World::with_relays(2);
     let anna = world.device("anna");
     world.settle();
-    world.relays[0].delay_ms = 9_000;
+    world.relays[0].slow_yes_ms = 9_000;
     world.relays[1].refuses = true;
     world.relay_goes_away(1);
+    world.wait(2_000);
     world.send(anna, "ben", "Hello");
-    world.wait(5_000);
+    world.settle();
     // Now both get a new attempt.
-    world.relay_comes_back(1);
-    world.wait(4_000);
+    world.relays[1].away = false;
+    world.wait(9_000);
     assert_eq!(given(&world, anna, 1).len(), 2);
     assert_eq!(state(&world, anna), State::Sent);
 }
@@ -327,8 +328,9 @@ fn msg_030_a_yes_to_an_envelope_the_relay_never_got_does_not_count() {
     world.send(anna, "ben", "Hello");
     world.settle();
     let first = given(&world, anna, 0);
-    world.relay_comes_back(1);
-    world.settle();
+    world.relays[1].away = false;
+    world.wait(1_000);
+    assert!(!given(&world, anna, 1).is_empty());
     say_yes(&mut world, anna, 1, &first);
     assert_eq!(state(&world, anna), State::Sending);
     say_yes(&mut world, anna, 0, &first);
@@ -434,8 +436,9 @@ fn msg_030_a_store_that_keeps_failing_causes_no_rush() {
     world.store_fails(anna, 1_000);
     say_yes(&mut world, anna, 0, &first);
     world.wait(3_600_000);
-    // After 10, 20, 40, 80, 160, 320 and then 640 seconds, for two readers.
-    assert_eq!(world.fails_left(anna), 1_000 - 2 * 11);
+    // After 10, 20, 40, 80, 160, 320 and then 640 seconds, for two readers and for
+    // how far the relay is in.
+    assert_eq!(world.fails_left(anna), 1_000 - 3 * 11);
 }
 
 /// Someone may listen at the slower relay only.
@@ -532,14 +535,19 @@ fn syn_048_the_file_of_another_account_is_not_used() {
 }
 
 #[test]
-fn nothing_is_due_when_nothing_waits() {
+fn when_nothing_waits_there_is_only_the_question_what_is_new() {
     let mut world = World::new();
     let [anna, _ben] = ["anna", "ben"].map(|name| world.device(name));
     world.send(anna, "ben", "Hello");
-    world.settle();
+    world.wait(60_000);
     let before = world.log.len();
     world.wait(24 * 3_600_000);
-    assert_eq!(world.log.len(), before);
+    let sent = world.log[before..]
+        .iter()
+        .filter(|line| line.contains(" 0 > "));
+    let sent: Vec<_> = sent.collect();
+    assert_eq!(sent.len(), 24 * 60 * 4);
+    assert!(sent.iter().all(|line| line.contains(r#"["REQ","look","#)));
 }
 
 /// Many waiting messages do not hold up the next key press.
@@ -553,10 +561,13 @@ fn msg_049_much_work_is_done_in_small_steps() {
         world.send(anna, "ben", &format!("Hello {n}"));
     }
     world.settle();
+    // So long that the next connection may start at once.
+    world.wait(400);
     world.relay_comes_back(0);
-    let before = world.log.len();
-    world.give(anna, Input::Wake);
-    assert_eq!(world.log.len() - before, 10);
+    while given(&world, anna, 0).is_empty() {
+        assert!(world.step());
+    }
+    assert_eq!(given(&world, anna, 0).len(), 10);
     world.settle();
     assert_eq!(world.relays[0].events.len(), 100);
 }

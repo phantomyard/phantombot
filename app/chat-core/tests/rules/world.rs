@@ -54,9 +54,28 @@ pub struct Relay {
     pub refuses_sign_in: bool,
     /// Every answer and delivery takes this long.
     pub delay_ms: u64,
+    /// The answer to an event takes this much longer.
+    pub slow_yes_ms: u64,
+    /// Refuses every connection.
+    pub away: bool,
+    /// Nothing gets through any more, and nobody is told.
+    pub dark: bool,
+    /// Accepts a connection and ends it.
+    pub hangs_up: bool,
+    /// Says yes to every event and throws it away.
+    pub forgets: bool,
+    /// Keeps an event without telling who listens.
+    pub announces_nothing: bool,
+    /// Ends the live feed as soon as it is asked for.
+    pub ends_feed: bool,
+    /// The most stored events it gives for one question.
+    pub page: Option<usize>,
+    /// When a device tried to connect, and which.
+    pub attempts: Vec<(u64, usize)>,
+    /// How many stored events it gave.
+    pub fetched: usize,
     pub events: Vec<Event>,
     connections: BTreeMap<usize, Connection>,
-    away: bool,
 }
 
 #[derive(Default)]
@@ -94,16 +113,25 @@ impl Relay {
                 let no = json!(["CLOSED", message[1], "auth-required: who are you?"]);
                 out.push((from, no));
             }
+            "REQ" if self.ends_feed && message[1] == "inbox" => {
+                out.push((from, json!(["CLOSED", message[1], "error: too busy"])));
+            }
             "REQ" => {
                 let id = message[1].as_str().unwrap().to_owned();
                 let filter = |f: &Value| serde_json::from_value(f.clone()).unwrap();
+                let filters: Vec<Filter> = message[2..].iter().map(filter).collect();
+                let limit = filters[0].limit.unwrap_or(usize::MAX);
                 let only = Connection {
-                    asked: [(id.clone(), message[2..].iter().map(filter).collect())].into(),
+                    asked: [(id.clone(), filters)].into(),
                     ..Connection::default()
                 };
-                for event in &self.events {
-                    let texts = only.deliver(event).into_iter();
-                    out.extend(texts.map(|t| (from, serde_json::from_str(&t).unwrap())));
+                // The newest, newest first.
+                let mut events: Vec<&Event> = self.events.iter().collect();
+                events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
+                let found = events.iter().flat_map(|event| only.deliver(event));
+                for text in found.take(limit.min(self.page.unwrap_or(usize::MAX))) {
+                    out.push((from, serde_json::from_str(&text).unwrap()));
+                    self.fetched += 1;
                 }
                 out.push((from, json!(["EOSE", id])));
                 connection.asked.extend(only.asked);
@@ -126,7 +154,7 @@ impl Relay {
                     out.push(answer(false, "blocked: no"));
                 } else {
                     out.push(answer(true, ""));
-                    if !self.events.iter().any(|known| known.id == event.id) {
+                    if !self.forgets && !self.events.iter().any(|known| known.id == event.id) {
                         self.events.push(event.clone());
                         out.extend(self.live(&event));
                     }
@@ -138,6 +166,9 @@ impl Relay {
     }
 
     fn live(&self, event: &Event) -> Vec<(usize, Value)> {
+        if self.announces_nothing {
+            return Vec::new();
+        }
         let times = if self.doubles { 2 } else { 1 };
         let mut out = Vec::new();
         for (device, connection) in &self.connections {
@@ -159,10 +190,21 @@ impl Store for Queue {
 }
 
 #[derive(Default)]
-struct Wire(Vec<(String, String)>);
+struct Wire(Vec<(String, Call)>);
+enum Call {
+    Open,
+    Close,
+    Send(String),
+}
 impl Sockets for Wire {
+    fn open(&mut self, relay: &str) {
+        self.0.push((relay.into(), Call::Open));
+    }
+    fn close(&mut self, relay: &str) {
+        self.0.push((relay.into(), Call::Close));
+    }
     fn send(&mut self, relay: &str, text: String) {
-        self.0.push((relay.into(), text));
+        self.0.push((relay.into(), Call::Send(text)));
     }
 }
 
@@ -183,6 +225,8 @@ struct Running {
     store_is_stuck: bool,
     store_fails: usize,
     changes: Vec<Change>,
+    networks: Vec<Network>,
+    notes: Vec<String>,
     /// What the changes so far add up to on the screen.
     screen: BTreeMap<Place, Message>,
     rows: BTreeMap<String, Chat>,
@@ -190,11 +234,17 @@ struct Running {
     most_changes: usize,
 }
 
-/// One text on its way from a relay to a device.
+/// Something on its way from a relay to a device.
 struct Mail {
     relay: usize,
     device: usize,
-    text: String,
+    what: What,
+}
+
+enum What {
+    Connected,
+    Text(String),
+    Ended(&'static str),
 }
 
 pub struct World {
@@ -260,6 +310,8 @@ impl World {
             store_is_stuck: false,
             store_fails: 0,
             changes: Vec::new(),
+            networks: Vec::new(),
+            notes: Vec::new(),
             screen: BTreeMap::new(),
             rows: BTreeMap::new(),
             clock_off: 0,
@@ -269,8 +321,9 @@ impl World {
 
     fn start(&mut self, device: usize) {
         self.give(device, Input::Start);
-        for relay in 0..self.relays.len() {
-            self.connect(relay, device);
+        // They connect one after the other.
+        if self.relays.len() > 1 {
+            self.wait(333 * (self.relays.len() as u64 - 1));
         }
     }
 
@@ -303,37 +356,87 @@ impl World {
         self.devices[device].store_fails
     }
 
-    pub fn next_wake(&self, device: usize) -> Option<u64> {
-        self.devices[device].core.next_wake()
-    }
-
     pub fn relay_goes_away(&mut self, relay: usize) {
         self.relays[relay].away = true;
         self.mail.retain(|_, mail| mail.relay != relay);
         let url = self.relays[relay].url.clone();
         for device in std::mem::take(&mut self.relays[relay].connections).into_keys() {
-            self.give(device, Input::Disconnected { relay: url.clone() });
+            let (relay, why) = (url.clone(), "it went away");
+            self.give(device, Input::Disconnected { relay, why });
         }
     }
 
+    /// The connections with this relay are dead, and nobody is told.
+    pub fn cut(&mut self, relay: usize) {
+        self.relays[relay].connections.clear();
+        self.mail.retain(|_, mail| mail.relay != relay);
+    }
+
+    /// And the devices hear that there is a network again, so they do not wait.
     pub fn relay_comes_back(&mut self, relay: usize) {
         self.relays[relay].away = false;
         for device in 0..self.devices.len() {
-            self.connect(relay, device);
+            self.give(device, Input::Network(true));
         }
     }
 
     fn connect(&mut self, relay: usize, device: usize) {
-        if self.relays[relay].away {
+        let now = self.now;
+        let it = &mut self.relays[relay];
+        assert!(!it.connections.contains_key(&device), "a second connection");
+        it.attempts.push((now, device));
+        let (asks, hangs_up) = (it.asks_sign_in, it.hangs_up);
+        if it.dark {
             return;
         }
-        let new = Connection::default();
-        self.relays[relay].connections.insert(device, new);
-        if self.relays[relay].asks_sign_in {
-            self.post(relay, device, json!(["AUTH", "prove it"]).to_string());
+        if it.away {
+            return self.post(relay, device, What::Ended("it is away"));
         }
-        let relay = self.relays[relay].url.clone();
-        self.give(device, Input::Connected { relay });
+        it.connections.insert(device, Connection::default());
+        self.post(relay, device, What::Connected);
+        if asks {
+            let text = json!(["AUTH", "prove it"]).to_string();
+            self.post(relay, device, What::Text(text));
+        }
+        if hangs_up {
+            self.relays[relay].connections.remove(&device);
+            self.post(relay, device, What::Ended("it hung up"));
+        }
+    }
+
+    pub fn is_connected(&self, device: usize, relay: usize) -> bool {
+        self.relays[relay].connections.contains_key(&device)
+    }
+
+    /// What the search box said since this was last asked.
+    pub fn networks(&mut self, device: usize) -> Vec<Network> {
+        std::mem::take(&mut self.devices[device].networks)
+    }
+
+    /// The lines of the log since this was last asked.
+    pub fn notes(&mut self, device: usize) -> Vec<String> {
+        std::mem::take(&mut self.devices[device].notes)
+    }
+
+    /// Someone hands an event to a relay.
+    pub fn publish(&mut self, relay: usize, event: Event) {
+        self.relays[relay].events.push(event.clone());
+        for (device, text) in self.relays[relay].live(&event) {
+            self.post(relay, device, What::Text(text.to_string()));
+        }
+    }
+
+    /// Every device sleeps for so long.
+    pub fn sleep(&mut self, ms: u64) {
+        self.now += ms;
+    }
+
+    /// The devices' clocks, all together.
+    pub fn set_clock_back(&mut self, ms: u64) {
+        for device in 0..self.devices.len() {
+            self.devices[device].clock_off -= ms as i64;
+            self.give(device, Input::Wake);
+        }
     }
 
     /// Delivers everything the relay has once more, in the same envelopes.
@@ -341,18 +444,28 @@ impl World {
         let events = self.relays[relay].events.clone();
         for event in &events {
             for (device, text) in self.relays[relay].live(event) {
-                self.post(relay, device, text.to_string());
+                self.post(relay, device, What::Text(text.to_string()));
             }
         }
     }
 
-    fn post(&mut self, relay: usize, device: usize, text: String) {
+    fn post(&mut self, relay: usize, device: usize, what: What) {
         self.count += 1;
-        let at = self.now + self.relays[relay].delay_ms;
+        let it = &self.relays[relay];
+        if it.dark {
+            return;
+        }
+        let mut at = self.now;
+        if let What::Text(_) = what {
+            at += it.delay_ms;
+        }
+        if matches!(&what, What::Text(text) if text.starts_with("[\"OK\"")) {
+            at += it.slow_yes_ms;
+        }
         let mail = Mail {
             relay,
             device,
-            text,
+            what,
         };
         self.mail.insert((at, self.count), mail);
     }
@@ -409,7 +522,7 @@ impl World {
     /// The first relay gets this event from somewhere else.
     pub fn deliver(&mut self, event: Event) {
         for (device, text) in self.relays[0].live(&event) {
-            self.post(0, device, text.to_string());
+            self.post(0, device, What::Text(text.to_string()));
         }
         self.relays[0].events.push(event);
     }
@@ -463,16 +576,35 @@ impl World {
         let changes = running.core.handle(input, &mut out);
         running.most_changes = running.most_changes.max(changes.len());
         for change in changes {
-            running.show(&change);
-            running.changes.push(change);
+            match change {
+                Change::Log(line) => running.notes.push(line),
+                Change::Network(network) => running.networks.push(network),
+                change => {
+                    running.show(&change);
+                    running.changes.push(change);
+                }
+            }
         }
-        for (url, text) in wire.0 {
+        for (url, call) in wire.0 {
+            let relay = self.relays.iter().position(|r| r.url == url).unwrap();
+            let text = match call {
+                Call::Open => {
+                    self.connect(relay, device);
+                    continue;
+                }
+                Call::Close => {
+                    self.relays[relay].connections.remove(&device);
+                    let gone = |mail: &Mail| (mail.relay, mail.device) == (relay, device);
+                    self.mail.retain(|_, mail| !gone(mail));
+                    continue;
+                }
+                Call::Send(text) => text,
+            };
             self.log
                 .push(format!("{} {device} > {url} {text}", self.now));
-            let relay = self.relays.iter().position(|r| r.url == url).unwrap();
-            if self.relays[relay].connections.contains_key(&device) {
+            if self.is_connected(device, relay) && !self.relays[relay].dark {
                 for (to, text) in self.relays[relay].hear(device, &text) {
-                    self.post(relay, to, text);
+                    self.post(relay, to, What::Text(text));
                 }
             }
         }
@@ -511,12 +643,19 @@ impl World {
             let Mail {
                 relay,
                 device,
-                text,
+                what,
             } = entry.remove();
             let relay = self.relays[relay].url.clone();
-            self.log
-                .push(format!("{} {device} < {relay} {text}", self.now));
-            self.give(device, Input::Heard { relay, text });
+            let input = match what {
+                What::Connected => Input::Connected { relay },
+                What::Ended(why) => Input::Disconnected { relay, why },
+                What::Text(text) => {
+                    self.log
+                        .push(format!("{} {device} < {relay} {text}", self.now));
+                    Input::Heard { relay, text }
+                }
+            };
+            self.give(device, input);
             return true;
         }
         let due = |device: &Running| device.next_wake().is_some_and(|at| at <= self.now);
@@ -525,6 +664,28 @@ impl World {
             return true;
         }
         false
+    }
+
+    /// Lets the next thing happen after so much time.
+    pub fn slow_step(&mut self, ms: u64) {
+        self.now += ms;
+        self.step();
+    }
+
+    /// Waits until the log of what goes to and from the relays has a new line with all
+    /// of these texts, and no moment longer.
+    pub fn wait_for(&mut self, texts: &[&str]) {
+        let before = self.log.len();
+        let new = |line: &String| texts.iter().all(|text| line.contains(text));
+        for _ in 0..100_000 {
+            if self.log[before..].iter().any(new) {
+                return;
+            }
+            if !self.step() {
+                self.now += 1;
+            }
+        }
+        panic!("nobody said {texts:?}");
     }
 
     /// Lets time pass, from one thing that happens to the next.
@@ -599,7 +760,7 @@ impl Running {
                 return;
             }
             Change::NotSent { id } => return self.screen.retain(|place, _| place.id != *id),
-            Change::Found { .. } | Change::Failed(_) => return,
+            _ => return,
         };
         for message in messages {
             let place = Place {

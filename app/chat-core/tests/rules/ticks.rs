@@ -81,7 +81,7 @@ fn msg_032_a_confirmation_is_never_missed() {
         world.settle();
         world.restart(anna);
         world.relay_comes_back(0);
-        world.settle();
+        world.wait(1_000);
         assert_eq!(state(&world, anna), Some(State::Delivered));
     }
 }
@@ -328,11 +328,17 @@ fn rel_013_rel_075_a_sign_in_does_not_bring_back_a_read_receipt() {
         let last = relays - 1;
         world.relays[last].asks_sign_in = true;
         world.relays[last].delay_ms = 100;
+        if relays == 2 {
+            // Else it has everything before the other one is connected.
+            world.relays[0].slow_yes_ms = 400;
+        }
         for n in 0..relays {
             world.relay_comes_back(n);
         }
-        // Refused at 100 ms, signed in at 200.
-        world.wait(150);
+        // All of it is refused at one moment, and the sign-in takes 100 ms more.
+        let url = world.relays[last].url.clone();
+        world.wait_for(&[&format!("{ben} < {url}"), r#"false,"auth-required"#]);
+        world.settle();
         let from_ben = |world: &World, relay: usize| {
             let events = world.relays[relay].events.iter();
             let events = events.filter_map(|e| unwrap_nip17(e, &keys("anna")).ok());

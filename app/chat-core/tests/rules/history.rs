@@ -155,11 +155,13 @@ fn msg_042_045_an_old_or_blurred_date_is_no_reason_to_refuse() {
     for (text, at) in cases {
         world.deliver(by_hand("ben", "anna", text, &[], at));
     }
+    world.open(anna, "ben");
     world.settle();
     let accepted = ["a month old", "two days ahead"];
     assert_eq!(world.shown(anna, "ben"), accepted);
     // Dropped for good, also when that year has passed.
-    world.wait(400 * DAY);
+    world.sleep(400 * DAY);
+    world.wait(60_000);
     world.replay(0);
     world.settle();
     assert_eq!(world.shown(anna, "ben"), accepted);

@@ -1,0 +1,963 @@
+//! When there is a connection with which relay, and that nothing gets lost by it.
+use nostr::secp256k1::rand::{rngs::StdRng, Rng, SeedableRng};
+use nostr::Event;
+use phantomyard_chat_core::*;
+use phantomyard_chat_protocol::crypto::{create_rumor, envelope};
+use serde_json::json;
+
+use crate::world::{id, keys, World};
+
+const MINUTE: u64 = 60_000;
+const HOUR: u64 = 60 * MINUTE;
+
+/// How often a device tried to connect to a relay from now on, during `ms`.
+fn attempts(world: &mut World, relay: usize, ms: u64) -> usize {
+    let before = world.relays[relay].attempts.len();
+    world.wait(ms);
+    world.relays[relay].attempts.len() - before
+}
+
+fn connected(world: &World, device: usize) -> Vec<usize> {
+    let relays = 0..world.relays.len();
+    relays.filter(|r| world.is_connected(device, *r)).collect()
+}
+
+/// What Anna writes to Ben, with this date on the outside.
+fn blurred(world: &World, text: &str, seconds_ago: u64) -> Event {
+    let (anna, ben) = (keys("anna"), keys("ben"));
+    let tags = vec![vec!["p".into(), id("ben")]];
+    let rumor = create_rumor(&anna, text, tags, world.now()).unwrap();
+    let date = world.now() - seconds_ago * 1_000;
+    let mut random = StdRng::seed_from_u64(world.now());
+    envelope(&mut random, &rumor, &anna, &ben.public_key(), date).unwrap()
+}
+
+/// A message in a group, which waits for a later part.
+fn from_group(text: &str, date: u64) -> Event {
+    let (anna, ben) = (keys("anna"), keys("ben"));
+    let tags = [["p", &id("ben")], ["group", "g"]];
+    let tags = tags.map(|tag| tag.map(str::to_owned).to_vec()).to_vec();
+    let rumor = create_rumor(&anna, text, tags, date).unwrap();
+    let mut random = StdRng::seed_from_u64(date);
+    envelope(&mut random, &rumor, &anna, &ben.public_key(), date).unwrap()
+}
+
+/// Fills a relay with envelopes for Ben of long ago that cannot be read yet.
+fn old_events(world: &mut World, number: u64) {
+    let start = world.now() - 30 * 24 * HOUR;
+    let events = (0..number).map(|n| from_group(&n.to_string(), start + n * 1_000));
+    world.relays[0].events.extend(events);
+}
+
+fn publish_list(world: &mut World, device: usize, relays: &[usize]) {
+    let urls: Vec<_> = relays.iter().map(|r| &world.relays[*r].url).collect();
+    let text = json!({ "relays": urls }).to_string();
+    world.give(device, Input::RelayList(text));
+    world.wait(2_000);
+}
+
+#[test]
+fn rel_001_a_running_app_takes_over_a_new_list() {
+    let mut world = World::with_relays(3);
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    for device in [anna, ben] {
+        publish_list(&mut world, device, &[0, 1]);
+        assert_eq!(connected(&world, device), [0, 1]);
+    }
+    // Relay 0 leaves and has something for Ben, who is not there; relay 2 is new.
+    world.relays[1].refuses = true;
+    world.relays[0].refuses = true;
+    world.send(anna, "ben", "Hello");
+    world.wait(1_000);
+    for device in [anna, ben] {
+        publish_list(&mut world, device, &[1, 2]);
+        assert_eq!(connected(&world, device), [1, 2]);
+    }
+    world.wait(MINUTE);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    // REL-002: the last list is the one to start with.
+    let before = world.relays[0].attempts.len();
+    world.restart(ben);
+    world.wait(MINUTE);
+    assert_eq!(connected(&world, ben), [1, 2]);
+    assert_eq!(world.relays[0].attempts.len(), before);
+}
+
+#[test]
+fn rel_002_a_list_that_is_no_good_changes_nothing() {
+    let mut world = World::with_relays(2);
+    let anna = world.device("anna");
+    for text in [
+        "",
+        "{\"relays\":",
+        "[]",
+        r#"{"relays":[]}"#,
+        r#"{"relays":"wss://relay0.test"}"#,
+        r#"{"relays":["ws://relay0.test","https://relay0.test",7,null,"wss://"]}"#,
+    ] {
+        world.give(anna, Input::RelayList(text.into()));
+        world.wait(MINUTE);
+        assert_eq!(connected(&world, anna), [0, 1], "{text}");
+    }
+    // One good address among the bad ones, and the same one twice.
+    let text = r#"{"relays":["ws://x.test","wss://relay1.test/","wss://relay1.test"]}"#;
+    world.give(anna, Input::RelayList(text.into()));
+    world.wait(MINUTE);
+    assert_eq!(connected(&world, anna), [1]);
+}
+
+#[test]
+fn rel_002_the_list_in_an_update_wins_from_an_older_one() {
+    let mut world = World::with_relays(2);
+    let anna = world.device("anna");
+    publish_list(&mut world, anna, &[0]);
+    let list = "SELECT count(*) FROM relay_list WHERE shipped LIKE '%relay1%'";
+    assert_eq!(world.sql(anna, list, &[])[0].integer(0), Ok(1));
+    let sql = "UPDATE relay_list SET shipped = '{\"relays\":[\"wss://relay0.test\"]}'";
+    world.sql(anna, sql, &[]);
+    world.restart(anna);
+    world.wait(MINUTE);
+    assert_eq!(connected(&world, anna), [0, 1]);
+}
+
+#[test]
+fn rel_010_connections_start_one_after_the_other() {
+    let mut world = World::with_relays(7);
+    let anna = world.device("anna");
+    let start = world.relays[0].attempts[0].0;
+    let times = world.relays.iter().map(|relay| relay.attempts[0].0 - start);
+    let apart: Vec<u64> = (0..7).map(|n| n * 333).collect();
+    assert_eq!(times.collect::<Vec<_>>(), apart);
+    assert_eq!(connected(&world, anna).len(), 7);
+}
+
+#[test]
+fn rel_012_what_you_send_while_a_relay_is_connecting_goes_out() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    // At the start, before anything has answered, and right after waking up.
+    world.send(anna, "ben", "one");
+    world.wait(1_000);
+    world.give(anna, Input::Woke);
+    world.send(anna, "ben", "two");
+    world.wait(1_000);
+    assert_eq!(world.shown(ben, "anna"), ["one", "two"]);
+}
+
+#[test]
+fn rel_013_a_relay_that_always_refuses_us_gets_few_attempts() {
+    let mut world = World::with_relays(2);
+    let anna = world.device("anna");
+    world.wait(MINUTE);
+    world.relay_goes_away(1);
+    let relay = &mut world.relays[1];
+    (relay.away, relay.asks_sign_in, relay.refuses_sign_in) = (false, true, true);
+    let tries = attempts(&mut world, 1, 2 * HOUR);
+    assert!((10..=17).contains(&tries), "{tries}");
+    // It is the only one, and so what is written waits for it, but not for ever.
+    world.relay_goes_away(0);
+    world.send(anna, "ben", "Hello");
+    world.wait(10 * MINUTE);
+    assert!(world.relays[1].events.is_empty());
+    world.relays[1].refuses_sign_in = false;
+    world.wait(MINUTE);
+    assert_eq!(world.relays[1].events.len(), 2);
+}
+
+// By the copies for the own devices: the others are repeated.
+fn write(world: &mut World, device: usize, times: usize) -> Vec<usize> {
+    let count = |world: &World| -> Vec<usize> {
+        let sent = |url: &str| {
+            let start = format!(" {device} > {url} [\"EVENT\"");
+            let own = |line: &&String| line.contains(&start) && line.contains(&id("anna"));
+            world.log.iter().filter(own).count()
+        };
+        world.relays.iter().map(|relay| sent(&relay.url)).collect()
+    };
+    let before = count(world);
+    for _ in 0..times {
+        world.send(device, "ben", "Hello");
+        world.wait(5_000);
+    }
+    let after = count(world).into_iter().zip(before);
+    after.map(|(after, before)| after - before).collect()
+}
+
+#[test]
+fn rel_014_a_relay_that_throws_messages_away_gets_none() {
+    let mut world = World::with_relays(5);
+    world.relays[1].forgets = true;
+    let anna = world.device("anna");
+    assert_eq!(write(&mut world, anna, 5), [5; 5]);
+    assert_eq!(write(&mut world, anna, 5), [5, 0, 5, 5, 5]);
+    // Reading from it goes on.
+    assert!(world.is_connected(anna, 1));
+    let text = blurred(&world, "Hello", 0);
+    world.publish(1, text);
+    // An hour later it gets five more chances, and then two hours pass.
+    world.wait(HOUR);
+    assert_eq!(write(&mut world, anna, 6), [6, 5, 6, 6, 6]);
+    world.wait(HOUR);
+    assert_eq!(write(&mut world, anna, 1), [1, 0, 1, 1, 1]);
+    world.wait(HOUR);
+    // One success ends it.
+    world.relays[1].forgets = false;
+    assert_eq!(write(&mut world, anna, 20), [20; 5]);
+}
+
+#[test]
+fn rel_014_three_relays_always_get_the_message() {
+    let mut world = World::with_relays(5);
+    for relay in &mut world.relays {
+        relay.forgets = true;
+    }
+    let anna = world.device("anna");
+    write(&mut world, anna, 5);
+    let sent = write(&mut world, anna, 5);
+    assert_eq!(sent.iter().filter(|sent| **sent == 5).count(), 3);
+    assert_eq!(sent.iter().sum::<usize>(), 15);
+}
+
+/// It may be that good relays are not connected.
+#[test]
+fn rel_014_a_bad_relay_that_is_the_only_one_gets_the_message() {
+    let mut world = World::with_relays(5);
+    world.relays[1].forgets = true;
+    let anna = world.device("anna");
+    write(&mut world, anna, 5);
+    for relay in [0, 2, 3, 4] {
+        world.relay_goes_away(relay);
+    }
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    assert_eq!(world.messages(anna, "ben")[5].state, Some(State::Sent));
+}
+
+#[test]
+fn rel_020_after_sleep_every_connection_is_replaced() {
+    for sleep in [MINUTE, HOUR, 9 * HOUR] {
+        let mut world = World::with_relays(4);
+        let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+        world.give(ben, Input::Sleep);
+        world.settle();
+        assert!(connected(&world, ben).is_empty());
+        world.wait(MINUTE.min(5_000));
+        // Some systems do not say that they go to sleep: these look fine.
+        for relay in 0..4 {
+            world.cut(relay);
+        }
+        world.wait(sleep);
+        world.send(anna, "ben", "Hello");
+        world.settle();
+        for input in [Input::Woke, Input::Visible(true)] {
+            world.give(ben, input);
+        }
+        world.wait(2_000);
+        assert_eq!(connected(&world, ben), [0, 1, 2, 3]);
+        assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    }
+}
+
+#[test]
+fn rel_021_a_dead_connection_that_looks_alive_is_replaced() {
+    let mut world = World::with_relays(2);
+    let ben = world.device("ben");
+    world.wait(100_000);
+    world.cut(1);
+    // Less than a minute, but not at the first miss.
+    world.wait(15_000);
+    assert_eq!(connected(&world, ben), [0]);
+    world.wait(35_000);
+    assert_eq!(connected(&world, ben), [0, 1]);
+}
+
+/// After waking up one miss is enough.
+#[test]
+fn rel_021_a_new_connection_that_never_answers_is_replaced_sooner() {
+    let mut world = World::with_relays(2);
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    world.relays[1].delay_ms = 1_000;
+    world.give(ben, Input::Woke);
+    world.wait(333);
+    world.cut(1);
+    world.wait(17_000);
+    assert_eq!(connected(&world, ben), [0, 1]);
+}
+
+#[test]
+fn rel_021_a_slow_page_is_no_dead_connection() {
+    let mut world = World::new();
+    old_events(&mut world, 200);
+    // Three a second, so more than a minute for all.
+    let ben = world.device("ben");
+    while world.sql(ben, "SELECT 1 FROM unread", &[]).len() < 200 {
+        world.slow_step(330);
+    }
+    assert_eq!(world.relays[0].attempts.len(), 1);
+    assert_eq!(world.sql(ben, "SELECT 1 FROM unread", &[]).len(), 200);
+}
+
+#[test]
+fn rel_022_a_relay_that_ends_the_live_feed_is_asked_again() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.settle();
+    let asked = |world: &World| {
+        let asks = |line: &&String| line.contains(r#"> wss://relay0.test ["REQ","inbox""#);
+        let time = |line: &String| line.split(' ').next().unwrap().parse::<u64>().unwrap();
+        world.log.iter().filter(asks).map(time).collect::<Vec<_>>()
+    };
+    world.relays[0].ends_feed = true;
+    let relay = world.relays[0].url.clone();
+    let text = json!(["CLOSED", "inbox", "error: shutting down idle feed"]).to_string();
+    world.give(ben, Input::Heard { relay, text });
+    world.wait(HOUR);
+    let times = asked(&world);
+    let waits: Vec<_> = times.windows(2).map(|w| (w[1] - w[0]) / 1000).collect();
+    assert_eq!(waits[..8], [5, 10, 20, 40, 80, 160, 300, 300]);
+    assert_eq!(world.relays[0].attempts.len(), 1);
+    // And then it is really there: sooner than the next question what is new.
+    world.relays[0].ends_feed = false;
+    world.wait(5 * MINUTE);
+    let text = blurred(&world, "Hello", 0);
+    world.publish(0, text);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
+fn rel_023_a_network_that_comes_and_goes_puts_no_relay_aside() {
+    let mut world = World::with_relays(5);
+    let anna = world.device("anna");
+    world.wait(MINUTE);
+    for _ in 0..10 {
+        // Nobody says that the network is gone or back.
+        for relay in 0..5 {
+            world.relay_goes_away(relay);
+        }
+        world.wait(5 * MINUTE);
+        for relay in &mut world.relays {
+            relay.away = false;
+        }
+        world.wait(13_000);
+        assert_eq!(connected(&world, anna).len(), 5);
+        world.wait(MINUTE);
+    }
+}
+
+#[test]
+fn rel_023_a_relay_that_fails_alone_is_put_aside_alone() {
+    let mut world = World::with_relays(5);
+    let anna = world.device("anna");
+    world.wait(MINUTE);
+    world.relay_goes_away(2);
+    world.wait(HOUR);
+    assert!(attempts(&mut world, 2, 14 * MINUTE) <= 1);
+    world.relay_goes_away(3);
+    world.wait(5_000);
+    world.relays[3].away = false;
+    world.wait(10_000);
+    assert_eq!(connected(&world, anna), [0, 1, 3, 4]);
+}
+
+#[test]
+fn rel_024_two_hours_with_a_bad_relay_is_about_fifteen_attempts() {
+    let mut world = World::with_relays(4);
+    world.relays[1].dark = true;
+    world.relays[2].hangs_up = true;
+    world.device("anna");
+    let before = world.relays[2].attempts.len();
+    let never = attempts(&mut world, 1, 2 * HOUR);
+    let at_once = world.relays[2].attempts.len() - before;
+    assert!((13..=17).contains(&never), "{never}");
+    assert!((13..=17).contains(&at_once), "{at_once}");
+    assert_eq!(world.relays[0].attempts.len(), 1);
+}
+
+#[test]
+fn rel_024_at_most_three_relays_are_put_aside() {
+    let mut world = World::with_relays(6);
+    let anna = world.device("anna");
+    world.wait(MINUTE);
+    for relay in 1..6 {
+        world.relay_goes_away(relay);
+    }
+    world.wait(HOUR);
+    let tries: Vec<_> = (0..6).map(|r| world.relays[r].attempts.len()).collect();
+    world.wait(10 * MINUTE);
+    let tries = (0..6).map(|r| world.relays[r].attempts.len() - tries[r]);
+    let often = tries.filter(|tries| *tries >= 55).count();
+    assert_eq!(often, 2);
+    assert_eq!(connected(&world, anna), [0]);
+}
+
+#[test]
+fn rel_024_with_all_relays_down_the_first_that_returns_is_used_within_a_minute() {
+    for (relays, back) in [(1, 0), (2, 1), (5, 0), (5, 4)] {
+        let mut world = World::with_relays(relays);
+        let anna = world.device("anna");
+        world.wait(MINUTE);
+        // One by one, so that some have been put aside for long.
+        for relay in 0..relays {
+            world.relay_goes_away(relay);
+            world.wait(HOUR);
+        }
+        world.relays[back].away = false;
+        world.wait(MINUTE);
+        assert_eq!(connected(&world, anna), [back]);
+    }
+}
+
+#[test]
+fn rel_025_without_a_network_there_are_no_attempts() {
+    let mut world = World::with_relays(4);
+    let anna = world.device("anna");
+    world.wait(MINUTE);
+    world.give(anna, Input::Network(false));
+    for relay in 0..4 {
+        world.relay_goes_away(relay);
+    }
+    assert_eq!(attempts(&mut world, 0, 30 * MINUTE), 0);
+    for relay in &mut world.relays {
+        relay.away = false;
+    }
+    let before: Vec<_> = world.relays.iter().map(|r| r.attempts.len()).collect();
+    world.give(anna, Input::Network(true));
+    world.wait(1_000);
+    assert_eq!(connected(&world, anna).len(), 4);
+    let after = world.relays.iter().map(|r| r.attempts.len());
+    assert!(after.zip(before).all(|(after, before)| after == before + 1));
+}
+
+#[test]
+fn rel_026_relays_that_come_and_go_do_not_start_everything_again() {
+    let mut world = World::with_relays(3);
+    old_events(&mut world, 300);
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.wait(MINUTE);
+    let before = world.relays[0].fetched;
+    for n in 0..30 {
+        world.relay_goes_away(n % 3);
+        world.wait(5_000);
+        world.relays[n % 3].away = false;
+        // What you do shows at once, whatever is going on.
+        world.changes(anna);
+        world.send(anna, "ben", "Hello");
+        assert!(matches!(world.changes(anna)[..], [Change::Message(_)]));
+        world.wait(5_000);
+    }
+    // Connections that break so soon are no success, so it may take a minute.
+    world.wait(MINUTE);
+    assert_eq!(world.shown(ben, "anna").len(), 30);
+    // Only the recent messages, never the 300 old ones.
+    let again = world.relays[0].fetched - before;
+    assert!(again < 1_000, "{again}");
+    assert!(!world.log.iter().any(|line| line.len() > 200_000));
+}
+
+#[test]
+fn rel_028_in_the_background_there_are_only_short_looks() {
+    let mut world = World::with_relays(2);
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.wait(MINUTE);
+    world.give(ben, Input::Visible(false));
+    world.wait(59_000);
+    assert_eq!(connected(&world, ben), [0, 1]);
+    world.wait(2_000);
+    assert!(connected(&world, ben).is_empty());
+    // A look after 10 seconds, which ends as soon as it has all, and then after 20.
+    let before = world.relays[0].attempts.len();
+    world.wait(10_000);
+    assert_eq!(world.relays[0].attempts.len(), before + 1);
+    assert!(connected(&world, ben).is_empty());
+    // Slower and slower, up to every two minutes, and each brings what is new.
+    world.wait(HOUR);
+    let mut seen = 0;
+    for _ in 0..10 {
+        world.send(anna, "ben", "Hello");
+        world.wait(2 * MINUTE);
+        seen += 1;
+        assert_eq!(world.shown(ben, "anna").len(), seen);
+        assert!(connected(&world, ben).is_empty());
+    }
+    let looks = attempts(&mut world, 0, HOUR);
+    assert!((30..=36).contains(&looks), "{looks}");
+}
+
+#[test]
+fn rel_028_sending_connects_at_once() {
+    let mut world = World::with_relays(2);
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.give(anna, Input::Visible(false));
+    world.wait(HOUR);
+    world.wait(30_000);
+    assert!(connected(&world, anna).is_empty());
+    world.send(anna, "ben", "Hello");
+    world.wait(400);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+    world.wait(20_000);
+    assert!(connected(&world, anna).is_empty());
+}
+
+#[test]
+fn rel_028_who_returns_during_a_look_stays_connected() {
+    let mut world = World::new();
+    world.relays[0].delay_ms = 1_000;
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    world.give(ben, Input::Visible(false));
+    world.wait(70_500);
+    assert_eq!(connected(&world, ben), [0]);
+    let before = world.relays[0].attempts.len();
+    world.give(ben, Input::Visible(true));
+    // A visible app stays connected, however long you do nothing.
+    world.wait(9 * HOUR);
+    assert_eq!(connected(&world, ben), [0]);
+    assert_eq!(world.relays[0].attempts.len(), before);
+}
+
+#[test]
+fn rel_029_the_log_says_what_happened_once() {
+    let mut world = World::with_relays(4);
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.wait(MINUTE);
+    let start = world.notes(ben).join("\n");
+    assert!(start.contains("relay0.test: attempt 1 works, answer in 0 ms"));
+    world.relay_goes_away(1);
+    world.wait(HOUR);
+    let alone = world.notes(ben);
+    assert_eq!(alone.len(), 5, "{alone:#?}");
+    let first = "relay1.test: it went away, attempt 1 failed, next in 1 s or less";
+    assert_eq!(alone[0], first);
+    let last = "relay1.test: it is away, attempt 9 failed, next in 900 s or less";
+    assert_eq!(alone[4], last);
+
+    // An hour without a network, whether the device knows it or not.
+    for says_so in [true, false] {
+        if says_so {
+            world.give(ben, Input::Network(false));
+        }
+        for relay in 0..4 {
+            world.relay_goes_away(relay);
+        }
+        world.wait(HOUR);
+        for relay in &mut world.relays {
+            relay.away = false;
+        }
+        if says_so {
+            world.give(ben, Input::Network(true));
+        }
+        world.wait(MINUTE);
+        let notes = world.notes(ben);
+        assert!((4..=12).contains(&notes.len()), "{notes:#?}");
+        assert!(notes.last().unwrap().contains("works"));
+    }
+
+    world.relays[0].delay_ms = 70;
+    world.give(ben, Input::Woke);
+    world.wait(1_000);
+    world.send(anna, "ben", "secret text");
+    world.wait(2_000);
+    let notes = world.notes(ben).join("\n");
+    assert!(notes.contains("ms after waking up"), "{notes}");
+    assert!(notes.contains("first message"), "{notes}");
+    // SEC-024
+    let all = [start, alone.join("\n"), notes, world.notes(anna).join("\n")];
+    for private in ["secret", &id("anna")[..8], &id("ben")[..8]] {
+        assert!(!all.iter().any(|text| text.contains(private)));
+    }
+}
+
+#[test]
+fn rel_040_a_message_the_relay_does_not_announce_still_comes() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.wait(MINUTE);
+    world.relays[0].announces_nothing = true;
+    world.send(anna, "ben", "Hello");
+    world.settle();
+    assert!(world.shown(ben, "anna").is_empty());
+    world.wait(15_000);
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+#[test]
+fn rel_040_what_could_not_be_read_is_asked_for_by_its_id() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    // So old that no look finds it, and an earlier version could not read it.
+    world.wait(MINUTE);
+    let text = blurred(&world, "Hello", 10 * 86_400);
+    let event = text.id.to_hex();
+    world.relays[0].events.push(text);
+    // A question always brings the newest one.
+    old_events(&mut world, 1);
+    let newer = blurred(&world, "newer", 86_400);
+    world.relays[0].events.push(newer);
+    world.wait(HOUR);
+    world.restart(ben);
+    world.wait(HOUR);
+    assert_eq!(world.shown(ben, "anna"), ["newer"]);
+    world.sql(ben, "INSERT INTO unread (event) VALUES (?1)", &[&event]);
+    world.restart(ben);
+    world.settle();
+    assert!(world.shown(ben, "anna").contains(&"Hello"));
+    // Once it is read, that is over.
+    let before = world.log.len();
+    world.restart(ben);
+    world.settle();
+    let asks = |line: &String| line.contains(&event) && line.contains("REQ");
+    assert!(!world.log[before..].iter().any(asks));
+}
+
+#[test]
+fn rel_040_what_cannot_be_read_is_remembered() {
+    let mut world = World::new();
+    old_events(&mut world, 3);
+    let ben = world.device("ben");
+    world.settle();
+    assert_eq!(world.sql(ben, "SELECT 1 FROM unread", &[]).len(), 3);
+    assert!(world.sql(ben, "SELECT 1 FROM handled", &[]).is_empty());
+}
+
+#[test]
+fn rel_041_a_new_connection_fetches_only_what_is_missing() {
+    let mut world = World::new();
+    old_events(&mut world, 1_200);
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    assert_eq!(world.sql(ben, "SELECT 1 FROM unread", &[]).len(), 1_200);
+    let before = world.relays[0].fetched;
+    for n in 0..10 {
+        let text = blurred(&world, "Hello", 0);
+        world.publish(0, text);
+        world.relay_goes_away(0);
+        world.relay_comes_back(0);
+        world.wait(MINUTE);
+        assert_eq!(world.shown(ben, "anna").len(), n + 1);
+    }
+    let again = world.relays[0].fetched - before;
+    assert!(again < 200, "{again}");
+}
+
+/// Also when a relay gives small pages, and with many in one second.
+#[test]
+fn rel_041_a_long_catch_up_goes_on_after_a_stop_halfway() {
+    let mut world = World::new();
+    world.relays[0].page = Some(40);
+    old_events(&mut world, 400);
+    for event in &mut world.relays[0].events[100..130] {
+        *event = from_group(&event.id.to_hex(), world_second() * 1_000);
+    }
+    let ben = world.device("ben");
+    let count = |world: &mut World| world.sql(ben, "SELECT 1 FROM unread", &[]).len();
+    while count(&mut world) < 200 {
+        assert!(world.step());
+    }
+    let fetched = world.relays[0].fetched;
+    world.restart(ben);
+    world.settle();
+    // The page that was not finished comes again, and the newest ones are looked at.
+    assert_eq!(count(&mut world), 400);
+    let rest = world.relays[0].fetched - fetched;
+    assert!(rest <= 200 + 2 * 40 + 20, "{rest}");
+    // A connection that ends halfway is no reason to begin again either.
+    let place = &world.sql(ben, "SELECT complete, look_until FROM relay", &[])[0];
+    assert_eq!(place.integer(0), Ok(world.now() as i64 / 1000));
+    assert!(place.integer(1).is_err());
+}
+
+fn world_second() -> u64 {
+    1_798_761_600 - 30 * 86_400 + 115
+}
+
+#[test]
+fn rel_041_the_moment_waits_for_what_is_not_saved_yet() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    world.relays[0].announces_nothing = true;
+    let text = blurred(&world, "Hello", 0);
+    world.publish(0, text);
+    let start = world.now() / 1000;
+    world.store_fails(ben, 100_000);
+    world.wait(3 * HOUR);
+    world.store_fails(ben, 0);
+    // The app stops before the message is written.
+    world.restart(ben);
+    let place = world.sql(ben, "SELECT complete FROM relay", &[]);
+    assert!(place[0].integer(0).unwrap() as u64 <= start);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["Hello"]);
+}
+
+/// An envelope with a date in the past, as other apps make them.
+#[test]
+fn sec_022_a_blurred_date_loses_no_message() {
+    let two_days = 2 * 86_400;
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    // The newest one always comes along, so that is another one.
+    let text = blurred(&world, "real date", 0);
+    world.publish(0, text);
+    world.wait(1);
+    // While connected, at once.
+    let text = blurred(&world, "live", two_days);
+    world.publish(0, text);
+    world.settle();
+    assert_eq!(world.shown(ben, "anna"), ["real date", "live"]);
+    world.wait(1);
+    // During a short interruption: within an hour.
+    world.relay_goes_away(0);
+    let text = blurred(&world, "away", two_days);
+    world.publish(0, text);
+    world.relay_comes_back(0);
+    let start = world.now();
+    while world.shown(ben, "anna").len() < 3 {
+        world.wait(5_000);
+    }
+    assert!(world.now() - start < HOUR);
+    // And when the app is closed for a week within that hour: at the next start.
+    world.relay_goes_away(0);
+    let text = blurred(&world, "closed", two_days);
+    world.publish(0, text);
+    world.relay_comes_back(0);
+    world.wait(50 * MINUTE);
+    assert_eq!(world.shown(ben, "anna").len(), 3);
+    world.relays[0].away = true;
+    world.restart(ben);
+    world.wait(7 * 24 * HOUR);
+    world.relays[0].away = false;
+    world.restart(ben);
+    world.wait(1_000);
+    let all = "SELECT text FROM message ORDER BY written_at";
+    let last = world.sql(ben, all, &[]).pop().unwrap();
+    assert_eq!(last.text(0), Ok("closed"));
+}
+
+#[test]
+fn rel_042_a_device_asks_only_for_its_own_account() {
+    let mut world = World::new();
+    world.device("anna");
+    world.wait(HOUR);
+    let asked: Vec<_> = world.log.iter().filter(|l| l.contains("\"REQ\"")).collect();
+    assert!(asked.len() > 200);
+    let only = format!("\"#p\":[\"{}\"]", id("anna"));
+    assert!(asked.iter().all(|line| line.contains(&only)));
+}
+
+#[test]
+fn rel_050_the_search_box_tells_how_the_connection_is() {
+    let mut world = World::with_relays(3);
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    assert_eq!(world.networks(ben), []);
+    // Nothing changes until the last one, and a short dropout is not shown.
+    for relay in 0..2 {
+        world.relay_goes_away(relay);
+        world.wait(MINUTE);
+    }
+    world.relay_goes_away(2);
+    world.relays[2].away = false;
+    world.wait(MINUTE);
+    assert_eq!(world.networks(ben), []);
+    world.relay_goes_away(2);
+    world.wait(2_999);
+    assert_eq!(world.networks(ben), []);
+    world.wait(1);
+    assert_eq!(world.networks(ben), [Network::Reconnecting]);
+    world.give(ben, Input::Network(false));
+    assert_eq!(world.networks(ben), [Network::Waiting]);
+    // With one that works again, the text is gone at once.
+    world.relays[2].away = false;
+    world.wait(MINUTE);
+    world.give(ben, Input::Network(true));
+    world.wait(700);
+    assert_eq!(world.networks(ben).last(), Some(&Network::Fine));
+}
+
+#[test]
+fn rel_050_syncing_is_shown_until_one_relay_has_given_all() {
+    let mut world = World::new();
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    world.give(ben, Input::Visible(false));
+    world.wait(HOUR);
+    world.relays[0].delay_ms = 5_000;
+    world.wait(23_000);
+    assert_eq!(world.networks(ben), []);
+    while world.is_connected(ben, 0) {
+        world.wait(1_000);
+    }
+    world.give(ben, Input::Visible(true));
+    world.wait(4_000);
+    assert_eq!(world.networks(ben), [Network::Syncing]);
+    world.wait(2_000);
+    assert_eq!(world.networks(ben), [Network::Fine]);
+}
+
+#[test]
+fn rel_051_every_relay_with_its_state_and_speed() {
+    let mut world = World::with_relays(3);
+    world.relays[0].delay_ms = 80;
+    let ben = world.device("ben");
+    world.wait(MINUTE);
+    let rows = |world: &mut World| {
+        world.changes(ben);
+        world.give(ben, Input::Command(Command::Relays));
+        let Some(Change::Relays(rows)) = world.changes(ben).pop() else {
+            panic!("no relays");
+        };
+        let row = |row: RelayRow| (row.url, row.state, row.answer_ms);
+        rows.into_iter().map(row).collect::<Vec<_>>()
+    };
+    let url = |n| format!("wss://relay{n}.test");
+    let good = |n, ms| (url(n), RelayState::Connected, Some(ms));
+    assert_eq!(rows(&mut world), [good(0, 80), good(1, 0), good(2, 0)]);
+    world.relays[0].delay_ms = 200;
+    world.relay_goes_away(1);
+    world.wait(20_000);
+    let gone = (url(1), RelayState::NotConnected, None);
+    assert_eq!(rows(&mut world), [good(0, 200), gone, good(2, 0)]);
+    world.relays[1].dark = true;
+    world.relays[1].away = false;
+    world.wait(11_000);
+    assert_eq!(rows(&mut world)[1].1, RelayState::Connecting);
+}
+
+/// Two waits of up to 640 seconds, and the clock goes back by an hour.
+#[test]
+fn a_clock_that_is_set_back_makes_nothing_wait_longer() {
+    let mut world = World::new();
+    let [anna, ben] = ["anna", "ben"].map(|name| world.device(name));
+    world.settle();
+    world.relays[0].refuses_for = Some("ben".into());
+    world.send(anna, "ben", "waits for a relay");
+    world.settle();
+    world.store_fails(ben, 1_000);
+    let text = blurred(&world, "waits for the store", 0);
+    world.publish(0, text);
+    world.wait(HOUR);
+    world.store_fails(ben, 0);
+    world.relays[0].refuses_for = None;
+    world.open(ben, "anna");
+    world.set_clock_back(HOUR);
+    world.settle();
+    let mut shown = world.shown(ben, "anna");
+    shown.sort();
+    assert_eq!(shown, ["waits for a relay", "waits for the store"]);
+}
+
+#[test]
+fn a_clock_that_is_set_back_causes_no_rush() {
+    let mut world = World::with_relays(2);
+    world.relays[1].away = true;
+    world.relays[0].refuses = true;
+    let anna = world.device("anna");
+    world.send(anna, "ben", "Hello");
+    world.wait(2 * HOUR);
+    let count = |world: &World| {
+        world
+            .log
+            .iter()
+            .filter(|l| l.contains("[\"EVENT\""))
+            .count()
+    };
+    let (sent, tries) = (count(&world), world.relays[1].attempts.len());
+    world.set_clock_back(2 * HOUR);
+    world.wait(HOUR);
+    // One attempt at once, and then again every 640 seconds, for two readers.
+    assert_eq!(count(&world) - sent, 2 * 6);
+    assert!(world.relays[1].attempts.len() - tries <= 5);
+    // A clock that is put right a little all the time is not worth anything.
+    let sent = count(&world);
+    for _ in 0..100 {
+        world.wait(1_000);
+        world.set_clock_back(100);
+    }
+    assert!(count(&world) - sent <= 2);
+}
+
+/// Everything that can go wrong with connections, in any order.
+fn storm(seed: u64) {
+    let mut random = StdRng::seed_from_u64(seed);
+    let mut world = World::with_relays(4);
+    let people = ["anna", "ben", "carl"];
+    let devices = people.map(|name| world.device(name));
+    let mut sent = Vec::new();
+    for n in 0..60 {
+        let device = random.gen_range(0..devices.len());
+        let relay = random.gen_range(0..4);
+        match random.gen_range(0..16) {
+            0..=4 => {
+                let to = people[(device + random.gen_range(1..3)) % 3];
+                world.send(devices[device], to, &n.to_string());
+                // Else a restart takes it along, as a crash would.
+                world.settle();
+                sent.push((device, to, n.to_string()));
+            }
+            5 | 6 => world.relay_goes_away(relay),
+            7 | 8 => world.relays[relay].away = false,
+            9 => world.cut(relay),
+            10 => world.relays[relay].dark ^= true,
+            11 => world.give(device, Input::Network(random.gen())),
+            12 => world.give(device, Input::Visible(random.gen())),
+            13 => {
+                let input = if random.gen() {
+                    Input::Sleep
+                } else {
+                    Input::Woke
+                };
+                world.give(device, input);
+            }
+            14 => world.restart(device),
+            _ => world.set_clock_back(random.gen_range(0..600_000)),
+        }
+        let wait = [10, 1_000, 20_000, 200_000][random.gen_range(0..4)];
+        world.wait(random.gen_range(0..wait));
+    }
+    for relay in &mut world.relays {
+        (relay.away, relay.dark) = (false, false);
+    }
+    for device in devices {
+        world.give(device, Input::Network(true));
+        world.give(device, Input::Visible(true));
+    }
+    // Longer than the longest wait of a packet.
+    world.wait(20 * MINUTE);
+    for (device, name) in people.iter().enumerate() {
+        assert_eq!(connected(&world, device).len(), 4, "seed {seed}");
+        let waits = world.sql(device, "SELECT 1 FROM outgoing", &[]).len();
+        assert_eq!(waits, 0, "seed {seed}");
+        let all = "SELECT text FROM message ORDER BY CAST(text AS INTEGER)";
+        let rows = world.sql(device, all, &[]);
+        let texts: Vec<_> = rows.iter().map(|row| row.text(0).unwrap()).collect();
+        let mine = sent
+            .iter()
+            .filter(|(from, to, _)| *from == device || to == name);
+        let mine: Vec<_> = mine.map(|(_, _, text)| &**text).collect();
+        assert_eq!(texts, mine, "seed {seed}");
+    }
+}
+
+/// In parts, so that they run beside each other.
+macro_rules! storms {
+    ($($name:ident $seeds:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            $seeds.for_each(storm);
+        }
+    )*};
+}
+storms! {
+    rel_012_every_message_arrives_once_in_storms_1 (0..3);
+    rel_012_every_message_arrives_once_in_storms_2 (3..6);
+    rel_012_every_message_arrives_once_in_storms_3 (6..9);
+    rel_012_every_message_arrives_once_in_storms_4 (9..12);
+    rel_012_every_message_arrives_once_in_storms_5 (12..15);
+    rel_012_every_message_arrives_once_in_storms_6 (15..18);
+    rel_012_every_message_arrives_once_in_storms_7 (18..21);
+    rel_012_every_message_arrives_once_in_storms_8 (21..24);
+}

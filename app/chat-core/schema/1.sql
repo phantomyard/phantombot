@@ -128,3 +128,25 @@ CREATE TABLE outgoing (
 
 -- Envelopes that need no second look.
 CREATE TABLE handled (event TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+
+-- Envelopes that could not be read, perhaps because this version is too old. A
+-- row stays when the envelope is handled later.
+CREATE TABLE unread (
+  number INTEGER PRIMARY KEY,
+  event TEXT NOT NULL UNIQUE
+) STRICT;
+
+-- How far everything on a relay is in, in seconds, and how far back a look that
+-- was not finished has come.
+CREATE TABLE relay (
+  url TEXT PRIMARY KEY,
+  complete INTEGER, -- all that reached the relay before this moment
+  look_started INTEGER,
+  look_until INTEGER
+) STRICT;
+
+-- The last good list, and the one that came with the app at that time.
+CREATE TABLE relay_list (
+  shipped TEXT PRIMARY KEY,
+  relays TEXT NOT NULL
+) STRICT;

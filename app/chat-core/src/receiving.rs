@@ -83,14 +83,21 @@ impl Core {
                 }
             }
             // It may be from someone who is a contact later.
-            Err(Error::NoMatchingKey) => {
-                self.in_hand.remove(&envelope);
-            }
+            Err(Error::NoMatchingKey) => self.unread(envelope, out),
             Ok(_) | Err(_) => {
                 let batch = vec![handled(&envelope)];
                 self.keep(Write::new(envelope, batch), out);
             }
         }
+    }
+
+    /// Remembers an envelope that cannot be read yet, to ask for it again.
+    fn unread(&mut self, envelope: String, out: &mut Outside) {
+        let save = Statement::new(
+            "INSERT INTO unread (event) VALUES (?1) ON CONFLICT DO NOTHING",
+            [(&*envelope).into()],
+        );
+        self.keep(Write::new(envelope, vec![save]), out);
     }
 
     /// The one place that decides whether anything of this may be stored or shown.
@@ -116,8 +123,7 @@ impl Core {
             .iter()
             .any(|t| tag(&rumor, t).is_some());
         if rumor.kind != 14 || later || self.reader(&chat).is_none() {
-            self.in_hand.remove(&envelope);
-            return;
+            return self.unread(envelope, out);
         }
         let at = written_at(&rumor);
         let content = parse_envelope(&rumor.content);
@@ -144,9 +150,7 @@ impl Core {
                     let save = reactions::save(&id, &chat, &rumor.pubkey, &emoji, on, at);
                     self.done(envelope, Some(vec![save]), &id, Vec::new(), out);
                 }
-                None => {
-                    self.in_hand.remove(&envelope);
-                }
+                None => self.unread(envelope, out),
             },
         }
     }
