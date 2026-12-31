@@ -26,7 +26,7 @@ If one key is not valid, no group is made and nobody is added. The person sees a
 - Sources: C89d602a, T:phantomchat/group-ui-integration
 
 ### GRP-004 Two groups are never mixed up
-Every group has its own id, made from the admin's key and a random part. Any number of groups by the same admin stay separate, and all members use the same id.
+Every new group has its own id, made from the admin's key and a random part (only an old-style group differs, see GRP-084). Any number of groups by the same admin stay separate, and all members use the same id.
 - Bug: the second group of one admin could not be saved.
 - Test: make twenty groups with one account. All have their own chat, on every member's device.
 - Sources: P189, T:phantomchat/group-peer-id-binding, T:phantomchat/group-display, T:phantomchat/group-store, T:fuzz/invariants/groups
@@ -333,8 +333,8 @@ All its messages, its unread number and its last-read point belong together unde
 - Test: update an account with an old group. Read it and restart: still read, with every message there once.
 - Sources: R:agents-15, T:phantomchat/group-207-honest-dialog, I298
 
-### GRP-084 A group from before October is kept, but only to read
-Its id does not contain the admin's key, so nobody can prove to be its admin (GRP-004, DEL-062). The new app does not upgrade it. It keeps the chat with its name, members and history, and new messages from the members it knows still come in. You cannot write in it or change it. One line says why, and what to do: let the admin open the old app once, or make a new group. You can delete it from your own devices. A message from anyone that makes, changes or deletes a group with such an id is ignored. If the admin upgrades it in the old app, the new group arrives as a group of its own next to it.
+### GRP-084 A group with an old-style id is kept, but only to read
+What counts is the shape of the id, not the date: an old-style id does not contain the admin's key. Such groups were made before October 2026, or later by an app that was not updated. So nobody can prove to be its admin (GRP-004, DEL-062). The new app does not upgrade it. It keeps the chat with its name, members and history, and new messages from the members it knows still come in. That list of members is the one from the moment of the move: someone who is taken out in the old app later still counts as a member here. You cannot write in it or change it. One line says why, and what to do: let the admin open the old app once, or make a new group. You can delete it from your own devices. A message from anyone that makes, changes or deletes a group with such an id is ignored. If the admin upgrades it in the old app, the new group arrives as a group of its own next to it.
 - Bug: none reported.
 - Test: move an account over that has such a group. The history is complete, there is no text box, and the line is there. A member writes: it shows. Send a false create, a member change and a delete for that id, as a member and as a stranger: nothing changes. Delete it yourself: it is gone on all your devices and stays gone. Let the admin upgrade it in the old app: the new group works, and the old one keeps its history.
 - Old app: it upgrades such a group by itself, but only when the admin opens the app.
@@ -342,4 +342,4 @@ Its id does not contain the admin's key, so nobody can prove to be its admin (GR
 
 ## Questions for the principal
 
-None. The principal decided on 2026-12-31: two ticks in a group mean that every member has the message (GRP-009). The upgrade of groups from before October is not built. **Before anyone is moved to the new app** (step 7 of issue #1283) every account that moves is checked for such a group. If it has one, its admin opens the old app first, which upgrades it. We cannot check accounts we do not hold, and an admin may never come back: for those there is GRP-084.
+None. The principal decided on 2026-12-31: two ticks in a group mean that every member has the message (GRP-009). The upgrade of groups with an old-style id, nearly all from before October 2026, is not built. **Before anyone is moved to the new app** (step 7 of issue #1283) every account that moves is checked for such a group. If it has one, its admin opens the old app first, which upgrades it. We cannot check accounts we do not hold, and an admin may never come back: for those there is GRP-084.
