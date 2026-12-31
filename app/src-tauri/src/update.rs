@@ -326,6 +326,8 @@ pub fn should_notify(
 
 /// The staged update vanished between "ready" and the install.
 pub const GONE: &str = "the downloaded update is gone; check again";
+const NOT_SAVED: &str =
+    "nothing was installed: the update settings could not be saved; check again";
 
 /// What `install` asks lib.rs to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,13 +450,25 @@ impl<P, B> Updater<P, B> {
     /// would leave it for a later reinstall of this one. Memory keeps it, so a
     /// failed install can be tried again.
     fn save(&self) {
+        // Logged in try_save; only an install has to know.
+        let _ = self.try_save();
+    }
+
+    fn try_save(&self) -> std::io::Result<()> {
         let mut settings = self.settings.clone();
         if self.installing || self.in_place {
             settings.back_to_stable_from = None;
         }
-        if let Err(err) = store::write_json(&self.file, &settings) {
-            log::warn!("could not persist update settings: {err}");
-        }
+        store::write_json(&self.file, &settings)
+            .inspect_err(|err| log::warn!("could not persist update settings: {err}"))
+    }
+
+    /// Whether a way back is in memory or still in the file. An earlier save
+    /// that failed can leave one in the file only.
+    fn holds_way_back(&self) -> bool {
+        let raw: Option<serde_json::Value> = store::read_json(&self.file);
+        self.settings.back_to_stable_from.is_some()
+            || normalize(raw.as_ref()).back_to_stable_from.is_some()
     }
 
     /// Switch ring. Unknown values and the current ring change nothing.
@@ -712,7 +726,16 @@ impl<P, B> Updater<P, B> {
             _ => InstallAction::Nothing,
         };
         if self.installing {
-            self.save();
+            let saved = self.try_save();
+            // No hand-over while the file may keep the way back. A restart is
+            // not held up: `/update` has already put the other version in place.
+            if saved.is_err()
+                && matches!(action, InstallAction::InstallAndRestart(_))
+                && self.holds_way_back()
+            {
+                self.install_failed(NOT_SAVED.into());
+                return InstallAction::Nothing;
+            }
         }
         if !matches!(action, InstallAction::Nothing) {
             self.dismiss();
@@ -1219,6 +1242,52 @@ mod tests {
         assert!(u.set_channel("stable"));
         assert!(u.replaced("1.1.574", 4));
         assert!(!run("1.1.577").back_to_stable());
+    }
+
+    /// The way back must be off the disk before the installer starts. When that
+    /// cannot be saved nothing is installed, and it can be tried again.
+    #[test]
+    fn no_install_while_the_way_back_cannot_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = || -> Updater { Updater::new(dir.path(), "1.1.577".into(), AUTO) };
+        // A directory in the place of the temporary file: every save fails and
+        // the settings file stays as it was (also when run as root).
+        let block = dir.path().join(SETTINGS_FILE).with_extension("json.tmp");
+        let ready = |u: &mut Updater| {
+            let g = u.begin_check().unwrap();
+            assert!(u.finish_check(g, Ok(Some(("1.1.574".into(), ()))), 1));
+            assert!(u.begin_download(g));
+            assert!(u.finish_download(g, Ok(()), 2));
+        };
+        let mut u = run();
+        assert!(u.set_channel("preview"));
+        assert!(u.set_channel("stable"));
+        ready(&mut u);
+
+        std::fs::create_dir(&block).unwrap();
+        assert_eq!(u.install(), InstallAction::Nothing);
+        assert!(!u.is_installing());
+        assert_eq!(u.state().status, "error");
+        assert_eq!(u.state().error.as_deref(), Some(NOT_SAVED));
+        assert!(u.back_to_stable() && run().back_to_stable());
+
+        // Preview chosen, but not saved: only the file still has the way back.
+        let mut p = run();
+        assert!(p.set_channel("preview"));
+        ready(&mut p);
+        assert_eq!(p.install(), InstallAction::Nothing);
+
+        // Saving works again: the retry installs and uses it up.
+        std::fs::remove_dir(&block).unwrap();
+        ready(&mut u);
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
+        assert!(!run().back_to_stable());
+
+        // Without a way back a failed save holds up nothing.
+        let mut u = run();
+        ready(&mut u);
+        std::fs::create_dir(&block).unwrap();
+        assert_eq!(u.install(), InstallAction::InstallAndRestart(((), ())));
     }
 
     /// #848 review (Kai): Stable check held, switch to Preview, Preview
