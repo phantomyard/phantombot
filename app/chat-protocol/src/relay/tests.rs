@@ -1,5 +1,7 @@
 use super::*;
 use nostr::Kind;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 const NOW: Timestamp = Timestamp::from_secs(1_797_863_000);
 

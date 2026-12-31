@@ -15,6 +15,8 @@ use super::group_control::{
 };
 use super::p2p_signal::{decode_signal, Signal};
 use super::{media, reactions};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 struct Recording(Value);
 

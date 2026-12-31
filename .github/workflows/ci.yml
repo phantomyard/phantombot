@@ -308,6 +308,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
+          cargo test --locked -p phantomyard-chat-protocol
           cargo test --locked -p phantomyard-engine --lib
       # A merge no longer builds the app, so a mistake in its own code has to
       # show here. In this job because `test` is a required check.
@@ -323,6 +324,29 @@ jobs:
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
           cargo clippy --locked -p phantomyard-ai --no-deps --all-targets -- -D warnings
           cargo test --locked -p phantomyard-ai
+      # The new chat app runs the shared protocol crate in a browser (#1283), so
+      # its tests run there too: compiling says nothing about random numbers.
+      # On pull requests only, like the desktop tests above: main changes only
+      # through a pull request.
+      - name: Shared protocol crate in a browser
+        if: github.event_name == 'pull_request' && needs.changes.outputs.app == 'true'
+        working-directory: app
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          WASM_BINDGEN_USE_BROWSER: "1"
+          # The version in Cargo.lock; the runner refuses any other.
+          RUNNER_VERSION: 0.2.130
+          RUNNER_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+        run: |
+          set -euo pipefail
+          name="wasm-bindgen-$RUNNER_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/runner.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$RUNNER_VERSION/$name.tar.gz"
+          echo "$RUNNER_SHA256  $RUNNER_TEMP/runner.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/runner.tar.gz" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/$name:$PATH" CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
+          rustup target add wasm32-unknown-unknown
+          cargo test --locked -p phantomyard-chat-protocol --lib --target wasm32-unknown-unknown
 
   test-windows:
     needs: changes

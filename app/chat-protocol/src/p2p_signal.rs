@@ -73,6 +73,8 @@ pub fn capability_event(keys: &Keys, now: Timestamp) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn a_signal_carries_the_callers_time_and_opens_only_for_its_reader() {

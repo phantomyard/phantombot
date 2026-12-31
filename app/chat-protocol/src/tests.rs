@@ -3,6 +3,8 @@
 use super::{crypto::*, media};
 use nostr::{Event, Keys, SecretKey};
 use serde_json::Value;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../tests/fixtures/phantomchat-ts.json")).unwrap()
@@ -202,4 +204,30 @@ fn nip17_checks_sender_binding_and_rumor_id_before_returning_plaintext() {
         unwrap_nip17(&event(&value), &recipient),
         Err(Error::WrapSignature)
     ));
+}
+
+/// Random numbers come from the system or the browser. Without them the same
+/// message would look the same twice, or nothing could be sent at all.
+#[test]
+fn fresh_messages_and_files_open_and_never_look_the_same_twice() {
+    let [alice, bob] = std::array::from_fn(|_| Keys::generate());
+    let reader = V2Context::new(bob.clone());
+    reader.warm(&alice.public_key()).unwrap();
+    let writer = V2Context::new(alice.clone());
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..3 {
+        let (v2, _) = writer.wrap(&bob.public_key(), "hi", None, 1000).unwrap();
+        assert_eq!(reader.unwrap(&v2).unwrap().content, "hi");
+        let (legacy, _) = wrap_nip17(&alice, &bob.public_key(), "hi", vec![], 1000).unwrap();
+        for (wrap, key) in legacy.iter().zip([&bob, &alice]) {
+            assert_eq!(unwrap_nip17(wrap, key).unwrap().content, "hi");
+        }
+        let file = media::encrypt_file(b"photo").unwrap();
+        let address = Some(&*file.sha256_hex);
+        let plain = media::decrypt_file(&file.ciphertext, &file.key, &file.iv, address).unwrap();
+        assert_eq!(plain, b"photo");
+        seen.extend([v2, legacy[0].clone(), legacy[1].clone()].map(|event| event.content));
+        seen.extend([file.sha256_hex, format!("{:?}", file.key)]);
+    }
+    assert_eq!(seen.len(), 15);
 }

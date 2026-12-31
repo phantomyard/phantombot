@@ -38,6 +38,7 @@ fn read_sources() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     walk(&app.join("engine/src"), &app, &mut out);
     walk(&app.join("src-tauri/src"), &app, &mut out);
+    walk(&app.join("chat-protocol/src"), &app, &mut out);
     assert!(out.len() > 200, "the scan found only {} files", out.len());
     out
 }
@@ -251,4 +252,71 @@ fn every_footer_speaks_the_same_language() {
         }
     }
     assert!(found > 25, "the scan found only {found} footer entries");
+}
+
+/// The shared protocol crate runs in a browser as well: no files, sockets,
+/// threads, clock or output of its own (#1283).
+#[test]
+fn the_shared_protocol_crate_touches_nothing_outside() {
+    let outside = Regex::new(
+        r"\bstd::(fs|net|thread|env|process|time|io)\b|\b(SystemTime|Instant)\b|::now\(|\btokio\b|\be?print(ln)?!",
+    )
+    .unwrap();
+    let mut files = 0;
+    for (file, text) in sources() {
+        if file.starts_with("chat-protocol/") {
+            files += 1;
+            let found = outside.find(text).map(|m| m.as_str());
+            assert_eq!(found, None, "{file}");
+        }
+    }
+    assert!(files >= 9, "the scan found only {files} files");
+}
+
+/// What a phantom and the chat app must do the same way exists once.
+#[test]
+fn the_engine_has_no_second_copy_of_the_chat_protocol() {
+    let copy = Regex::new(
+        r#"\bnip44\b|"pc-v2"|\bgenerate_shared_key\b|\bEventBuilder::auth\b|\["(REQ|AUTH|CLOSE)""#,
+    )
+    .unwrap();
+    for (file, text) in sources() {
+        let found = copy.find(text).map(|m| m.as_str());
+        if file.starts_with("chat-protocol/") {
+            continue;
+        }
+        assert_eq!(found, None, "{file} belongs in app/chat-protocol");
+    }
+    let shared = |file: &str| copy.is_match(&sources()[&format!("chat-protocol/src/{file}")]);
+    assert!(
+        shared("crypto.rs") && shared("relay.rs"),
+        "the scan is blind"
+    );
+}
+
+/// In a browser a plain `#[test]` is left out without a word, so every test
+/// module of the shared crate uses the attribute that runs there too.
+#[test]
+fn every_test_of_the_shared_protocol_crate_also_runs_in_a_browser() {
+    fn walk(dir: &Path, modules: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, modules);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Every part up to the next test module's start.
+            for part in text.split("#[cfg(test)]\nmod ") {
+                if part.contains("#[test]") {
+                    *modules += 1;
+                    let runs = part.contains("use wasm_bindgen_test::wasm_bindgen_test as test;");
+                    assert!(runs, "{}", path.display());
+                }
+            }
+        }
+    }
+    let mut modules = 0;
+    walk(&repo_root().join("app/chat-protocol/src"), &mut modules);
+    assert!(modules >= 8, "the scan found only {modules} test modules");
 }

@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 fn assert_json_close(actual: &Value, expected: &Value, path: &str) {
     match (actual, expected) {

@@ -224,6 +224,8 @@ pub fn parse_envelope(content: &str) -> Envelope {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn plain_nip17_text_is_its_own_envelope() {

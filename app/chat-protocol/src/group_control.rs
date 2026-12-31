@@ -258,6 +258,8 @@ pub fn classify(rumor: &Rumor, live: bool, from_self: bool) -> Option<GroupContr
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn membership_orders_removals_independently_and_fences_old_lists() {
@@ -439,6 +441,8 @@ mod tests {
 #[cfg(test)]
 mod live_members_tests {
     use super::GroupMembership;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn authoritative_roster_and_left_override_legacy_observations() {

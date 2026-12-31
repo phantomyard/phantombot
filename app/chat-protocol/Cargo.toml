@@ -26,6 +26,8 @@ getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
 getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+# Runs the same tests in a browser. CI installs the runner of the
+# `wasm-bindgen` version in Cargo.lock; the two must match.
 wasm-bindgen-test = "0.3"
 
 [lib]
